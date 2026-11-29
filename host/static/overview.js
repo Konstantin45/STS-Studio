@@ -14,28 +14,34 @@ const Overview = (() => {
   }
   const rawSpeed=()=>Math.round(number('ov-speed')/speedScale());
   const dial=el('ov-angle'), fader=el('ov-fader'), target=el('ov-target'), speed=el('ov-speed');
-  let dragging=null, draftUntil=0;
+  let dragging=null, gestureScope=null;
+  function clearGesture() {
+    dragging=null;
+    gestureScope=null;
+  }
+  function commitDial() {
+    const submit=gestureScope!==null && gestureScope===scope && !el('ov-go').disabled &&
+      !sending && modeNumber()===0 && state?.view==='monitor' && Date.now()/1000-current.updated<4;
+    clearGesture();
+    if (submit) el('ov-motion').requestSubmit(el('ov-go'));
+  }
   function paintDraft() {
     const valid=target.value!=='' && target.validity.valid && !!current && modeNumber()===0;
     const degrees=valid?Number(target.value):0;
     const live=current && modeNumber()===0 && Date.now()/1000-current.updated<4;
     const actual=live?(current.position*360/4096).toFixed(2)+'°':'—';
     const draft=valid?degrees+'°':'—';
-    const editing=!!live && (dragging!==null || performance.now()<draftUntil || document.activeElement===target);
-    dial.classList.toggle('editing',editing);
     dial.style.setProperty('--draft-angle',degrees+'deg');
     dial.setAttribute('aria-valuenow',String(degrees));
     dial.setAttribute('aria-valuetext',valid?degrees+' degrees':'No target');
-    text('ov-dial-caption',editing?'Target':'Actual position');
-    text('ov-angle-value',editing?draft:actual);
-    text('ov-angle-actual',editing?'Actual '+actual:'Target '+draft);
+    text('ov-angle-value',draft);
+    text('ov-angle-actual','Actual '+actual);
     fader.min=speed.min;
     fader.max=speed.max;
     if (speed.value && speed.validity.valid) fader.value=speed.value;
     fader.setAttribute('aria-valuetext',fader.value+(speedScale()===1?' native speed units':' degrees per second'));
   }
   function draftAngle(value) {
-    draftUntil=performance.now()+1400;
     target.value=String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(value))));
     paintDraft();
   }
@@ -49,29 +55,41 @@ const Overview = (() => {
   dial.onpointerdown=event=>{
     if (dial.getAttribute('aria-disabled')==='true' || !event.isPrimary || event.button!==0 || !pointerAngle(event)) return;
     event.preventDefault();dial.focus();dial.setPointerCapture(event.pointerId);dragging=event.pointerId;
+    gestureScope=el('ov-go').disabled?null:scope;
   };
   dial.onpointermove=event=>{if(dragging===event.pointerId && dial.getAttribute('aria-disabled')==='false') pointerAngle(event);};
-  dial.onpointerup=dial.onpointercancel=dial.onlostpointercapture=()=>{dragging=null;};
+  dial.onpointerup=event=>{
+    if (event.pointerId!==dragging) return;
+    pointerAngle(event);
+    commitDial();
+  };
+  dial.onpointercancel=dial.onlostpointercapture=dial.onblur=clearGesture;
+  document.addEventListener('studio-view-changed',clearGesture);
+  window.addEventListener('blur',clearGesture);
+  const angleKeys={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1};
   dial.onkeydown=event=>{
-    if (dial.getAttribute('aria-disabled')==='true') return;
+    if (dial.getAttribute('aria-disabled')==='true' || dragging!==null) return;
     const lo=Number(target.min), hi=Number(target.max);
     let angle=Number(target.value)||0;
     if (event.key==='Home') angle=lo;
     else if (event.key==='End') angle=hi;
     else {
-      const dir={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[event.key];
+      const dir=angleKeys[event.key];
       if (!dir) return;
       angle+=dir*(event.shiftKey?10:1);
       if (current.min_position===0 && current.max_position===4095) angle=(angle+360)%360;
     }
+    if (!event.repeat) gestureScope=el('ov-go').disabled?null:scope;
     event.preventDefault();draftAngle(angle);
+  };
+  dial.onkeyup=event=>{
+    if (dragging===null && (event.key in angleKeys || event.key==='Home' || event.key==='End')) commitDial();
   };
   function displaySpeed(value) {
     return String(Math.max(Number(speed.min),Math.min(Number(speed.max),Math.round(value))));
   }
   fader.oninput=()=>{if(!fader.disabled){speed.value=fader.value;paintDraft();}};
-  target.oninput=()=>{draftUntil=performance.now()+1400;paintDraft();};
-  target.onfocus=target.onblur=speed.oninput=paintDraft;
+  target.oninput=speed.oninput=paintDraft;
   function render(s, selected, calActive, maintaining) {
     device=selected;
     current=s.source==='live' && s.overview?.id===selected?.id && !s.overview?.error && s.overview?.updated ? s.overview : null;
@@ -82,6 +100,7 @@ const Overview = (() => {
     const supported=Boolean(current?.mode_options?.length);
     const released=allow && current.torque===0 && current.lock===1 && !current.alarm && !current.pending;
     const held=allow && current.torque===1 && !current.alarm && !current.pending && current.lock===1;
+    if (!held) gestureScope=null;
     const stamp=[s.port,selected?.uid,selected?.id,mode].join('/');
     const diagnostic=s.overview?.error || s.error;
     const status=calActive?'Calibration in progress':maintaining?'Firmware update in progress':
@@ -118,8 +137,8 @@ const Overview = (() => {
       speed.min=Math.max(1,Math.ceil(scale));
       speed.max=scale===1?4095:Math.floor(4095*degreesPerCount);
       if (scope!==stamp+'/'+scale) {
+        clearGesture();
         scope=stamp+'/'+scale;
-        draftUntil=0;
         target.value=position?String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(current.position*degreesPerCount)))):'0';
         speed.value=displaySpeed(scale*(Math.abs(current.goal_speed)||64));
       }
@@ -154,7 +173,7 @@ const Overview = (() => {
     if (id!==lastSetting) {input.value=fresh?setting:'';input.max=address===48?100:254;input.step=address===48?.1:1;lastSetting=id;}
     el('ov-setting').disabled=!released;input.disabled=!released;
     el('ov-setting-apply').disabled=!released || !input.value || number('ov-setting-value')===setting;
-    text('ov-hint',!fresh?'':position?'Device goal '+(current.goal_position*360/4096).toFixed(2)+'°':
+    text('ov-hint',!fresh?'':position?(current.torque===0?'Torque released':'Device goal '+(current.goal_position*360/4096).toFixed(2)+'°'):
       step?'Remaining '+current.position+' counts':mode===4?'Peak-current ADC goal persists until Release.':'Setpoint persists until Release.');
   }
   async function command(name,args) {

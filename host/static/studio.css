@@ -5,8 +5,8 @@
   --paper: #f5f7f3;
   --surface: #fff;
   --accent: #13645a;
-  --motor: #098977;
-  --output: #bc5927;
+  --motor: #08796a;
+  --output: #ae4a1e;
   font-family: 'Inter', 'Segoe UI', Arial, sans-serif;
   color: var(--ink);
   background: var(--paper);
@@ -182,8 +182,7 @@ main {
   align-self: start;
 }
 .section-head,
-.card-head,
-.chart-footer {
+.card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -231,7 +230,6 @@ h3 {
   border-color: var(--accent);
 }
 .card-head p,
-.chart-footer,
 .form-card p {
   color: var(--muted);
   font-size: 12px;
@@ -264,18 +262,13 @@ h3 {
   margin: 4px 0 0;
 }
 .graphs {
+  position: relative;
   padding: 12px 17px 10px;
 }
 .graphs canvas {
   display: block;
   width: 100%;
   height: clamp(115px, 17vh, 205px);
-}
-.chart-footer {
-  border-top: 1px solid var(--line);
-  padding: 10px 21px;
-  font-family: 'IBM Plex Mono', Consolas, monospace;
-  font-size: 11px;
 }
 .form-card {
   margin: 14px 0;
@@ -425,17 +418,11 @@ dd {
   .graphs {
     padding: 10px 7px;
   }
-  .chart-footer {
-    padding: 8px;
-  }
 }
 @media (max-width: 440px) {
   .section-head .outline {
     font-size: 12px;
     padding: 7px;
-  }
-  #cursor {
-    display: none;
   }
   aside {
     padding: 5px;
@@ -483,22 +470,17 @@ dd {
   gap: 18px;
   flex-wrap: wrap;
 }
-.plot-legend span:before {
+.trace-0 { color: var(--motor); }
+.trace-1 { color: var(--output); }
+.trace-2 { color: #3d54a1; }
+.trace-3 { color: #8c418c; }
+.plot-legend span::before {
   content: '';
   display: inline-block;
   width: 20px;
-  border-top: 2px solid #078571;
+  border-top: 2px solid;
   margin-right: 6px;
   vertical-align: 3px;
-}
-.plot-legend .trace-1:before {
-  border-top: 2px dashed #b95625;
-}
-.plot-legend .trace-2:before {
-  border-color: #3d54a1;
-}
-.plot-legend .trace-3:before {
-  border-top: 2px dashed #8c418c;
 }
 .card-head.inline {
   padding: 0 0 12px;

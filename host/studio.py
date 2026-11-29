@@ -255,7 +255,9 @@ class Session:
                 return {"ports": device.ports()}
             if command == "view":
                 name = args.get("name")
-                if name not in ("monitor", "devices", "control", "calibration", "maintenance"):
+                if name == "control":
+                    name = "devices"
+                if name not in ("monitor", "devices", "calibration", "maintenance"):
                     raise ValueError("Choose a workspace view.")
                 self.view = name
                 return {"view": name}
@@ -325,7 +327,7 @@ class Session:
                 else:
                     self.registers = result if command=="registers" else controls.execute(self,"registers",{"id":args["id"]})
                 if args.get("keep_view") is not True:
-                    self.view = "control"
+                    self.view = "devices" if command in ("registers", "register_set") else "monitor"
                 elif self.view=="monitor":
                     self.next_overview=0
                     self.overview={}
