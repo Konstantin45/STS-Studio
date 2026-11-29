@@ -230,36 +230,6 @@ h3 {
   color: white;
   border-color: var(--accent);
 }
-.metrics {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  margin: 0 0 18px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-}
-.metrics article {
-  padding: 16px 21px;
-  border-right: 1px solid var(--line);
-}
-.metrics article:last-child {
-  border: 0;
-}
-.metrics p {
-  font-size: 13px;
-  color: var(--muted);
-  margin: 0;
-}
-.metrics strong {
-  display: block;
-  color: var(--ink);
-  font-size: clamp(21px, 2.8vw, 38px);
-  line-height: 1.4;
-  font-weight: 510;
-  letter-spacing: -1.3px;
-  font-variant-numeric: tabular-nums;
-}
-.metrics small,
 .card-head p,
 .chart-footer,
 .form-card p {
@@ -295,20 +265,6 @@ h3 {
 }
 .graphs {
   padding: 12px 17px 10px;
-}
-.graphs h4 {
-  font-size: 13px;
-  font-weight: 600;
-  margin: 0 0 0 4px;
-}
-.graphs h4 small {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--muted);
-  margin-left: 4px;
-}
-.graphs > div + div {
-  margin-top: 8px;
 }
 .graphs canvas {
   display: block;
@@ -463,9 +419,6 @@ dd {
   .section-head {
     margin-bottom: 15px;
   }
-  .metrics article {
-    padding: 11px;
-  }
   .card-head {
     padding: 13px;
   }
@@ -475,26 +428,11 @@ dd {
   .chart-footer {
     padding: 8px;
   }
-  .metrics p {
-    font-size: 11px;
-  }
-  .metrics strong {
-    font-size: 22px;
-  }
 }
 @media (max-width: 440px) {
   .section-head .outline {
     font-size: 12px;
     padding: 7px;
-  }
-  .metrics article {
-    padding: 8px;
-  }
-  .metrics strong {
-    font-size: 18px;
-  }
-  .metrics small {
-    font-size: 10px;
   }
   #cursor {
     display: none;

@@ -19,7 +19,10 @@
       <div class="brand">
         <span class="logo" aria-hidden="true"><i></i><b></b></span>STS <strong>Studio</strong>
       </div>
-      <span id="source" class="source">Offline</span>
+      <div class="bus-connection">
+        <span id="source" class="source">Offline</span>
+        <details id="bus-ids" hidden><summary id="bus-count"></summary><span id="bus-list"></span></details>
+      </div>
     </header>
     <div class="shell">
       <aside>
@@ -49,26 +52,23 @@
             </div>
           </div>
           <div id="overview-console" class="card">
-            <div class="overview-title">
-              <strong id="ov-device">Servo controls</strong><span id="ov-status" role="status">Select a connected servo</span>
-              <button class="outline" id="inspect">Devices ↗</button>
-            </div>
+            <p id="ov-status" role="status" hidden></p>
             <div class="ov-position-work">
               <div id="ov-dials">
-                <div id="ov-angle" class="ov-dial" role="slider" tabindex="-1" aria-label="Draft target angle" aria-valuemin="0" aria-valuemax="359.912" aria-valuenow="0" aria-disabled="true">
+                <div id="ov-angle" class="ov-dial" role="slider" tabindex="-1" aria-label="Draft target angle" aria-valuemin="0" aria-valuemax="359" aria-valuenow="0" aria-disabled="true">
                   <span class="ov-face"></span><span class="ov-needle" aria-hidden="true"></span>
                   <span class="ov-handle" aria-hidden="true"></span>
                   <span class="ov-center"><small id="ov-dial-caption">Actual position</small><strong id="ov-angle-value">—</strong><small id="ov-angle-actual">Target —</small></span>
                 </div>
-                <label class="ov-fader-label">Speed
-                  <input id="ov-fader" type="range" min="1" max="4095" step="1" value="64" disabled aria-label="Draft speed limit" aria-orientation="vertical" />
+                <label class="ov-fader-label">
+                  <input id="ov-fader" type="range" min="1" max="359" step="1" value="6" disabled aria-label="Draft speed limit" aria-orientation="vertical" />
                 </label>
+                <label id="ov-target-field"><span id="ov-target-label">Target (°)</span><input id="ov-target" form="ov-motion" type="number" min="0" max="359" step="1" value="0" required /></label>
+                <label id="ov-speed-field"><span id="ov-speed-label">Speed (°/s)</span><input id="ov-speed" form="ov-motion" type="number" min="1" max="359" step="1" value="6" required /></label>
               </div>
               <div class="ov-fields">
             <div class="overview-commands">
               <form id="ov-motion">
-                <label><span id="ov-target-label">Target (°)</span><input id="ov-target" type="number" value="0" required /></label>
-                <label id="ov-speed-field">Speed limit (STS)<input id="ov-speed" type="number" value="64" min="1" max="4095" required /></label>
                 <button type="button" id="ov-arm" class="outline">Hold current position</button>
                 <button id="ov-go" class="primary">Move to target</button>
                 <button type="button" id="ov-release" class="outline">Release torque</button>
@@ -97,27 +97,24 @@
               <div>Drive limit <strong id="ov-limit-value">—</strong></div>
             </div>
           </div>
-          <div class="metrics">
-            <article>
-              <p><i class="dot motor"></i>Motor shaft</p>
-              <strong id="motor">—</strong><small>Unwrapped angle</small>
-            </article>
-            <article>
-              <p><i class="dot output"></i>Output shaft</p>
-              <strong id="output">—</strong><small>Raw encoder angle</small>
-            </article>
-          </div>
           <div class="card">
             <div class="card-head">
               <div>
                 <h3>Shaft angles</h3>
                 <p id="trace-name">No recording loaded</p>
               </div>
-              <div class="chart-actions"><button id="fit-y" class="outline" disabled>Fit Y</button>
+              <div class="chart-actions">
+                <div class="angle-scale" role="group" aria-label="Vertical angle scale">
+                  <button type="button" id="fit-y" aria-pressed="true" title="Fit each shaft to its visible readings">Fit Y</button>
+                  <button type="button" id="full-turn" aria-pressed="false" title="Show both shafts on a common single-turn scale">0–360°</button>
+                </div>
                 <button id="pause" class="outline" disabled>Pause view</button></div>
             </div>
             <div class="graphs">
-              <div class="shaft-legend"><span>Motor · left (°)</span><span>Output · right (°)</span></div>
+              <div class="shaft-legend">
+                <span><b id="motor-axis">Motor · left</b><strong id="motor">—</strong></span>
+                <span><b id="output-axis">Output · right</b><strong id="output">—</strong></span>
+              </div>
               <canvas id="shaft-chart" role="img" tabindex="0" aria-describedby="cursor"
                 aria-label="Motor angle on the left axis and output angle on the right, by device time. Use arrow keys to inspect samples."></canvas>
             </div>
@@ -171,33 +168,9 @@
           </div>
         </section>
         <section id="control" class="pane" hidden>
-          <div class="section-head">
-            <div>
-              <h1>Servo control</h1>
-            </div>
-
-          </div>
           <div class="card form-card">
             <div class="card-head inline">
-              <h3>Position command</h3>
-              <button class="outline" id="release">Release torque</button>
-            </div>
-            <p id="control-state">Select an STS3215 in Devices.</p>
-
-            <form id="motion">
-              <label
-                >Target (degrees)<input id="goal" type="number" min="0" max="359.91211" step="any" required
-              /></label>
-              <label
-                >Speed (native units)<input type="number" id="speed" min="1" max="4095" value="64" required
-              /></label>
-              <button title="Hold continues after disconnect until torque is released" id="hold" type="button" class="outline">Hold current position</button
-              ><button id="move" class="primary">Move to target</button>
-            </form>
-          </div>
-          <div class="card form-card">
-            <div class="card-head inline">
-              <h3>Control table</h3>
+              <h1>Control table</h1>
               <button id="read-registers" class="outline">Read registers</button>
             </div>
             <label class="register-search">Find a register<input type="search" id="register-query" placeholder="Name or address" /></label>

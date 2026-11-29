@@ -24,6 +24,7 @@ let registerKey = '',
   tuningKey = '',
   analysisKey = '';
 let archiveScope = '', archiveData = [];
+let fullTurn = localStorage.getItem('shaft-scale') === 'full';
 function notice(message) {
   $('notification').textContent = message;
   $('notification').hidden = !message;
@@ -103,11 +104,26 @@ function render() {
     empty: 'Offline',
     live: 'Live port'
   };
-  $('source').textContent = names[state.source] + (live ? ' · ' + state.port : '');
+  const d = state.devices.find(device => device.id === state.selected);
+  const connection = [names[state.source]];
+  if (live) {
+    connection.push(state.port);
+    if (d) connection.push((d.model === '9.3' ? 'STS3215' : 'Model ' + d.model) + ' · ID ' + d.id);
+  }
+  $('source').textContent = connection.join(' · ');
   $('source').classList.toggle('live', live);
+  const busIds = $('bus-ids');
+  busIds.hidden = !live || state.devices.length < 2;
+  if (busIds.hidden) busIds.open = false;
+  else {
+    $('bus-count').textContent = state.devices.length + ' IDs';
+    $('bus-list').textContent = 'Bus IDs ' + state.devices.map(device => device.id).sort((a,b) => a-b).join(', ');
+  }
   $('trace-name').hidden = live;
   $('trace-name').textContent = state.name || 'No recording loaded';
-  $('motor').textContent = p ? fmt(p[1], 1) + '°' : '—';
+  $('motor-axis').textContent = fullTurn ? 'Motor' : 'Motor · left';
+  $('output-axis').textContent = fullTurn ? 'Output' : 'Output · right';
+  $('motor').textContent = p ? fmt(fullTurn ? ShaftChart.singleTurn(p[1]) : p[1], 2) + '°' : '—';
   $('output').textContent = p ? fmt(p[3], 2) + '°' : '—';
   $('samples').textContent = t.count ? fmt(t.retained, 0) + ' samples in view' : '';
   $('clock').textContent = 'Device time (s)' + (t.breaks ? ' · ' + t.breaks + ' discontinuities' : '');
@@ -115,14 +131,17 @@ function render() {
   $('pause').textContent = paused ? 'Resume view' : 'Pause view';
   $('export').disabled = !t.count;
   const acquisition = live ? t.capture_id : '';
-  $('fit-y').disabled = !live || !points.length;
-  ShaftChart.draw($('shaft-chart'), points, hover, acquisition);
+  $('fit-y').setAttribute('aria-pressed', String(!fullTurn));
+  $('full-turn').setAttribute('aria-pressed', String(fullTurn));
+  $('shaft-chart').setAttribute('aria-label', fullTurn ? 'Motor and output angles on a shared 0 to 360 degree scale by device time.' :
+    'Unwrapped motor angle on the left and raw output angle on the right by device time.');
+  ShaftChart.draw($('shaft-chart'), points, hover, acquisition, fullTurn);
   const h = hover === null ? null : points[Math.min(hover, points.length - 1)];
   $('cursor').textContent = h
     ? 'Motor ' +
       fmt(h[0], 4) +
       ' s · ' +
-      fmt(h[1], 2) +
+      fmt(fullTurn ? ShaftChart.singleTurn(h[1]) : h[1], 2) +
       '°   Output ' +
       fmt(h[2], 4) +
       ' s · ' +
@@ -156,8 +175,7 @@ function render() {
     b.onclick = () => action('select', { id: d.id });
     $('inventory').append(b);
   }
-  const d = state.devices.find((d) => d.id === state.selected),
-    nk = d ? state.port + ':' + d.id + ':' + d.uid : '';
+  const nk = d ? state.port + ':' + d.id + ':' + d.uid : '';
   if (deviceKey !== nk) {
     $('id-isolated').checked = false;
     $('new-bus-id').value = '';
@@ -276,19 +294,6 @@ function render() {
   }
   const registers = state.registers,
     allow = Boolean(d && d.model === '9.3' && !active && !maintenance && !state.scanning);
-  $('control-state').textContent = d
-    ? 'Servo ID ' +
-      d.id +
-      (registers
-        ? ' · Last read ' +
-          fmt((registers.position * 360) / 4096, 2) +
-          '° · Torque ' +
-          (registers.torque ? 'enabled' : 'released')
-        : ' · Read the control table to inspect its state.')
-    : 'Select an STS3215 in Devices.';
-  $('release').disabled = !allow;
-  $('hold').disabled = !allow || Boolean(registers?.torque);
-  $('move').disabled = !allow || registers?.torque !== 1;
   $('read-registers').disabled = !allow;
   const raw = registers?.raw_hex || '';
   if (registerKey !== nk + raw) {
@@ -324,7 +329,6 @@ function render() {
     }
     $('hex').textContent = raw.match(/.{2}/g)?.join(' ') || '';
     $('raw-registers').hidden = !raw;
-    if (registers && !$('goal').value) $('goal').value = ((registers.position * 360) / 4096).toFixed(3);
   }
   $('reg-state').textContent = registers
     ? 'ID ' +
@@ -715,10 +719,14 @@ $('change-id').onsubmit = async (e) => {
     $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id + '. EEPROM locked.';
   }
 };
-$('fit-y').onclick = () => {
+function setShaftScale(fixed) {
+  fullTurn = fixed;
+  localStorage.setItem('shaft-scale', fixed ? 'full' : 'fit');
   ShaftChart.fit($('shaft-chart'));
-  render();
-};
+  if (state) render();
+}
+$('fit-y').onclick = () => setShaftScale(false);
+$('full-turn').onclick = () => setShaftScale(true);
 $('pause').onclick = () => {
   paused = !paused;
   frozen = paused ? state.trace : null;
@@ -825,16 +833,6 @@ $('tune-form').onsubmit = async (e) => {
   ControllerSettings.invalidate();
 };
 $('read-registers').onclick = () => action('registers', { id: state.selected });
-$('hold').onclick = () => action('hold', { id: state.selected, speed: Number($('speed').value) });
-$('release').onclick = () => action('release', { id: state.selected });
-$('motion').onsubmit = (e) => {
-  e.preventDefault();
-  action('move', {
-    id: state.selected,
-    position: Math.round((Number($('goal').value) * 4096) / 360),
-    speed: Number($('speed').value)
-  });
-};
 $('archive-form').onsubmit = async (e) => {
   e.preventDefault();
   const run_id = $('archive-run').value;

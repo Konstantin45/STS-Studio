@@ -1,13 +1,17 @@
 'use strict';
 const Overview = (() => {
   const el=id=>document.getElementById(id);
-  const names=['Position','Speed','PWM','Multi-turn','Current'];
   let current=null, device=null, scope='', lastMode='', lastLoop='', lastSetting='', sending=false, queuedRelease=false;
   const text=(id,value)=>{el(id).textContent=value;};
   const number=(id)=>Number(el(id).value);
   const modeNumber=()=>current?.mode ?? 0;
   const settingAddress=()=>number('ov-setting');
-  const speedScale=()=>current && current.loop===1 && current.mode===0 ? 360/4096*((current.config&4)?1:50):1;
+  const degreesPerCount=360/4096;
+  function speedScale() {
+    if (modeNumber()!==0) return 1;
+    if (!current || current.config&4) return degreesPerCount;
+    return current.loop===1?50*degreesPerCount:1;
+  }
   const rawSpeed=()=>Math.round(number('ov-speed')/speedScale());
   const dial=el('ov-angle'), fader=el('ov-fader'), target=el('ov-target'), speed=el('ov-speed');
   let dragging=null, draftUntil=0;
@@ -16,25 +20,23 @@ const Overview = (() => {
     const degrees=valid?Number(target.value):0;
     const live=current && modeNumber()===0 && Date.now()/1000-current.updated<4;
     const actual=live?(current.position*360/4096).toFixed(2)+'°':'—';
-    const draft=valid?degrees.toFixed(2)+'°':'—';
+    const draft=valid?degrees+'°':'—';
     const editing=!!live && (dragging!==null || performance.now()<draftUntil || document.activeElement===target);
     dial.classList.toggle('editing',editing);
     dial.style.setProperty('--draft-angle',degrees+'deg');
     dial.setAttribute('aria-valuenow',String(degrees));
-    dial.setAttribute('aria-valuetext',valid?degrees.toFixed(2)+' degrees':'No target');
+    dial.setAttribute('aria-valuetext',valid?degrees+' degrees':'No target');
     text('ov-dial-caption',editing?'Target':'Actual position');
     text('ov-angle-value',editing?draft:actual);
     text('ov-angle-actual',editing?'Actual '+actual:'Target '+draft);
-    fader.min=1;
-    fader.max=Math.max(1,Math.floor((Number(speed.max)||4095)/speedScale()));
-    fader.value=rawSpeed();
-    fader.setAttribute('aria-valuetext',speed.value+(speedScale()===1?' native speed units':' degrees per second'));
+    fader.min=speed.min;
+    fader.max=speed.max;
+    if (speed.value && speed.validity.valid) fader.value=speed.value;
+    fader.setAttribute('aria-valuetext',fader.value+(speedScale()===1?' native speed units':' degrees per second'));
   }
   function draftAngle(value) {
     draftUntil=performance.now()+1400;
-    const step=360/4096;
-    const next=Number((Math.round(value/step)*step).toFixed(3));
-    target.value=String(Math.max(Number(target.min),Math.min(Number(target.max),next)));
+    target.value=String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(value))));
     paintDraft();
   }
   function pointerAngle(event) {
@@ -60,14 +62,14 @@ const Overview = (() => {
       const dir={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[event.key];
       if (!dir) return;
       angle+=dir*(event.shiftKey?10:1);
-      if (lo===0 && hi===4095*360/4096) angle=(angle+360)%360;
+      if (current.min_position===0 && current.max_position===4095) angle=(angle+360)%360;
     }
     event.preventDefault();draftAngle(angle);
   };
   function displaySpeed(value) {
-    return String(Math.max(Number(speed.min),Math.min(Number(speed.max),Number(value.toFixed(3)))));
+    return String(Math.max(Number(speed.min),Math.min(Number(speed.max),Math.round(value))));
   }
-  fader.oninput=()=>{if(!fader.disabled){speed.value=displaySpeed(Number(fader.value)*speedScale());paintDraft();}};
+  fader.oninput=()=>{if(!fader.disabled){speed.value=fader.value;paintDraft();}};
   target.oninput=()=>{draftUntil=performance.now()+1400;paintDraft();};
   target.onfocus=target.onblur=speed.oninput=paintDraft;
   function render(s, selected, calActive, maintaining) {
@@ -81,12 +83,12 @@ const Overview = (() => {
     const released=allow && current.torque===0 && current.lock===1 && !current.alarm && !current.pending;
     const held=allow && current.torque===1 && !current.alarm && !current.pending && current.lock===1;
     const stamp=[s.port,selected?.uid,selected?.id,mode].join('/');
-    text('ov-device',fresh?(position?'Position command':names[mode]+' command'):'Servo controls');
     const diagnostic=s.overview?.error || s.error;
-    text('ov-status',calActive?'Calibration owns the drive':maintaining?'Firmware update in progress':!online?
-      'Select a connected servo':!fresh?diagnostic || 'Waiting for servo feedback':
-      ['Servo ID '+selected.id, step?'Remaining '+current.position+' counts':'Last read '+(current.position*360/4096).toFixed(2)+'°',current.torque===0?'Torque released':current.torque===1?'Torque enabled':'Torque register '+current.torque,
-        current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · '));
+    const status=calActive?'Calibration in progress':maintaining?'Firmware update in progress':
+      online && !fresh ? diagnostic || 'Waiting for servo feedback' : fresh ?
+      [current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · ') : '';
+    text('ov-status',status);
+    el('ov-status').hidden=!status;
     const currentSense=mode===4?current?.current_peak:current?.current;
     text('ov-current',fresh && currentSense!=null?currentSense+(mode===4?' peak ADC':supported?' ADC':' counts'):'—');
     el('ov-current').parentElement.title=mode===4?'ON-phase current peak, register 73. Used by the current controller.':
@@ -107,28 +109,36 @@ const Overview = (() => {
     text('ov-target-label',unit);
     el('ov-speed-field').hidden=!(position || step);
     const scale=speedScale();
-    el('ov-speed-field').firstChild.textContent='Speed limit ('+(scale===1?'STS':'°/s')+')';
-    const speed=el('ov-speed'), target=el('ov-target');
+    text('ov-speed-label',scale===1?'Speed limit (STS)':'Speed (°/s)');
     target.disabled=!allow; speed.disabled=!allow || !(position||step);
-    if (scope!==stamp+'/'+scale && fresh) {
-      scope=stamp+'/'+scale;
-      target.step=position?'any':'1';
-      let bound=[0,32767,Math.min(1000,current.limit),32766,Math.min(1023,current.current_limit)][mode] || 0;
-      target.min=position?current.min_position*360/4096:-bound;
-      target.max=position?current.max_position*360/4096:bound;
-      target.value=position?String(current.position*360/4096):'0';
-      speed.min=scale;speed.max=scale===1?4095:4095*360/4096;speed.step=scale===1?'1':'any';
-      speed.value=displaySpeed(scale*Math.max(1,Math.min(4095,Math.abs(current.goal_speed)||64)));
+    if (fresh) {
+      const bound=[0,32767,Math.min(1000,current.limit),32766,Math.min(1023,current.current_limit)][mode] || 0;
+      target.min=position?Math.ceil(current.min_position*degreesPerCount):-bound;
+      target.max=position?Math.floor(current.max_position*degreesPerCount):bound;
+      speed.min=Math.max(1,Math.ceil(scale));
+      speed.max=scale===1?4095:Math.floor(4095*degreesPerCount);
+      if (scope!==stamp+'/'+scale) {
+        scope=stamp+'/'+scale;
+        draftUntil=0;
+        target.value=position?String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(current.position*degreesPerCount)))):'0';
+        speed.value=displaySpeed(scale*(Math.abs(current.goal_speed)||64));
+      }
     }
     if (!online) scope='';
-    el('ov-dials').hidden=!position;
+    dial.hidden=!position;
+    fader.parentElement.hidden=!position;
+    el('ov-dials').classList.toggle('numeric-only',!position);
+    if (position && Number(target.max)<Number(target.min)) {
+      target.disabled=true;
+      el('ov-go').disabled=true;
+    }
     const dialEnabled=allow && position && Number(target.max)>Number(target.min);
     dial.setAttribute('aria-disabled',String(!dialEnabled));
     dial.tabIndex=dialEnabled?0:-1;
     dial.setAttribute('aria-valuemin',target.min||'0');
-    dial.setAttribute('aria-valuemax',target.max||String(4095*360/4096));
+    dial.setAttribute('aria-valuemax',target.max||'359');
     dial.style.setProperty('--actual-angle',fresh&&position?current.position*360/4096+'deg':'0deg');
-    fader.disabled=!dialEnabled;
+    fader.disabled=!allow || !position;
     paintDraft();
     const mk=stamp+'/'+mode, lk=stamp+'/'+current?.loop;
     if (current && mk!==lastMode) {el('ov-mode').value=mode;lastMode=mk;}
@@ -145,7 +155,7 @@ const Overview = (() => {
     el('ov-setting').disabled=!released;input.disabled=!released;
     el('ov-setting-apply').disabled=!released || !input.value || number('ov-setting-value')===setting;
     text('ov-hint',!fresh?'':position?'Device goal '+(current.goal_position*360/4096).toFixed(2)+'°':
-      step?'Each command adds a relative step.':mode===4?'Peak-current ADC goal persists until Release.':'Setpoint persists until Release.');
+      step?'Remaining '+current.position+' counts':mode===4?'Peak-current ADC goal persists until Release.':'Setpoint persists until Release.');
   }
   async function command(name,args) {
     if (!device) return;
@@ -168,9 +178,13 @@ const Overview = (() => {
   el('ov-loop-form').onsubmit=e=>{e.preventDefault();if(current)command('control_loop_set',{expected:current.loop,value:number('ov-loop')});};
   el('ov-mode').onchange=el('ov-loop').onchange=el('ov-setting').onchange=el('ov-setting-value').oninput=()=>{if(state)window.render();};
   el('ov-release').onclick=()=>command('release',{keep_view:true});
-  el('ov-arm').onclick=()=>modeNumber()===0?command('hold',{speed:rawSpeed(),keep_view:true}):command('drive_arm',{mode:modeNumber()});
+  el('ov-arm').onclick=()=>{
+    if (modeNumber()!==0) command('drive_arm',{mode:modeNumber()});
+    else if (speed.reportValidity()) command('hold',{speed:rawSpeed(),keep_view:true});
+  };
   el('ov-motion').onsubmit=e=>{
     e.preventDefault();
+    if (el('ov-go').disabled || !el('ov-motion').reportValidity()) return;
     if (modeNumber()===0) command('move',{position:Math.round(number('ov-target')*4096/360),speed:rawSpeed(),keep_view:true});
     else command('drive_set',{mode:modeNumber(),value:number('ov-target'),speed:rawSpeed(),request_id:crypto.randomUUID()});
   };
