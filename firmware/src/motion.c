@@ -376,39 +376,6 @@ void __attribute__((noinline)) position_profile_init(uint8_t *s, int32_t param_2
 }
 
 /* ================================================================
- * Temperature monitoring — if temp exceeds max_temp for 50+ ticks,
- * sets overtemp flag. Clears when temp drops 5 below limit.
- * ================================================================ */
-void __attribute__((noinline)) motion_step(uint8_t *param)
-{
-    volatile uint8_t *sr = servo_regs;
-    if ((sr[SR_ERROR_FLAGS] & 4) == 0) {
-        /* Not in overtemp state */
-        sr = servo_regs;
-        if (sr[SR_MAX_TEMP] < sr[SR_TEMPERATURE]) {
-            uint16_t *counter = (uint16_t *)(param + 6);
-            if (*counter > 0x32) {
-                /* Exceeded 50 ticks: set overtemp flag */
-                sr = servo_regs;
-                sr[SR_ERROR_FLAGS] |= 4;
-                return;
-            }
-            *counter = *counter + 1;
-            return;
-        }
-        /* Temp OK: reset counter */
-        *(uint16_t *)(param + 6) = 0;
-    } else {
-        /* In overtemp state: clear when temp drops 5 below limit */
-        sr = servo_regs;
-        if (sr[SR_TEMPERATURE] + 5 < (uint32_t)sr[SR_MAX_TEMP]) {
-            sr = servo_regs;
-            sr[SR_ERROR_FLAGS] &= ~4U;
-        }
-    }
-}
-
-/* ================================================================
  * Overload protection — monitors motor current vs threshold.
  * If current exceeds threshold for (threshold*10) ticks,
  * sets overload flag.

@@ -19,6 +19,8 @@ Save the original settings and active profile before upgrading a device. Native 
 
 ## V1 wire format
 
+Temperature register 63 and overtemperature alarm bit 0x04 use the median of the last three fresh thermistor readings. The ADC samples the thermistor once every 256 PWM cycles. The first three readings prime the filter. An isolated hot or cold sample cannot trip or clear the alarm in steady conditions. The alarm sets above the configured limit (register 13) and clears below the limit minus 5 °C.
+
 Commands use native immediate unicast WRITE. Readbacks use native unicast READ. Multi-byte fields are little-endian. Status must be read after every mutation because the ordinary device ACK does not describe the calibration result. All extension lengths below are exact.
 
 | Register | Operation and layout |

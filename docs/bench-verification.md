@@ -12,3 +12,11 @@ This record covers the first STS Studio firmware build on one isolated STS3215. 
 | End state | Torque disabled, alarm clear. |
 
 The bounded command amplitude was four output counts, approximately 0.352°. At one endpoint the internal feedback differed by one count. The run verifies the signed command path and device-time telemetry. An external measurement of the output shaft is still needed to evaluate the 0.05° bidirectional repeatability target.
+
+## Temperature filtering in 0.1.2
+
+The servo had latched the overtemperature flag (0x04) with a 70 °C limit. The temperature at the time of the trip was not recorded. The 0.1.1 ARM image reproduced a false trip when the host test injected a single hot conversion and the foreground checked that conversion 52 times.
+
+The compiled 0.1.2 test exercised the ADC interrupt, both board layouts and the foreground filter. A synthetic sequence of 37, 120 and 37 °C during steady operation kept the reported temperature at 37 °C and the alarm clear. Sustained 80 °C triggered the alarm, including at startup. A single cold outlier kept an active alarm set.
+
+On the physical unit, the loader confirmed 399 blocks and build ID `3ba4884f06f5519241e07c354ef1e007`. All 45 native settings bytes and the 264-byte calibration payload matched the backup. In Dual feedback mode, the reported output settled at 116.46°, 121.46°, 111.45° and 116.46°. All 29 status observations during this run reported 37 °C. The motor and output encoders both recorded movement in both directions. Torque was released at the end with both alarm registers clear.

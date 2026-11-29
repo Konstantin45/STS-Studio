@@ -417,10 +417,10 @@ extern uint32_t timer_tick_elapsed(uint8_t *ctrl);
 extern void encoder_start_read(uint8_t *ctrl);
 extern uint32_t encoder_read_complete(uint8_t *ctrl);
 extern uint32_t i2c_data_ready(uint8_t *ctrl);
-extern uint8_t adc_read_temp(uint8_t *param);
+extern volatile uint32_t adc_temperature_sample;
+extern void update_temperature(void);
 extern uint8_t adc_read_voltage(uint8_t *param);
 extern int16_t adc_read_current(uint8_t *param);
-extern void motion_step(uint8_t *param);
 extern void timer_tick_update(uint8_t *param);
 extern void overload_protect(uint8_t *param);
 extern void led_blink_tick(uint8_t *param);
@@ -632,14 +632,9 @@ volatile uint32_t servo_pwm_ticks;
  * the very start of the ON phase. Time-multiplexes voltage and temp
  * sampling on every Nth cycle.
  *
- * Writes results into the existing i2c_ctrl_arr DMA buffer slots so
- * that adc_read_temp/voltage/current keep working unchanged:
- *   slot 0 = temperature  (PA1, ADC CH1)
- *   slot 1 = current      (PA3, ADC CH3)
- *   slot 2 = voltage      (PA4, ADC CH4)
- *
- * Sets adc_isr_data_ready every 8 cycles so the main_tick step 3 fires
- * at ~3kHz (matching the original ~24kHz ÷ 8 cadence).
+ * i2c_mode_init selects the board's ADC slots. On the tested board
+ * these are temperature (PA1), current (PA3), and voltage (PA4).
+ * Only a completed thermistor conversion advances the temperature sample.
  * ================================================================ */
 void __attribute__((interrupt)) TIMER0_BRK_UP_TRG_COM_IRQHandler(void)
 {
@@ -681,14 +676,14 @@ void __attribute__((interrupt)) TIMER0_BRK_UP_TRG_COM_IRQHandler(void)
     uint8_t channel;
     uint8_t buf_slot;
     if ((cnt & 0xFF) == 0) {
-        channel = 1;
-        buf_slot = 0;
+        buf_slot = i2c_ctrl_arr[I2C_TEMP_CH];
+        channel = buf_slot == 0 ? 1 : 5;
     } else if ((cnt & 7) == 0) {
-        channel = 4;
-        buf_slot = 2;
+        buf_slot = i2c_ctrl_arr[I2C_VOLT_CH];
+        channel = buf_slot == 2 ? 4 : 3;
     } else {
-        channel = 3;
         buf_slot = 1;
+        channel = i2c_ctrl_arr[I2C_TEMP_CH] == 0 ? 3 : 4;
     }
     timer0_isr_counter = cnt + 1;
 
@@ -710,7 +705,9 @@ void __attribute__((interrupt)) TIMER0_BRK_UP_TRG_COM_IRQHandler(void)
         uint16_t value = (uint16_t)(adc[0x4C/4] & 0xFFF);
         adc[0] &= ~2U;
         *(volatile uint16_t *)(i2c_ctrl_arr + 4 + buf_slot * 2) = value;
-        if (channel == 3) {
+        if ((cnt & 0xFF) == 0) {
+            adc_temperature_sample = ((adc_temperature_sample + 0x1000u) & ~0xfffu) | value;
+        } else if (buf_slot == 1) {
             adc_on_phase_peak = value;
         }
     }
@@ -753,7 +750,7 @@ void __attribute__((noinline)) main_tick(void)
     {
         uint32_t result = i2c_data_ready(i2c_ctrl_arr);
         if (result != 0) {
-            servo_regs_arr[SR_TEMPERATURE] = adc_read_temp(i2c_ctrl_arr);
+            update_temperature();
             servo_regs_arr[SR_VOLTAGE] = adc_read_voltage(i2c_ctrl_arr);
             *(int16_t *)(pwm_ctrl_arr + PWM_CURRENT_SENSE) = adc_read_current(i2c_ctrl_arr);
 
@@ -763,7 +760,6 @@ void __attribute__((noinline)) main_tick(void)
              * current for force sensing, mode 4 PI loop, and host monitoring. */
             *(uint16_t *)(servo_regs_arr + 73) = adc_on_phase_peak;
 
-            motion_step(timer_ctrl_arr + TMR_MOTION_BASE);
             timer_tick_update(timer_ctrl_arr + TMR_MOTION_BASE);
             overload_protect(timer_ctrl_arr + TMR_MOTION_BASE);
             led_blink_tick(gpio_ctrl_arr);

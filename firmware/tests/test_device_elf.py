@@ -5,7 +5,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
 
 
@@ -531,3 +531,105 @@ feed(0,later+3000,(16200+205*40+8192)%16384)  # exactly half a turn is ambiguous
 motor,output=shaft_bank(later+3000)
 assert all(row[2]==0 and row[6:8]==(2,1) for row in (motor,output))
 print('Compiled shaft telemetry passed independent angles, signed turns, RPM, speed and acceleration, timer wrap, zero crossing, warmup, staleness and continuity resets.')
+
+# Model ADC completion at the real TIMER0 software trigger. All multiplexing,
+# conversion, filtering and thermal alarm decisions execute on the compiled ARM.
+def verify_temperature(alternate):
+    adc = 0x40012400
+    trigger = 0x42248158
+    other_alarm = 0x02
+    temp_pin, volt_pin, current_pin = (5, 3, 4) if alternate else (1, 4, 3)
+    temp_raw = None
+    temp_slots = 0
+    def complete_adc(machine, access, address, size, value, data):
+        nonlocal temp_slots
+        channel = getword(adc + 0x34)
+        if channel == temp_pin:
+            temp_slots += 1
+            if temp_raw is None:  # The ADC never asserted end-of-conversion.
+                return
+            reading = temp_raw
+        else:
+            reading = {volt_pin: 1920, current_pin: 400}[channel]
+        word(adc + 0x4c, reading)
+        word(adc, 2)
+
+    saved_ram = bytes(m.mem_read(0x20000000, 4096))
+    m.mem_write(0x20000000, initial_ram)
+    call('i2c_ctrl_init')
+    m.mem_write(sr+13, bytes([70]))
+    m.mem_write(sr+18, bytes([0x2c if alternate else 0x0c]))
+    ctrl = symbols['i2c_ctrl_arr']
+    # Apply the production channel mapping without waiting for hardware calibration.
+    hw_init = symbols['i2c_hw_init'] & ~1
+    skip_hw = m.hook_add(UC_HOOK_CODE,
+        lambda machine, *args: machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR)),
+        begin=hw_init, end=hw_init)
+    call('i2c_mode_init', ctrl)
+    m.hook_del(skip_hw)
+    m.mem_write(sr+65, bytes([other_alarm]))
+    m.mem_map(trigger & ~4095, 4096)
+    hook = m.hook_add(UC_HOOK_MEM_WRITE, complete_adc, begin=trigger, end=trigger+3)
+    def sample(raw):
+        nonlocal temp_raw
+        temp_raw = raw
+        previous = temp_slots
+        for _ in range(256):
+            call('TIMER0_BRK_UP_TRG_COM_IRQHandler')
+            call('update_temperature')
+            if temp_slots != previous:
+                return
+        raise AssertionError('No temperature conversion in 256 PWM periods')
+
+    def status():
+        return m.mem_read(sr+63, 1)[0], m.mem_read(sr+65, 1)[0]
+
+    # Inject 12-bit thermistor readings, including a 37→120→37 °C transient.
+    hot, limit, clear_boundary, cool = (v*4 for v in (0x48, 0x5e, 0x6b, 0x7b))
+    room, spike = 234*4, 0x1b*4
+    tripped = other_alarm | 4
+    try:
+        sample(hot)
+        for _ in range(300):
+            call('update_temperature')
+        sample(None)
+        sample(hot)
+        assert status()[1] == other_alarm  # Only two valid conversions since startup.
+        sample(hot)
+        assert status() == (80, tripped)
+        sample(cool)
+        assert status() == (80, tripped)
+        for _ in range(3):
+            sample(clear_boundary)
+        assert status() == (65, tripped)
+        sample(cool)
+        sample(cool)
+        assert status() == (60, other_alarm)
+        for _ in range(3):
+            sample(room)
+        for raw in (spike, room, room):
+            sample(raw)
+            assert status() == (37, other_alarm)
+        for _ in range(3):
+            sample(limit)
+        assert status() == (70, other_alarm)
+        sample(0)  # Single rail excursion above the threshold.
+        for _ in range(300):
+            call('update_temperature')
+        assert status() == (70, other_alarm)
+        sample(limit)
+        sample(limit)
+        sample(hot)
+        assert status() == (70, other_alarm)
+        sample(hot)
+        assert status() == (80, tripped)
+        assert call('adc_read_voltage', ctrl) == 120
+        assert int.from_bytes(m.mem_read(symbols['adc_on_phase_peak'], 2), 'little') == 400
+    finally:
+        m.hook_del(hook)
+        m.mem_unmap(trigger & ~4095, 4096)
+        m.mem_write(0x20000000, saved_ram)
+
+for alternate in (False, True):
+    verify_temperature(alternate)
+print('Compiled thermal path passed both ADC layouts, missing EOC, isolated 120°C spikes, sustained heat, hot startup and alarm hysteresis.')

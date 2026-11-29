@@ -69,15 +69,33 @@ void __attribute__((noinline)) adc_processing(uint8_t *param)
     *param = 1;
 }
 
-/* Read temperature from ADC DMA buffer, IIR-filter and linearize. */
-uint8_t __attribute__((noinline)) adc_read_temp(uint8_t *param)
-{
-    uint8_t ch_idx = param[I2C_TEMP_CH];
-    uint16_t *adc_buf = (uint16_t *)(param + I2C_DMA_BUF);
-    uint16_t raw = adc_buf[ch_idx];
-    int32_t val = (int32_t)(raw >> 2);
+/* TIMER0 publishes the conversion number and its 12-bit NTC result in one word. */
+volatile uint32_t adc_temperature_sample;
 
-    return adc_linearize_temp(param + I2C_TEMP_FILTER, val);
+void update_temperature(void)
+{
+    static uint32_t consumed;
+    static uint16_t older, previous;
+    static uint8_t primed;
+    uint32_t sample = adc_temperature_sample;
+    if (sample == consumed) return;
+    consumed = sample;
+
+    uint16_t raw = sample & 0xfff;
+    uint16_t low = older < previous ? older : previous;
+    uint16_t high = older < previous ? previous : older;
+    older = previous;
+    previous = raw;
+    if (primed < 2) {
+        ++primed;
+        return;
+    }
+    uint16_t median = raw < low ? low : raw > high ? high : raw;
+    uint8_t temperature = adc_linearize_temp(i2c_ctrl_arr + I2C_TEMP_FILTER, median >> 2);
+    uint8_t limit = servo_regs_arr[SR_MAX_TEMP];
+    servo_regs_arr[SR_TEMPERATURE] = temperature;
+    if (temperature > limit) servo_regs_arr[SR_ERROR_FLAGS] |= 4;
+    else if (temperature + 5 < limit) servo_regs_arr[SR_ERROR_FLAGS] &= ~4u;
 }
 
 /* Read voltage from ADC DMA buffer, return 8-bit value. */
