@@ -10,6 +10,7 @@ CPPFLAGS = -Isrc -Ilib/CMSIS -Ilib/SPL/Include -I$(OBJ)
 LD_SCRIPT = linker/GD32F130C6T.ld
 LDFLAGS = $(MCU) -specs=nano.specs -T$(LD_SCRIPT) -lc -lm -lnosys -Wl,--gc-sections -Wl,-Map=$(TARGET).map,--cref
 MODULES = main uart_protocol pid_motor eeprom vtables util encoder i2c led adc motion pid motor uart_subsys dual_feedback encoder_bus profile cal_motion servo_regs
+MODULES += kinematics
 OBJECTS = $(addprefix $(OBJ)/,$(addsuffix .o,$(MODULES))) $(OBJ)/startup_gd32f130.o
 
 .PHONY: all

@@ -154,19 +154,23 @@ class Session:
                     elif self.selected is not None and self.failures < 3:
                         row, self.details = device.sample(self.serial, self.devices[self.selected])
                         if row is not None:
-                            self.trace.append(row)
+                            motion = self.details.get("kinematics", False if "kinematics_error" in self.details else None)
+                            self.trace.append(row, native_motion=motion)
                         dev=self.devices[self.selected]
                         if self.view=="monitor" and dev.get("model")=="9.3" and time.monotonic()>=self.next_overview:
-                            self.next_overview=time.monotonic()+.65
-                            try:
-                                self.overview=overview.read(self.serial,dev)
-                            except (ValueError,OSError) as exc:
-                                self.overview={"id":self.selected,"error":str(exc)}
+                            self.refresh_overview()
                         self.failures = 0
                         self.error = ""
                 except (OSError, ValueError) as exc:
                     self.error = str(exc)
                     self.failures += 1
+
+    def refresh_overview(self):
+        try:
+            self.overview = overview.read(self.serial, self.devices[self.selected])
+        except (ValueError, OSError) as exc:
+            self.overview = {"id": self.selected, "error": str(exc)}
+        self.next_overview = time.monotonic() + .65
 
     def update_progress(self, sent, total):
         with self.lock:
@@ -232,6 +236,7 @@ class Session:
                     run = {k:v for k,v in run.items() if k!="metrics"}
                 return dict(
                     source=self.source,
+                    routed_moves=True,
                     name=self.name,
                     view=self.view,
                     port=self.port_name,
@@ -315,22 +320,38 @@ class Session:
                     if len(previous)>1024:
                         del previous[next(iter(previous))]
                     self.relative_requests=previous
-                result=overview.execute(self,command,args)
-                self.overview=result if command not in ("drive_arm","drive_set") else {}
-                self.next_overview=0
+                try:
+                    result = overview.execute(self, command, args)
+                except (OSError, ValueError) as exc:
+                    if self.selected == args.get("id"):
+                        self.overview = {"id": self.selected, "error": str(exc)}
+                        self.next_overview = 0
+                    raise
+                if command in ("drive_arm", "drive_set"):
+                    self.refresh_overview()
+                else:
+                    self.overview = result
+                    self.next_overview = time.monotonic() + .65
                 self.revision+=1
                 return result
             if command in controls.COMMANDS:
-                result = controls.execute(self, command, args)
-                if command=="release" and args.get("keep_view") and self.view=="monitor":
-                    self.registers=None
-                else:
-                    self.registers = result if command=="registers" else controls.execute(self,"registers",{"id":args["id"]})
+                try:
+                    result = controls.execute(self, command, args)
+                except (OSError, ValueError) as exc:
+                    if self.selected == args.get("id") and command != "registers":
+                        self.registers = None
+                        self.overview = {"id": self.selected, "error": str(exc)}
+                        self.next_overview = 0
+                    raise
                 if args.get("keep_view") is not True:
                     self.view = "devices" if command in ("registers", "register_set") else "monitor"
-                elif self.view=="monitor":
-                    self.next_overview=0
-                    self.overview={}
+                if command == "registers":
+                    self.registers = result
+                elif self.view == "monitor":
+                    self.registers = None
+                    self.refresh_overview()
+                else:
+                    self.registers = controls.execute(self, "registers", {"id": args["id"]})
                 self.revision += 1
                 return result
             if command == "servo_id_set":

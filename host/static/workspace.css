@@ -98,6 +98,17 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 .chart-actions, .shaft-legend { display: flex; align-items: center; gap: 6px; }
 .shaft-legend { justify-content: space-between; font-size: 12px; margin-bottom: 5px; }
 .shaft-legend strong { margin-left: 6px; font-size: 17px; font-variant-numeric: tabular-nums; }
+.shaft-legend small, .shaft-rates { font-size: 11px; font-variant-numeric: tabular-nums; }
+.shaft-legend small { margin-left:4px; }
+.shaft-rates { margin-top:2px; }
+#motion-source {font-size:11px; font-weight:500; letter-spacing:0; color:var(--muted);}
+.shaft-legend > :last-child { text-align:right; }
+.motion-switches { display:flex; flex-wrap:wrap; gap:6px; }
+.motion-switches label { display:flex; align-items:center; gap:2px; font-size:12px; }
+.motion-switches input { min-height:0; width:auto; accent-color:var(--accent); }
+.motion-plot b { font-size:11px; font-weight:600; }
+#monitor .graphs:has(.motion-plot:not([hidden])) #shaft-chart {height:clamp(90px,15vh,160px);}
+#monitor .graphs .motion-plot canvas {height:clamp(55px,8vh,90px);}
 .angle-scale { display: flex; background: #edf3ef; border: 1px solid var(--line); border-radius: 5px; padding: 2px; }
 .angle-scale button { min-height: 26px; padding: 3px 8px; background: transparent; border: 0; border-radius: 3px; color: var(--muted); }
 .angle-scale button[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px #183c3126; }

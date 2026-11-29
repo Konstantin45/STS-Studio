@@ -17,6 +17,7 @@
 
 extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
 extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
+extern uint8_t encoder_ctrl_arr[], pid_state_arr[];
 extern void gpio_config_pin(uint8_t *cfg);
 extern void position_pid(int32_t *state);
 extern void speed_pid(int32_t *state);
@@ -336,6 +337,47 @@ accumulate:
  * Main PID controller tick — called when encoder + ADC data is ready.
  * Processes position control, speed control, and PWM output.
  * ================================================================ */
+static void position_goal(uint8_t *state, int32_t goal)
+{
+    *(int32_t *)pwm_ctrl_arr = goal;
+    int64_t scaled = (int64_t)goal * 10000;
+    *(uint32_t *)(state + PID_GOAL_64) = (uint32_t)scaled;
+    *(int32_t *)(state + PID_GOAL_64 + 4) = (int32_t)(scaled >> 32);
+    if (goal != *(int32_t *)(state + PID_PREV_GOAL)) {
+        *(int32_t *)(state + PID_PREV_GOAL) = goal;
+        state[PID_PROFILE_RESET] = 0;
+    }
+}
+
+/* Both the native PID and Dual feedback follow this continuous profile. */
+int route_position(unsigned target, unsigned speed, unsigned shortest, int32_t *accepted)
+{
+    const int32_t actual = *(int32_t *)(encoder_ctrl_arr + ENC_ACCUM_POS);
+    const int phase = (unsigned)actual & ENCODER_MAX_VAL;
+    const int low = *(uint16_t *)(servo_regs_arr + 9), high = *(uint16_t *)(servo_regs_arr + 11);
+    if (servo_regs_arr[33] || servo_regs_arr[40] != 1 || servo_regs_arr[55] != 1 ||
+        servo_regs_arr[64] || servo_regs_arr[65] || *(uint32_t *)pid_state_arr)
+        return 3;
+    if (shortest > 1 || target > ENCODER_MAX_VAL || !speed || speed > 4095 ||
+        servo_regs_arr[30] != 1 || (servo_regs_arr[18] & 0x10) || low >= high ||
+        high > ENCODER_MAX_VAL || target < (unsigned)low || target > (unsigned)high ||
+        phase < low || phase > high || actual < GOAL_MIN+4096 || actual > GOAL_MAX-4096)
+        return 4;
+    int delta = (int)target-phase;
+    if (shortest) {
+        if (delta > 2048) delta -= 4096;
+        else if (delta <= -2048) delta += 4096;
+        if ((phase+delta < low || phase+delta > high) && (low != 0 || high != 4095))
+            return 4;
+    }
+    *accepted = actual + delta;
+    *(uint16_t *)(servo_regs_arr + 42) = target;
+    *(uint16_t *)(servo_regs_arr + 46) = speed;
+    position_pid((int32_t *)pid_state_arr);
+    position_goal(pid_state_arr, *accepted);
+    return 0;
+}
+
 void __attribute__((noinline)) pid_compute(uint8_t *state)
 {
     /* Flag [0]: position update */
@@ -343,37 +385,14 @@ void __attribute__((noinline)) pid_compute(uint8_t *state)
         state[0] = 0;
 
         /* Compute goal and clamp to angle limits */
-        uint32_t goal = pid_goal_compute();
-        goal = pid_clamp_angle(state, goal);
-
-        /* Store clamped goal in pwm_ctrl_arr[0] */
-        *(uint32_t *)pwm_ctrl_arr = goal;
-
-        /* 64-bit signed multiply: scale * goal */
-        volatile uint32_t *pdiv = (volatile uint32_t *)(pwm_ctrl_arr + PWM_PUNCH_DIV);
-        uint32_t scale = (uint32_t)((int32_t)(*pdiv * 10000) / (int32_t)*pdiv);
-        /* UMULL + sign correction */
-        {
-            uint32_t lo, hi;
-            __asm__ volatile ("umull %0, %1, %2, %3"
-                : "=r"(lo), "=r"(hi) : "r"(scale), "r"(goal));
-            /* Sign correction */
-            {
-                uint32_t s_sign = (uint32_t)((int32_t)scale >> 31);
-                uint32_t g_sign = (uint32_t)((int32_t)goal >> 31);
-                uint32_t corr = scale * g_sign;
-                corr += goal * s_sign;  /* sign correction accumulate → MLA */
-                hi += corr;
-            }
-            *(uint32_t *)(state + PID_GOAL_64) = lo;
-            *(uint32_t *)(state + PID_GOAL_64 + 4) = hi;
-        }
-
-        /* Detect goal change -> reset profile */
-        if (goal != *(uint32_t *)(state + PID_PREV_GOAL)) {
-            *(uint32_t *)(state + PID_PREV_GOAL) = goal;
-            state[PID_PROFILE_RESET] = 0;
-        }
+        uint32_t requested = pid_goal_compute();
+        uint32_t goal = pid_clamp_angle(state, requested);
+        /* A legal native single-turn command still follows the scale when the
+         * last short-path move carried the measured shaft into another turn. */
+        if (servo_regs_arr[33] == 0 && servo_regs_arr[30] == 1 && !(servo_regs_arr[18] & 0x10) &&
+            requested <= ENCODER_MAX_VAL && goal <= ENCODER_MAX_VAL)
+            goal += *(uint32_t *)(encoder_ctrl_arr + ENC_ACCUM_POS) & ~4095u;
+        position_goal(state, (int32_t)goal);
 
         /* Trigger motion update for position/multi-turn modes */
         if (servo_regs_arr[SR_OPERATING_MODE] == 0) {

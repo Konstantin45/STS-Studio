@@ -178,10 +178,10 @@ int32_t __attribute__((noinline)) encoder_multiturn_track(int32_t *param)
     param[3] = raw;
     int32_t delta = raw - param[4];
 
-    /* Wrap detection: threshold 4076 = 4096-20. Jump > 4076 counts means wrap. */
-    if (delta > (int32_t)ENCODER_WRAP_THRESH) {
+    /* At the output sampling rate a real intersample movement is below half a turn. */
+    if (delta > ENCODER_HALF_REV) {
         param[2] = param[2] - 1;
-    } else if (delta < (int32_t)-ENCODER_WRAP_THRESH) {
+    } else if (delta < -ENCODER_HALF_REV) {
         param[2] = param[2] + 1;
     }
 

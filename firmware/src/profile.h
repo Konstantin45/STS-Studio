@@ -6,6 +6,8 @@ enum { PROFILE_BYTES = 264, PROFILE_CHUNK = 32 };
 void profile_boot(void);
 int profile_read(uint8_t address, uint8_t *out, unsigned length);
 int profile_command(const uint8_t *data, unsigned length);
+int route_command(const uint8_t *data, unsigned length);
+int route_position(unsigned target, unsigned speed, unsigned shortest, int32_t *accepted);
 void dual_load_profile(const uint8_t *profile);
 void dual_settings(uint8_t bytes[6],int restore);
 int profile_preview(void);

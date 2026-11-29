@@ -1,5 +1,8 @@
 """Native STS position control and verified editing of documented settings."""
 
+import secrets
+import struct
+
 from device import probe, read_registers, require_free_id, send_write
 
 # (name, size, permitted interval). Raw bytes remain available for undocumented fields.
@@ -57,7 +60,7 @@ FIELDS = {
     85: ("Maximum acceleration", 1),
     86: ("Acceleration multiplier", 1),
 }
-COMMANDS = ("registers", "register_set", "hold", "move", "release")
+COMMANDS = ("registers", "register_set", "hold", "move", "move_routed", "release")
 
 
 def checked(port, node, address, value, length):
@@ -65,6 +68,33 @@ def checked(port, node, address, value, length):
     send_write(port, node, address, payload)
     if read_registers(port, node, address, length) != payload:
         raise OSError(f"Register {address} readback differed.")
+
+
+def routed_move(port, node, uid, goal, speed, route):
+    token = secrets.randbelow(0xffffffff) + 1
+    payload = struct.pack("<BI12sHH", int(route == "shortest"), token, uid, goal, speed)
+    try:
+        send_write(port, node, 0xA9, payload)
+        status = read_registers(port, node, 0xA9, 16)
+        if len(status) != 16:
+            raise OSError("Incomplete routed move readback.")
+        magic, result, echoed, unwrapped, target, velocity = struct.unpack("<3sBIiHH", status)
+        if magic != b"RT\x01" or echoed != token:
+            raise OSError("Could not confirm this routed move.")
+        if result == 0:
+            if (target, velocity) != (goal, speed) or (unwrapped - goal) % 4096:
+                raise OSError("Routed target readback differed.")
+            native = read_registers(port, node, 42, 6)
+            if native[:2] != payload[-4:-2] or native[4:] != payload[-2:]:
+                raise OSError("Native goal or speed readback differed after the routed move.")
+            return dict(id=node, torque=1, target=goal, speed=speed, route=route, unwrapped_target=unwrapped)
+    except (OSError, ValueError):
+        # A lost acknowledgement makes movement uncertain. Never replay the route.
+        checked(port, node, 40, 0, 1)
+        raise
+    reasons = {1: "invalid parameters or reused token", 2: "UID changed",
+               3: "servo busy or unable to move", 4: "path outside the allowed range"}
+    raise ValueError("Servo rejected the requested route: " + reasons.get(result, f"status {result}") + ".")
 
 
 def change_servo_id(session, args):
@@ -136,16 +166,24 @@ def execute(session, command, args):
     if type(node) is not int or session.serial is None or node != session.selected or session.scanning:
         raise ValueError("Select one discovered servo and finish address discovery.")
     port = session.serial
-    identity = (read_registers(port,node,3,3,allow_alarm_status=True) if command=="release" else
-                read_registers(port, node, 3, 3))
-    if identity != bytes((9, 3, node)):
-        raise ValueError("These register definitions require a responding STS3215 model 9.3.")
     if command == "release":
+        if read_registers(port,node,3,3,allow_alarm_status=True) != bytes((9,3,node)):
+            raise ValueError("Torque release requires a responding STS3215 model 9.3.")
         send_write(port,node,40,b'\x00')
         if read_registers(port,node,40,1,allow_alarm_status=True)!=b'\x00':
             raise OSError("Torque release did not verify.")
         return dict(id=node, torque=0)
-    raw = b"".join(read_registers(port, node, a, n) for a, n in ((0, 40), (40, 31), (71, 16)))
+    if command == "move_routed":
+        if args.get("route") not in ("scale", "shortest"):
+            raise ValueError("Choose the scale or shortest route.")
+    elif "route" in args:
+        raise ValueError("Use move_routed to select the target route.")
+    if command in ("hold", "move", "move_routed"):
+        raw = read_registers(port, node, 0, 67)
+    else:
+        raw = b"".join(read_registers(port, node, a, n) for a, n in ((0, 40), (40, 31), (71, 16)))
+    if raw[3:6] != bytes((9, 3, node)):
+        raise ValueError("These register definitions require a responding STS3215 model 9.3.")
 
     def get(a, n=1):
         return int.from_bytes(raw[a : a + n], "little")
@@ -193,11 +231,20 @@ def execute(session, command, args):
         return dict(
             id=node, address=a, value=value, lock=int.from_bytes(read_registers(port, node, 55, 1), "little")
         )
-    if command not in ("hold", "move"):
+    if command not in ("hold", "move", "move_routed"):
         raise ValueError("Unknown control operation.")
-    if raw[33] or raw[65] or raw[40] not in (0, 1):
+    if raw[33] or raw[64] or raw[65] or raw[40] not in (0, 1):
         raise ValueError("A healthy servo in position mode is required.")
-    if (command == "move") != bool(raw[40]):
+    uid = args.get("uid")
+    if command == "move_routed" and uid is None:
+        uid = session.devices.get(node, {}).get("uid")
+    identity = b""
+    if uid is not None:
+        identity = read_registers(port, node, 0xA2, 40)
+        if (len(identity) != 40 or identity[:4] != b"SC\x01\0" or identity[35] != node
+                or identity[4:16].hex() != uid):
+            raise ValueError("Servo identity changed. Scan the bus again.")
+    if (command != "hold") != bool(raw[40]):
         raise ValueError("Use Hold current position on a released servo before sending a move.")
     low, high, actual = get(9, 2), get(11, 2), get(56, 2)
     if not 0 <= low <= actual <= high <= 4095 or low == high:
@@ -206,6 +253,12 @@ def execute(session, command, args):
     speed = args.get("speed")
     if type(goal) is not int or not low <= goal <= high or type(speed) is not int or not 1 <= speed <= 4095:
         raise ValueError("Check target counts against the servo limits and speed against 1–4095.")
+    route = args.get("route")
+    routed = bool(identity and identity[23] & 0x80)
+    if route == "shortest" and not routed:
+        raise ValueError("This firmware does not advertise shortest-route position control.")
+    if route and routed:
+        return routed_move(port, node, identity[4:16], goal, speed, route)
     try:
         checked(port, node, 46, speed, 2)
         checked(port, node, 42, goal, 2)
@@ -214,4 +267,7 @@ def execute(session, command, args):
     except (OSError, ValueError):
         checked(port, node, 40, 0, 1)
         raise
-    return dict(id=node, torque=1, target=goal, speed=speed)
+    result = dict(id=node, torque=1, target=goal, speed=speed)
+    if route:
+        result["route"] = route
+    return result

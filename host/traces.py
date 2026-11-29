@@ -2,11 +2,14 @@
 
 import csv
 import io
+import math
 from collections import deque
 from uuid import uuid4
 from device import MASK, TICK_HZ
 
 HEADER = ("tick_6MHz", "motor_tick", "motor_unwrapped", "output_tick", "output_raw")
+MOTION_FIELDS = ("tick", "rate_tick", "epoch", "valid", "counts", "turns", "rpm", "speed_deg_s", "acceleration_deg_s2")
+MOTION_HEADER = ("motion_status", "motion_tick") + tuple(f"{shaft}_motion_{key}" for shaft in ("motor", "output") for key in MOTION_FIELDS)
 DEMO_MAX = 50_000
 
 
@@ -18,8 +21,11 @@ class Trace:
         self.previous = None
         self.preview = None
         self.elapsed = self.count = self.segment = 0
+        self.motor_origin = self.motor_counts = self.output_counts = 0
+        self.rate_states = [None, None]
+        self.rate_segments = [0, 0]
 
-    def append(self, row):
+    def append(self, row, native_motion=None):
         now, mt, rotor, ot, angle = row
         if (
             not all(0 <= n <= MASK for n in (now, mt, ot))
@@ -30,27 +36,62 @@ class Trace:
         motor_age, output_age = (now - mt) & MASK, (now - ot) & MASK
         if max(motor_age, output_age) >= TICK_HZ:
             raise ValueError("Encoder sample is at least one second old or has a future timestamp.")
-        if self.previous is not None:
+        contiguous = self.previous is not None
+        if contiguous:
             delta = (now - self.previous) & MASK
             if delta >= 1 << 31:
-                self.segment += 1
+                contiguous = False
                 delta = 0
-            elif delta > TICK_HZ // 4:
-                self.segment += 1
             self.elapsed += delta
+            _, old_mt, old_rotor, old_ot, old_angle = self.raw[-1][:5]
+            motor_step = ((rotor - old_rotor + 2**31) & MASK) - 2**31
+            output_step = (angle - old_angle + 2048) % 4096 - 2048
+            motor_dt, output_dt = (mt - old_mt) & MASK, (ot - old_ot) & MASK
+            contiguous = (contiguous and max(delta, motor_dt, output_dt) <= TICK_HZ // 4
+                          and (motor_dt or not motor_step) and (output_dt or not output_step)
+                          and motor_step != -2**31 and output_step != -2048)
+            if contiguous:
+                self.motor_counts += motor_step
+                self.output_counts += output_step
+            else:
+                self.segment += 1
+        if not contiguous:
+            self.motor_origin = rotor
+            self.motor_counts = self.output_counts = 0
         self.previous = now
         self.preview = None
         self.count += 1
+        point = ((self.elapsed - motor_age) / TICK_HZ, (self.motor_origin + self.motor_counts) * 360 / 16384,
+                 (self.elapsed - output_age) / TICK_HZ, angle * 360 / 4096, self.segment)
+        if native_motion is False:
+            point += ((None, None),)
+            row = (*row, False)
+            self.rate_states = [None, None]
+        elif native_motion is not None:
+            axis_data = []
+            bank_delta = ((native_motion["tick"]-now+2**31) & MASK)-2**31
+            for shaft in ("motor", "output"):
+                axis = native_motion[shaft]
+                # The kinematics snapshot is a separate bus read. Map its stamped
+                # rates onto the position trace clock, even across uint32 rollover.
+                delta = ((axis["rate_tick"]-now+2**31) & MASK)-2**31
+                stamp = (self.elapsed+delta)/TICK_HZ
+                sample_fresh = abs(bank_delta) <= TICK_HZ//4 and ((native_motion["tick"]-axis["tick"]) & MASK) <= TICK_HZ//4
+                rate_fresh = sample_fresh and ((native_motion["tick"]-axis["rate_tick"]) & MASK) <= TICK_HZ//4
+                axis_data.append((stamp, axis["turns"] if sample_fresh else None, axis["rpm"] if rate_fresh else None,
+                                  axis["speed_deg_s"] if rate_fresh else None,
+                                  axis["acceleration_deg_s2"] if rate_fresh else None, axis["epoch"]))
+            for i, axis in enumerate(axis_data):
+                status = (axis[5], axis[3] is not None, axis[4] is not None)
+                if status != self.rate_states[i]:
+                    self.rate_segments[i] += 1
+                    self.rate_states[i] = status
+            point += (axis_data, tuple(self.rate_segments))
+            row = (*row, native_motion)
+        else:
+            self.rate_states = [None, None]
         self.raw.append(row)
-        self.points.append(
-            (
-                (self.elapsed - motor_age) / TICK_HZ,
-                rotor * 360 / 16384,
-                (self.elapsed - output_age) / TICK_HZ,
-                angle * 360 / 4096,
-                self.segment,
-            )
-        )
+        self.points.append(point)
 
     def view(self, maximum=2048):
         if maximum == 0:
@@ -60,34 +101,62 @@ class Trace:
         elif self.preview is not None and self.preview[0] == maximum:
             points = self.preview[1]
         else:
-            # Long imported captures share sample indices for both encoders. Keep
-            # both extrema per shaft in each bucket, in original time order.
+            # Keep position and native rate extrema in original sample order.
             source = list(self.points)
             last = len(source) - 1
             indices = {0, last}
-            buckets = (maximum - 2) // 4
+            native = any(len(p)>5 for p in source)
+            buckets = (maximum - 2) // (12 if native else 4)
             for i in range(buckets):
                 group = range(1 + i * (last - 1) // buckets, 1 + (i + 1) * (last - 1) // buckets)
                 for col in (1, 3):
                     by_angle = lambda j: source[j][col]
                     indices.add(min(group, key=by_angle))
                     indices.add(max(group, key=by_angle))
+                if native:
+                    for axis in (0, 1):
+                        for field in (3, 4):
+                            values = [(source[j][5][axis][field], j) for j in group
+                                      if len(source[j])>5 and source[j][5][axis]
+                                      and source[j][5][axis][field] is not None]
+                            if values:
+                                indices.update((min(values)[1], max(values)[1]))
             points = [source[i] for i in sorted(indices)[:maximum]]
             self.preview = (maximum, points)
+        turns = None
+        if self.count:
+            if len(self.points[-1]) > 5:
+                motor, output = self.points[-1][5]
+                turns = dict(motor=motor[1] if motor else None, output=output[1] if output else None, origin="encoder")
+            else:
+                turns = dict(motor=self.motor_counts / 16384, output=self.output_counts / 4096,
+                             origin="gap" if self.segment else "capture")
         return dict(
             capture_id=self.capture_id,
             count=self.count,
             retained=len(self.raw),
             seconds=self.elapsed / TICK_HZ,
             breaks=self.segment,
+            turns=turns,
             points=points,
         )
 
     def csv(self):
         out = io.StringIO(newline="")
         writer = csv.writer(out)
-        writer.writerow(HEADER)
-        writer.writerows(self.raw)
+        native = any(len(row)>5 for row in self.raw)
+        writer.writerow(HEADER + MOTION_HEADER if native else HEADER)
+        for row in self.raw:
+            extra = ()
+            if len(row)>5:
+                data = row[5]
+                if data is False:
+                    extra = ("unavailable",) + (None,)*(len(MOTION_HEADER)-1)
+                else:
+                    extra = ("ready", data["tick"], *(data[shaft].get(key) for shaft in ("motor","output") for key in MOTION_FIELDS))
+            elif native:
+                extra = (None,)*len(MOTION_HEADER)
+            writer.writerow((*row[:5], *extra))
         return out.getvalue()
 
 
@@ -102,7 +171,30 @@ def load_trace(text):
         if line > DEMO_MAX + 1:
             raise ValueError(f"Choose a recording with at most {DEMO_MAX:,} samples.")
         try:
-            trace.append(tuple(int(row[key]) for key in HEADER))
+            motion = None
+            if row.get("motion_status") == "unavailable":
+                motion = False
+            elif row.get("motion_tick"):
+                def tick(value):
+                    number = int(value)
+                    if not 0 <= number <= MASK:
+                        raise ValueError("Motion tick or epoch out of range")
+                    return number
+                motion = dict(tick=tick(row["motion_tick"]))
+                for shaft in ("motor", "output"):
+                    values = {}
+                    for key in MOTION_FIELDS:
+                        value = row[f"{shaft}_motion_{key}"]
+                        if key in ("tick","rate_tick","epoch"):
+                            values[key] = tick(value)
+                        elif key in ("counts","valid"):
+                            values[key] = int(value) if value else None
+                        else:
+                            values[key] = float(value) if value else None
+                            if values[key] is not None and not math.isfinite(values[key]):
+                                raise ValueError("Non-finite motion sample")
+                    motion[shaft] = values
+            trace.append(tuple(int(row[key]) for key in HEADER), native_motion=motion)
         except (TypeError, ValueError) as error:
             raise ValueError(f"Invalid trace data on line {line}: {error}") from error
     if not trace.count:

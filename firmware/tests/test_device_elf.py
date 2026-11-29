@@ -103,6 +103,11 @@ for n in range(351):
         transaction(3,0xaa)
         transaction(4,0xbc)
 assert snapshot()[11]==(462<<16)|0x2aaf
+assert call('reg_read',0xaa,scratch,72)==72
+current=bytes(m.mem_read(scratch,72))
+for at in (8,40):
+    tick,rate_tick,counts,speed,rpm,accel,epoch,valid,_=struct.unpack_from('<IIqiiiHBB',current,at)
+    assert epoch==1 and valid==7 and counts==speed==rpm==accel==0 and tick>=rate_tick
 hz,now,mc,me,ml,mg,sc,se,sl,sg=timing()
 assert (hz,mc,me,mg,sc,se,sg)==(6000000,702,0,3000,351,0,6000)
 # A missing motor must neither prevent stock scheduling nor touch PWM.
@@ -228,7 +233,8 @@ m.mem_write(sr+40,b'\0');m.mem_write(sr+5,b'\1')
 call('profile_boot')
 caps=bank(0xa2,40)
 assert caps[:4]==b'SC\1\0' and caps[4:16]==uid
-assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,63))
+assert caps[38]&1
+assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,63 | 128))
 identity=bank(0xa6,32)
 manifest=json.loads((build/'manifest.json').read_text())
 assert identity[:4]==b'SF\1\0' and identity[4:16].rstrip(b'\0').decode()==manifest['version']
@@ -413,3 +419,115 @@ assert bank(40,1)==bytes(1)
 # The maintenance integration continues with the released servo and its active profile.
 m.mem_write(0x20000000,native_initial_ram)
 print('Compiled UART passed zero-command arming, cancellation on a back-to-back write, signed speed and atomic relative step/limit.')
+
+# A routed command writes the speed and the continuous goal in the same foreground dispatch.
+m.mem_write(sr+33,b'\0'); m.mem_write(sr+30,b'\1'); m.mem_write(sr+18,b'\x0c')
+m.mem_write(sr+55,b'\1'); m.mem_write(sr+64,bytes(2)); word(pid,0)
+m.mem_write(sr+9,struct.pack('<HH',0,4095)); word(pc+44,1); word(pc+40,100000); word(pc+36,0)
+word(native_motor,symbols['motor_calibrate_vtable'])
+enc=symbols['encoder_ctrl_arr']
+def route(kind,token,goal,rate=64,identity=uid,**kw):
+    request(kind,token,identity+struct.pack('<HH',goal,rate),command_bank=0xa9,**kw)
+    return struct.unpack('<3sBIiHH',bank(0xa9,16))
+def measured(value):
+    word(enc+4,value&0xffffffff)
+    word(pc+8,value&0xffffffff)
+def routed_goal():
+    return (current_word(pc),struct.unpack('<q',m.mem_read(pid+32,8))[0])
+def native_go(value):
+    native_write(42,struct.pack('<H',value))
+    native_tick()
+# Exercise the active output encoder unwrap across zero with a nonzero native offset.
+word(enc,symbols['encoder_vtable']); word(enc+32,73); word(enc+8,0); word(enc+16,4070)
+for phase,expected in ((25,4121),(4070,4070)):
+    word(enc+20,(phase+73)%4096)
+    assert call('encoder_multiturn_track',enc)==expected
+ready(50000)
+token=2000
+for controller in (0,1):
+    m.mem_write(sr+40,b'\0')
+    for n in range(1,33):
+        call('dual_motor_sample',50000+n*3000,0,3000)
+        call('dual_output_sample',50000+n*3000)
+    assert configure(controller)==7
+    m.mem_write(sr+40,b'\x01')
+    for start,target,kind,goal in ((4070,25,1,4121),(25,4070,1,-26),(4070,25,0,25),
+                                   (-26,25,0,-4071),(4096,2048,1,6144),(2048,0,1,4096)):
+        token+=1
+        measured(start)
+        result=route(kind,token,target)
+        assert result==(b'RT\1',0,token,goal,target,64),result
+        assert routed_goal()==(goal,goal*10000)
+        assert bank(42,2)==struct.pack('<H',target) and bank(46,2)==struct.pack('<H',64)
+        assert current_word(pid+16)==640
+    # Ordinary STS moves/hold at the measured angle follow the scale of the present turn.
+    for start,target,goal in ((4070,25,25),(4121,4070,8166),(-26,4070,-26)):
+        measured(start);native_go(target)
+        assert routed_goal()==(goal,goal*10000)
+measured(4070); m.mem_write(sr+9,struct.pack('<HH',10,4090))
+assert route(1,2100,25)[1]==4
+assert route(0,2101,25)[1]==0
+assert route(1,2102,4050)[1]==0
+before=routed_goal()
+for address,value in ((33,1),(40,0),(55,0),(64,1),(65,2),(30,2),(18,16)):
+    old=bank(address,1)
+    m.mem_write(sr+address,bytes([value]));token+=1
+    assert route(0,token,30)[1] in (3,4) and routed_goal()==before
+    m.mem_write(sr+address,old)
+assert route(0,2103,30,identity=bytes(12))[1]==2 and routed_goal()==before
+assert route(0,2104,9)[1]==4 and routed_goal()==before
+assert route(0,2105,30,rate=0)[1]==4 and routed_goal()==before
+assert route(0,2106,30,rate=4096)[1]==4 and routed_goal()==before
+last=route(0,2107,30)
+measured(-4096+30)
+assert route(0,2107,30)==last and routed_goal()==(30,300000)
+for inst,addr in ((3,2),(3,254),(4,1),(0x83,254)):
+    assert route(1,2108,4000,instruction=inst,target=addr)==last
+m.mem_write(0x20000000,native_initial_ram)
+print('Compiled UART passed single-command scale and shortest goals, seam and half-turn rules, both controller modes, sector limits, UID and torque checks, duplicate and unaddressed writes.')
+
+# Two independently clocked encoder streams, driven through the compiled estimator.
+# Start just before the uint32 clock wraps and cross each sensor's zero in both directions.
+m.mem_write(symbols['axes'],bytes(80))
+assert call('reg_read',0xaa,scratch,71)==0xffffffff
+start=0xffff0000
+def shaft_bank(t):
+    tick=t&0xffffffff
+    word(symbols['cycles'],tick)
+    set_time(tick)
+    raw=bank(0xaa,72)
+    assert raw[:4]==b'SK\1\0' and struct.unpack_from('<I',raw,4)==(tick,)
+    return [struct.unpack_from('<IIqiiiHBB',raw,at) for at in (8,40)]
+
+def feed(axis,t,phase):
+    call('kinematics_sample',axis,t&0xffffffff,phase)
+
+assert [r[7] for r in shaft_bank(start)]==[0,0]
+for n in range(81):
+    t=start+3000*n
+    feed(0,t,(16200+205*n)%16384)
+    if n%2==0:
+        feed(1,t+150,(40-100*(n//2))%4096)
+    if n in (0,40,80):
+        # 40 half-millisecond steps per 20 ms window.
+        motor, output=shaft_bank(t+150)
+        assert [motor[7],output[7]]==[{0:1,40:3,80:7}[n]]*2
+        assert (motor[2],output[2])==(n*205,-(n//2)*100)
+        assert (motor[6],output[6])==(1,1)
+        assert ((motor[0]-output[0])&0xffffffff)==(2**32-150)
+        if n:
+            assert motor[3:6]==(144140,24023,0),motor
+            assert output[3:6]==(-140625,-23437,0),output
+# Reversal produces negative angular acceleration, without zeroing accumulated turns.
+prior=motor
+for n in range(1,41):
+    feed(0,t+n*3000,(16200+205*(80-n))%16384)
+later=t+40*3000
+motor,output=shaft_bank(later)
+assert motor[2]==8200 and motor[3]==0 and motor[5]<0 and motor[6:8]==(1,7)
+assert output[7]==0  # stale independently of the healthy motor
+feed(1,later,650)
+feed(0,later+3000,(16200+205*40+8192)%16384)  # exactly half a turn is ambiguous
+motor,output=shaft_bank(later+3000)
+assert all(row[2]==0 and row[6:8]==(2,1) for row in (motor,output))
+print('Compiled shaft telemetry passed independent angles, signed turns, RPM, speed and acceleration, timer wrap, zero crossing, warmup, staleness and continuity resets.')

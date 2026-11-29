@@ -3,6 +3,7 @@
 
 /* Called only from the foreground control loop. IRQs still serve the AS5600. */
 uint16_t encoder_motor_angle(void);
+int encoder_output_fresh(void);
 uint32_t encoder_ticks(void);
 int encoder_health(uint32_t now,uint16_t *raw,uint32_t *motor_errors,uint32_t *output_errors,uint32_t *oldest);
 void encoder_bus_init(void);

@@ -1,5 +1,6 @@
 /* Shared 400 kHz angle acquisition for the GD32 position controller. */
 #include "encoder_bus.h"
+#include "kinematics.h"
 #include "servo_types.h"
 #include "dual_feedback.h"
 #include "cal_motion.h"
@@ -91,11 +92,13 @@ int encoder_health(uint32_t now,uint16_t *raw,uint32_t *m,uint32_t *o,uint32_t *
     return motor.count && stock.count && age<12000;
 }
 uint16_t encoder_motor_angle(void) { return previous_motor; }
+int encoder_output_fresh(void) { return stock.count && encoder_ticks()-stock.latest < 12000; }
 extern uint8_t servo_regs_arr[];
 
 void encoder_bus_output_sample(uint16_t output_counts)
 {
     successful(&stock, clock_now());
+    kinematics_sample(1,stock.latest,output_counts);
     dual_output_sample(stock.latest);
     paired_output = output_counts;
     stock_pending = 0;
@@ -215,6 +218,7 @@ int encoder_bus_tick(void)
                 dual_motor_sample(now,delta,now-motor.latest);
             } else total_motor=angle;
             previous_motor=angle;
+            kinematics_sample(0,now,angle);
             successful(&motor,now);
         }
         phase = IDLE;
