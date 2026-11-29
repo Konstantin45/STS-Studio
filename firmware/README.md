@@ -17,6 +17,28 @@ The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
 
+## Optional precision controller (0.2.0)
+
+The factory-default profile still selects native position control. An old 264-byte calibration loads unchanged. A 272-byte profile can independently select a motor-position controller with slow output correction and a signed trajectory-velocity feedforward term. Both options require ordinary position mode, Dual feedback and native configuration byte 0x0c on board 1. The device releases torque on an incompatible coordinate frame, encoder discontinuity or stale sample. The ratio is 1,380 motor counts per output count for this board.
+
+The motor controller anchors its zero to the native unwrapped output coordinate when regulation starts. Every accepted MT6701 acquisition updates motor position and velocity and computes limited effort. New output samples transfer the anchor while preserving relative motor travel. The commanded velocity comes from motor-position error. A slower output correction integrates the remaining tracking error while the native trajectory is stationary, both encoders are fresh and effort is unsaturated. Rate and displacement are limited separately. Torque release resets the anchor and bias. The native ADC/stall path rechecks limits on ordinary output iterations. An overcurrent sample suppresses drive until the current drops. The motor calculation runs on the nominal 2 kHz acquisition schedule. The native PWM timer keeps its shadow-register update schedule. Physical torque bandwidth and mechanical return error require measurements. This controller implements an output-error correction and does not measure gear clearance directly.
+
+Select the extended profile through the usual UID-bound PREVIEW or COMMIT transaction. Byte 0 is 2. Bytes 1–6 and all 128 force/friction pairs (bytes 8–263) have the same meaning as schema 1. Byte 7 stores flags. Bit 0 selects motor position with output correction. Bit 1 selects velocity feedforward. The eight additional bytes are as follows.
+
+| Offset | Meaning | Range |
+| --- | --- | --- |
+| 264 | Maximum absolute output bias in native counts | 0–8 |
+| 265 | Maximum output bias rate in native counts/s | 0–8 |
+| 266, 267 | Positive and negative velocity gains, units of 1/64 PWM per output count/s | 0–128 each |
+| 268 | Absolute velocity-feedforward ceiling in PWM units | 0–60 |
+| 269–271 | Reserved | Zero |
+
+Motor-position mode requires positive bounds at 264 and 265. Velocity feedforward follows the signed native trajectory increment using elapsed servo time, has its own symmetric clamp and vanishes during steady hold. The final effort also obeys live PWM/current limits. Preserve unit-specific gains and maps during migration. Profiles in adjacent slots can use different schemas. Downgrade to 0.1.0 after selecting and verifying a schema 1 profile or saving/restoring a compatible host backup.
+
+On 0.2.0, descriptor 0xA2 byte 23 gains bit 6. Bytes 32–33 report the **currently committed** size. Byte 36 reports maximum profile schema 2 and byte 37 the supported flags (3). BEGIN accepts 264 or 272, and VERIFY checks the exact length and CRC. A read at 0xB8 returns the last eight or sixteen bytes according to the selected length. During a trial, the committed bytes and generation still refer to the durable profile.
+
+Register 0xA8 READ 24 returns `MP 01 00`, configured flags, regulating flags, saturation status and signed velocity-feedforward effort (one byte each). The four little-endian words are signed motor-minus-output displacement in MT6701 counts, signed bias in sixteenths of an output count, signed output tracking error in native counts, and the unsigned motor-control update counter. Diagnosing a 0.05° return requires an independent output measurement. The native AS5600 reports approximately 0.088° per count.
+
 ## V1 wire format
 
 Commands use native immediate unicast WRITE. Readbacks use native unicast READ. Multi-byte fields are little-endian. Status must be read after every mutation because the ordinary device ACK does not describe the calibration result. All extension lengths below are exact.
