@@ -72,8 +72,8 @@ def _parameters(payload):
     return params
 
 
-def _precision(port, node):
-    raw = read_registers(port, node, 0xA8, 24)
+def _precision(port, node, **read_options):
+    raw = read_registers(port, node, 0xA8, 24, **read_options)
     if len(raw) != 24 or raw[:4] != b"MP\x01\x00":
         raise ValueError("Unrecognized precision status.")
     configured, active, saturated, pwm, delta, bias, error, updates = struct.unpack_from("<BBBbiiiI", raw, 4)

@@ -541,3 +541,46 @@ assert request(3,506)[3]==0 and request(4,506)[3]==0
 call('profile_boot')
 assert active_bytes()==candidate
 print('ARM passed v1/v2 migration, independent switches, both feedforward signs, motor-phase and output wraps, zero-error hold, rigid-ramp bias freeze, current/PWM caps and stale/changed-frame shutdown.')
+
+# Run an ordinary addressed WRITE through the same side-effect callback as the UART.
+pid=symbols['pid_state_arr']
+pc=symbols['pwm_ctrl_arr']
+native_motor=symbols['motor_ctrl_arr']
+word(native_motor,symbols['motor_calibrate_vtable'])
+word(pc+44,1);word(pc+40,100000);word(pc+36,0)
+m.mem_write(sr+9,struct.pack('<HH',0,4095))
+m.mem_write(sr+18,bytes([4]));m.mem_write(sr+30,bytes([1]));m.mem_write(sr+55,bytes([1]))
+def native_write(address,data):
+    params=bytearray(129)
+    params[0]=address;params[1:1+len(data)]=data;params[128]=len(data)+1
+    m.mem_write(scratch,bytes(params))
+    assert call('handle_write',native_motor,scratch)==len(data)
+def native_tick():
+    call('pid_compute',pid)
+def current_word(address):
+    return int.from_bytes(m.mem_read(address,4),'little',signed=True)
+m.mem_write(sr+33,bytes([1]));m.mem_write(sr+40,bytes([0]));word(pid+16,1234)
+native_write(46,bytes(2));native_write(40,bytes([1]));native_tick()
+assert current_word(pid+16)==1234  # Intervening WRITE discarded the pending zero-speed event.
+native_write(40,bytes(1));native_write(46,bytes(2));native_tick()
+assert current_word(pid+16)==0 and bytes(m.mem_read(sr+40,1))==bytes([1])
+native_write(46,struct.pack('<H',0x8014));native_tick()
+assert current_word(pid+16)==-200
+m.mem_write(sr+33,bytes([2]));m.mem_write(sr+40,bytes(1));native_write(44,bytes(2));native_tick()
+assert bytes(m.mem_read(sr+40,1))==bytes([1])
+m.mem_write(sr+33,bytes([4]));m.mem_write(sr+40,bytes(1));native_write(44,bytes(2));native_tick()
+assert bytes(m.mem_read(sr+40,1))==bytes(1)  # Current mode requires explicit torque enable.
+m.mem_write(sr+33,bytes([3]));m.mem_write(sr+40,bytes(1));word(pc,400)
+native_write(42,bytes(2));native_tick()
+assert current_word(pc)==400 and bytes(m.mem_read(sr+40,1))==bytes([1])
+for expected in (380,360):
+    native_write(42,struct.pack('<HHH',0x8014,0,25));native_tick()
+    assert current_word(pc)==expected and current_word(pid+16)==250
+native_write(42,struct.pack('<HHH',0x87d0,0,25));native_tick()
+assert current_word(pc)==0
+word(pc,400);word(pc+8,405);word(pc+12,401);m.mem_write(sr+18,bytes(1))
+m.mem_write(pc+4,struct.pack('<hh',-7,-11));m.mem_write(pc+20,struct.pack('<h',-18))
+call('pid_output_apply',pc)
+assert struct.unpack('<HHH',m.mem_read(sr+56,6))==(0x8005,0x8007,0x40b)
+assert struct.unpack('<HH',m.mem_read(sr+67,4))==(401,0x8012)
+print('Compiled UART passed zero-command arming, cancellation on a back-to-back write, signed speed and atomic relative step/limit.')

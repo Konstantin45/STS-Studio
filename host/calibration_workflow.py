@@ -9,6 +9,7 @@ import statistics
 import sys
 import threading
 import uuid
+from collections import deque
 
 import device
 import profile_transactions as profiles
@@ -16,6 +17,7 @@ from calibration_motion import CSV_FIELDS, Cancelled, Motion, PulseExpired
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability, rotor_map
+from calibration.analysis import rotor_pass
 import joint_reference
 
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
@@ -24,7 +26,15 @@ STAGES=("sequence","drive","rotor","returns")
 
 def status(session):
     run=getattr(session,"calibration_run",None)
-    return run.view.copy() if run else {"state":"idle"}
+    if run is None:
+        return {"state":"idle"}
+    with session.lock:
+        result=run.view.copy()
+        if result["state"]=="running" and run.plot_points:
+            result["live_plot"]=dict(run_id=run.id,stage=run.view["phase"],label=run.plot_label,
+                clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
+                points=list(run.plot_points))
+        return result
 
 
 def busy(session):
@@ -108,6 +118,24 @@ class Run:
         self.tx=None
         self.candidate=None
         self.metrics={}
+        self.plot_points=deque(maxlen=480)
+        self.plot_label=None
+        self.plot_revision=0
+
+    def plot_sample(self, label, row, native, goal, pwm):
+        # Called under the session lock. The polling UI copies only the current segment.
+        tick,motor_tick,rotor,output_tick,_=row
+        if self.plot_label!=label:
+            self.plot_points.clear()
+            self.plot_label=label
+            self.plot_origin=tick,rotor
+        start,first_rotor=self.plot_origin
+        elapsed_ms=((tick-start)&device.MASK)/6000
+        delta=((rotor-first_rotor+2**31)&device.MASK)-2**31
+        motor_ms=elapsed_ms-((tick-motor_tick)&device.MASK)/6000
+        output_ms=elapsed_ms-((tick-output_tick)&device.MASK)/6000
+        self.plot_points.append((elapsed_ms,native,goal if goal!="" else None,delta/(4*345),pwm,motor_ms,output_ms))
+        self.plot_revision+=1
 
     def progress(self, phase, step, total, message):
         self.check()
@@ -216,21 +244,8 @@ class Run:
         passes=[]
         for index,speed in enumerate((24,32,40,24)):
             self.progress("rotor",index,4,f"Rotor disturbance recording {index+1} of 4")
-            rows=[]
-            for leg in self.sweep(speed,bool(index%2),f"rotor-{index+1}"):
-                target=leg[-1]["native"]
-                for a,b in zip(leg,leg[1:]):
-                    elapsed=(b["motor_tick"]-a["motor_tick"])&0xffffffff
-                    if not 0<elapsed<=60000 or abs(a["native"]-target)<=3:
-                        continue
-                    rotor_delta=(b["rotor"]-a["rotor"]+2**31)%2**32-2**31
-                    velocity=rotor_delta*6_000_000/(elapsed*4*345)
-                    if (target-a["native"])*velocity<=0 or not .4*speed<=abs(velocity)<=1.7*speed:
-                        continue
-                    if max(abs(a["applied_pwm"]),abs(b["applied_pwm"]))>=self.cap:
-                        continue
-                    rows.append(dict(motor_raw=b["motor_raw"],direction=1 if velocity>0 else -1,effort=-b["applied_pwm"]))
-            passes.append(rows)
+            legs=self.sweep(speed,bool(index%2),f"rotor-{index+1}")
+            passes.append(rotor_pass(legs,speed,self.cap))
         active=np.frombuffer(old[8:264],dtype=np.int8).reshape((128,2))*float(old[6] if old[1] else 0)/100
         try:
             folds=[rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
@@ -239,6 +254,9 @@ class Run:
             return
         _save(self.directory/"rotor-validation.json",folds)
         self.metrics["rotor"]=dict(folds=[{k:v for k,v in f.items() if k!="knots"} for f in folds])
+        if not all(f["direction_consistent"] for f in folds):
+            self.metrics["profile_decision"]="Active profile retained. The bare-servo recordings did not confirm the direction of friction."
+            return
         if not all(f["improves_both"] and f["all_validation_bins_repeated"] for f in folds):
             self.metrics["profile_decision"]="Active profile retained after directional cross-validation"
             return

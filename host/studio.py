@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import threading
+import time
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,7 @@ from urllib.request import Request, urlopen
 
 import device
 import controls
+import overview
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
@@ -76,7 +78,10 @@ class Session:
         self.failures = 0
         self.profile = None
         self.registers = None
+        self.overview = {}
+        self.next_overview = 0
         self.analysis = {}
+        self.last_charted_run = None
         self.joint = None
         self.maintenance = {"state": "idle"}
         self.updater = None
@@ -101,6 +106,8 @@ class Session:
         self.baud = None
         self.devices.clear()
         self.seen_ids.clear()
+        self.overview = {}
+        self.next_overview = 0
         self.profile = None
         self.registers = None
         self.joint = None
@@ -148,6 +155,13 @@ class Session:
                         row, self.details = device.sample(self.serial, self.devices[self.selected])
                         if row is not None:
                             self.trace.append(row)
+                        dev=self.devices[self.selected]
+                        if self.view=="monitor" and dev.get("model")=="9.3" and time.monotonic()>=self.next_overview:
+                            self.next_overview=time.monotonic()+.65
+                            try:
+                                self.overview=overview.read(self.serial,dev)
+                            except (ValueError,OSError) as exc:
+                                self.overview={"id":self.selected,"error":str(exc)}
                         self.failures = 0
                         self.error = ""
                 except (OSError, ValueError) as exc:
@@ -197,6 +211,25 @@ class Session:
         with self.lock:
             flow = calibration()
             if command == "state":
+                run = flow.status(self) if flow else {"state":"unavailable"}
+                finished = run.get("state") in ("completed","rejected","failed","stopped")
+                if (finished and self.view=="calibration" and run.get("run_id") and
+                        self.last_charted_run!=run["run_id"] and self.analysis.get("state")!="running" and
+                        (self.selected is None or self.devices.get(self.selected,{}).get("uid")==run.get("uid"))):
+                    import calibration_replay
+                    try:
+                        calibration_replay.execute(self,"archive_open",{"run_id":run["run_id"]},session_file().parent/"calibrations")
+                    except ValueError:
+                        pass  # A run that stopped before writing a result has no archive.
+                    self.last_charted_run=run["run_id"]
+                analysis = self.analysis
+                token = [analysis.get("run_id"), analysis.get("state")]
+                live = self.view=="calibration" and flow and flow.busy(self)
+                if analysis and (args.get("known_analysis")==token or (live and not args.get("include_analysis"))):
+                    analysis = {k:analysis[k] for k in ("run_id","state","method","error","archive") if k in analysis}
+                    analysis["deferred"] = True
+                if live and args.get("compact"):
+                    run = {k:v for k,v in run.items() if k!="metrics"}
                 return dict(
                     source=self.source,
                     name=self.name,
@@ -211,11 +244,12 @@ class Session:
                     revision=self.revision,
                     profile=self.profile,
                     registers=self.registers,
+                    overview=self.overview if self.overview.get("id")==self.selected else {},
                     joint=self.joint,
                     maintenance=self.maintenance,
-                    analysis=self.analysis,
-                    calibration=flow.status(self) if flow else {"state": "unavailable"},
-                    trace=self.trace.view(),
+                    analysis=analysis,
+                    calibration=run,
+                    trace=self.trace.view(0) if live and args.get("compact") else self.trace.view(),
                 )
             if command == "ports":
                 return {"ports": device.ports()}
@@ -227,6 +261,20 @@ class Session:
                 return {"view": name}
             if command == "export":
                 return {"csv": self.trace.csv()}
+            if command == "archive_list":
+                from calibration_archive import list_runs
+                selected = self.devices.get(self.selected, {})
+                return {"runs": list_runs(session_file().parent/"calibrations", self.selected, selected.get("uid"))}
+            if command == "archive_open":
+                import calibration_replay
+                if flow and flow.busy(self):
+                    raise ValueError("Wait for the current calibration to finish before analyzing another recording.")
+                result = calibration_replay.execute(self, command, args, session_file().parent/"calibrations")
+                current = flow.status(self) if flow else {}
+                if current.get("state") in ("completed","rejected","failed","stopped"):
+                    self.last_charted_run=current.get("run_id")
+                self.view = "calibration"
+                return result
             if self.maintenance["state"] == "running":
                 raise ValueError("Firmware update owns this port.")
             if (
@@ -245,17 +293,47 @@ class Session:
                 import calibration_replay
 
                 result = calibration_replay.execute(self, command, args)
+                current = flow.status(self) if flow else {}
+                if current.get("state") in ("completed","rejected","failed","stopped"):
+                    self.last_charted_run=current.get("run_id")
                 self.view = "calibration"
+                return result
+            if command == "controller_status":
+                import controller_settings
+                return controller_settings.read(self, args.get("id"))
+            if command in ("overview_status","operating_mode_set","control_loop_set","drive_arm","drive_set"):
+                if command=="drive_set" and args.get("mode")==3:
+                    key=args.get("request_id")
+                    if not isinstance(key,str) or not 8<=len(key)<=128:
+                        raise ValueError("Give each relative move a unique request ID.")
+                    previous=getattr(self,"relative_requests",{})
+                    if key in previous:
+                        raise ValueError("This relative move was already requested. Read its state before issuing another.")
+                    previous[key]=True
+                    if len(previous)>1024:
+                        del previous[next(iter(previous))]
+                    self.relative_requests=previous
+                result=overview.execute(self,command,args)
+                self.overview=result if command not in ("drive_arm","drive_set") else {}
+                self.next_overview=0
+                self.revision+=1
                 return result
             if command in controls.COMMANDS:
                 result = controls.execute(self, command, args)
-                self.registers = (
-                    result
-                    if command == "registers"
-                    else controls.execute(self, "registers", {"id": args["id"]})
-                )
-                self.view = "control"
+                if command=="release" and args.get("keep_view") and self.view=="monitor":
+                    self.registers=None
+                else:
+                    self.registers = result if command=="registers" else controls.execute(self,"registers",{"id":args["id"]})
+                if args.get("keep_view") is not True:
+                    self.view = "control"
+                elif self.view=="monitor":
+                    self.next_overview=0
+                    self.overview={}
                 self.revision += 1
+                return result
+            if command == "servo_id_set":
+                result=controls.change_servo_id(self,args)
+                self.view="devices"
                 return result
             if command in ("servo_update", "adapter_update"):
                 self.view = "maintenance"
@@ -366,6 +444,12 @@ class Handler(BaseHTTPRequestHandler):
             "/": ("index.html", "text/html; charset=utf-8"),
             "/studio.css": ("studio.css", "text/css"),
             "/studio.js": ("studio.js", "text/javascript"),
+            "/workspace.css": ("workspace.css", "text/css"),
+            "/workspace.js": ("workspace.js", "text/javascript"),
+            "/shaft-chart.js": ("shaft-chart.js", "text/javascript"),
+            "/overview.js": ("overview.js", "text/javascript"),
+            "/overview.css": ("overview.css", "text/css"),
+            "/controller-settings.js": ("controller-settings.js", "text/javascript"),
         }
         item = files.get(urlsplit(self.path).path)
         if not item:

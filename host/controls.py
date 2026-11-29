@@ -1,6 +1,6 @@
 """Native STS position control and verified editing of documented settings."""
 
-from device import read_registers, send_write
+from device import probe, read_registers, require_free_id, send_write
 
 # (name, size, permitted interval). Raw bytes remain available for undocumented fields.
 FIELDS = {
@@ -67,16 +67,83 @@ def checked(port, node, address, value, length):
         raise OSError(f"Register {address} readback differed.")
 
 
+def change_servo_id(session, args):
+    node, target=args.get("id"), args.get("new_id")
+    if (type(node) is not int or not 0<=node<=253 or session.serial is None or
+            node!=session.selected or node not in session.devices or session.scanning):
+        raise ValueError("Select a discovered servo and finish scanning first.")
+    if type(target) is not int or not 0<=target<=253 or target==node:
+        raise ValueError("Choose a different ID from 0 to 253.")
+    port=session.serial
+    current=probe(port,node)
+    if current["model"]!="9.3" or current.get("uid")!=session.devices[node].get("uid"):
+        raise ValueError("The selected STS3215 identity changed. Scan again.")
+    if not current.get("uid") and (args.get("isolated") is not True or len(session.devices)!=1):
+        raise ValueError("For a servo without a hardware UID, connect only that servo and confirm it is isolated.")
+    regs=read_registers(port,node,40,27)
+    if regs[0] or regs[15]!=1 or any(regs[24:27]):
+        raise ValueError("Release torque and verify that the servo is idle and locked, with no alarm or pending command.")
+    if target in session.devices:
+        raise ValueError(f"ID {target} is already present in the device list.")
+    require_free_id(port,target)
+    # Resolve an ambiguous write once by identity at both addresses, including a lost acknowledgement.
+    found=None
+    error=None
+    try:
+        checked(port,node,55,0,1)
+        send_write(port,node,5,bytes([target]))
+    except (OSError,ValueError) as exc:
+        error=exc
+    for address in (target,node):
+        try:
+            other=probe(port,address)
+        except (OSError,ValueError):
+            continue
+        if other["model"]==current["model"] and other.get("uid")==current.get("uid"):
+            found=other
+            break
+    if found is None:
+        session.devices.pop(node,None)
+        session.selected=None
+        session.profile=session.registers=session.joint=None
+        raise OSError(f"Could not locate the selected servo at ID {node} or {target}. Scan both and check its EEPROM lock.") from error
+    address=found["id"]
+    session.devices.pop(node)
+    session.devices[address]=found
+    session.selected=address
+    session.seen_ids.discard(node)
+    session.seen_ids.add(address)
+    session.profile=session.registers=session.joint=None
+    session.failures=0
+    session.revision+=1
+    try:
+        checked(port,address,55,1,1)
+    except (OSError,ValueError):
+        try:
+            if probe(port,address).get("uid")!=current.get("uid"):
+                raise OSError("Servo identity changed.")
+            if read_registers(port,address,55,1)!=b"\x01":
+                checked(port,address,55,1,1)
+        except (OSError,ValueError) as exc:
+            raise OSError(f"Servo found at ID {address}. Could not verify its EEPROM lock. Read registers before continuing.") from exc
+    if address!=target:
+        raise OSError(f"The servo still responds at ID {node}. Its EEPROM is locked.") from error
+    return dict(id=address,previous_id=node,uid=found.get("uid"),lock=1)
+
+
 def execute(session, command, args):
     node = args.get("id")
     if type(node) is not int or session.serial is None or node != session.selected or session.scanning:
         raise ValueError("Select one discovered servo and finish address discovery.")
     port = session.serial
-    identity = read_registers(port, node, 3, 3)
+    identity = (read_registers(port,node,3,3,allow_alarm_status=True) if command=="release" else
+                read_registers(port, node, 3, 3))
     if identity != bytes((9, 3, node)):
         raise ValueError("These register definitions require a responding STS3215 model 9.3.")
     if command == "release":
-        checked(port, node, 40, 0, 1)
+        send_write(port,node,40,b'\x00')
+        if read_registers(port,node,40,1,allow_alarm_status=True)!=b'\x00':
+            raise OSError("Torque release did not verify.")
         return dict(id=node, torque=0)
     raw = b"".join(read_registers(port, node, a, n) for a, n in ((0, 40), (40, 31), (71, 16)))
 

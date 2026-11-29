@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const key = location.hash.slice(1) || sessionStorage.getItem('sts-key') || '';
 if (location.hash) {
   sessionStorage.setItem('sts-key', key);
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + location.search);
 }
 let state,
   paused = false,
@@ -23,6 +23,7 @@ let registerKey = '',
   adapter = null,
   tuningKey = '',
   analysisKey = '';
+let archiveScope = '', archiveData = [];
 function notice(message) {
   $('notification').textContent = message;
   $('notification').hidden = !message;
@@ -38,17 +39,23 @@ async function api(command, args = {}) {
   return data;
 }
 async function refresh() {
-  state = await api('state');
+  const previous = state?.analysis;
+  const known = previous && !previous.deferred ? [previous.run_id,previous.state] : null;
+  const next = await api('state', {compact:true, known_analysis:known});
+  if (next.analysis?.deferred && known && next.analysis.run_id===known[0] && next.analysis.state===known[1])
+    next.analysis=previous;
+  state = next;
   render();
 }
 async function action(command, args = {}) {
   try {
-    await api(command, args);
+    const result = await api(command, args);
     paused = false;
     hover = null;
     frozen = null;
     notice('');
     await refresh();
+    return result;
   } catch (e) {
     notice(e.message);
   }
@@ -60,6 +67,7 @@ function showTab(name) {
     if (btn.dataset.tab === name) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   }
+  StudioLayout.viewChanged();
 }
 async function tab(name) {
   try {
@@ -82,91 +90,6 @@ function fields(el, items) {
     el.append(dt, dd);
   }
 }
-function graph(canvas, points, k, color) {
-  if (!canvas.clientWidth) return;
-  const width = canvas.clientWidth,
-    height = canvas.clientHeight,
-    dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * dpr);
-  canvas.height = Math.round(height * dpr);
-  const c = canvas.getContext('2d');
-  c.scale(dpr, dpr);
-  const lx = width < 490 ? 64 : 81,
-    rx = 14,
-    top = 10,
-    bottom = 21,
-    w = width - lx - rx,
-    h = height - top - bottom;
-  const times = points.flatMap((p) => [p[0], p[2]]),
-    vals = points.map((p) => p[k + 1]);
-  const x0 = times.length ? Math.min(...times) : 0,
-    x1 = times.length ? Math.max(...times) : 1;
-  let y0 = vals.length ? Math.min(...vals) : 0,
-    y1 = vals.length ? Math.max(...vals) : 1;
-  const pad = Math.max((y1 - y0) * 0.12, 0.035);
-  y0 -= pad;
-  y1 += pad;
-  const x = (t) => lx + ((t - x0) / (x1 - x0 || 1)) * w,
-    y = (v) => top + ((y1 - v) / (y1 - y0)) * h;
-  c.font = '10px Consolas, monospace';
-  c.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const a = top + (h * i) / 4;
-    c.strokeStyle = '#e2e8e3';
-    c.beginPath();
-    c.moveTo(lx, a + 0.5);
-    c.lineTo(width - rx, a + 0.5);
-    c.stroke();
-    c.fillStyle = '#516661';
-    c.textAlign = 'right';
-    c.fillText(vals.length ? fmt(y1 - (i * (y1 - y0)) / 4, y1 - y0 < 2 ? 2 : 1) : '—', lx - 7, a + 3);
-  }
-  const divisions = width < 500 ? 4 : 7;
-  for (let i = 0; i <= divisions; i++) {
-    const t = x0 + ((x1 - x0) * i) / divisions,
-      a = lx + (i * w) / divisions;
-    c.strokeStyle = '#e2e8e3';
-    c.beginPath();
-    c.moveTo(a + 0.5, top);
-    c.lineTo(a + 0.5, top + h);
-    c.stroke();
-    c.textAlign = i === divisions ? 'right' : i === 0 ? 'left' : 'center';
-    c.fillText(fmt(t, 2), a, height - 5);
-  }
-  if (!points.length) {
-    c.fillStyle = '#54645f';
-    c.textAlign = 'center';
-    c.fillText('No timed samples', lx + w / 2, top + h / 2);
-    return;
-  }
-  c.strokeStyle = color;
-  c.lineWidth = 1.8;
-  c.beginPath();
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i],
-      xx = x(p[k]),
-      yy = y(p[k + 1]);
-    if (!i || p[4] !== points[i - 1][4] || (k === 2 && Math.abs(p[3] - points[i - 1][3]) > 180))
-      c.moveTo(xx, yy);
-    else c.lineTo(xx, yy);
-  }
-  c.stroke();
-  if (hover !== null) {
-    const p = points[Math.min(points.length - 1, Math.max(0, hover))];
-    c.setLineDash([3, 4]);
-    c.strokeStyle = '#72877b';
-    c.lineWidth = 1;
-    c.beginPath();
-    c.moveTo(x(p[k]), top);
-    c.lineTo(x(p[k]), top + h);
-    c.stroke();
-    c.setLineDash([]);
-    c.beginPath();
-    c.arc(x(p[k]), y(p[k + 1]), 3.5, 0, 2 * Math.PI);
-    c.fillStyle = color;
-    c.fill();
-  }
-}
 function render() {
   if (state.view && $(state.view).hidden) showTab(state.view);
   const live = state.source === 'live',
@@ -182,22 +105,18 @@ function render() {
   };
   $('source').textContent = names[state.source] + (live ? ' · ' + state.port : '');
   $('source').classList.toggle('live', live);
-  $('trace-name').textContent =
-    (state.name || 'No recording loaded') +
-    (live && state.selected !== null ? ' · ID ' + state.selected : '');
+  $('trace-name').hidden = live;
+  $('trace-name').textContent = state.name || 'No recording loaded';
   $('motor').textContent = p ? fmt(p[1], 1) + '°' : '—';
   $('output').textContent = p ? fmt(p[3], 2) + '°' : '—';
-  $('duration').textContent = t.count ? fmt(t.seconds, 2) + ' s' : '—';
-  $('samples').textContent =
-    fmt(t.count, 0) +
-    ' samples' +
-    (t.retained < t.count ? ' · latest ' + fmt(t.retained, 0) + ' retained' : '');
+  $('samples').textContent = t.count ? fmt(t.retained, 0) + ' samples in view' : '';
   $('clock').textContent = 'Device time (s)' + (t.breaks ? ' · ' + t.breaks + ' discontinuities' : '');
   $('pause').disabled = !live || !t.count;
   $('pause').textContent = paused ? 'Resume view' : 'Pause view';
   $('export').disabled = !t.count;
-  graph($('motor-chart'), points, 0, '#078571');
-  graph($('output-chart'), points, 2, '#b95625');
+  const acquisition = live ? t.capture_id : '';
+  $('fit-y').disabled = !live || !points.length;
+  ShaftChart.draw($('shaft-chart'), points, hover, acquisition);
   const h = hover === null ? null : points[Math.min(hover, points.length - 1)];
   $('cursor').textContent = h
     ? 'Motor ' +
@@ -209,7 +128,7 @@ function render() {
       ' s · ' +
       fmt(h[3], 2) +
       '°'
-    : 'Hover to inspect a sample';
+    : '';
   $('connection').textContent = live ? 'Disconnect' : 'Connect';
   $('port').required = !live;
   $('port').disabled = live;
@@ -240,6 +159,8 @@ function render() {
   const d = state.devices.find((d) => d.id === state.selected),
     nk = d ? state.port + ':' + d.id + ':' + d.uid : '';
   if (deviceKey !== nk) {
+    $('id-isolated').checked = false;
+    $('new-bus-id').value = '';
     report = null;
     candidate = null;
     savedGeneration = null;
@@ -282,6 +203,7 @@ function render() {
       ['recording', 'fitting', 'applying', 'validating'].includes(cal.state)
   );
   const maintenance = maint.state === 'running';
+  if (state.view==='monitor') Overview.render(state, d, active, maintenance);
   const motion = Boolean(d && d.caps & 16);
   const trials = Boolean(d && d.caps & 32);
   const mounted = $('fixture').value === 'mounted';
@@ -323,25 +245,12 @@ function render() {
         ['Previous generation', report.previous_generation ?? 'None'],
       ]);
   }
-  $('tuning-box').hidden = !(capable && report);
-  $('tune-form').querySelector('button').disabled = active || maintenance;
+  $('tuning-box').hidden = false;
+  queueMicrotask(() => ControllerSettings.render());
   const precisionMask = report?.precision_mask || 0;
-  $('precision-box').hidden = !precisionMask;
   $('precision-box').disabled = !precisionMask;
   $('precision-position').hidden = !(precisionMask & 1);
   $('precision-velocity').hidden = !(precisionMask & 2);
-  if (precisionMask) {
-    const status = report.precision_status;
-    const running = (bit) => status.active_flags & bit ? 'Regulating' : status.configured_flags & bit ? 'Configured, inactive' : 'Off';
-    fields($('precision-status'), status ? [
-      ...(precisionMask & 1 ? [['Motor position', running(1)], ['Output bias', status.bias_counts + ' counts'],
-        ['Rotor minus output', status.rotor_delta_ticks + ' motor ticks']] : []),
-      ...(precisionMask & 2 ? [['Velocity feedforward', running(2)], ['Applied feedforward', status.feedforward_pwm + ' PWM']] : []),
-      ['Output tracking error', status.tracking_error_counts + ' counts'],
-      ['PWM saturation', status.saturated ? 'Yes' : 'No'],
-      ['Motor updates at last read', status.motor_updates]
-    ] : [['Operating status', report.precision_error || 'Unavailable']]);
-  }
   const nextTuning = report ? report.uid + ':' + report.generation : '';
   if (nextTuning !== tuningKey) {
     tuningKey = nextTuning;
@@ -446,19 +355,11 @@ function render() {
   $('cal-progress').value = progress;
   $('cal-progress').hidden = !cal.run_id;
   $('run-state').textContent =
-    [cal.run_id ? 'ID ' + cal.id : null, cal.phase, cal.message].filter(Boolean).join(' · ') ||
+    [cal.run_id ? 'ID ' + cal.id : null, cal.message || StudioLayout.stageLabel(cal.phase)].filter(Boolean).join(' · ') ||
     (!canCal
       ? 'Requires firmware with device-timed calibration commands.'
       : !stageAvailable ? 'Choose a stage supported by this servo and fixture.'
       : 'Ready to start from the current position.');
-  fields(
-    $('run-metrics'),
-    Object.entries(cal.metrics || {}).map(([k, v]) => [
-      k.replaceAll('_', ' '),
-      k === 'motor_model' && v?.status === 'rejected' ? 'Rejected. ' + v.reason :
-        typeof v === 'object' ? JSON.stringify(v) : v
-    ])
-  );
   $('flash-start').disabled = !allow || (capable && (!report || savedGeneration !== report.generation));
   $('flash-note').textContent = capable
     ? 'Save the currently active profile under Calibration before installing firmware.'
@@ -475,6 +376,8 @@ function render() {
   $('adapter-info').disabled = !live || active || maintenance;
   $('adapter-flash').disabled = !adapter || !live || active || maintenance;
   $('connection').disabled = active || maintenance;
+  $('apply-bus-id').disabled = !allow || !live;
+  $('id-isolation-label').hidden = !d || Boolean(d.uid);
   $('scan-button').disabled = !live || Boolean(state.scanning) || active || maintenance;
   const jointAvailable = Boolean(d?.uid && !active && !maintenance);
   for (const id of ['joint-read', 'joint-save', 'joint-capture']) $(id).disabled = !jointAvailable;
@@ -497,14 +400,81 @@ function render() {
     'From current position: ±' +
     fmt((Number($('radius').value || 0) * 360) / 4096, 2) +
     '° of output travel. Return repeatability target: 0.05°.';
-  renderAnalysis(state.analysis || {});
+  StudioLayout.update(cal, state.analysis, active);
+  if (!$('calibration').hidden) {
+    if (!active) updateHistory(d, cal);
+    renderLive(cal, active);
+    $('results-card').hidden = active;
+    const a = state.analysis || {};
+    if (!active) renderAnalysis(a.archive && d && a.archive.uid !== d.uid ? {} : a);
+  }
+}
+async function updateHistory(device, cal) {
+  const finished = cal.run_id && ['completed', 'rejected', 'failed', 'stopped'].includes(cal.state);
+  const latest = finished ? cal.run_id : '';
+  const scope = [device?.id, device?.uid, latest].join(':');
+  if (scope === archiveScope) return;
+  archiveScope = scope;
+  try {
+    const { runs } = await api('archive_list');
+    if (scope !== archiveScope) return;
+    archiveData = runs;
+    const menu = $('archive-run');
+    const seen = state.analysis?.archive?.run_id;
+    menu.replaceChildren(...runs.map((r) => {
+      const date = new Date(r.completed_at).toLocaleString(undefined, {dateStyle:'short', timeStyle:'short'});
+      const option = new Option('ID ' + r.id + ' · ' + StudioLayout.stageLabel(r.stage) + ' · ' + date, r.run_id);
+      option.title = option.text + ' · ' + r.outcome;
+      return option;
+    }));
+    if (!runs.length) menu.add(new Option('No saved runs for this selection', ''));
+    $('archive-show').disabled = !runs.length;
+    const current = runs.some(r => r.run_id === seen);
+    if (current) menu.value = seen;
+    if (menu.value && state.analysis?.state !== 'running' &&
+        (!current && (!cal.live_plot || finished) && (!state.analysis?.method || state.analysis?.archive))) {
+      await action('archive_open', {run_id:menu.value});
+    }
+  } catch (error) {
+    if (archiveScope === scope) {
+      archiveScope = '';
+      notice(error.message);
+    }
+  }
+}
+function renderLive(cal, active) {
+  const live = cal.live_plot;
+  $('run-live').hidden = !(active && live?.points?.length);
+  if ($('run-live').hidden) return;
+  $('live-label').textContent = 'Live motion · ' + StudioLayout.stageLabel(live.label || live.stage);
+  const line = (name, column, origin=0, stamp=0) => ({name, x:live.points.map(p => (p[stamp] ?? p[0])/1000),
+    y:live.points.map(p => p[column] == null ? null : p[column]-origin)});
+  const plots = [
+    {title:'Output and target, relative to run center', x_unit:'device time (s)', y_unit:'output counts',
+     series:[line('Output',1,live.origin_count,6), line('Target',2,live.origin_count)]},
+    {title:'Motor travel from segment start', x_unit:'device time (s)', y_unit:'equivalent output counts', series:[line('Motor / gear ratio',3,0,5)]},
+    {title:'Applied drive', x_unit:'device time (s)', y_unit:'signed PWM', series:[line('Applied PWM',4)]}
+  ];
+  renderPlots($('live-plots'), plots, [live.run_id,live.stage,live.label,live.revision].join(':'));
 }
 function renderAnalysis(a) {
-  $('analysis-status').textContent = a.error || a.message || [a.method, a.state].filter(Boolean).join(' · ');
+  $('analysis-status').classList.toggle('visually-hidden', Boolean(a.archive && !a.error && a.state === 'completed'));
+  $('analysis-status').textContent = a.error || (a.archive ?
+    'Servo ID ' + a.archive.id + ' · ' + StudioLayout.stageLabel(a.archive.stage) + (a.state === 'running' ? ' · Loading…' : '') :
+    a.message || [a.method, a.state].filter(Boolean).join(' · '));
   $('save-analysis').hidden = a.state !== 'completed';
-  const k = JSON.stringify([a.run_id, a.state, a.method]);
+  const k = JSON.stringify([a.run_id, a.state, a.method, !!a.deferred]);
   if (k !== analysisKey) {
     analysisKey = k;
+    if (a.archive && archiveData.some(r => r.run_id === a.archive.run_id)) $('archive-run').value = a.archive.run_id;
+    const levels = a.pwm_levels || [];
+    $('archive-duty-label').hidden = !levels.length;
+    $('archive-duty').replaceChildren(...levels.map(v => new Option(String(v),String(v))));
+    if (levels.length) $('archive-duty').value = String(a.summary.selected_pwm);
+    const segments = a.segments || [];
+    $('archive-segment-label').hidden = !segments.length;
+    $('archive-segment').replaceChildren(...segments.map(s => new Option(StudioLayout.stageLabel(s.label),String(s.id))));
+    if (segments.length) $('archive-segment').value = String(a.segment);
     fields(
       $('analysis-summary'),
       Object.entries(a.summary || {}).map(([key, v]) => [
@@ -516,8 +486,21 @@ function renderAnalysis(a) {
             : v
       ])
     );
-    $('analysis-plots').replaceChildren();
-    for (const plot of a.plots || []) {
+  }
+  StudioLayout.showFacts(a.archive, state.source);
+  renderPlots($('analysis-plots'), a.plots || [], k);
+}
+function renderPlots(container, plots, revision) {
+  plots = StudioLayout.plot(container, plots);
+  const structure = JSON.stringify(plots.map(p => [p.title,p.note,p.series.map(s => s.name)]));
+  const size = [container.clientWidth,window.innerHeight,window.devicePixelRatio,structure].join(':');
+  if (container._revision === revision && container._size === size) return;
+  container._revision = revision;
+  container._size = size;
+  if (container._structure !== structure) {
+    container._structure = structure;
+    container.replaceChildren();
+    for (const plot of plots) {
       const section = document.createElement('section'),
         h = document.createElement('h4'),
         p = document.createElement('p'),
@@ -530,19 +513,28 @@ function renderAnalysis(a) {
         label.textContent = s.name;
         p.append(label);
       }
-      c.setAttribute('aria-label', plot.title);
       c.setAttribute('role', 'img');
-      section.append(h, p, c);
-      $('analysis-plots').append(section);
+      c.tabIndex=0;
+      c.setAttribute('aria-label', plot.title+'. Use the left and right arrow keys to inspect samples.');
+      const cursor=document.createElement('output');
+      cursor.className='plot-cursor';
+      cursor.hidden=true;
+      cursor.setAttribute('aria-live','off');
+      section.append(h, p, c, cursor);
+      if (plot.note) {
+        const note = document.createElement('p');
+        note.textContent = StudioLayout.describeSegments(plot.note);
+        section.append(note);
+      }
+      container.append(section);
     }
   }
-  if ($('calibration').hidden) return;
-  for (const [i, plot] of (a.plots || []).entries()) {
-    const c = $('analysis-plots').querySelectorAll('canvas')[i];
+  for (const [i, plot] of plots.entries()) {
+    const c = container.querySelectorAll('canvas')[i];
     if (!c) continue;
     const ctx = c.getContext('2d'),
       w = c.clientWidth,
-      h = 178,
+      h = c.clientHeight || 178,
       r = window.devicePixelRatio || 1;
     if (w < 120) continue;
     c.width = w * r;
@@ -565,12 +557,46 @@ function renderAnalysis(a) {
         }
       }
     if (!Number.isFinite(xmin)) continue;
+    if (xmin === xmax) { xmin -= .5; xmax += .5; }
+    if (ymin === ymax) { const pad = Math.max(.001, Math.abs(ymin)*.05); ymin -= pad; ymax += pad; }
     const lx = 69,
       rx = 12,
       top = 9,
       bm = 30,
       xx = (v) => lx + ((v - xmin) / (xmax - xmin || 1)) * (w - lx - rx),
       yy = (v) => h - bm - ((v - ymin) / (ymax - ymin || 1)) * (h - top - bm);
+    const cursor=c.nextElementSibling;
+    function inspect(x, announce) {
+      const values=[];
+      for (const s of plot.series) {
+        let index=-1, distance=Infinity;
+        for (let j=0;j<s.x.length;j++) {
+          if (!Number.isFinite(s.x[j])) continue;
+          const d=Math.abs(s.x[j]-x);
+          if (d<distance) {index=j; distance=d;}
+        }
+        if (index>=0 && Number.isFinite(s.y[index])) values.push(s.name+' '+Number(s.y[index].toPrecision(5)));
+      }
+      cursor.setAttribute('aria-live',announce?'polite':'off');
+      cursor.textContent=Number(x.toPrecision(5))+' '+plot.x_unit+' · nearest samples: '+values.join(' / ')+' '+plot.y_unit;
+      cursor.hidden=false;
+    }
+    c.onpointermove=e=>{
+      const fraction=Math.max(0,Math.min(1,(e.offsetX-lx)/(w-lx-rx)));
+      inspect(xmin+fraction*(xmax-xmin),false);
+    };
+    c.onpointerleave=()=>{ if (document.activeElement!==c) cursor.hidden=true; };
+    c.onblur=()=>{cursor.hidden=true;};
+    c.onkeydown=e=>{
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+      const xs=plot.series[0].x.filter(Number.isFinite);
+      if (!xs.length) return;
+      e.preventDefault();
+      let i=c._cursor ?? -1;
+      i=e.key==='Home'?0:e.key==='End'?xs.length-1:i+(e.key==='ArrowRight'?1:-1);
+      c._cursor=Math.max(0,Math.min(xs.length-1,i));
+      inspect(xs[c._cursor],true);
+    };
     for (let j = 0; j <= 4; j++) {
       const x = xmin + ((xmax - xmin) * j) / 4,
         y = ymin + ((ymax - ymin) * j) / 4;
@@ -582,8 +608,13 @@ function renderAnalysis(a) {
       ctx.fillStyle = '#516661';
       ctx.textAlign = 'right';
       ctx.fillText(Number(y.toPrecision(4)).toString(), lx - 7, yy(y) + 3);
-      ctx.textAlign = j === 4 ? 'right' : 'left';
-      ctx.fillText(Number(x.toPrecision(4)).toString(), xx(x), h - 15);
+    }
+    const discrete = ['repeat','validation pass','return pair'].includes(plot.x_unit);
+    const ticks = discrete ? [...new Set(plot.series.flatMap(s=>s.x))].filter(Number.isInteger).sort((a,b)=>a-b)
+      : [0,1,2,3,4].map(j=>xmin+(xmax-xmin)*j/4);
+    for (let j=0; j<ticks.length; j++) {
+      ctx.textAlign = j===0 ? 'left' : j===ticks.length-1 ? 'right' : 'center';
+      ctx.fillText(Number(ticks[j].toPrecision(4)).toString(),xx(ticks[j]),h-15);
     }
     const colors = ['#078571', '#b95625', '#3d54a1', '#8c418c'];
     for (const [n, s] of (plot.series || []).entries()) {
@@ -606,6 +637,13 @@ function renderAnalysis(a) {
         }
       }
       ctx.stroke();
+      if (s.x.length <= 12) {
+        ctx.fillStyle = colors[n % colors.length];
+        for (let j=0; j<s.x.length; j++) {
+          if (!Number.isFinite(s.x[j]) || !Number.isFinite(s.y[j])) continue;
+          ctx.beginPath(); ctx.arc(xx(s.x[j]), yy(s.y[j]), 3, 0, Math.PI*2); ctx.fill();
+        }
+      }
     }
     ctx.setLineDash([]);
     ctx.fillStyle = '#516661';
@@ -634,7 +672,7 @@ async function listPorts() {
   }
 }
 for (const btn of document.querySelectorAll('.nav')) btn.onclick = () => tab(btn.dataset.tab);
-$('inspect').onclick = $('cal-devices').onclick = () => tab('devices');
+$('cal-devices').onclick = () => tab('devices');
 $('demo').onclick = () => action('demo');
 $('refresh').onclick = listPorts;
 $('file').onchange = async (e) => {
@@ -666,6 +704,20 @@ $('connect').onsubmit = (e) => {
 $('scan').onsubmit = (e) => {
   e.preventDefault();
   return action('scan', { first: Number($('first').value), last: Number($('last').value) });
+};
+$('change-id').onsubmit = async (e) => {
+  e.preventDefault();
+  $('bus-id-result').textContent = '';
+  const result = await action('servo_id_set', {id: state.selected, new_id: Number($('new-bus-id').value), isolated:$('id-isolated').checked});
+  if (result) {
+    $('new-bus-id').value = '';
+    $('id-isolated').checked = false;
+    $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id + '. EEPROM locked.';
+  }
+};
+$('fit-y').onclick = () => {
+  ShaftChart.fit($('shaft-chart'));
+  render();
 };
 $('pause').onclick = () => {
   paused = !paused;
@@ -745,15 +797,15 @@ $('tune-form').onsubmit = async (e) => {
   e.preventDefault();
   if (!report) return;
   const bytes = report.payload_hex.match(/../g).map((x) => parseInt(x, 16));
-  [bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]] = [
-    'mode',
+  if (ControllerSettings.section() !== 'precision') bytes[1] = Number($('tune-mode').value);
+  if (ControllerSettings.section() === 'dual') [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6]] = [
     'position',
     'kp',
     'ki',
     'limit',
     'map'
-  ].map((k, i) => Number($('tune-' + k).value) / (i === 4 ? 10 : 1));
-  if (report.precision_mask) {
+  ].map((k, i) => Number($('tune-' + k).value) / (i === 3 ? 10 : 1));
+  if (ControllerSettings.section() === 'precision' && report.precision_mask) {
     const val = (key) => Number($('tune-' + key).value);
     const flags = (val('bias') | (val('ff') << 1)) & report.precision_mask;
     const tail = [val('bias-limit'), val('bias-rate'), val('ff-positive') * 64, val('ff-negative') * 64, val('ff-limit')];
@@ -770,6 +822,7 @@ $('tune-form').onsubmit = async (e) => {
     expected_generation: report.generation,
     payload_hex: bytes.map((n) => n.toString(16).padStart(2, '0')).join('')
   });
+  ControllerSettings.invalidate();
 };
 $('read-registers').onclick = () => action('registers', { id: state.selected });
 $('hold').onclick = () => action('hold', { id: state.selected, speed: Number($('speed').value) });
@@ -782,7 +835,24 @@ $('motion').onsubmit = (e) => {
     speed: Number($('speed').value)
   });
 };
-$('view-live').onclick = () => tab('monitor');
+$('archive-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const run_id = $('archive-run').value;
+  if (!run_id) return;
+  const args = {run_id};
+  if (state.analysis?.archive?.run_id === run_id && !$('archive-duty-label').hidden)
+    args.pwm_level = Number($('archive-duty').value);
+  if (state.analysis?.archive?.run_id === run_id && !$('archive-segment-label').hidden &&
+      args.pwm_level === state.analysis?.summary?.selected_pwm) args.segment=Number($('archive-segment').value);
+  await action('archive_open', args);
+};
+$('archive-run').onchange = () => {
+  $('archive-duty-label').hidden = $('archive-run').value !== state.analysis?.archive?.run_id || !state.analysis?.pwm_levels?.length;
+  $('archive-segment-label').hidden = $('archive-run').value !== state.analysis?.archive?.run_id || !state.analysis?.segments?.length;
+  $('archive-form').requestSubmit();
+};
+$('archive-duty').onchange = () => $('archive-form').requestSubmit();
+$('archive-segment').onchange = () => $('archive-form').requestSubmit();
 $('radius').oninput = () => state && render();
 $('fixture').onchange = () => {
   const mounted = $('fixture').value === 'mounted';
@@ -907,28 +977,26 @@ $('adapter-form').onsubmit = async (e) => {
     notice(err.message);
   }
 };
-for (const id of ['motor-chart', 'output-chart']) {
-  const el = $(id);
-  el.onpointermove = (e) => {
-    if (!state) return;
-    const pts = (paused && frozen ? frozen : state.trace).points;
-    if (!pts.length) return;
-    const r = el.getBoundingClientRect(),
-      lx = r.width < 490 ? 64 : 81;
-    const f = Math.min(1, Math.max(0, (e.clientX - r.left - lx) / (r.width - lx - 14)));
-    const k = id === 'motor-chart' ? 0 : 2,
-      t = pts[0][k] + (pts.at(-1)[k] - pts[0][k]) * f;
-    let nearest = 0;
-    for (let i = 1; i < pts.length; i++)
-      if (Math.abs(pts[i][k] - t) < Math.abs(pts[nearest][k] - t)) nearest = i;
-    hover = nearest;
-    render();
-  };
-  el.onpointerleave = () => {
-    hover = null;
-    if (state) render();
-  };
-}
+const shaftChart = $('shaft-chart');
+shaftChart.onpointermove = event => {
+  if (!state) return;
+  const points = (paused && frozen ? frozen : state.trace).points;
+  hover = ShaftChart.nearest(shaftChart, points, event.clientX - shaftChart.getBoundingClientRect().left);
+  render();
+};
+shaftChart.onpointerleave = shaftChart.onblur = () => {
+  hover = null;
+  if (state) render();
+};
+shaftChart.onkeydown = event => {
+  if (!state || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+  const last = (paused && frozen ? frozen : state.trace).points.length - 1;
+  if (last < 0) return;
+  event.preventDefault();
+  hover = event.key === 'Home' ? 0 : event.key === 'End' ? last :
+    Math.min(last, Math.max(0, (hover ?? -1) + (event.key === 'ArrowLeft' ? -1 : 1)));
+  render();
+};
 async function tick() {
   if (busy) return;
   busy = true;
@@ -945,6 +1013,10 @@ window.addEventListener('resize', () => {
 });
 if (key) {
   listPorts();
-  tick();
-  setInterval(tick, 750);
+  async function pollWorkspace() {
+    await tick();
+    const live = !document.hidden && state?.calibration?.state === 'running';
+    setTimeout(pollWorkspace, live ? 250 : 750);
+  }
+  pollWorkspace();
 } else notice('Open this workspace using the STS Studio launcher.');

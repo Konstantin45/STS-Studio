@@ -125,7 +125,7 @@ class Tests(unittest.TestCase):
             return controls.execute(selected, command, dict(id=17, **kw))
 
         with (
-            patch.object(controls, "read_registers", side_effect=lambda _, n, a, s: bytes(raw[a : a + s])),
+            patch.object(controls, "read_registers", side_effect=lambda _, n, a, s, **kw: bytes(raw[a : a + s])),
             patch.object(controls, "send_write", side_effect=write),
         ):
             self.assertEqual(run("registers")["position"], 430)
@@ -202,9 +202,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(trace.elapsed, 31)
         self.assertAlmostEqual(trace.points[1][0] - trace.points[1][2], 3 / 6_000_000)
         other = load_trace(trace.csv())
-        self.assertEqual(other.view(), trace.view())
+        self.assertEqual(other.view()['points'], trace.view()['points'])
+        self.assertNotEqual(other.capture_id, trace.capture_id)
         with self.assertRaises(ValueError):
             load_trace("bad\n1")
+
+    def test_single_sample_spikes_remain_in_a_sliding_monitor_window(self):
+        trace = Trace(2048)
+        for tick in range(2048 + 12):
+            trace.append((tick, tick, -120 if tick == 60 else 10, tick, 1614 if tick == 70 else 1613))
+            if tick >= 2047:
+                points = trace.view()['points']
+                self.assertEqual(len(points), 2048)
+                self.assertEqual(max(p[3] for p in points), 1614 * 360 / 4096)
+                self.assertEqual(min(p[1] for p in points), -120 * 360 / 16384)
+                reduced = trace.view(100)['points']
+                self.assertLessEqual(len(reduced), 100)
+                self.assertEqual(max(p[3] for p in reduced), max(p[3] for p in points))
+                self.assertEqual(min(p[1] for p in reduced), min(p[1] for p in points))
 
     def test_shared_http_and_mcp_session(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STS_STUDIO_HOME=directory):

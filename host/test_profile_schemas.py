@@ -118,8 +118,9 @@ class ProfileSchemaTests(unittest.TestCase):
         for initial in [legacy(), extended(), bytes([2])+legacy()[1:]+extended()[264:]]:
             with self.subTest(initial=initial[:8]), tempfile.TemporaryDirectory() as directory:
                 run = SimpleNamespace(active={'payload_hex': initial.hex()}, progress=Mock(), sweep=Mock(return_value=[]),
-                                      directory=Path(directory), metrics={}, compare_candidate=Mock())
-                fold = dict(knots=fitted.tolist(), improves_both=True, all_validation_bins_repeated=True)
+                                      directory=Path(directory), metrics={}, cap=120, compare_candidate=Mock())
+                fold = dict(knots=fitted.tolist(), improves_both=True, all_validation_bins_repeated=True,
+                            direction_consistent=True)
                 with patch.object(flow, 'rotor_map', return_value=fold) as fit:
                     flow.Run.rotor(run)
                 sent = run.compare_candidate.call_args.args[0]

@@ -1,0 +1,144 @@
+import csv
+import json
+import tempfile
+import time
+import unittest
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+from threading import RLock
+from unittest.mock import patch
+
+import studio
+from calibration_archive import list_runs, read_run, shaft_plot
+from calibration_replay import execute
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.uid = 'a'*24
+        self.run = '1'*32
+        self.path = self.root/self.uid/'id-3'/self.run
+        self.path.mkdir(parents=True)
+        self.result = dict(id=3, uid=self.uid, run_id=self.run, state='failed', stage='drive', message='Historical fit failed')
+        self.put('result.json', self.result)
+        self.put('experiment.json', dict(clock_hz=1000,motor_cpr=100,output_cpr=4096))
+
+    def put(self, file, data):
+        (self.path/file).write_text(json.dumps(data),encoding='utf8')
+
+    def test_rejected_archive_survives_address_change_and_keeps_measured_speed(self):
+        self.put('motor-model-replay.json', dict(status='rejected', reason='Negative pole', invalid_poles=[{'pwm':40}]))
+        with (self.path/'samples.csv').open('w',newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['stage','tick','motor_tick','rotor','pwm_seq','pwm_tick','applied_pwm'])
+            for rep in (1,2):
+                for i in range(3):
+                    tick = (2**32-4+5*i) % 2**32
+                    writer.writerow([f'drive-{rep}-40-attempt-1',tick,tick,110+2*i,i,tick,40 if i%2 else -40])
+        self.assertFalse(list_runs(self.root,3,'b'*24))
+        self.assertFalse(list_runs(self.root,3,None))
+        self.assertEqual(len(list_runs(self.root,12,self.uid)),1)
+        session = SimpleNamespace(devices={12:{'uid':self.uid}}, selected=12, analysis={}, lock=RLock(), revision=0)
+        with self.assertRaises(ValueError):
+            execute(session,'archive_open',{'run_id':'../../outside'},self.root)
+        execute(session,'archive_open',{'run_id':self.run},self.root)
+        deadline=time.monotonic()+3
+        while session.analysis['state']=='running' and time.monotonic()<deadline:
+            time.sleep(.01)
+        report=session.analysis
+        self.assertEqual(report['state'],'completed',report)
+        self.assertEqual(report['archive']['outcome'],'failed')
+        self.assertEqual(report['summary']['motor_model'],'Negative pole')
+        self.assertEqual(report['pwm_levels'],[40])
+        pwm,speed=report['plots']
+        self.assertEqual(speed['series'][1]['y'],[240.,240.])
+        self.assertEqual(pwm['series'][0]['y'],[-40,-40,40,40,-40,-40])
+
+    def test_archived_return_and_measured_matched_comparison(self):
+        self.result.update(stage='returns',state='completed',metrics={'returns':{
+            'target_deg':.05,'worst_gap_deg':.08,'pairs':[{'pair':1,'signed_deg':-.08}]},
+            'rotor':{'folds':[{'active_pwm_rmse':{'-1':3,'1':2},'candidate_pwm_rmse':{'-1':2,'1':1}}]}})
+        self.put('result.json', self.result)
+        pair=dict(above=dict(mean_abs_counts=2,rms_pwm=20),below=dict(mean_abs_counts=3,rms_pwm=40))
+        self.put('matched-comparison.json',dict(active=[pair],candidate=[pair]))
+        report=read_run(self.root,list_runs(self.root)[0])
+        gap,error,pwm,fold=report['plots']
+        self.assertEqual(gap['series'][0]['y'],[-.08])
+        self.assertEqual(error['series'][0]['y'],[2])
+        self.assertEqual(pwm['series'][1]['y'],[40])
+        self.assertIn('earlier effort sign',fold['note'])
+
+    def test_independent_dual_shaft_clocks_and_wrap(self):
+        rows=[
+            dict(tick=1000,motor_tick=999,output_tick=998,rotor=2**31-1,output_raw=4095,native=12,goal=13),
+            dict(tick=1005,motor_tick=1004,output_tick=1002,rotor=-2**31+9,output_raw=1,native=14,goal=13)]
+        angle=shaft_plot(rows,dict(clock_hz=1000,output_cpr=4096,motor_cpr=100,gear_ratio=10))
+        output,motor,target=angle['series']
+        self.assertEqual(output['x'],[-.002,.002])
+        self.assertEqual(motor['x'],[-.001,.004])
+        self.assertEqual(output['y'],[0,720/4096])
+        self.assertEqual(motor['y'][0],0)
+        self.assertAlmostEqual(motor['y'][1],3.6)
+        self.assertEqual(target['y'],[360/4096]*2)
+
+    def test_rotor_curves_use_archived_readback_gain_and_periodic_wrap(self):
+        self.result.update(stage="rotor", state="completed",metrics={"device_readback":{"generation":5}})
+        self.put("result.json",self.result)
+        profile=bytes([1,1,6,12,5,12,50,0,254,5])+bytes(252)+bytes([12,128])
+        archive=dict(id=3,uid=self.uid,generation=5,crc32=zlib.crc32(profile),payload_hex=profile.hex())
+        self.put("active-before.json",archive)
+        self.put("active-after.json",archive)
+        candidate=bytearray(profile)
+        candidate[1]=0
+        self.put("candidate.json",dict(uid=self.uid,base_generation=5,payload_hex=candidate.hex()))
+        periodic, friction = read_run(self.root,list_runs(self.root)[0])["plots"]
+        self.assertEqual([s["name"] for s in periodic["series"]],["Before = final · g5 · 50%","Candidate · off, 50% set"])
+        self.assertEqual(periodic["series"][0]["y"][-2:],[6.,-1.])
+        self.assertEqual(friction["series"][0]["y"][-2:],[-64.,2.5])
+        self.assertEqual(periodic["series"][0]["x"][-1],360.)
+        self.assertFalse(any(friction["series"][1]["y"]))
+        self.put("active-after.json",dict(archive,generation=6))
+        damaged=read_run(self.root,list_runs(self.root)[0])
+        self.assertIn("Final",damaged["summary"]["profile_curves_unavailable"])
+        self.assertEqual(damaged["plots"][0]["series"][0]["name"],"Before · g5 · 50%")
+
+    def test_motor_fit_uses_only_the_archived_example_for_selected_level(self):
+        model=dict(validation=[dict(level=v,model_rmse=2,sign_mean_rmse=4) for v in (30,40)],
+                   examples=[dict(level=40,time_s=[0,.004],observed=[1,4],predicted=[1.5,3])])
+        self.put("motor-model.json",model)
+        record=list_runs(self.root)[0]
+        curves=read_run(self.root,record,40)["plots"]
+        fitted=curves[-1]
+        self.assertEqual(fitted["y_unit"],"output counts/s")
+        self.assertEqual([s["y"] for s in fitted["series"]],[[1,4],[1.5,3]])
+        self.assertEqual([p["title"] for p in read_run(self.root,record,30)["plots"]],["Holdout motor speed error"])
+        self.put("motor-model.json",dict(model,status="rejected"))
+        self.assertEqual(read_run(self.root,record,40)["plots"],[])
+
+    def test_state_defers_old_plots_and_opens_new_result_even_without_observing_start(self):
+        session=studio.Session()
+        self.addCleanup(session.close)
+        session.view='calibration'
+        session.analysis=dict(run_id='old',state='completed',method='demo',plots=['large curves'],summary={'big':True})
+        flow=studio.calibration()
+        with patch.object(flow,'busy',return_value=True), patch.object(flow,'status',return_value={
+                'state':'running','metrics':{'bulk':[0]*200},'live_plot':{'points':[[0,1,1,0,0]]}}):
+            snap=session.run('state',{'compact':True})
+            self.assertTrue(snap['analysis']['deferred'])
+            self.assertNotIn('plots',snap['analysis'])
+            self.assertNotIn('metrics',snap['calibration'])
+            self.assertFalse(snap['trace']['points'])
+        with patch.object(studio,'session_file',return_value=self.root.parent/'session.json'), patch.object(
+                flow,'status',return_value=self.result), patch('calibration_replay.execute') as replay:
+            session.run('state',{})
+            session.run('state',{})
+            self.assertEqual(replay.call_count,1)
+            self.assertEqual(replay.call_args.args[2],{'run_id':self.run})
+
+
+if __name__ == '__main__':
+    unittest.main()

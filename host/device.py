@@ -29,7 +29,7 @@ def open_port(name, baud):
     return connection
 
 
-def read_registers(port, node, address, length):
+def read_registers(port, node, address, length, *, allow_alarm_status=False):
     if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= length <= 250:
         raise ValueError("Invalid addressed read.")
     body = bytes((node, 4, 2, address, length))
@@ -56,10 +56,34 @@ def read_registers(port, node, address, length):
                 continue
             if size == 6 and packet[4] == 0:
                 continue  # A preceding register write may have returned a late acknowledgement.
-            if packet[4] or size != length + 6:
+            if size != length + 6 or (packet[4] and not allow_alarm_status):
                 raise ValueError(f"ID {node} returned STS status 0x{packet[4]:02x}.")
             return packet[5:-1]
     raise TimeoutError(f"No valid reply from ID {node}.")
+
+
+def require_free_id(port, node):
+    """Use different request lengths to distinguish a PING-shaped error from adapter echo."""
+    if type(node) is not int or not 0 <= node <= 253:
+        raise ValueError("Choose an ID from 0 to 253.")
+    echoes=[]
+    for body in (bytes((node,2,1)),bytes((node,4,2,3,3))):
+        frame=b"\xff\xff"+body+bytes((~sum(body)&255,))
+        port.reset_input_buffer()
+        if port.write(frame)!=len(frame):
+            raise OSError("Incomplete address check.")
+        port.flush()
+        received=bytearray()
+        until=time.monotonic()+.065
+        while time.monotonic()<until:
+            received.extend(port.read(max(1,min(512,port.in_waiting))))
+            if received and not frame.startswith(received):
+                raise ValueError(f"ID {node} responded or the bus was busy. Choose a free address.")
+        if received and received!=frame:
+            raise OSError("Incomplete response while checking the new address.")
+        echoes.append(bool(received))
+    if echoes[0]!=echoes[1]:
+        raise ValueError(f"ID {node} returned an ambiguous response. Choose a free address.")
 
 
 def send_write(port, node, address, payload):
@@ -133,7 +157,11 @@ def decode_snapshot(raw):
 
 def sample(port, device):
     if device["timed"]:
-        return decode_snapshot(read_registers(port, device["id"], 0xA1, 70 if device["timed"] == 2 else 60))
-    position = int.from_bytes(read_registers(port, device["id"], 56, 2), "little")
+        raw=read_registers(port, device["id"], 0xA1, 70 if device["timed"] == 2 else 60,allow_alarm_status=True)
+        row, details=decode_snapshot(raw)
+        if device["timed"]==2:
+            details["applied_pwm"]=struct.unpack_from("<h",raw,68)[0]
+        return row, details
+    position = int.from_bytes(read_registers(port, device["id"], 56, 2,allow_alarm_status=True), "little")
     signed = -(position & 0x7FFF) if position & 0x8000 else position
     return None, dict(position_counts=signed)

@@ -3,6 +3,7 @@
 import csv
 import io
 from collections import deque
+from uuid import uuid4
 from device import MASK, TICK_HZ
 
 HEADER = ("tick_6MHz", "motor_tick", "motor_unwrapped", "output_tick", "output_raw")
@@ -11,9 +12,11 @@ DEMO_MAX = 50_000
 
 class Trace:
     def __init__(self, limit):
+        self.capture_id = uuid4().hex
         self.raw = deque(maxlen=limit)
         self.points = deque(maxlen=limit)
         self.previous = None
+        self.preview = None
         self.elapsed = self.count = self.segment = 0
 
     def append(self, row):
@@ -36,6 +39,7 @@ class Trace:
                 self.segment += 1
             self.elapsed += delta
         self.previous = now
+        self.preview = None
         self.count += 1
         self.raw.append(row)
         self.points.append(
@@ -48,12 +52,30 @@ class Trace:
             )
         )
 
-    def view(self, maximum=1600):
-        points = list(self.points)
-        if len(points) > maximum:
-            last = len(points) - 1
-            points = [points[i * last // (maximum - 1)] for i in range(maximum)]
+    def view(self, maximum=2048):
+        if maximum == 0:
+            points = []
+        elif len(self.points) <= maximum:
+            points = list(self.points)
+        elif self.preview is not None and self.preview[0] == maximum:
+            points = self.preview[1]
+        else:
+            # Long imported captures share sample indices for both encoders. Keep
+            # both extrema per shaft in each bucket, in original time order.
+            source = list(self.points)
+            last = len(source) - 1
+            indices = {0, last}
+            buckets = (maximum - 2) // 4
+            for i in range(buckets):
+                group = range(1 + i * (last - 1) // buckets, 1 + (i + 1) * (last - 1) // buckets)
+                for col in (1, 3):
+                    by_angle = lambda j: source[j][col]
+                    indices.add(min(group, key=by_angle))
+                    indices.add(max(group, key=by_angle))
+            points = [source[i] for i in sorted(indices)[:maximum]]
+            self.preview = (maximum, points)
         return dict(
+            capture_id=self.capture_id,
             count=self.count,
             retained=len(self.raw),
             seconds=self.elapsed / TICK_HZ,

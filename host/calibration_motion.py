@@ -185,6 +185,7 @@ class Motion:
         with self.session.lock:
             self.session.trace.append(row)
             self.session.details=errors
+            self.run.plot_sample(label,row,native,goal,pwm)
         return rec
 
     def move(self, goal, speed, label):
