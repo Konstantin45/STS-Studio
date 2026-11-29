@@ -2,6 +2,7 @@
 
 #include "gd32f1x0.h"
 #include "servo_types.h"
+#include "profile.h"
 #include <stdint.h>
 
 /* Peripheral bases (some already in servo_types.h, keep local for DMA channels) */
@@ -350,7 +351,7 @@ static void position_goal(uint8_t *state, int32_t goal)
 }
 
 /* Both the native PID and Dual feedback follow this continuous profile. */
-int route_position(unsigned target, unsigned speed, unsigned shortest, int32_t *accepted)
+int route_position(unsigned target, unsigned speed, unsigned kind, int turns, int32_t *accepted, int32_t *start)
 {
     const int32_t actual = *(int32_t *)(encoder_ctrl_arr + ENC_ACCUM_POS);
     const int phase = (unsigned)actual & ENCODER_MAX_VAL;
@@ -358,19 +359,30 @@ int route_position(unsigned target, unsigned speed, unsigned shortest, int32_t *
     if (servo_regs_arr[33] || servo_regs_arr[40] != 1 || servo_regs_arr[55] != 1 ||
         servo_regs_arr[64] || servo_regs_arr[65] || *(uint32_t *)pid_state_arr)
         return 3;
-    if (shortest > 1 || target > ENCODER_MAX_VAL || !speed || speed > 4095 ||
+    if (target > ENCODER_MAX_VAL || !speed || speed > 4095 ||
         servo_regs_arr[30] != 1 || (servo_regs_arr[18] & 0x10) || low >= high ||
         high > ENCODER_MAX_VAL || target < (unsigned)low || target > (unsigned)high ||
-        phase < low || phase > high || actual < GOAL_MIN+4096 || actual > GOAL_MAX-4096)
+        phase < low || phase > high || actual < GOAL_MIN || actual > GOAL_MAX)
         return 4;
+    if (kind != 2 && (actual < GOAL_MIN+4096 || actual > GOAL_MAX-4096)) return 4;
     int delta = (int)target-phase;
-    if (shortest) {
+    if (kind == 2) {
+        if (!turns || turns < -2047 || turns > 2047 || low != 0 || high != 4095)
+            return 4;
+        /* Finish at the chosen phase in the same direction as the full turns. */
+        if (turns > 0 && delta < 0) delta += 4096;
+        if (turns < 0 && delta > 0) delta -= 4096;
+        delta += turns * 4096;
+    } else if (kind == 1) {
         if (delta > 2048) delta -= 4096;
         else if (delta <= -2048) delta += 4096;
         if ((phase+delta < low || phase+delta > high) && (low != 0 || high != 4095))
             return 4;
     }
-    *accepted = actual + delta;
+    int32_t goal = actual + delta;
+    if (goal < GOAL_MIN || goal > GOAL_MAX) return 4;
+    *start = actual;
+    *accepted = goal;
     *(uint16_t *)(servo_regs_arr + 42) = target;
     *(uint16_t *)(servo_regs_arr + 46) = speed;
     position_pid((int32_t *)pid_state_arr);

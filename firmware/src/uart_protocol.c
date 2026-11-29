@@ -8,6 +8,7 @@
 #include "gd32f1x0.h"
 #include "servo_types.h"
 #include "cal_motion.h"
+#include "encoder_bus.h"
 #include "profile.h"
 #include <stdint.h>
 
@@ -58,7 +59,7 @@ extern uint8_t motor_ctrl_arr[]; extern uint8_t * volatile motor_ctrl;
  * uart_packet_parse — Protocol state machine
  *
  * Called from main loop. Reads bytes from ring buffer, parses
- * Feetech packets using a 6-state machine.
+ * Feetech packets using their declared length and checksum.
  *
  * States:
  *   0: Idle — waiting for 0xFF 0xFF sync
@@ -67,6 +68,7 @@ extern uint8_t motor_ctrl_arr[]; extern uint8_t * volatile motor_ctrl;
  *   3: Got length — waiting for instruction
  *   4: Receiving params
  *   5: Waiting for checksum
+ *   6: Skipping the remaining bytes of a foreign or oversized frame
  *
  * Returns 1 when a complete valid packet is ready for dispatch.
  * ================================================================ */
@@ -92,13 +94,18 @@ uint32_t uart_packet_parse(uint8_t *s)
 {
     uint8_t *ring_base = uart_state_arr;
     uint8_t *ring_sub = uart_state_arr + UART_RING_BUF;
+    static uint32_t last_rx;
+    if (ring_buf_empty(ring_base)) return 0;
+    uint32_t now = encoder_ticks();
+    /* A complete 127-byte DMA batch at 38.4 kbaud takes less than 34 ms.
+     * Discard a stranded partial frame after 50 ms between received batches. */
+    if (now-last_rx > 300000) {
+        s[UART_PARSE_STATE] = 0;
+        s[UART_HISTORY_1] = s[UART_HISTORY_2] = 0;
+    }
+    last_rx = now;
 
-    while (1) {
-        /* Check if ring buffer has data */
-        if (ring_buf_empty(ring_base)) {
-            return 0;
-        }
-
+    do {
         /* Read next byte from ring sub-struct */
         uint8_t byte = ring_read(ring_sub);
 
@@ -107,15 +114,15 @@ uint32_t uart_packet_parse(uint8_t *s)
         s[UART_HISTORY_1] = s[UART_HISTORY_2];
         s[UART_HISTORY_2] = byte;
 
-        /* Check for 0xFF 0xFF sync */
-        if (s[UART_HISTORY_0] == 0xFF && s[UART_HISTORY_1] == 0xFF) {
+        /* All parameter and checksum bytes are binary, including FF FF. */
+        if (!s[UART_PARSE_STATE] && s[UART_HISTORY_0] == 0xFF && s[UART_HISTORY_1] == 0xFF) {
             s[UART_PARSE_STATE] = 1;
         }
 
         switch (s[UART_PARSE_STATE]) {
         case 1: /* Waiting for ID */
             s[UART_SERVO_ID] = servo_regs_arr[5];  /* our servo ID */
-            if (s[UART_SERVO_ID] == byte || byte == 0xFE) {
+            if (byte != 0xFF) {
                 s[UART_PKT_ID] = byte;
                 s[UART_PARSE_STATE] = 2;
             } else {
@@ -134,7 +141,8 @@ uint32_t uart_packet_parse(uint8_t *s)
 
         case 3: /* Waiting for instruction */
             s[UART_PKT_INST] = byte;
-            if (byte == INST_SYNC_WRITE || s[UART_PARAMS_LEFT] < 0x81) {
+            if ((s[UART_PKT_ID] == s[UART_SERVO_ID] || s[UART_PKT_ID] == 0xFE) &&
+                (byte == INST_SYNC_WRITE || s[UART_PARAMS_LEFT] < 0x81)) {
                 if (s[UART_PARAMS_LEFT] == 0) {
                     s[UART_PARSE_STATE] = 5;
                 } else {
@@ -144,7 +152,8 @@ uint32_t uart_packet_parse(uint8_t *s)
                 s[UART_TX_LEN] = 0;
                 s[UART_PKT_CHECKSUM] = 0;
             } else {
-                s[UART_PARSE_STATE] = 0;
+                s[UART_PARAM_IDX] = s[UART_PARAMS_LEFT] + 1;
+                s[UART_PARSE_STATE] = 6;
             }
             break;
 
@@ -154,7 +163,8 @@ uint32_t uart_packet_parse(uint8_t *s)
                 extern uint32_t sync_write_accumulate(uint8_t *s, uint32_t byte_val, int32_t state_idx);
                 uint32_t result = sync_write_accumulate(s, byte, s[UART_PARAM_IDX]);
                 if (result != 0) {
-                    s[UART_PARSE_STATE] = 0;
+                    s[UART_PARAM_IDX] = s[UART_PARAMS_LEFT] - s[UART_PARAM_IDX];
+                    s[UART_PARSE_STATE] = 6;
                     break;
                 }
             } else {
@@ -176,13 +186,21 @@ uint32_t uart_packet_parse(uint8_t *s)
                 s[UART_PKT_CHECKSUM] = expected;
                 s[UART_PARSE_STATE] = 0;
                 if (expected == byte) {
+                    s[UART_HISTORY_1] = s[UART_HISTORY_2] = 0;
                     return 1;  /* Valid packet ready */
                 }
                 s[UART_TX_LEN] = 0;
             }
             break;
+        case 6:
+            if (!--s[UART_PARAM_IDX]) {
+                s[UART_PARSE_STATE] = 0;
+                s[UART_HISTORY_1] = s[UART_HISTORY_2] = 0;
+            }
+            break;
         }
-    }
+    } while (!ring_buf_empty(ring_base));
+    return 0;
 }
 
 /* Build status response packet: [0xFF][0xFF][ID][LEN=2][ERROR][CHECKSUM] */

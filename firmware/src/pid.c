@@ -554,8 +554,11 @@ void __attribute__((noinline)) position_motion_guard(uint8_t *state)
     int32_t *s = (int32_t *)state;
 
     /* Compute 64-bit delta = goal - integrator */
-    int32_t delta_lo = s[8] - s[6];
-    int32_t delta_hi = s[9] - s[7] - (uint32_t)(s[8] < (uint32_t)s[6]);
+    int64_t goal, integrator;
+    memcpy(&goal, state + PID_GOAL_64, sizeof goal);
+    memcpy(&integrator, state + PID_INTEG_64, sizeof integrator);
+    int64_t delta = goal - integrator;
+    int32_t delta_lo = (int32_t)delta, delta_hi = (int32_t)(delta >> 32);
 
     /* Dispatch to profile based on speed limit */
     if (s[2] == 0) {
@@ -568,7 +571,7 @@ void __attribute__((noinline)) position_motion_guard(uint8_t *state)
     int32_t punch_div = *(int32_t *)(pwm_ctrl_arr + PWM_PUNCH_DIV);
     int32_t scale = (punch_div * 10000) / punch_div;
 
-    int64_t integrator = ((int64_t)s[7] << 32) | (uint32_t)s[6];
+    memcpy(&integrator, state + PID_INTEG_64, sizeof integrator);
     int32_t position = (int32_t)(integrator / (int64_t)scale);
     *(int32_t *)(pwm_ctrl_arr + PWM_GOAL_POS) = position;
 

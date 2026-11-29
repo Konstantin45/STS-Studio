@@ -233,7 +233,7 @@ m.mem_write(sr+40,b'\0');m.mem_write(sr+5,b'\1')
 call('profile_boot')
 caps=bank(0xa2,40)
 assert caps[:4]==b'SC\1\0' and caps[4:16]==uid
-assert caps[38]&1
+assert caps[38]&3==3
 assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,63 | 128))
 identity=bank(0xa6,32)
 manifest=json.loads((build/'manifest.json').read_text())
@@ -426,8 +426,11 @@ m.mem_write(sr+55,b'\1'); m.mem_write(sr+64,bytes(2)); word(pid,0)
 m.mem_write(sr+9,struct.pack('<HH',0,4095)); word(pc+44,1); word(pc+40,100000); word(pc+36,0)
 word(native_motor,symbols['motor_calibrate_vtable'])
 enc=symbols['encoder_ctrl_arr']
-def route(kind,token,goal,rate=64,identity=uid,**kw):
-    request(kind,token,identity+struct.pack('<HH',goal,rate),command_bank=0xa9,**kw)
+def route(kind,token,goal,rate=64,identity=uid,turns=None,**kw):
+    payload=identity+struct.pack('<HH',goal,rate)
+    if turns is not None:
+        payload+=struct.pack('<h',turns)
+    request(kind,token,payload,command_bank=0xa9,**kw)
     return struct.unpack('<3sBIiHH',bank(0xa9,16))
 def measured(value):
     word(enc+4,value&0xffffffff)
@@ -464,7 +467,61 @@ for controller in (0,1):
     for start,target,goal in ((4070,25,25),(4121,4070,8166),(-26,4070,-26)):
         measured(start);native_go(target)
         assert routed_goal()==(goal,goal*10000)
+    # Full output turns start from the position measured when each request is accepted.
+    for start,target,turns,goal in ((4095,0,30,31*4096),(0,4095,-30,-30*4096-1),
+                                   (1024,512,30,31*4096+512),(-17,4079,-30,-30*4096-17)):
+        token+=1
+        measured(start)
+        result=route(2,token,target,rate=4095,turns=turns)
+        assert result==(b'RT\1',0,token,goal,target,4095) and routed_goal()==(goal,goal*10000)
+        receipt=bank(0xa9,20)
+        assert receipt[:16]==bank(0xa9,16) and struct.unpack_from('<i',receipt,16)==(start,)
+        measured(start+150)
+        assert route(2,token,target,rate=4095,turns=turns)==result
+        assert bank(0xa9,20)==receipt and routed_goal()==(goal,goal*10000)
+        if controller==1 and start in (4095,0):
+            # Run the actual trajectory to its endpoint with a finite speed and acceleration.
+            # The output feedback loop receives this position; a modulo-only target stops early.
+            m.mem_write(pid+24,struct.pack('<q',start*10000))
+            word(pid+12,0)
+            word(pid+8,100)
+            previous=start
+            for step in range(34000):
+                call('position_motion_guard',pid)
+                profiled=current_word(pc+12)
+                assert 0 <= (profiled-previous)*(1 if turns>0 else -1) <= 5
+                previous=profiled
+                if profiled==goal:
+                    break
+            assert profiled==goal and step>30000, (start,profiled,goal,step)
+    # A fresh Enter (new token) starts another relative move from the new position.
+    token+=1
+    measured(goal)
+    assert route(2,token,target,turns=turns)[3]==goal+turns*4096
+    token+=1
+    measured(0)
+    assert route(2,token,0,turns=30)[3]==30*4096
+    assert route(2,token,0,turns=-30)[1]==1 and routed_goal()[0]==30*4096
+    # Exercise both continuous goal boundaries with scaled values above 32 bits.
+    for start,turns,phase,goal in ((0,2047,4095,8388607),(2,-2047,1,-8384511),
+                                  (-4094,-2047,1,-8388607)):
+        token+=1
+        measured(start)
+        assert route(2,token,phase,turns=turns)[3]==goal and routed_goal()==(goal,goal*10000)
+        m.mem_write(pid+24,struct.pack('<q',start*10000))
+        word(pid+12,0)
+        word(pid+8,0)
+        call('position_motion_guard',pid)
+        integrator=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+        assert (integrator-start*10000)*(1 if turns>0 else -1)>0
+    for start,turns in ((8388600,1),(-8388600,-1),(0,0),(0,2048),(0,-2048)):
+        measured(start);token+=1
+        assert route(2,token,0,turns=turns)[1]==4 and routed_goal()[0]==goal
+    for kind,turns in ((2,None),(0,30),(1,-30),(3,30)):
+        token+=1
+        assert route(kind,token,0,turns=turns)[1]==1 and routed_goal()[0]==goal
 measured(4070); m.mem_write(sr+9,struct.pack('<HH',10,4090))
+assert route(2,2200,25,turns=1)[1]==4 and routed_goal()[0]==goal
 assert route(1,2100,25)[1]==4
 assert route(0,2101,25)[1]==0
 assert route(1,2102,4050)[1]==0
@@ -483,8 +540,66 @@ measured(-4096+30)
 assert route(0,2107,30)==last and routed_goal()==(30,300000)
 for inst,addr in ((3,2),(3,254),(4,1),(0x83,254)):
     assert route(1,2108,4000,instruction=inst,target=addr)==last
+
+# Drive the actual USART IDLE interrupt with the received bytes in its DMA ring.
+m.mem_map(0x40004000,4096)
+m.mem_map(0x40020000,4096)
+usart, dma_count = 0x40004400, 0x4002005c
+ring=symbols['uart_state_arr']
+call('ring_buf_obj_init',ring)
+call('uart_state_init',native_motor)
+word(native_motor,symbols['motor_calibrate_vtable'])
+rx=120
+m.mem_write(ring+8,struct.pack('<H',rx))
+word(usart+28,0x10)
+def irq_receive(chunk):
+    global rx
+    for byte in chunk:
+        m.mem_write(ring+16+rx,bytes([byte]))
+        rx=(rx+1)%128
+    word(dma_count,128-rx)
+    call('USART1_IRQHandler')
+def sts_write(parameters,node=1):
+    data=bytes([node,len(parameters)+2,3])+parameters
+    return b'\xff\xff'+data+bytes([~sum(data)&255])
+def wire_turns(token,turns,node=1):
+    return sts_write(b'\xa9'+struct.pack('<BI12sHHh',2,token,uid,1024,64,turns),node)
+m.mem_write(sr+9,struct.pack('<HH',0,4095)); m.mem_write(sr+8,b'\0')
+measured(1024)
+for token,turns in ((3011,1),(3012,-1),(0x01ffff30,-30),(0xffffffff,30)):
+    frame=wire_turns(token,turns)
+    # Unchanged STS framing, including split headers/parameters and DMA wraparound.
+    for chunk in (frame[:1],frame[1:8],frame[8:-1],frame[-1:]):
+        irq_receive(chunk)
+    receipt=struct.unpack('<3sBIiHHi',bank(0xa9,20))
+    assert receipt==(b'RT\1',0,token,1024+4096*turns,1024,64,1024), (turns,receipt)
+before=bank(0xa9,20)
+bad=wire_turns(3016,-1)
+irq_receive(bad[:-1]+bytes([bad[-1]^1]))
+assert bank(0xa9,20)==before
+irq_receive(wire_turns(3017,-1,node=2))
+assert bank(0xa9,20)==before
+irq_receive(wire_turns(3018,-1))
+assert struct.unpack_from('<Ii',bank(0xa9,20),4)==(3018,-3072)
+# A missing checksum consumes the next FF, then the header recovers on the
+# following FF and address. Complete foreign packets consume their own length.
+irq_receive(wire_turns(3019,-1)[:-1]+wire_turns(3020,1))
+assert struct.unpack_from('<Ii',bank(0xa9,20),4)==(3020,5120)
+irq_receive(sts_write(b'\xf0'+wire_turns(3021,-1),node=2)+wire_turns(3022,1))
+assert struct.unpack_from('<Ii',bank(0xa9,20),4)==(3022,5120)
+# Explicitly exercise a checksum equal to FF immediately before another prefix.
+ff_token=next(t for t in range(4000,4600) if wire_turns(t,-1)[-1]==255)
+irq_receive(wire_turns(ff_token,-1)+wire_turns(3023,1))
+assert struct.unpack_from('<Ii',bank(0xa9,20),4)==(ff_token,-3072)
+irq_receive(b'')
+assert struct.unpack_from('<Ii',bank(0xa9,20),4)==(3023,5120)
+irq_receive(wire_turns(3024,-30)[:9])
+ready(400000)  # A truncated frame times out before the next addressed request.
+irq_receive(wire_turns(3025,-30))
+assert struct.unpack_from('<Ii',bank(0xa9,20),4)==(3025,1024-30*4096)
+print('Compiled USART IDLE IRQ accepted binary signed turns through DMA wrap, split reads, embedded FF FF, checksum errors, foreign traffic, adjacent frames and truncated-frame recovery.')
 m.mem_write(0x20000000,native_initial_ram)
-print('Compiled UART passed single-command scale and shortest goals, seam and half-turn rules, both controller modes, sector limits, UID and torque checks, duplicate and unaddressed writes.')
+print('Compiled UART passed scale, shortest and signed relative turns, including full +30 and -30 turn trajectories, both controllers, signed target bounds, sector limits, anchored receipts, and duplicate commands.')
 
 # Two independently clocked encoder streams, driven through the compiled estimator.
 # Start just before the uint32 clock wraps and cross each sensor's zero in both directions.

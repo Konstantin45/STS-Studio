@@ -25,8 +25,11 @@ static struct {
     uint32_t token;
     int32_t accepted;
     uint16_t target, speed;
-} route = {{'R','T',1},1,0,0,0,0};
+    int32_t start;
+} route = {{'R','T',1},1,0,0,0,0,0};
+_Static_assert(sizeof route == 20, "position route receipt layout");
 static uint8_t route_kind;
+static int16_t route_turns;
 
 static const uint8_t *page(int slot) { return (const uint8_t *)(0x08006800u+(unsigned)slot*PAGE_BYTES); }
 static uint16_t u16(const uint8_t *p) { uint16_t x; memcpy(&x,p,2); return x; }
@@ -50,18 +53,21 @@ static int same_unit(const uint8_t *expected) { uint8_t uid[12]; read_uid(uid); 
 int route_command(const uint8_t *p, unsigned len)
 {
     uint32_t token = len >= 5 ? u32(p+1) : 0;
-    uint16_t target = len == 21 ? u16(p+17) : 0, speed = len == 21 ? u16(p+19) : 0;
+    uint16_t target = len >= 21 ? u16(p+17) : 0, speed = len >= 21 ? u16(p+19) : 0;
+    int16_t turns = len == 23 ? (int16_t)u16(p+21) : 0;
     unsigned result = 1;
-    if (len == 21 && token) {
+    if (token && ((len == 21 && p[0] < 2) || (len == 23 && p[0] == 2))) {
         if (!same_unit(p+5)) result = 2;
         else if (token == route.token) {
-            if (p[0] == route_kind && target == route.target && speed == route.speed) return route.result ? -1 : (int)len;
+            if (p[0] == route_kind && turns == route_turns && target == route.target && speed == route.speed)
+                return route.result ? -1 : (int)len;
         } else if (motion_exclusive() || profile_preview() || !encoder_output_fresh() || dual_faulted()) result = 3;
-        else result = route_position(target,speed,p[0],&route.accepted);
+        else result = route_position(target,speed,p[0],turns,&route.accepted,&route.start);
     }
     route.result = result;
     route.token = token;
     route_kind = len ? p[0] : 0;
+    route_turns = turns;
     route.target = target;
     route.speed = speed;
     return result ? -1 : (int)len;
@@ -148,7 +154,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         out[20]=1;out[21]=1;out[22]=2;out[23]=63 | 128;
         put32(out+24,generation());put32(out+28,6000000);
         out[32]=PROFILE_BYTES&255;out[33]=PROFILE_BYTES>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
-        out[38]=1;
+        out[38]=3; /* Bit 0: native kinematics. Bit 1: signed relative-turn route. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());
@@ -166,8 +172,8 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         uint32_t staged=stage<0?0:u32(page(stage)+28);
         put32(out+4,trial?staged:(active<0?crc32(defaults,PROFILE_BYTES):u32(page(active)+28)));
         put32(out+8,staged);put32(out+12,generation());
-    }else if(address==0xa9 && len==sizeof route){
-        memcpy(out,&route,sizeof route);
+    }else if(address==0xa9 && (len==16 || len==sizeof route)){
+        memcpy(out,&route,len);
     }else if(address==0xaa)return kinematics_read(out,len);
     else if(address>=0xb0 && address<=0xb8){
         unsigned offset=(address-0xb0)*PROFILE_CHUNK;

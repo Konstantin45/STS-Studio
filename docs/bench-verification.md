@@ -20,3 +20,9 @@ The servo had latched the overtemperature flag (0x04) with a 70 °C limit. The t
 The compiled 0.1.2 test exercised the ADC interrupt, both board layouts and the foreground filter. A synthetic sequence of 37, 120 and 37 °C during steady operation kept the reported temperature at 37 °C and the alarm clear. Sustained 80 °C triggered the alarm, including at startup. A single cold outlier kept an active alarm set.
 
 On the physical unit, the loader confirmed 399 blocks and build ID `3ba4884f06f5519241e07c354ef1e007`. All 45 native settings bytes and the 264-byte calibration payload matched the backup. In Dual feedback mode, the reported output settled at 116.46°, 121.46°, 111.45° and 116.46°. All 29 status observations during this run reported 37 °C. The motor and output encoders both recorded movement in both directions. Torque was released at the end with both alarm registers clear.
+
+## Relative output turns in 0.1.4
+
+An intermediate build accepted +1 on the bench but returned a stale receipt for −1. The UART receiver mistook the two bytes that encode −1 for the start of a packet. The corrected receiver uses frame length and checksum to read the payload. Compiled tests exercise +1, −1, +30 and −30 through the receive path, including request tokens with adjacent 0xFF bytes and recovery after damaged frames.
+
+The physical STS3215 acknowledged all 404 blocks of build `e017df1754e4434b5bb7ba6d02573997`. Its 45 persistent settings bytes and active 264-byte calibration profile matched the backup. Studio requested one additional output revolution in each direction in Dual feedback mode, with the final angle set to the starting angle. The output encoder measured +4,096 and −4,096 counts. Both moves settled at native position 990. The motor encoder measured +345.16 and −345.18 revolutions. All 128 sampled temperatures were 37 °C. Studio released torque and restored the prior speed setting. Both alarm indicators were clear.
