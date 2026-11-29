@@ -1,6 +1,6 @@
 # Servo bus and calibration storage
 
-This design targets an STS3215 with a GD32F130F6P6TR, an AS5600 on the output, and an MT6701 on the motor. The v1 build implements the ordinary STS bus, device identity, timestamped telemetry, bounded calibration motion, trial profiles and two persistent calibration slots. The ARM emulator exercises the compiled application. Physical flash behavior, motion performance and interoperability require separate hardware checks. [Firmware and wire layouts](../firmware/README.md)
+This design targets an STS3215 with a GD32F130F6P6TR, an AS5600 on the output, and an MT6701 on the motor. The v1 build implements the ordinary STS bus, device identity, timestamped telemetry, bounded calibration motion, trial profiles and two persistent calibration slots. The ARM emulator exercises the compiled application. Physical flash behavior, motion performance and interoperability require separate hardware checks. [Firmware and wire layouts](../firmware/README.md) · [Native packet dispatcher](../firmware/src/uart_protocol.c)
 
 ## What travels on the cable
 

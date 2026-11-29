@@ -4,14 +4,16 @@ Target board 1 uses a GD32F130F6P6TR, MT6701 motor encoder and AS5600 output enc
 
 ## Build
 
-Use Linux or WSL with Bash, Make, Git, Arm GNU embedded GCC and newlib-nano. Python needs PyCryptodome for the encoded image and Unicorn for the ARM test. Run from the repository root.
+Use Linux or WSL with Bash, GNU Make, Arm GNU embedded GCC, binutils and newlib-nano. Python needs PyCryptodome for the encoded image and Unicorn for the ARM test. Run from the repository root.
 
 ```sh
 bash firmware/build.sh
 python3 firmware/tests/test_device_elf.py build/firmware
 ```
 
-The build fetches a pinned Git revision, applies two patches in a temporary tree and records checksums and build identity in `build/firmware/manifest.json`. Set `STS_UPSTREAM` to a Git clone containing the pinned revision for an offline build. `PYTHON` may select a Python environment containing PyCryptodome. The raw binary, encoded update, ELF and map are build outputs. The bootloader consumes the encoded update. Verify the manifest and image identity against a trusted release before installation. Connect only the individual target servo while updating firmware. [Upstream firmware](https://github.com/0o8o0-blip/sts3215-firmware/tree/24ba15ba80bfe8213684c6bb4523a7d7ee079998)
+The complete build inputs live in this directory. After installing the toolchain and Python dependencies, a checkout builds offline. The [native UART implementation](src/uart_protocol.c), [register map](src/servo_regs.c), [controller](src/dual_feedback.c), [linker and startup files](linker/), [vendor headers](lib/) and [image packager](tools/encrypt.py) can be inspected directly. The original authors and source revisions are listed in [Sources and attribution](../THIRD_PARTY.md).
+
+The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and manifest to `build/firmware/`. Set `PYTHON` to choose the interpreter containing PyCryptodome. The manifest records the compiler version and a normalized source-tree digest. For the released 0.1.0 input tree and GCC 13.2.1, the builder reproduces the original identity and checks both images against their recorded SHA-256 digests. Other source/compiler combinations get their own identity. Verify the manifest against a trusted release and connect only the individual target servo for installation.
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
 

@@ -1,0 +1,12 @@
+[
+  {
+    "version": "0.1.0",
+    "compiler": "13.2.1",
+    "source_sha256": "6352fd27b7117d5bc900270387700fd6bf6c277a8d42d43688794c65623f8970",
+    "build_id": "a324083ecfb4dbb4bdcb339c6109d067",
+    "artifacts": {
+      "sts3215-f6p6.bin": "e363804030356dcf1e03cdd221e60abdb2b1644235440b9e002f6b1df8864875",
+      "sts3215-f6p6.enc": "5c398792d39160b4673e7ccee3430a6961edd33935185dd9818f305bdba22295"
+    }
+  }
+]
