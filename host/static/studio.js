@@ -299,24 +299,49 @@ function render() {
     $('profile-box').hidden = !capable;
     $('profile-details').hidden = !report;
     $('profile-save').disabled = !report;
-    $('profile-apply').disabled = active || maintenance || !(report && candidate && candidate.uid === d?.uid);
+    $('archive-format-option').hidden = !candidate;
+    const archiveSchema = candidate && Number.parseInt(candidate.payload_hex.slice(0, 2), 16);
+    const targetSchema = $('archive-format').value === 'original' ? archiveSchema : Number($('archive-format').value);
+    $('archive-format').querySelector('[value="2"]').disabled = report?.max_profile_schema !== 2;
+    $('profile-apply').disabled = active || maintenance || !(report && candidate && candidate.uid === d?.uid) ||
+      targetSchema > report?.max_profile_schema;
     $('profile-rollback').disabled = active || maintenance || !(
       report &&
       report.previous_generation != null &&
       report.previous_generation !== 0
     );
-    $('profile-pending').textContent = candidate
+    $('profile-pending').textContent = candidate && targetSchema > report?.max_profile_schema
+      ? 'This firmware supports schema 1. Choose that format to restore the base settings and rotor map.'
+      : candidate
       ? 'Opened generation ' + candidate.generation + ' · ' + candidate.uid
       : '';
     if (report)
       fields($('profile-details'), [
         ['Active generation', report.generation],
+        ['Active profile schema', report.schema],
         ['CRC32', Number(report.crc32).toString(16).padStart(8, '0')],
         ['Previous generation', report.previous_generation ?? 'None'],
-        ...Object.entries(report.parameters || {}).map(([k, v]) => [k.replaceAll('_', ' '), v])
       ]);
   }
   $('tuning-box').hidden = !(capable && report);
+  $('tune-form').querySelector('button').disabled = active || maintenance;
+  const precisionMask = report?.precision_mask || 0;
+  $('precision-box').hidden = !precisionMask;
+  $('precision-box').disabled = !precisionMask;
+  $('precision-position').hidden = !(precisionMask & 1);
+  $('precision-velocity').hidden = !(precisionMask & 2);
+  if (precisionMask) {
+    const status = report.precision_status;
+    const running = (bit) => status.active_flags & bit ? 'Regulating' : status.configured_flags & bit ? 'Configured, inactive' : 'Off';
+    fields($('precision-status'), status ? [
+      ...(precisionMask & 1 ? [['Motor position', running(1)], ['Output bias', status.bias_counts + ' counts'],
+        ['Rotor minus output', status.rotor_delta_ticks + ' motor ticks']] : []),
+      ...(precisionMask & 2 ? [['Velocity feedforward', running(2)], ['Applied feedforward', status.feedforward_pwm + ' PWM']] : []),
+      ['Output tracking error', status.tracking_error_counts + ' counts'],
+      ['PWM saturation', status.saturated ? 'Yes' : 'No'],
+      ['Motor updates at last read', status.motor_updates]
+    ] : [['Operating status', report.precision_error || 'Unavailable']]);
+  }
   const nextTuning = report ? report.uid + ':' + report.generation : '';
   if (nextTuning !== tuningKey) {
     tuningKey = nextTuning;
@@ -328,7 +353,14 @@ function render() {
         kp: p.velocity_kp,
         ki: p.velocity_ki,
         limit: p.pwm_limit,
-        map: p.map_percent
+        map: p.map_percent,
+        bias: Number(p.motor_position || 0),
+        'bias-limit': p.bias_limit_counts || 0,
+        'bias-rate': p.bias_rate_counts_s || 0,
+        ff: Number(p.velocity_feedforward || 0),
+        'ff-positive': p.feedforward_positive_gain || 0,
+        'ff-negative': p.feedforward_negative_gain || 0,
+        'ff-limit': p.feedforward_limit_pwm || 0
       }))
         $('tune-' + key).value = value;
     }
@@ -446,6 +478,7 @@ function render() {
   const jointAvailable = Boolean(d?.uid && !active && !maintenance);
   for (const id of ['joint-read', 'joint-save', 'joint-capture']) $(id).disabled = !jointAvailable;
   const joint = state.joint || {};
+  $('joint-reset').hidden = !jointAvailable || !Object.keys(joint.captures || {}).length;
   fields($('joint-summary'), [
     ...Object.entries(joint.captures || {}).map(([k, v]) => [
       k.replaceAll('_', ' '),
@@ -671,9 +704,11 @@ $('profile-file').onchange = async (e) => {
     if (f.size > 20000) throw Error('Choose a Studio profile archive.');
     const data = JSON.parse(await f.text());
     if (!report) await readProfile();
-    if (data.uid !== report.uid || !/^([0-9a-f]{2}){264}$/i.test(data.payload_hex))
+    if (data.uid !== report.uid || !/^(?:01[0-9a-f]{526}|02[0-9a-f]{542})$/i.test(data.payload_hex) ||
+        !Number.isInteger(data.crc32))
       throw Error('The profile does not match this device or payload format.');
     candidate = data;
+    $('archive-format').value = 'original';
     notice('');
     render();
   } catch (err) {
@@ -690,6 +725,8 @@ async function changeProfile(kind) {
     if (kind === 'apply') {
       if (!candidate) return;
       args.payload_hex = candidate.payload_hex;
+      args.archive_crc32 = candidate.crc32;
+      if ($('archive-format').value !== 'original') args.target_schema = Number($('archive-format').value);
     }
     await api('profile_' + kind, args);
     await readProfile();
@@ -701,6 +738,7 @@ async function changeProfile(kind) {
   }
 }
 $('profile-apply').onclick = () => changeProfile('apply');
+$('archive-format').onchange = render;
 $('profile-rollback').onclick = () => changeProfile('rollback');
 $('tune-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -714,6 +752,17 @@ $('tune-form').onsubmit = async (e) => {
     'limit',
     'map'
   ].map((k, i) => Number($('tune-' + k).value) / (i === 4 ? 10 : 1));
+  if (report.precision_mask) {
+    const val = (key) => Number($('tune-' + key).value);
+    const flags = (val('bias') | (val('ff') << 1)) & report.precision_mask;
+    const tail = [val('bias-limit'), val('bias-rate'), val('ff-positive') * 64, val('ff-negative') * 64, val('ff-limit')];
+    if (bytes[0] === 2 || flags || tail.some((n) => n !== 0)) {
+      if (bytes[0] === 1) bytes.push(...Array(8).fill(0));
+      bytes[0] = 2;
+      bytes[7] = flags;
+      bytes.splice(264, 5, ...tail);
+    }
+  }
   await action('profile_apply', {
     id: report.id,
     uid: report.uid,
@@ -757,6 +806,7 @@ $('analysis-method').onchange = () => {
   $('optical-index-label').hidden = $('analysis-method').value !== 'optical';
 };
 $('joint-read').onclick = () => action('joint_status', { id: state.selected });
+$('joint-reset').onclick = () => action('joint_reset', { id: state.selected });
 $('joint-role').onchange = () => {
   const angle = $('joint-role').value.startsWith('reference_');
   $('joint-angle-label').hidden = !angle;

@@ -23,6 +23,12 @@ Use **Analyze demo** for a hardware-free replay or **Analyze files** to plot upl
 
 **Firmware** installs compatible encoded images onto one physically isolated servo. Choose the board, enter the release manifest's digest and build ID, and save the active profile when available. The status displays acknowledged blocks and the post-restart verification outcome. The separate adapter maintenance operation requires a compatible target, a matching image digest and released servos on the bus.
 
+### Experimental precision controls
+
+Devices that advertise the extended profile can use an additional motor-position loop with slow output bias, velocity feedforward, or both. The Calibration tab reads the configured and regulating flags from the servo. **Read profile** refreshes those flags, the output tracking error, the actuator saturation and the motor update counter. Verify the encoder signs and gearbox ratio on each modified servo before commissioning motor-position control.
+
+Schema 1 stores 264 bytes. Schema 2 stores 272 bytes, including the same 256-byte rotor map. Opening a schema 1 archive keeps both precision features off. When restoring a schema 2 archive to older firmware, select **Schema 1 · discard precision settings** to retain the base settings and map. The host checks the archived CRC32 before conversion and verifies the installed bytes afterward. Automatic rotor-map fitting preserves the precision flags and coefficients of the active profile.
+
 ## Use from an MCP client
 
 Start Studio once. `python host/studio.py --no-browser` starts the same workspace headless. Running the plain launcher later opens the window. Register an MCP stdio server using an absolute Python executable and an absolute path to `host/mcp_server.py`. A client configuration typically looks like this.

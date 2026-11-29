@@ -93,6 +93,19 @@ class FakeWire:
 
 
 class Tests(unittest.TestCase):
+    def test_commissioning_commands_reachable_from_mcp(self):
+        import calibration_replay
+        import calibration_workflow
+        import profile_transactions
+
+        native = (
+            controls.COMMANDS
+            + calibration_workflow.COMMANDS
+            + calibration_replay.COMMANDS
+            + profile_transactions.COMMANDS
+        )
+        self.assertFalse(set(native) - set(mcp_server.SPECS))
+
     def test_native_settings_lock_and_manual_motion(self):
         raw = bytearray(87)
         raw[3:6] = bytes((9, 3, 17))

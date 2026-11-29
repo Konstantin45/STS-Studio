@@ -1,0 +1,139 @@
+"""Cross-version profile archives, declared capabilities and rotor calibration preservation."""
+import struct
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import profile_transactions as profiles
+
+
+def legacy():
+    return bytes([1, 1, 6, 12, 5, 12, 100, 0]) + bytes(range(256))
+
+
+def extended():
+    return bytes([2, 1, 6, 12, 5, 12, 100, 3]) + bytes(range(256)) + bytes([6, 2, 16, 64, 30, 0, 0, 0])
+
+
+def read_banks(payload, flags=127, schema=2, mask=3):
+    uid = bytes(range(12))
+    descriptor = bytearray(40)
+    descriptor[:4], descriptor[4:16], descriptor[23] = b'SC\x01\0', uid, flags
+    struct.pack_into('<HBBBB', descriptor, 32, len(payload), 32, 1, schema, mask)
+    def read(port, node, address, length):
+        if node != 1:
+            raise AssertionError(node)
+        if address == 40:
+            return b'\x00'
+        if address == 0xa2:
+            return bytes(descriptor)
+        if address == 0xa3:
+            return b'SP\x01' + struct.pack('<BIIIIHBBII', 0, 5, zlib.crc32(payload), 0, 0, 0, 4, 0, 0, 4)
+        if address == 0xa8:
+            return b'MP\x01\x00' + struct.pack('<BBBbiiiI', 3, 1, 1, -10, -1380, -4, -3, 101)
+        if 0xb0 <= address <= 0xb8:
+            start = (address - 0xb0) * 32
+            chunk = payload[start:start+32]
+            if length != len(chunk):
+                raise AssertionError((length, len(chunk)))
+            return chunk
+        raise AssertionError(address)
+    return read
+
+
+class ProfileSchemaTests(unittest.TestCase):
+    def test_report_active_length_independent_of_capability(self):
+        port = object()
+        for payload, flags, schema in [(legacy(), 63, 1), (legacy(), 127, 2), (extended(), 127, 2)]:
+            with self.subTest(schema=schema, size=len(payload)), patch.object(
+                    profiles, 'read_registers', side_effect=read_banks(payload, flags, schema)) as reads:
+                report = profiles._read(port, 1)
+                self.assertEqual(report['payload_hex'], payload.hex())
+                self.assertEqual(report['schema'], payload[0])
+                self.assertEqual(report['max_profile_schema'], schema)
+                self.assertEqual(0xa8 in [c.args[2] for c in reads.call_args_list], schema == 2)
+                if schema == 2:
+                    self.assertEqual(report['precision_status']['bias_counts'], -.25)
+                    self.assertEqual(report['precision_status']['feedforward_pwm'], -10)
+                if payload[0] == 2:
+                    self.assertEqual(report['parameters']['feedforward_positive_gain'], .25)
+        for flags, schema in [(63, 2), (127, 1)]:
+            with patch.object(profiles, 'read_registers', side_effect=read_banks(extended(), flags, schema)):
+                with self.assertRaisesRegex(ValueError, "size"):
+                    profiles._read(port, 1)
+
+    def test_lossless_upgrade_and_explicit_downgrade(self):
+        fresh = profiles.convert(legacy(), 2)
+        self.assertEqual(fresh, bytes([2])+legacy()[1:]+bytes(8))
+        self.assertEqual(profiles.convert(fresh, 1), legacy())
+        self.assertEqual(profiles.convert(extended(), 1), legacy())
+        with patch.object(profiles, 'read_registers', side_effect=read_banks(legacy(), 63, 1)), patch.object(
+                profiles, 'send_write') as writes:
+            session = SimpleNamespace(selected=1, serial=object())
+            args = dict(id=1, uid=bytes(range(12)).hex(), expected_generation=5, payload_hex=extended().hex())
+            with self.assertRaisesRegex(ValueError, 'advertise'):
+                profiles.execute(session, 'profile_apply', args)
+            result = profiles.execute(session, 'profile_apply', dict(args, target_schema=1))
+            self.assertEqual(result['payload_hex'], legacy().hex())
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                profiles.execute(session, 'profile_apply', dict(args, target_schema=1, archive_crc32=0))
+            writes.assert_not_called()
+
+    def test_extended_ranges_and_mask_before_any_write(self):
+        for index, value in [(7, 4), (264, 0), (264, 9), (265, 9), (266, 129), (267, 129), (268, 61), (271, 1)]:
+            bad = bytearray(extended())
+            bad[index] = value
+            with self.subTest(index=index, value=value), self.assertRaisesRegex(ValueError, 'ranges'):
+                profiles.validate(bad)
+        with patch.object(profiles, 'read_registers', side_effect=read_banks(legacy(), mask=1)), patch.object(
+                profiles, 'send_write') as writes:
+            with self.assertRaisesRegex(ValueError, 'advertise'):
+                profiles.stage_candidate(object(), 1, bytes(range(12)).hex(), 5, extended())
+            writes.assert_not_called()
+
+    def test_staging_uses_target_payload_size_with_legacy_slot_active(self):
+        for payload in (legacy(), extended()):
+            chunks = []
+            def write(port, node, operation, token, tail=b''):
+                if operation == 1:
+                    _, generation, size, crc = struct.unpack('<12sIHI', tail)
+                    self.assertEqual((generation, size, crc), (5, len(payload), zlib.crc32(payload)))
+                elif operation == 2:
+                    self.assertEqual(int.from_bytes(tail[:2], 'little'), sum(map(len, chunks)))
+                    chunks.append(tail[2:])
+                return dict(stage_tx=token, flags=3)
+            with patch.object(profiles, 'read_registers', side_effect=read_banks(legacy())), patch.object(
+                    profiles, '_write', side_effect=write):
+                profiles.stage_candidate(object(), 1, bytes(range(12)).hex(), 5, payload)
+                self.assertEqual(b''.join(chunks), payload)
+                self.assertEqual(len(chunks[-1]), len(payload)-256)
+
+    def test_rotor_fit_preserves_precision_flags_and_every_tail_byte(self):
+        import calibration_workflow as flow
+        import numpy as np
+        fitted = np.full((128, 2), -5, dtype=np.int8)
+        for initial in [legacy(), extended(), bytes([2])+legacy()[1:]+extended()[264:]]:
+            with self.subTest(initial=initial[:8]), tempfile.TemporaryDirectory() as directory:
+                run = SimpleNamespace(active={'payload_hex': initial.hex()}, progress=Mock(), sweep=Mock(return_value=[]),
+                                      directory=Path(directory), metrics={}, compare_candidate=Mock())
+                fold = dict(knots=fitted.tolist(), improves_both=True, all_validation_bins_repeated=True)
+                with patch.object(flow, 'rotor_map', return_value=fold) as fit:
+                    flow.Run.rotor(run)
+                sent = run.compare_candidate.call_args.args[0]
+                self.assertEqual(sent, initial[:8]+fitted.tobytes()+initial[264:])
+                self.assertEqual(fit.call_args.kwargs['active_knots'].shape, (128, 2))
+
+        armed = bytearray(extended())
+        armed[1] = 0
+        run = SimpleNamespace(active={'payload_hex': armed.hex()}, metrics={}, sweep=Mock(), compare_candidate=Mock())
+        flow.Run.rotor(run)
+        run.sweep.assert_not_called()
+        run.compare_candidate.assert_not_called()
+        self.assertIn('retained', run.metrics['profile_decision'])
+
+
+if __name__ == '__main__':
+    unittest.main()

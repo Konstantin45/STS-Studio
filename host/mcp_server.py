@@ -32,8 +32,9 @@ SPECS = {
     "export": ("Export retained raw device samples as CSV.", {}, []),
     "profile_read": ("Read the active profile on the selected physical servo.", {"id": INTEGER}, ["id"]),
     "profile_apply": (
-        "Apply a profile to its identified servo and verify readback.",
-        {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "payload_hex": STRING},
+        "Apply a complete profile and verify readback. An explicit target_schema of 1 strips schema 2 precision settings.",
+        {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "payload_hex": STRING,
+         "target_schema": {"type": "integer", "enum": [1, 2]}, "archive_crc32": INTEGER},
         ["id", "uid", "expected_generation", "payload_hex"],
     ),
     "profile_rollback": (
@@ -94,6 +95,7 @@ SPECS = {
         [],
     ),
     "joint_status": ("Read the host-side joint references for a servo.", {"id": INTEGER}, ["id"]),
+    "joint_reset": ("Clear unsaved captured poses for the selected physical unit.", {"id": INTEGER}, ["id"]),
     "joint_capture": (
         "Capture the physical joint reference or the native travel limit without moving the axis.",
         {

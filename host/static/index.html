@@ -296,6 +296,7 @@
               <button id="joint-capture" class="outline">Capture current pose</button>
             </form>
             <dl id="joint-summary"></dl>
+            <button id="joint-reset" class="outline" hidden>Clear captured poses</button>
             <form id="joint-settings">
               <label>Joint name<input type="text" id="joint-name" maxlength="64" required /></label
               ><label
@@ -318,6 +319,13 @@
               <button class="outline" id="profile-rollback" disabled>Restore previous generation</button>
             </div>
             <p id="profile-pending"></p>
+            <label id="archive-format-option" hidden>Restore format
+              <select id="archive-format">
+                <option value="original">Original profile</option>
+                <option value="1">Schema 1 · discard precision settings</option>
+                <option value="2">Schema 2 · keep both precision features off when upgrading</option>
+              </select>
+            </label>
             <dl id="profile-details" hidden></dl>
           </div>
           <div id="tuning-box" class="card form-card" hidden>
@@ -340,6 +348,27 @@
               <label
                 >Rotor compensation (%)<input id="tune-map" type="number" min="0" max="100" required
               /></label>
+              <fieldset id="precision-box" hidden>
+                <legend>Experimental precision control</legend>
+                <p>Each feature works independently in dual-feedback position control. Slow bias corrects the output after the commanded motion settles. Read the profile to refresh the operating status.</p>
+                <p>The two-direction return target is 0.05°. Verifying it requires an independent measurement at the output shaft.</p>
+                <div id="precision-position">
+                  <label>Motor position and slow output bias<select id="tune-bias">
+                    <option value="0">Off</option><option value="1">Enabled</option>
+                  </select></label>
+                  <label>Bias limit (output counts)<input id="tune-bias-limit" type="number" min="0" max="8" value="0" required /></label>
+                  <label>Bias rate (output counts/s)<input id="tune-bias-rate" type="number" min="0" max="8" value="0" required /></label>
+                </div>
+                <div id="precision-velocity">
+                  <label>Velocity feedforward<select id="tune-ff">
+                    <option value="0">Off</option><option value="1">Enabled</option>
+                  </select></label>
+                  <label>Forward gain (PWM per output count/s)<input id="tune-ff-positive" type="number" min="0" max="2" step="0.015625" value="0" required /></label>
+                  <label>Reverse gain (PWM per output count/s)<input id="tune-ff-negative" type="number" min="0" max="2" step="0.015625" value="0" required /></label>
+                  <label>Feedforward limit (PWM)<input id="tune-ff-limit" type="number" min="0" max="60" value="0" required /></label>
+                </div>
+                <dl id="precision-status"></dl>
+              </fieldset>
               <button class="primary">Apply to servo</button>
             </form>
           </div>
