@@ -65,6 +65,8 @@ AS5600 diagnostics sample CONF, magnetic STATUS, AGC, MAGNITUDE and processed AN
 
 An addressed WRITE to 0xAB takes one opcode and the 12-byte UID. Opcode 1 requests HYST=1 for one second and renews an existing lease. The first request needs a previously acquired CONF. Torque must be released or under bounded A5 control. Opcode 0 ends the trial. Reads never renew the write lease. The device restores original HYST after expiry or cancellation, verifies CONF and retries after a bus fault. The only writable sensor register is the volatile low byte of CONF. Each write preserves its other six bits. A confirmed profile override uses the usual profile transaction and reapplies the setting at startup.
 
+Version 0.2.4 gives requested AS5600 diagnostics a bus slot during closed-loop motion. If no idle slot was available for 3 ms, one auxiliary transfer can delay the next MT6701 read while its preceding sample is less than 0.5 ms old. The next scheduled RAW read needs at least 150 µs of headroom. A stalled auxiliary transfer times out after 0.5 ms. Normal encoder deadlines and the stale-sensor protections stay active.
+
 The 264-byte magnetic profile starts with eight u8 values in order: schema=1, controller (0=native or 1=Dual), outer position gain, inner speed P, speed I, PWM cap in tens, rotor compensation percentage and reserved=0. Allowed ranges are 1–64 for both P gains, 0–120 for I, 1–100 for the cap and 0–100 for the percentage. The remaining bytes are 128 interleaved signed int8 force and friction pairs at absolute MT6701 phase knots. Zero percentage disables both map contributions.
 
 | Profile opcode | Fields after the opcode u8 |

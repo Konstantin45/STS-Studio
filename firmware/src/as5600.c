@@ -7,13 +7,13 @@
 enum { CONF=7, CONF_LOW=8, STATUS=11, ANGLE=14, AGC=26, MAG=27, SECOND=6000000 };
 static const uint8_t registers[]={CONF,STATUS,AGC,MAG,ANGLE};
 static struct {
-    uint8_t tag[3],flags;
+    uint32_t header;
     uint32_t now,raw_tick,angle_tick,meta_tick;
     uint16_t raw,angle,conf;
     uint8_t status,agc;
     uint16_t magnitude;
     uint8_t original,reserved;
-} snapshot={.tag={'A','S',1},.original=255};
+} snapshot;
 _Static_assert(sizeof snapshot==32,"AS5600 diagnostic bank");
 static uint32_t last_read, last_trial, retry_at;
 static uint8_t scanning,trial,dirty,stage,need_write,complete;
@@ -26,7 +26,8 @@ extern uint8_t servo_regs_arr[];
 void as_boot(void)
 {
     uint32_t original=saved_hyst-SAVED_HYST;
-    if (original<=3) { snapshot.original=original; dirty=1; }
+    snapshot.original=original<=3 ? original : 255;
+    dirty=original<=3;
 }
 void as_command(unsigned op)
 {
@@ -84,8 +85,9 @@ int as_read(uint8_t *out,unsigned len,uint32_t raw_tick,uint16_t raw)
     if (len!=sizeof snapshot) return -1;
     snapshot.now=last_read=encoder_ticks();
     scanning=1;
-    snapshot.flags=(!!complete && snapshot.original!=255 && raw_tick!=0) |
+    unsigned flags=(!!complete && snapshot.original!=255 && raw_tick!=0) |
         (trial<<1) | ((dirty && !trial && !as_profile_hyst)<<2) | ((snapshot.original!=255)<<3);
+    snapshot.header=0x00015341u | (flags<<24); /* "AS", version 1, flags */
     snapshot.raw=raw;
     snapshot.raw_tick=raw_tick;
     memcpy(out,&snapshot,len);

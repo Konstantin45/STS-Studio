@@ -1137,3 +1137,44 @@ reset_as_board(True)
 for n in range(0,6): scan_ms(n)
 assert chip[7]==conf_original and getword(symbols['saved_hyst'])==0
 print('Compiled AS5600 profile passed preview, cancellation, commit, power-cycle reapplication, rollback and MCU-only reset during a temporary trial.')
+
+# Simulate a loaded foreground loop. After each raw or motor acquisition, the
+# next control deadline is always <150 us away. The old slack-only scheduler
+# never issued an optional read for this exact event cadence.
+reset_as_board(False)
+as_bank()
+diagnostics=[]
+def short_window(at):
+    set_time(at)
+    if event(0):
+        diagnostics.append((at,m.mem_read(sensor+5,1)[0]))
+        set_time(at+700)   # 117 us for the two-byte I2C transfer
+        as_transfer()
+        return at+700
+    return at
+
+angles=set()
+for n in range(120):
+    base=n*6000
+    set_time(base)
+    assert event(0)==1 and m.mem_read(sensor+5,1)[0]==12
+    call('encoder_start_read',control)
+    set_time(base+1200)
+    m.mem_write(sensor,bytes([6,2,84]))
+    assert call('encoder_read_complete',control)==1
+    call('encoder_bus_output_sample',596)
+    end=short_window(base+1250)
+    set_time(max(base+1500,end)); transaction(3,0x14)
+    set_time(base+3825); transaction(4,0x78)
+    end=short_window(base+3860)
+    set_time(max(base+4500,end)); transaction(3,0x14)
+    set_time(base+5850); transaction(4,0x78)
+    rec=as_bank()
+    if rec[2]&1: angles.add(rec[5])
+assert {reg for _,reg in diagnostics}=={7,11,14,26,27}
+assert all(b-a>=18000 for (a,_),(b,_) in zip(diagnostics,diagnostics[1:]))
+ordered=sorted(angles)
+assert len(ordered)>=7 and max(b-a for a,b in zip(ordered,ordered[1:]))<=16*6000
+_,_,mc,me,_,mg,sc,se,_,sg=timing()
+assert (mc,me,sc,se,sg)==(240,0,120,0,6000) and mg<6000
+print('Compiled loaded-schedule case passed fresh AS5600 scans with zero ordinary slack windows, 1 kHz RAW, 2 kHz motor and sub-1 ms motor gaps.')

@@ -83,7 +83,7 @@ static uint8_t reg, high, low;
 volatile uint32_t encoder_output_error;
 extern void i2c_service_output(uint8_t *state);
 static uint16_t paired_output,as_raw;
-static uint32_t started, total_motor;
+static uint32_t started, total_motor, last_diagnostic;
 static uint16_t previous_motor;
 int encoder_health(uint32_t now,uint16_t *raw,uint32_t *m,uint32_t *o,uint32_t *oldest)
 {
@@ -151,7 +151,7 @@ int encoder_bus_tick(void)
             if (stock_pending==1) ++stock.errors;
             stock_pending = 0;
         } else {
-            if (*state < 6 && now-started >= TIMEOUT) {
+            if (*state < 6 && now-started >= (stock_pending==2 ? TIMEOUT/2 : TIMEOUT)) {
                 uint32_t mask;
                 __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(mask) :: "memory");
                 if (*state < 6) {
@@ -182,25 +182,27 @@ int encoder_bus_tick(void)
             return 1;
         }
         if (!valid_output) return 0;
-        if ((int32_t)(now-motor_due)<0) {
-            /* A 2-byte AS5600 transaction takes ~115 us at 400 kHz.
-             * Give both scheduled control samples priority and >150 us of margin. */
-            if (motor_due-now>900 && stock_due-now>900 && !(bus[0]&STOP) && !(bus[6]&2u)) {
-                uint32_t mask;
-                __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
-                /* Refresh the clock after masking: a UART renewal may have just
-                 * advanced last_trial beyond this tick's initial timestamp. */
-                unsigned r=as_next(clock_now());
-                __asm volatile ("msr primask,%0"::"r"(mask):"memory");
-                if (r) {
-                    encoder_i2c_arr[EI2C_REG_ADDR]=r;
-                    stock_pending=2;
-                    started=now;
-                    return 1;
-                }
+        int32_t motor_slack=(int32_t)(motor_due-now);
+        /* A 2-byte diagnostic read takes ~115 us. Under closed-loop load the
+         * motor can occupy every ordinary slack window. At most once per 3 ms,
+         * let a requested read delay one motor acquisition while its previous
+         * sample is under 0.5 ms old. A due output sample always goes first. */
+        if ((motor_slack>900 || (now-last_diagnostic>=3*STOCK_PERIOD && now-motor.latest<MOTOR_PERIOD)) &&
+            stock_due-now>900 && !(bus[0]&STOP) && !(bus[6]&2u)) {
+            uint32_t mask;
+            __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
+            /* Refresh the clock after masking: a UART renewal may have just
+             * advanced last_trial beyond this tick's initial timestamp. */
+            unsigned r=as_next(clock_now());
+            __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+            if (r) {
+                encoder_i2c_arr[EI2C_REG_ADDR]=r;
+                stock_pending=2;
+                last_diagnostic=started=now;
+                return 1;
             }
-            return 0;
         }
+        if (motor_slack>0) return 0;
         motor_due = advance(motor_due, now, MOTOR_PERIOD);
         started = now;
         reg = 3;
