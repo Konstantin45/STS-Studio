@@ -1,10 +1,11 @@
 """Decode shaft acquisition times independently; keep raw data for export."""
+
 import csv
 import io
 from collections import deque
 from device import MASK, TICK_HZ
 
-HEADER = ('tick_6MHz', 'motor_tick', 'motor_unwrapped', 'output_tick', 'output_raw')
+HEADER = ("tick_6MHz", "motor_tick", "motor_unwrapped", "output_tick", "output_raw")
 DEMO_MAX = 50_000
 
 
@@ -17,7 +18,11 @@ class Trace:
 
     def append(self, row):
         now, mt, rotor, ot, angle = row
-        if not all(0 <= n <= MASK for n in (now, mt, ot)) or not -(1 << 31) <= rotor < 1 << 31 or not 0 <= angle < 4096:
+        if (
+            not all(0 <= n <= MASK for n in (now, mt, ot))
+            or not -(1 << 31) <= rotor < 1 << 31
+            or not 0 <= angle < 4096
+        ):
             raise ValueError("Invalid timer or shaft count.")
         motor_age, output_age = (now - mt) & MASK, (now - ot) & MASK
         if max(motor_age, output_age) >= TICK_HZ:
@@ -33,19 +38,31 @@ class Trace:
         self.previous = now
         self.count += 1
         self.raw.append(row)
-        self.points.append(((self.elapsed - motor_age) / TICK_HZ, rotor * 360 / 16384,
-                            (self.elapsed - output_age) / TICK_HZ, angle * 360 / 4096, self.segment))
+        self.points.append(
+            (
+                (self.elapsed - motor_age) / TICK_HZ,
+                rotor * 360 / 16384,
+                (self.elapsed - output_age) / TICK_HZ,
+                angle * 360 / 4096,
+                self.segment,
+            )
+        )
 
     def view(self, maximum=1600):
         points = list(self.points)
         if len(points) > maximum:
             last = len(points) - 1
             points = [points[i * last // (maximum - 1)] for i in range(maximum)]
-        return dict(count=self.count, retained=len(self.raw), seconds=self.elapsed/TICK_HZ,
-                    breaks=self.segment, points=points)
+        return dict(
+            count=self.count,
+            retained=len(self.raw),
+            seconds=self.elapsed / TICK_HZ,
+            breaks=self.segment,
+            points=points,
+        )
 
     def csv(self):
-        out = io.StringIO(newline='')
+        out = io.StringIO(newline="")
         writer = csv.writer(out)
         writer.writerow(HEADER)
         writer.writerows(self.raw)
@@ -53,9 +70,9 @@ class Trace:
 
 
 def load_trace(text):
-    if len(text.encode('utf-8')) > 6 * 1024 * 1024:
+    if len(text.encode("utf-8")) > 6 * 1024 * 1024:
         raise ValueError("Choose a trace smaller than 6 MiB.")
-    reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
     if not set(HEADER).issubset(reader.fieldnames or ()):
         raise ValueError("Expected a timed dual-encoder CSV. See the demo for its column names.")
     trace = Trace(DEMO_MAX)

@@ -4,6 +4,12 @@
 
 Each row contains the snapshot clock, the MT6701 acquisition clock and unwrapped motor count, then the AS5600 acquisition clock and raw output count. All three clocks use the servo's 6 MHz timebase. Motor and output encoders have 16384 and 4096 counts per revolution respectively. Raw output zero differs from the native STS command zero. The sample illustrates a bidirectional return. It includes no independent measurement of output angle.
 
+## Original firmware return baseline
+
+Open `factory-returns.csv` in the bidirectional return analysis. With the original firmware, a lever was horizontal near a 40° setpoint. The operator recorded five pairs of returns from 35° and 45° and used a digital caliper to measure the height of the same underside point at a radius of 111 mm. The raw heights are included. The angle column uses an upward-positive local reference and a common height of 37 mm, using `asin((height_mm - 37) / 111)` for the near-horizontal lever. It measures relative movement about the experimental pose.
+
+The mean paired separation was approximately 0.319°, with a largest observed separation of 0.356°. Caliper resolution was 0.01 mm. Total measurement uncertainty was not established. These are baseline readings on the original firmware; the new controller needs a repeat of the same external measurement for a mechanical comparison.
+
 ## Replay a calibration
 
 Open the bundled calibration recordings in Studio's recording analysis. For headless replay, `python demo/replay_calibration.py` reads the same immutable archive and prints JSON. The recording archive can also be unpacked for importing individual CSVs.

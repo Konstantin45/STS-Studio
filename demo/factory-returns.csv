@@ -1,0 +1,11 @@
+pair,goal_deg,approach,source,height_mm,angle_deg
+1,40,below,external,37.41,0.2116335
+1,40,above,external,36.74,-0.1342065
+2,40,below,external,37.40,0.2064717
+2,40,above,external,36.85,-0.0774268
+3,40,below,external,37.40,0.2064717
+3,40,above,external,36.83,-0.0877503
+4,40,below,external,37.40,0.2064717
+4,40,above,external,36.79,-0.1083975
+5,40,below,external,37.49,0.2529281
+5,40,above,external,36.80,-0.1032357

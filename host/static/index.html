@@ -1,121 +1,424 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light"><title>STS Studio · Servo workspace</title><link rel="stylesheet" href="/studio.css"><script src="/studio.js" defer></script></head>
-<body>
-<header><div class="brand"><span class="logo" aria-hidden="true"><i></i><b></b></span>STS <strong>Studio</strong></div>
-<span class="top-title">Servo workspace</span><span id="source" class="source">Offline</span></header>
-<div class="shell">
-<aside>
-<h2>Workspace</h2>
-<nav aria-label="Workspace views">
-<button class="nav active" data-tab="monitor" aria-current="page"><span aria-hidden="true">∿</span> Signal monitor</button>
-<button class="nav" data-tab="devices"><span aria-hidden="true">⊞</span> Devices</button>
-<button class="nav" data-tab="control"><span aria-hidden="true">↔</span> Control</button>
-<button class="nav" data-tab="calibration"><span aria-hidden="true">◎</span> Calibration</button>
-<button class="nav" data-tab="maintenance"><span aria-hidden="true">⇧</span> Firmware</button>
-</nav>
-<div class="aside-line"></div>
-<h2>Recordings</h2>
-<button class="side-action" id="demo">Open demo</button>
-<label class="side-action file">Import CSV<input id="file" type="file" accept=".csv,text/csv"></label>
-<button class="side-action" id="export">Export trace</button>
-</aside>
-<main>
-<div id="notification" role="alert" hidden></div>
-<section id="monitor" class="pane">
-<div class="section-head"><div><p class="eyebrow">Diagnostics</p><h1>Signal monitor</h1></div><button class="outline" id="inspect">Inspect devices <span>↗</span></button></div>
-<div class="metrics">
-<article><p><i class="dot motor"></i>Motor shaft</p><strong id="motor">—</strong><small>Unwrapped angle</small></article>
-<article><p><i class="dot output"></i>Output shaft</p><strong id="output">—</strong><small>Single-turn angle</small></article>
-<article><p>Capture duration</p><strong id="duration">—</strong><small id="samples">No samples</small></article>
-</div>
-<div class="card">
-<div class="card-head"><div><h3>Shaft angles</h3><p id="trace-name">No recording loaded</p></div><button id="pause" class="outline" disabled>Pause view</button></div>
-<div class="graphs">
-<div><h4><i class="dot motor"></i>Motor <small>degrees</small></h4><canvas id="motor-chart" role="img" aria-label="Motor shaft angle by device acquisition time"></canvas></div>
-<div><h4><i class="dot output"></i>Output <small>degrees</small></h4><canvas id="output-chart" role="img" aria-label="Output shaft angle by device acquisition time"></canvas></div>
-</div>
-<div class="chart-footer"><span id="clock">Device time (s)</span><span id="cursor">Hover to inspect a sample</span></div>
-</div>
-</section>
-<section id="devices" class="pane" hidden>
-<div class="section-head"><div><p class="eyebrow">Workspace</p><h1>Devices</h1></div></div>
-<div class="card form-card"><h3>Serial connection</h3>
-<form id="connect"><label>Port<select id="port"><option value="">Select a port</option></select></label><button type="button" class="outline" id="refresh">Refresh</button>
-<label>Baud rate<input type="number" id="baud" min="9600" max="3000000" value="1000000" required></label>
-<label>Initial ID<input type="number" id="node" min="0" max="253" value="1" required></label><button class="primary" id="connection">Connect</button></form>
-<p id="port-state">Disconnected</p></div>
-<div class="card form-card"><h3>Servo chain</h3>
-<form id="scan"><label>First ID<input type="number" id="first" value="0" min="0" max="253" required></label>
-<label>Last ID<input type="number" id="last" value="253" min="0" max="253" required></label><button class="outline" id="scan-button">Scan addresses</button></form>
-<div id="inventory"></div></div>
-<div class="card form-card"><h3>Device details</h3><dl id="device-detail"></dl></div>
-</section>
-<section id="control" class="pane" hidden>
-<div class="section-head"><div><p class="eyebrow">Position mode</p><h1>Servo control</h1></div><button class="outline" id="release">Release torque</button></div>
-<div class="card form-card"><h3>Position command</h3><p id="control-state">Select an STS3215 in Devices.</p>
-<p>Native position hold continues after disconnect. Choose Release torque to switch it off.</p>
-<form id="motion"><label>Target (degrees)<input id="goal" type="number" min="0" max="359.91211" step="any" required></label>
-<label>Speed (native units)<input type="number" id="speed" min="1" max="4095" value="64" required></label>
-<button id="hold" type="button" class="outline">Hold current position</button><button id="move" class="primary">Move to target</button></form></div>
-<div class="card form-card"><div class="card-head inline"><h3>Control table</h3><button id="read-registers" class="outline">Read registers</button></div>
-<p id="reg-state">Read the selected servo to inspect settings.</p>
-<div class="table-scroll"><table id="register-table"><thead><tr><th>Address</th><th>Register</th><th>Value</th><th>Storage</th><th>Edit</th></tr></thead><tbody></tbody></table></div>
-<details id="raw-registers"><summary>Raw bytes</summary><code id="hex"></code></details></div></section>
-<section id="calibration" class="pane" hidden>
-<div class="section-head"><div><p class="eyebrow">Commissioning</p><h1>Calibration</h1></div></div>
-<div class="card form-card"><h3>Selected servo</h3><p>Dual-feedback calibration is for servos modified with a separate encoder on the motor shaft, before the gearbox. The second encoder measures the output shaft.</p><p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>
-<dl id="cal-detail"></dl><button class="outline" id="cal-devices">Select device</button></div>
-<div class="card form-card"><div class="card-head inline"><h3>Commissioning run</h3><button class="outline" id="stop-run" disabled>Stop calibration</button></div>
-<form id="cal-run"><label>Fixture<select id="fixture"><option value="bare">Bare servo</option><option value="mounted">Installed joint</option></select></label>
-<label>Stage<select id="stage"><option value="sequence">Calibration sequence</option><option value="drive">Motor response</option><option value="rotor">Rotor compensation</option><option value="returns">Bidirectional returns</option></select></label>
-<label>Travel from center (counts)<input id="radius" type="number" min="12" max="100" value="32" required></label>
-<label id="load-label" class="check" hidden><input type="checkbox" id="load-supported">Joint is supported when torque releases</label>
-<button id="calibrate" class="primary">Calibrate</button></form>
-<p id="travel-description"></p><progress id="cal-progress" value="0" max="1" aria-label="Calibration completion"></progress><p id="run-state" role="status"></p><dl id="run-metrics"></dl>
-<button class="outline" id="view-live">View shaft traces</button></div>
-<div class="card form-card"><div class="card-head inline"><h3>Recording analysis</h3><button id="analysis-demo" class="outline">Analyze demo</button></div>
-<form id="analysis-form"><label>Method<select id="analysis-method"><option value="shafts">Shaft alignment</option><option value="motor">Motor response</option><option value="rotor">Rotor compensation</option><option value="output">Output encoder</option><option value="optical">Optical encoder</option><option value="repeatability">Return repeatability</option><option value="gravity">Gravity load</option><option value="velocity">Velocity feedforward</option></select></label>
-<label>Recording files<input id="analysis-files" type="file" accept=".csv,text/csv" multiple required></label><label id="optical-index-label" hidden>Constant speed start (row index)<input type="number" id="optical-index" min="0" value="0"></label>
-<button class="outline">Analyze files</button></form><p id="analysis-status" role="status"></p><dl id="analysis-summary"></dl><button class="outline" id="save-analysis" hidden>Export full analysis</button><div id="analysis-plots"></div>
-</div>
-<div class="card form-card"><div class="card-head inline"><h3>Installed joint</h3><button id="joint-read" class="outline">Read host profile</button></div>
-<p>Capture two known physical joint angles and both native travel limits. Store the mounting references on this PC.</p>
-<form id="joint-reference"><label>Reference<select id="joint-role"><option value="reference_a">Angle A</option><option value="reference_b">Angle B</option><option value="minimum">Minimum native position</option><option value="maximum">Maximum native position</option></select></label>
-<label id="joint-angle-label">Known joint angle (°)<input type="number" step="any" id="joint-angle" required></label><label class="check"><input id="joint-support" type="checkbox" required>Joint is supported</label>
-<button id="joint-capture" class="outline">Capture current pose</button></form><dl id="joint-summary"></dl>
-<form id="joint-settings"><label>Joint name<input type="text" id="joint-name" maxlength="64" required></label><label>Payload (kg)<input type="number" id="joint-payload" step="any" min="0" value="0" required></label>
-<label>Margin (counts)<input type="number" min="1" id="joint-margin" value="10" required></label><button id="joint-save" class="outline">Save host profile</button></form></div>
-<div class="card form-card" id="profile-box" hidden><h3>Stored profile</h3>
-<div id="profile-actions"><button class="outline" id="profile-read">Read profile</button>
-<button class="outline" id="profile-save">Save to file</button>
-<label class="outline file">Open profile file<input type="file" id="profile-file" accept=".json,application/json"></label>
-<button class="primary" id="profile-apply" disabled>Apply opened profile</button>
-<button class="outline" id="profile-rollback" disabled>Restore previous generation</button></div>
-<p id="profile-pending"></p><dl id="profile-details" hidden></dl></div>
-<div id="tuning-box" class="card form-card" hidden><h3>Controller settings</h3>
-<form id="tune-form"><label>Position control<select id="tune-mode"><option value="0">Native STS PID</option><option value="1">Dual feedback</option></select></label>
-<label>Position gain (1/s)<input id="tune-position" type="number" min="1" max="64" required></label>
-<label>Velocity P<input id="tune-kp" type="number" min="1" max="64" required></label>
-<label>Velocity I<input id="tune-ki" type="number" min="0" max="120" required></label>
-<label>PWM limit<input id="tune-limit" type="number" min="10" max="1000" step="10" required></label>
-<label>Rotor compensation (%)<input id="tune-map" type="number" min="0" max="100" required></label>
-<button class="primary">Apply to servo</button></form></div>
-</section>
-<section id="maintenance" class="pane" hidden><div class="section-head"><div><p class="eyebrow">Maintenance</p><h1>Firmware</h1></div></div>
-<div class="card form-card"><h3>Servo firmware</h3><p>Connect a single servo. Its loader sends and receives unaddressed blocks after entry.</p>
-<form id="flash-form"><label>Target board<select id="flash-board" required><option value="">Select board</option><option value="STS3215-GD32F130F6">STS3215 · GD32F130F6</option></select></label>
-<label>Encoded image<input id="flash-file" type="file" accept=".enc,application/octet-stream" required></label>
-<label>SHA-256 from release manifest<input type="text" id="flash-sha" pattern="[a-fA-F0-9]{64}" required></label>
-<label>Build ID from release manifest<input type="text" id="flash-build" pattern="[a-fA-F0-9]{32}" required></label>
-<label class="check"><input type="checkbox" id="isolated" required>Only this servo is on the bus</label>
-<button class="primary" id="flash-start">Install servo firmware</button></form>
-<p id="flash-note"></p><progress id="flash-progress" max="1" value="0" aria-label="Firmware transfer completion"></progress><p id="flash-state" role="status"></p></div>
-<div class="card form-card"><div class="card-head inline"><h3>Adapter firmware</h3><button class="outline" id="adapter-info">Inspect adapter</button></div>
-<p id="adapter-status">Inspect the local maintenance interface to identify a compatible adapter.</p>
-<form id="adapter-form"><label>Firmware image<input type="file" id="adapter-file" required></label><label>SHA-256 from release manifest<input type="text" id="adapter-sha" pattern="[a-fA-F0-9]{64}" required></label>
-<label>Release version<input type="text" id="adapter-version" required></label><button class="outline" id="adapter-flash">Install adapter firmware</button></form></div>
-</section>
-</main></div>
-</body></html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>STS Studio · Servo workspace</title>
+    <link rel="stylesheet" href="/studio.css" />
+    <script src="/studio.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="logo" aria-hidden="true"><i></i><b></b></span>STS <strong>Studio</strong>
+      </div>
+      <span class="top-title">Servo workspace</span><span id="source" class="source">Offline</span>
+    </header>
+    <div class="shell">
+      <aside>
+        <h2>Workspace</h2>
+        <nav aria-label="Workspace views">
+          <button class="nav active" data-tab="monitor" aria-current="page">
+            <span aria-hidden="true">∿</span> Signal monitor
+          </button>
+          <button class="nav" data-tab="devices"><span aria-hidden="true">⊞</span> Devices</button>
+          <button class="nav" data-tab="control"><span aria-hidden="true">↔</span> Control</button>
+          <button class="nav" data-tab="calibration"><span aria-hidden="true">◎</span> Calibration</button>
+          <button class="nav" data-tab="maintenance"><span aria-hidden="true">⇧</span> Firmware</button>
+        </nav>
+        <div class="aside-line"></div>
+        <h2>Recordings</h2>
+        <button class="side-action" id="demo">Open demo</button>
+        <label class="side-action file"
+          >Import CSV<input id="file" type="file" accept=".csv,text/csv"
+        /></label>
+        <button class="side-action" id="export">Export trace</button>
+      </aside>
+      <main>
+        <div id="notification" role="alert" hidden></div>
+        <section id="monitor" class="pane">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Diagnostics</p>
+              <h1>Signal monitor</h1>
+            </div>
+            <button class="outline" id="inspect">Inspect devices <span>↗</span></button>
+          </div>
+          <div class="metrics">
+            <article>
+              <p><i class="dot motor"></i>Motor shaft</p>
+              <strong id="motor">—</strong><small>Unwrapped angle</small>
+            </article>
+            <article>
+              <p><i class="dot output"></i>Output shaft</p>
+              <strong id="output">—</strong><small>Single-turn angle</small>
+            </article>
+            <article>
+              <p>Capture duration</p>
+              <strong id="duration">—</strong><small id="samples">No samples</small>
+            </article>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Shaft angles</h3>
+                <p id="trace-name">No recording loaded</p>
+              </div>
+              <button id="pause" class="outline" disabled>Pause view</button>
+            </div>
+            <div class="graphs">
+              <div>
+                <h4><i class="dot motor"></i>Motor <small>degrees</small></h4>
+                <canvas
+                  id="motor-chart"
+                  role="img"
+                  aria-label="Motor shaft angle by device acquisition time"
+                ></canvas>
+              </div>
+              <div>
+                <h4><i class="dot output"></i>Output <small>degrees</small></h4>
+                <canvas
+                  id="output-chart"
+                  role="img"
+                  aria-label="Output shaft angle by device acquisition time"
+                ></canvas>
+              </div>
+            </div>
+            <div class="chart-footer">
+              <span id="clock">Device time (s)</span><span id="cursor">Hover to inspect a sample</span>
+            </div>
+          </div>
+        </section>
+        <section id="devices" class="pane" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Workspace</p>
+              <h1>Devices</h1>
+            </div>
+          </div>
+          <div class="card form-card">
+            <h3>Serial connection</h3>
+            <form id="connect">
+              <label
+                >Port<select id="port">
+                  <option value="">Select a port</option>
+                </select></label
+              ><button type="button" class="outline" id="refresh">Refresh</button>
+              <label
+                >Baud rate<input type="number" id="baud" min="9600" max="3000000" value="1000000" required
+              /></label>
+              <label>Initial ID<input type="number" id="node" min="0" max="253" value="1" required /></label
+              ><button class="primary" id="connection">Connect</button>
+            </form>
+            <p id="port-state">Disconnected</p>
+          </div>
+          <div class="card form-card">
+            <h3>Servo chain</h3>
+            <form id="scan">
+              <label>First ID<input type="number" id="first" value="0" min="0" max="253" required /></label>
+              <label>Last ID<input type="number" id="last" value="253" min="0" max="253" required /></label
+              ><button class="outline" id="scan-button">Scan addresses</button>
+            </form>
+            <div id="inventory"></div>
+          </div>
+          <div class="card form-card">
+            <h3>Device details</h3>
+            <dl id="device-detail"></dl>
+          </div>
+        </section>
+        <section id="control" class="pane" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Position mode</p>
+              <h1>Servo control</h1>
+            </div>
+            <button class="outline" id="release">Release torque</button>
+          </div>
+          <div class="card form-card">
+            <h3>Position command</h3>
+            <p id="control-state">Select an STS3215 in Devices.</p>
+            <p>Native position hold continues after disconnect. Choose Release torque to switch it off.</p>
+            <form id="motion">
+              <label
+                >Target (degrees)<input id="goal" type="number" min="0" max="359.91211" step="any" required
+              /></label>
+              <label
+                >Speed (native units)<input type="number" id="speed" min="1" max="4095" value="64" required
+              /></label>
+              <button id="hold" type="button" class="outline">Hold current position</button
+              ><button id="move" class="primary">Move to target</button>
+            </form>
+          </div>
+          <div class="card form-card">
+            <div class="card-head inline">
+              <h3>Control table</h3>
+              <button id="read-registers" class="outline">Read registers</button>
+            </div>
+            <p id="reg-state">Read the selected servo to inspect settings.</p>
+            <div class="table-scroll">
+              <table id="register-table">
+                <thead>
+                  <tr>
+                    <th>Address</th>
+                    <th>Register</th>
+                    <th>Value</th>
+                    <th>Storage</th>
+                    <th>Edit</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <details id="raw-registers">
+              <summary>Raw bytes</summary>
+              <code id="hex"></code>
+            </details>
+          </div>
+        </section>
+        <section id="calibration" class="pane" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Commissioning</p>
+              <h1>Calibration</h1>
+            </div>
+          </div>
+          <div class="card form-card">
+            <h3>Selected servo</h3>
+            <p>
+              Dual-feedback calibration is for servos modified with a separate encoder on the motor shaft,
+              before the gearbox. On this STS3215, the position loop uses the AS5600 output angle to set motor
+              speed. The speed loop uses MT6701 feedback to adjust PWM while the gears take up play during a
+              slow reversal.
+            </p>
+            <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>
+            <dl id="cal-detail"></dl>
+            <button class="outline" id="cal-devices">Select device</button>
+          </div>
+          <div class="card form-card">
+            <div class="card-head inline">
+              <h3>Commissioning run</h3>
+              <button class="outline" id="stop-run" disabled>Stop calibration</button>
+            </div>
+            <form id="cal-run">
+              <label
+                >Fixture<select id="fixture">
+                  <option value="bare">Bare servo</option>
+                  <option value="mounted">Installed joint</option>
+                </select></label
+              >
+              <label
+                >Stage<select id="stage">
+                  <option value="sequence">Calibration sequence</option>
+                  <option value="drive">Motor response</option>
+                  <option value="rotor">Rotor compensation</option>
+                  <option value="returns">Bidirectional returns</option>
+                </select></label
+              >
+              <label
+                >Travel from center (counts)<input
+                  id="radius"
+                  type="number"
+                  min="12"
+                  max="100"
+                  value="32"
+                  required
+              /></label>
+              <label id="load-label" class="check" hidden
+                ><input type="checkbox" id="load-supported" />Joint is supported when torque releases</label
+              >
+              <button id="calibrate" class="primary">Calibrate</button>
+            </form>
+            <p id="travel-description"></p>
+            <progress id="cal-progress" value="0" max="1" aria-label="Calibration completion"></progress>
+            <p id="run-state" role="status"></p>
+            <dl id="run-metrics"></dl>
+            <button class="outline" id="view-live">View shaft traces</button>
+          </div>
+          <div class="card form-card">
+            <div class="card-head inline">
+              <h3>Recording analysis</h3>
+              <button id="analysis-demo" class="outline">Analyze demo</button>
+            </div>
+            <form id="analysis-form">
+              <label
+                >Method<select id="analysis-method">
+                  <option value="shafts">Shaft alignment</option>
+                  <option value="motor">Motor response</option>
+                  <option value="rotor">Rotor compensation</option>
+                  <option value="output">Output encoder</option>
+                  <option value="optical">Optical encoder</option>
+                  <option value="repeatability">Return repeatability</option>
+                  <option value="gravity">Gravity load</option>
+                  <option value="velocity">Velocity feedforward</option>
+                </select></label
+              >
+              <label
+                >Recording files<input
+                  id="analysis-files"
+                  type="file"
+                  accept=".csv,text/csv"
+                  multiple
+                  required /></label
+              ><label id="optical-index-label" hidden
+                >Constant speed start (row index)<input type="number" id="optical-index" min="0" value="0"
+              /></label>
+              <button class="outline">Analyze files</button>
+            </form>
+            <p id="analysis-status" role="status"></p>
+            <dl id="analysis-summary"></dl>
+            <button class="outline" id="save-analysis" hidden>Export full analysis</button>
+            <div id="analysis-plots"></div>
+          </div>
+          <div class="card form-card">
+            <div class="card-head inline">
+              <h3>Installed joint</h3>
+              <button id="joint-read" class="outline">Read host profile</button>
+            </div>
+            <p>
+              Capture two known physical joint angles and both native travel limits. Store the mounting
+              references on this PC.
+            </p>
+            <form id="joint-reference">
+              <label
+                >Reference<select id="joint-role">
+                  <option value="reference_a">Angle A</option>
+                  <option value="reference_b">Angle B</option>
+                  <option value="minimum">Minimum native position</option>
+                  <option value="maximum">Maximum native position</option>
+                </select></label
+              >
+              <label id="joint-angle-label"
+                >Known joint angle (°)<input type="number" step="any" id="joint-angle" required /></label
+              ><label class="check"
+                ><input id="joint-support" type="checkbox" required />Joint is supported</label
+              >
+              <button id="joint-capture" class="outline">Capture current pose</button>
+            </form>
+            <dl id="joint-summary"></dl>
+            <form id="joint-settings">
+              <label>Joint name<input type="text" id="joint-name" maxlength="64" required /></label
+              ><label
+                >Payload (kg)<input type="number" id="joint-payload" step="any" min="0" value="0" required
+              /></label>
+              <label
+                >Margin (counts)<input type="number" min="1" id="joint-margin" value="10" required /></label
+              ><button id="joint-save" class="outline">Save host profile</button>
+            </form>
+          </div>
+          <div class="card form-card" id="profile-box" hidden>
+            <h3>Stored profile</h3>
+            <div id="profile-actions">
+              <button class="outline" id="profile-read">Read profile</button>
+              <button class="outline" id="profile-save">Save to file</button>
+              <label class="outline file"
+                >Open profile file<input type="file" id="profile-file" accept=".json,application/json"
+              /></label>
+              <button class="primary" id="profile-apply" disabled>Apply opened profile</button>
+              <button class="outline" id="profile-rollback" disabled>Restore previous generation</button>
+            </div>
+            <p id="profile-pending"></p>
+            <dl id="profile-details" hidden></dl>
+          </div>
+          <div id="tuning-box" class="card form-card" hidden>
+            <h3>Controller settings</h3>
+            <form id="tune-form">
+              <label
+                >Position control<select id="tune-mode">
+                  <option value="0">Native STS PID</option>
+                  <option value="1">Dual feedback</option>
+                </select></label
+              >
+              <label
+                >Position gain (1/s)<input id="tune-position" type="number" min="1" max="64" required
+              /></label>
+              <label>Velocity P<input id="tune-kp" type="number" min="1" max="64" required /></label>
+              <label>Velocity I<input id="tune-ki" type="number" min="0" max="120" required /></label>
+              <label
+                >PWM limit<input id="tune-limit" type="number" min="10" max="1000" step="10" required
+              /></label>
+              <label
+                >Rotor compensation (%)<input id="tune-map" type="number" min="0" max="100" required
+              /></label>
+              <button class="primary">Apply to servo</button>
+            </form>
+          </div>
+        </section>
+        <section id="maintenance" class="pane" hidden>
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Maintenance</p>
+              <h1>Firmware</h1>
+            </div>
+          </div>
+          <div class="card form-card">
+            <h3>Servo firmware</h3>
+            <p>Connect a single servo. Its loader sends and receives unaddressed blocks after entry.</p>
+            <form id="flash-form">
+              <label
+                >Target board<select id="flash-board" required>
+                  <option value="">Select board</option>
+                  <option value="STS3215-GD32F130F6">STS3215 · GD32F130F6</option>
+                </select></label
+              >
+              <label
+                >Encoded image<input
+                  id="flash-file"
+                  type="file"
+                  accept=".enc,application/octet-stream"
+                  required
+              /></label>
+              <label
+                >SHA-256 from release manifest<input
+                  type="text"
+                  id="flash-sha"
+                  pattern="[a-fA-F0-9]{64}"
+                  required
+              /></label>
+              <label
+                >Build ID from release manifest<input
+                  type="text"
+                  id="flash-build"
+                  pattern="[a-fA-F0-9]{32}"
+                  required
+              /></label>
+              <label class="check"
+                ><input type="checkbox" id="isolated" required />Only this servo is on the bus</label
+              >
+              <button class="primary" id="flash-start">Install servo firmware</button>
+            </form>
+            <p id="flash-note"></p>
+            <progress
+              id="flash-progress"
+              max="1"
+              value="0"
+              aria-label="Firmware transfer completion"
+            ></progress>
+            <p id="flash-state" role="status"></p>
+          </div>
+          <div class="card form-card">
+            <div class="card-head inline">
+              <h3>Adapter firmware</h3>
+              <button class="outline" id="adapter-info">Inspect adapter</button>
+            </div>
+            <p id="adapter-status">
+              Inspect the local maintenance interface to identify a compatible adapter.
+            </p>
+            <form id="adapter-form">
+              <label>Firmware image<input type="file" id="adapter-file" required /></label
+              ><label
+                >SHA-256 from release manifest<input
+                  type="text"
+                  id="adapter-sha"
+                  pattern="[a-fA-F0-9]{64}"
+                  required
+              /></label>
+              <label>Release version<input type="text" id="adapter-version" required /></label
+              ><button class="outline" id="adapter-flash">Install adapter firmware</button>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

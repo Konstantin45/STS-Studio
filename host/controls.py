@@ -1,93 +1,150 @@
 """Native STS position control and verified editing of documented settings."""
+
 from device import read_registers, send_write
 
 # (name, size, permitted interval). Raw bytes remain available for undocumented fields.
 FIELDS = {
-    0:('Firmware major',1),1:('Firmware minor',1),2:('Byte order',1),3:('Model major',1),4:('Model minor',1),
-    5:('Servo ID',1),6:('Baud index',1),7:('Response delay',1),8:('Response level',1),
-    9:('Minimum position',2,0,4094),11:('Maximum position',2,1,4095),
-    13:('Maximum temperature',1),14:('Maximum voltage',1),15:('Minimum voltage',1),16:('Maximum torque',2),
-    18:('Hardware phase',1),19:('Protection mask',1),20:('Alarm mask',1),
-    21:('Position P gain',1,0,254),22:('Position D gain',1,0,254),23:('Position I gain',1,0,254),
-    24:('Minimum starting force',2),26:('Clockwise deadband',1,0,16),27:('Counterclockwise deadband',1,0,16),
-    28:('Current limit',2),30:('Resolution multiplier',1),31:('Position offset',2),33:('Operating mode',1),
-    40:('Torque enable',1),41:('Acceleration',1,0,254),42:('Goal position',2),44:('PWM goal',2),
-    46:('Goal speed',2,1,32767),48:('Torque limit',2,0,1000),55:('EEPROM lock',1),
-    56:('Present position',2),58:('Present speed',2),60:('Motor output',2),62:('Supply voltage',1),
-    63:('Temperature',1),64:('Registered write',1),65:('Status',1),66:('Moving',1),
-    67:('Target position',2),69:('Current',2),80:('Moving speed threshold',1),
-    81:('DTS',1),82:('Velocity unit factor',1),83:('HTS',1),84:('Maximum velocity limit',1),
-    85:('Maximum acceleration',1),86:('Acceleration multiplier',1),
+    0: ("Firmware major", 1),
+    1: ("Firmware minor", 1),
+    2: ("Byte order", 1),
+    3: ("Model major", 1),
+    4: ("Model minor", 1),
+    5: ("Servo ID", 1),
+    6: ("Baud index", 1),
+    7: ("Response delay", 1),
+    8: ("Response level", 1),
+    9: ("Minimum position", 2, 0, 4094),
+    11: ("Maximum position", 2, 1, 4095),
+    13: ("Maximum temperature", 1),
+    14: ("Maximum voltage", 1),
+    15: ("Minimum voltage", 1),
+    16: ("Maximum torque", 2),
+    18: ("Hardware phase", 1),
+    19: ("Protection mask", 1),
+    20: ("Alarm mask", 1),
+    21: ("Position P gain", 1, 0, 254),
+    22: ("Position D gain", 1, 0, 254),
+    23: ("Position I gain", 1, 0, 254),
+    24: ("Minimum starting force", 2),
+    26: ("Clockwise deadband", 1, 0, 16),
+    27: ("Counterclockwise deadband", 1, 0, 16),
+    28: ("Current limit", 2),
+    30: ("Resolution multiplier", 1),
+    31: ("Position offset", 2),
+    33: ("Operating mode", 1),
+    40: ("Torque enable", 1),
+    41: ("Acceleration", 1, 0, 254),
+    42: ("Goal position", 2),
+    44: ("PWM goal", 2),
+    46: ("Goal speed", 2, 1, 32767),
+    48: ("Torque limit", 2, 0, 1000),
+    55: ("EEPROM lock", 1),
+    56: ("Present position", 2),
+    58: ("Present speed", 2),
+    60: ("Motor output", 2),
+    62: ("Supply voltage", 1),
+    63: ("Temperature", 1),
+    64: ("Registered write", 1),
+    65: ("Status", 1),
+    66: ("Moving", 1),
+    67: ("Target position", 2),
+    69: ("Current", 2),
+    80: ("Moving speed threshold", 1),
+    81: ("DTS", 1),
+    82: ("Velocity unit factor", 1),
+    83: ("HTS", 1),
+    84: ("Maximum velocity limit", 1),
+    85: ("Maximum acceleration", 1),
+    86: ("Acceleration multiplier", 1),
 }
-COMMANDS=('registers','register_set','hold','move','release')
+COMMANDS = ("registers", "register_set", "hold", "move", "release")
 
 
-def checked(port,node,address,value,length):
-    payload=value.to_bytes(length,'little')
-    send_write(port,node,address,payload)
-    if read_registers(port,node,address,length)!=payload:
+def checked(port, node, address, value, length):
+    payload = value.to_bytes(length, "little")
+    send_write(port, node, address, payload)
+    if read_registers(port, node, address, length) != payload:
         raise OSError(f"Register {address} readback differed.")
 
 
 def execute(session, command, args):
-    node=args.get('id')
-    if type(node) is not int or session.serial is None or node!=session.selected or session.scanning:
+    node = args.get("id")
+    if type(node) is not int or session.serial is None or node != session.selected or session.scanning:
         raise ValueError("Select one discovered servo and finish address discovery.")
-    port=session.serial
-    identity=read_registers(port,node,3,3)
-    if identity!=bytes((9,3,node)):
+    port = session.serial
+    identity = read_registers(port, node, 3, 3)
+    if identity != bytes((9, 3, node)):
         raise ValueError("These register definitions require a responding STS3215 model 9.3.")
-    if command=='release':
-        checked(port,node,40,0,1)
-        return dict(id=node,torque=0)
-    raw=b''.join(read_registers(port,node,a,n) for a,n in ((0,40),(40,31),(71,16)))
-    def get(a,n=1):return int.from_bytes(raw[a:a+n],'little')
-    if command=='registers':
-        return dict(id=node,raw_hex=raw.hex(),torque=raw[40],lock=raw[55],position=get(56,2),rows=[
-            dict(address=a,name=field[0],size=field[1],value=get(a,field[1]),bounds=list(field[2:]),
-                 persistence='EEPROM' if a<40 or a>=78 else 'RAM')
-            for a,field in FIELDS.items()])
-    if raw[55]!=1:
+    if command == "release":
+        checked(port, node, 40, 0, 1)
+        return dict(id=node, torque=0)
+    raw = b"".join(read_registers(port, node, a, n) for a, n in ((0, 40), (40, 31), (71, 16)))
+
+    def get(a, n=1):
+        return int.from_bytes(raw[a : a + n], "little")
+
+    if command == "registers":
+        return dict(
+            id=node,
+            raw_hex=raw.hex(),
+            torque=raw[40],
+            lock=raw[55],
+            position=get(56, 2),
+            rows=[
+                dict(
+                    address=a,
+                    name=field[0],
+                    size=field[1],
+                    value=get(a, field[1]),
+                    bounds=list(field[2:]),
+                    persistence="EEPROM" if a < 40 or a >= 78 else "RAM",
+                )
+                for a, field in FIELDS.items()
+            ],
+        )
+    if raw[55] != 1:
         raise ValueError("EEPROM lock is open. Verify the device state before writing.")
-    if command=='register_set':
-        a,value=args.get('address'),args.get('value')
-        field=FIELDS.get(a) if type(a) is int else None
-        if not field or len(field)!=4 or type(value) is not int or not field[2]<=value<=field[3]:
+    if command == "register_set":
+        a, value = args.get("address"), args.get("value")
+        field = FIELDS.get(a) if type(a) is int else None
+        if not field or len(field) != 4 or type(value) is not int or not field[2] <= value <= field[3]:
             raise ValueError("Select an editable field and enter a value within its displayed bounds.")
         if raw[40] or raw[65]:
             raise ValueError("Release torque and clear any servo alarm before editing settings.")
-        if args.get('expected')!=get(a,field[1]):
+        if args.get("expected") != get(a, field[1]):
             raise ValueError("The setting changed. Read the registers again.")
-        if (a==9 and value>=get(11,2)) or (a==11 and value<=get(9,2)):
+        if (a == 9 and value >= get(11, 2)) or (a == 11 and value <= get(9, 2)):
             raise ValueError("Minimum position must be smaller than maximum position.")
-        if a<40:
+        if a < 40:
             try:
-                checked(port,node,55,0,1)
-                checked(port,node,a,value,field[1])
+                checked(port, node, 55, 0, 1)
+                checked(port, node, a, value, field[1])
             finally:
-                checked(port,node,55,1,1)
+                checked(port, node, 55, 1, 1)
         else:
-            checked(port,node,a,value,field[1])
-        return dict(id=node,address=a,value=value,lock=int.from_bytes(read_registers(port,node,55,1),'little'))
-    if command not in ('hold','move'):
+            checked(port, node, a, value, field[1])
+        return dict(
+            id=node, address=a, value=value, lock=int.from_bytes(read_registers(port, node, 55, 1), "little")
+        )
+    if command not in ("hold", "move"):
         raise ValueError("Unknown control operation.")
-    if raw[33] or raw[65] or raw[40] not in (0,1):
+    if raw[33] or raw[65] or raw[40] not in (0, 1):
         raise ValueError("A healthy servo in position mode is required.")
-    if (command=='move') != bool(raw[40]):
+    if (command == "move") != bool(raw[40]):
         raise ValueError("Use Hold current position on a released servo before sending a move.")
-    low,high,actual=get(9,2),get(11,2),get(56,2)
-    if not 0<=low<=actual<=high<=4095 or low==high:
+    low, high, actual = get(9, 2), get(11, 2), get(56, 2)
+    if not 0 <= low <= actual <= high <= 4095 or low == high:
         raise ValueError("Single-turn feedback and configured position limits are required.")
-    goal=actual if command=='hold' else args.get('position')
-    speed=args.get('speed')
-    if type(goal) is not int or not low<=goal<=high or type(speed) is not int or not 1<=speed<=4095:
+    goal = actual if command == "hold" else args.get("position")
+    speed = args.get("speed")
+    if type(goal) is not int or not low <= goal <= high or type(speed) is not int or not 1 <= speed <= 4095:
         raise ValueError("Check target counts against the servo limits and speed against 1–4095.")
     try:
-        checked(port,node,46,speed,2)
-        checked(port,node,42,goal,2)
-        if command=='hold':
-            checked(port,node,40,1,1)
-    except (OSError,ValueError):
-        checked(port,node,40,0,1)
+        checked(port, node, 46, speed, 2)
+        checked(port, node, 42, goal, 2)
+        if command == "hold":
+            checked(port, node, 40, 1, 1)
+    except (OSError, ValueError):
+        checked(port, node, 40, 0, 1)
         raise
-    return dict(id=node,torque=1,target=goal,speed=speed)
+    return dict(id=node, torque=1, target=goal, speed=speed)

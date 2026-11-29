@@ -1,117 +1,213 @@
 """MCP stdio entry point for the running STS Studio workspace."""
+
 import json
 import sys
 from urllib.error import HTTPError
 from studio import call_session
 
-INTEGER = {'type':'integer'}
-STRING = {'type':'string'}
+INTEGER = {"type": "integer"}
+STRING = {"type": "string"}
 SPECS = {
-    'state': ('Read the selected device, telemetry and the displayed trace.', {}, []),
-    'view': ('Show a view in the user-visible Studio window.',
-             {'name':{'type':'string','enum':['monitor','devices','control','calibration','maintenance']}},['name']),
-    'ports': ('List local serial ports.', {}, []),
-    'connect': ('Connect to a reported serial port. Only addressed reads are sent.', {'port':STRING,'baud':INTEGER,'id':INTEGER}, ['port']),
-    'scan': ('Discover responding servo IDs in an inclusive range.', {'first':INTEGER,'last':INTEGER}, []),
-    'select': ('Select a discovered servo for monitoring.', {'id':INTEGER}, ['id']),
-    'disconnect': ('Close the live port and retain its trace.', {}, []),
-    'demo': ('Open the bundled recorded demonstration in the visible workspace.', {}, []),
-    'import': ('Open a timed dual-encoder CSV in the visible workspace.', {'name':STRING,'csv':STRING}, ['name','csv']),
-    'export': ('Export retained raw device samples as CSV.', {}, []),
-    'profile_read': ('Read the active profile on the selected physical servo.', {'id':INTEGER}, ['id']),
-    'profile_apply': ('Apply a profile to its identified servo and verify readback.',
-                      {'id':INTEGER,'uid':STRING,'expected_generation':INTEGER,'payload_hex':STRING},
-                      ['id','uid','expected_generation','payload_hex']),
-    'profile_rollback': ('Restore the previous profile generation on the identified servo.',
-                         {'id':INTEGER,'uid':STRING,'expected_generation':INTEGER},['id','uid','expected_generation']),
-    'registers': ('Read the native STS registers of the selected servo.',{'id':INTEGER},['id']),
-    'register_set': ('Edit one allowed field, compare its previous value and verify the result.',
-                     {'id':INTEGER,'address':INTEGER,'value':INTEGER,'expected':INTEGER},['id','address','value','expected']),
-    'hold': ('Enable torque at the current single-turn position. Native hold persists until Release.',
-             {'id':INTEGER,'speed':INTEGER},['id','speed']),
-    'move': ('Move one enabled servo to the specified position in native counts.',
-             {'id':INTEGER,'position':INTEGER,'speed':INTEGER},['id','position','speed']),
-    'release': ('Release torque and read back the torque register.',{'id':INTEGER},['id']),
-    'calibrate': ('Start a bounded calibration run on the selected physical axis.',
-                  {'id':INTEGER,'stage':STRING,'fixture':STRING,'radius_counts':INTEGER,'request_id':STRING,
-                   'supported_load':{'type':'boolean'}},['id','stage','fixture','radius_counts','request_id']),
-    'calibration_stop': ('Stop the active calibration run.',{'id':INTEGER},['id']),
-    'calibration_status': ('Read calibration progress and results.',{'id':INTEGER},['id']),
-    'analysis_import': ('Analyse uploaded CSV recordings on the host and display results in Studio.',
-                        {'method':STRING,'options':{'type':'object'},'files':{'type':'array','items':{'type':'object',
-                         'properties':{'name':STRING,'csv':STRING},'required':['name','csv']}}},['method','files']),
-    'analysis_demo': ('Analyse a bundled demonstration recording without moving a servo.',{'method':STRING},[]),
-    'joint_status': ('Read the host-side joint references for a servo.',{'id':INTEGER},['id']),
-    'joint_capture': ('Capture the physical joint reference or the native travel limit without moving the axis.',
-                      {'id':INTEGER,'role':STRING,'angle_deg':{'type':'number'},'supported_load':{'type':'boolean'}},['id','role','supported_load']),
-    'joint_save': ('Save a host-side joint profile bound to the physical unit.',
-                   {'id':INTEGER,'name':STRING,'payload_kg':{'type':'number'},'margin_counts':INTEGER},['id','name','payload_kg','margin_counts']),
-    'servo_update': ('Install the supplied encoded servo firmware on one physically isolated unit.',
-                     {'id':INTEGER,'board':STRING,'physically_isolated':{'type':'boolean'},'image_base64':STRING,'sha256':STRING,'build_id':STRING,
-                      'archived_generation':INTEGER,'archived_crc32':INTEGER},['id','board','physically_isolated','image_base64','sha256','build_id']),
-    'adapter_info': ('Inspect the local maintenance interface on the selected port.',{},[]),
-    'adapter_update': ('Install a compatible adapter image through its maintenance interface.',
-                       {'id':INTEGER,'target':STRING,'image_base64':STRING,'sha256':STRING,'version':STRING},
-                       ['target','image_base64','sha256','version']),
+    "state": ("Read the selected device, telemetry and the displayed trace.", {}, []),
+    "view": (
+        "Show a view in the user-visible Studio window.",
+        {"name": {"type": "string", "enum": ["monitor", "devices", "control", "calibration", "maintenance"]}},
+        ["name"],
+    ),
+    "ports": ("List local serial ports.", {}, []),
+    "connect": (
+        "Connect to a reported serial port. Only addressed reads are sent.",
+        {"port": STRING, "baud": INTEGER, "id": INTEGER},
+        ["port"],
+    ),
+    "scan": ("Discover responding servo IDs in an inclusive range.", {"first": INTEGER, "last": INTEGER}, []),
+    "select": ("Select a discovered servo for monitoring.", {"id": INTEGER}, ["id"]),
+    "disconnect": ("Close the live port and retain its trace.", {}, []),
+    "demo": ("Open the bundled recorded demonstration in the visible workspace.", {}, []),
+    "import": (
+        "Open a timed dual-encoder CSV in the visible workspace.",
+        {"name": STRING, "csv": STRING},
+        ["name", "csv"],
+    ),
+    "export": ("Export retained raw device samples as CSV.", {}, []),
+    "profile_read": ("Read the active profile on the selected physical servo.", {"id": INTEGER}, ["id"]),
+    "profile_apply": (
+        "Apply a profile to its identified servo and verify readback.",
+        {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "payload_hex": STRING},
+        ["id", "uid", "expected_generation", "payload_hex"],
+    ),
+    "profile_rollback": (
+        "Restore the previous profile generation on the identified servo.",
+        {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER},
+        ["id", "uid", "expected_generation"],
+    ),
+    "registers": ("Read the native STS registers of the selected servo.", {"id": INTEGER}, ["id"]),
+    "register_set": (
+        "Edit one allowed field, compare its previous value and verify the result.",
+        {"id": INTEGER, "address": INTEGER, "value": INTEGER, "expected": INTEGER},
+        ["id", "address", "value", "expected"],
+    ),
+    "hold": (
+        "Enable torque at the current single-turn position. Native hold persists until Release.",
+        {"id": INTEGER, "speed": INTEGER},
+        ["id", "speed"],
+    ),
+    "move": (
+        "Move one enabled servo to the specified position in native counts.",
+        {"id": INTEGER, "position": INTEGER, "speed": INTEGER},
+        ["id", "position", "speed"],
+    ),
+    "release": ("Release torque and read back the torque register.", {"id": INTEGER}, ["id"]),
+    "calibrate": (
+        "Start a bounded calibration run on the selected physical axis.",
+        {
+            "id": INTEGER,
+            "stage": STRING,
+            "fixture": STRING,
+            "radius_counts": INTEGER,
+            "request_id": STRING,
+            "supported_load": {"type": "boolean"},
+        },
+        ["id", "stage", "fixture", "radius_counts", "request_id"],
+    ),
+    "calibration_stop": ("Stop the active calibration run.", {"id": INTEGER}, ["id"]),
+    "calibration_status": ("Read calibration progress and results.", {"id": INTEGER}, ["id"]),
+    "analysis_import": (
+        "Analyse uploaded CSV recordings on the host and display results in Studio.",
+        {
+            "method": STRING,
+            "options": {"type": "object"},
+            "files": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"name": STRING, "csv": STRING},
+                    "required": ["name", "csv"],
+                },
+            },
+        },
+        ["method", "files"],
+    ),
+    "analysis_demo": (
+        "Analyse a bundled demonstration recording without moving a servo.",
+        {"method": STRING},
+        [],
+    ),
+    "joint_status": ("Read the host-side joint references for a servo.", {"id": INTEGER}, ["id"]),
+    "joint_capture": (
+        "Capture the physical joint reference or the native travel limit without moving the axis.",
+        {
+            "id": INTEGER,
+            "role": STRING,
+            "angle_deg": {"type": "number"},
+            "supported_load": {"type": "boolean"},
+        },
+        ["id", "role", "supported_load"],
+    ),
+    "joint_save": (
+        "Save a host-side joint profile bound to the physical unit.",
+        {"id": INTEGER, "name": STRING, "payload_kg": {"type": "number"}, "margin_counts": INTEGER},
+        ["id", "name", "payload_kg", "margin_counts"],
+    ),
+    "servo_update": (
+        "Install the supplied encoded servo firmware on one physically isolated unit.",
+        {
+            "id": INTEGER,
+            "board": STRING,
+            "physically_isolated": {"type": "boolean"},
+            "image_base64": STRING,
+            "sha256": STRING,
+            "build_id": STRING,
+            "archived_generation": INTEGER,
+            "archived_crc32": INTEGER,
+        },
+        ["id", "board", "physically_isolated", "image_base64", "sha256", "build_id"],
+    ),
+    "adapter_info": ("Inspect the local maintenance interface on the selected port.", {}, []),
+    "adapter_update": (
+        "Install a compatible adapter image through its maintenance interface.",
+        {"id": INTEGER, "target": STRING, "image_base64": STRING, "sha256": STRING, "version": STRING},
+        ["target", "image_base64", "sha256", "version"],
+    ),
 }
 
 
-def serve(reader,writer):
-    supported=('2025-11-25','2025-06-18','2025-03-26','2024-11-05')
-    initialized=ready=False
+def serve(reader, writer):
+    supported = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+    initialized = ready = False
     for line in reader:
-        identity=None
+        identity = None
         try:
-            message=json.loads(line)
-            if not isinstance(message,dict) or message.get('jsonrpc')!='2.0' or not isinstance(message.get('method'),str):
+            message = json.loads(line)
+            if (
+                not isinstance(message, dict)
+                or message.get("jsonrpc") != "2.0"
+                or not isinstance(message.get("method"), str)
+            ):
                 raise ValueError("Invalid JSON-RPC request")
-            method=message['method']
-            params=message.get('params',{})
-            if 'id' not in message:
-                if method=='notifications/initialized' and initialized:
-                    ready=True
+            method = message["method"]
+            params = message.get("params", {})
+            if "id" not in message:
+                if method == "notifications/initialized" and initialized:
+                    ready = True
                 continue
-            identity=message['id']
-            response={'jsonrpc':'2.0','id':identity}
-            if method=='initialize':
-                version=params.get('protocolVersion')
-                result=dict(protocolVersion=version if version in supported else supported[0],
-                            serverInfo=dict(name='sts-studio',version='0.1.0'),capabilities={'tools':{}})
-                initialized=True
-            elif method=='ping':
-                result={}
+            identity = message["id"]
+            response = {"jsonrpc": "2.0", "id": identity}
+            if method == "initialize":
+                version = params.get("protocolVersion")
+                result = dict(
+                    protocolVersion=version if version in supported else supported[0],
+                    serverInfo=dict(name="sts-studio", version="0.1.0"),
+                    capabilities={"tools": {}},
+                )
+                initialized = True
+            elif method == "ping":
+                result = {}
             elif not ready:
                 raise ValueError("Initialize the MCP session first")
-            elif method=='tools/list':
-                result={'tools':[dict(name=name,description=spec[0],inputSchema=dict(type='object',properties=spec[1],
-                        required=spec[2],additionalProperties=False)) for name,spec in SPECS.items()]}
-            elif method=='tools/call':
-                name=params.get('name')
+            elif method == "tools/list":
+                result = {
+                    "tools": [
+                        dict(
+                            name=name,
+                            description=spec[0],
+                            inputSchema=dict(
+                                type="object",
+                                properties=spec[1],
+                                required=spec[2],
+                                additionalProperties=False,
+                            ),
+                        )
+                        for name, spec in SPECS.items()
+                    ]
+                }
+            elif method == "tools/call":
+                name = params.get("name")
                 if name not in SPECS:
                     raise ValueError("Unknown tool")
-                args=params.get('arguments',{})
-                _,fields,required=SPECS[name]
-                if not isinstance(args,dict) or set(args)-fields.keys() or set(required)-args.keys():
+                args = params.get("arguments", {})
+                _, fields, required = SPECS[name]
+                if not isinstance(args, dict) or set(args) - fields.keys() or set(required) - args.keys():
                     raise ValueError("Invalid tool arguments")
                 try:
-                    data=call_session(name,args)
-                    result={'content':[{'type':'text','text':json.dumps(data,separators=(',',':'))}]}
+                    data = call_session(name, args)
+                    result = {"content": [{"type": "text", "text": json.dumps(data, separators=(",", ":"))}]}
                 except (OSError, ValueError, KeyError) as error:
-                    msg=str(error)
-                    if isinstance(error,HTTPError):
-                        msg=json.loads(error.read()).get('error',msg)
-                    result={'isError':True,'content':[{'type':'text','text':msg}]}
+                    msg = str(error)
+                    if isinstance(error, HTTPError):
+                        msg = json.loads(error.read()).get("error", msg)
+                    result = {"isError": True, "content": [{"type": "text", "text": msg}]}
             else:
-                response['error']={'code':-32601,'message':'Method not found'}
-                result=None
-            if 'error' not in response:
-                response['result']=result
+                response["error"] = {"code": -32601, "message": "Method not found"}
+                result = None
+            if "error" not in response:
+                response["result"] = result
         except (ValueError, KeyError, TypeError, AttributeError) as error:
-            code=-32700 if isinstance(error,json.JSONDecodeError) else -32602
-            response={'jsonrpc':'2.0','id':identity,'error':{'code':code,'message':str(error)}}
-        writer.write(json.dumps(response, ensure_ascii=True)+'\n')
+            code = -32700 if isinstance(error, json.JSONDecodeError) else -32602
+            response = {"jsonrpc": "2.0", "id": identity, "error": {"code": code, "message": str(error)}}
+        writer.write(json.dumps(response, ensure_ascii=True) + "\n")
         writer.flush()
 
 
-if __name__=='__main__':
-    serve(sys.stdin,sys.stdout)
+if __name__ == "__main__":
+    serve(sys.stdin, sys.stdout)

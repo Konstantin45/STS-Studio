@@ -1,8 +1,15 @@
 # STS Studio
 
-STS Studio is a Linux and Windows calibration and control application for **modified Feetech STS3215 servos with an added encoder on the motor shaft, before the gearbox**. The original output-shaft encoder stays in place. Reading both shafts lets the controller track motor motion during a reversal and measure when the output starts moving.
+STS Studio is a Linux and Windows calibration and control application for **modified Feetech STS3215 servos with an added encoder on the motor shaft, before the gearbox**. The goal is to return to the same output angle more consistently from either direction. When the drive reverses, the motor can turn through gear play before the output shaft moves. The extra encoder lets the servo regulate motor speed during that interval. The original output encoder then shows how much farther the joint needs to move.
 
-The tested build uses an MT6701 on the motor and the original AS5600 on the output. The matching servo firmware timestamps both measurements, runs dual feedback and stores each unit's calibration. An unmodified STS3215 can use the standard bus controls; two-encoder calibration requires the hardware modification and compatible firmware.
+The tested **Dual feedback** profile runs two nested control loops inside the servo:
+
+| Loop | What it measures | What it commands |
+| --- | --- | --- |
+| Outer **output position** loop | The original AS5600 measures the actual output-shaft angle. | The difference between requested and measured angle sets the motor speed request, expressed in output-shaft units. The requested speed falls as the output approaches its target. |
+| Inner **motor speed** loop | The added MT6701 measures motor-shaft motion. Its change in angle gives motor speed. | A PI controller adjusts motor PWM to track the requested speed, subject to the configured effort limit. An optional rotor-angle map adds a calibrated correction for periodic motor torque and friction. |
+
+The extra feedback helps control slow moves and reversals. The mechanical clearance remains, and the achievable repeatability depends on the gearbox and load. Both sensors are timestamped by the servo, and it stores its own calibration. An unmodified STS3215 can use the standard bus controls; dual feedback requires the hardware modification and compatible firmware.
 
 ## Open the workspace
 
@@ -27,6 +34,7 @@ On an assembled mechanism, assign unique IDs first, define a safe travel range f
 
 - [Control architecture and calibration decisions](docs/control-and-calibration.md)
 - [Bus protocol and storage design](docs/device-protocol.md)
+- [Complete firmware sources](firmware/src/) and [native STS command dispatch](firmware/src/uart_protocol.c)
 - [Application workflow and acceptance criteria](docs/host-workflow.md)
 - [Numerical calibration methods](calibration/README.md)
 - [Physical bench verification](docs/bench-verification.md)
