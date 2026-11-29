@@ -217,36 +217,14 @@ void __attribute__((noinline)) servo_defaults_init(void)
     sr[4]  = 0;       /* baud rate index (1Mbps) */
     sr[5]  = 1;       /* return delay */
     sr[6]  = 1;       /* servo ID (default 1) */
-    sr[8]  = 1;       /* alarm LED enable */
-    (void)sr[9];  sr[9]  = 0;       /* CW limit low */
-    (void)sr[10]; sr[10] = 0;       /* CW limit high */
-    (void)sr[11]; sr[11] = 0xFF;    /* CCW limit low (4095 = full range) */
-    (void)sr[12]; sr[12] = 0x0F;    /* CCW limit high */
-    sr[13] = 0x46;    /* max temp (70°C) */
-    sr[14] = 0x8C;    /* max voltage (14.0V) */
-    sr[15] = 0x28;    /* min voltage (4.0V) */
-    *(volatile uint16_t *)(sr + 16) = 1000;  /* max torque */
-    sr[18] = 0x0C;    /* config: ADC mode (no I2C encoder flag) */
-    sr[19] = 0x2C;    /* alarm shutdown mask */
-    sr[20] = 0x2F;    /* alarm config */
-    sr[21] = 0x20;    /* KP gain */
-    sr[22] = 0x20;    /* KD scale */
-    sr[23] = 0;       /* KI gain */
-    sr[24] = 0x10;    /* punch/min force */
-    sr[25] = 0;       /* KD */
-    sr[26] = 1;       /* CW dead zone */
-    sr[27] = 1;       /* CCW dead zone */
-    *(volatile uint16_t *)(sr + 28) = 310;  /* max current (0x0136) */
-    sr[30] = 1;       /* punch divisor */
-    (void)sr[31]; sr[31] = 0x55;   /* goal offset low (85) */
-    (void)sr[32]; sr[32] = 0;      /* goal offset high */
-    sr[33] = 0;       /* mode: position control */
-    sr[34] = 0x14;    /* max speed (20) */
-    sr[35] = 0xC8;    /* accel low */
-    sr[36] = 0x50;    /* accel high */
-    sr[37] = 0x0A;    /* speed I gain (10) */
-    sr[38] = 0xC8;    /* reserved (factory=200) */
-    sr[39] = 0xC8;    /* overload ratio (200) */
+    static const uint8_t native[32]={
+        1,0,0,0xff,0x0f,           /* 8-12: status return and joint limits */
+        70,140,40,0xe8,0x03,       /* 13-17: thermal, voltage and torque limits */
+        12,44,47,32,32,0,16,0,     /* 18-25: configuration, alarms and position PID */
+        1,1,0x36,0x01,1,0x55,0,   /* 26-32: dead zones, current, divisor, offset */
+        0,20,200,80,10,200,200    /* 33-39: mode, speed, acceleration and overload */
+    };
+    memcpy((void *)(sr+8),native,sizeof native);
 
     /* Mode 4 current PI defaults — tuned on dyno:
      * Kp=3, Ki=50 tracks setpoints 0-30 within ±8% at stall,

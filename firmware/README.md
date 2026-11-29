@@ -31,7 +31,8 @@ Select the extended profile through the usual UID-bound PREVIEW or COMMIT transa
 | 265 | Maximum output bias rate in native counts/s | 0–8 |
 | 266, 267 | Positive and negative velocity gains, units of 1/64 PWM per output count/s | 0–128 each |
 | 268 | Absolute velocity-feedforward ceiling in PWM units | 0–60 |
-| 269–271 | Reserved | Zero |
+| 269 | AS5600 HYST override when descriptor byte 38 has bit 3 | 0 preserves sensor configuration, 1 requests one count |
+| 270-271 | Reserved | Zero |
 
 Motor-position mode requires positive bounds at 264 and 265. Velocity feedforward follows the signed native trajectory increment using elapsed servo time, has its own symmetric clamp and vanishes during steady hold. The final effort also obeys live PWM/current limits. Preserve unit-specific gains and maps during migration. Profiles in adjacent slots can use different schemas. Downgrade to 0.1.0 after selecting and verifying a schema 1 profile or saving/restoring a compatible host backup.
 
@@ -49,7 +50,7 @@ Commands use native immediate unicast WRITE. Readbacks use native unicast READ. 
 | --- | --- |
 | 0xA0 | Existing Dual feedback overrides and telemetry. WRITE 7 or 8 bytes with torque off. READ 32, 36 or 40 bytes. |
 | 0xA1 | READ 60 or 70. `DS`, version, reserved byte, then 14 u32 fields containing clock Hz, sample tick, motor sequence/errors/tick/max gap, output sequence/errors/tick/max gap, signed unwrapped motor count, packed motor/output raw angles, goal and PWM interrupt count. At offset 60, DS2 adds PWM transition tick, sequence and signed i16 duty. |
-| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8 and current bus ID u8. Byte 23 flags are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM profile trial, 64=extended precision profile when supported and 128=position routes. Byte 38 advertises shaft kinematics in bit 0, signed relative turns in bit 1 and boot-referenced output phase in bit 2. |
+| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8 and current bus ID u8. Byte 23 flags are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM profile trial, 64=extended precision profile when supported and 128=position routes. Byte 38 advertises shaft kinematics in bit 0, signed relative turns in bit 1, boot-referenced output phase in bit 2 and AS5600 diagnostics in bit 3. |
 | 0xA3 | READ 32. `SP 01`, last result u8, active generation u32, committed CRC u32, last request token u32, staging token u32, next byte offset u16, status flags u8, last opcode u8, active transaction token u32, previous valid generation u32. Flag values are 1=staging, 2=verified, 4=previous available, 8=trial active. |
 | 0xA4 | WRITE a profile command from the table below. |
 | 0xA5 | WRITE a motion command, or READ 32 for status. |
@@ -57,7 +58,12 @@ Commands use native immediate unicast WRITE. Readbacks use native unicast READ. 
 | 0xA7 | READ 16. `PX 01 00`, runtime base-profile CRC, staged CRC or zero, committed generation (all u32). Use 0xA0 for individual volatile overrides. |
 | 0xA9 | Position routes. WRITE 21 bytes for Scale (0) or Shortest (1), packed as route u8, nonzero request token u32, 12-byte UID, target u16 in 0–4095 and speed u16 in 1–4095. Relative turns (2) appends a signed turn count i16 for a total of 23 bytes. READ 16 bytes for `RT 01`, result u8, token u32, accepted continuous native goal i32, requested target u16 and speed u16. With relative-turn support, READ 20 bytes to include the signed continuous output position sampled at acceptance. |
 | 0xAA | READ 72 when bit 0 at byte 38 of 0xA2 is set. Returns both shafts' signed displacement, RPM, angular speed and acceleration. With bit 2, READ 76 also returns the output phase for reconstructing the boot-referenced position. See Shaft kinematics below. |
+| 0xAB | AS5600 diagnostics. READ 32 starts or refreshes sampling for one second. WRITE 13 controls the temporary HYST trial. |
 | 0xB0–0xB8 | READ the committed profile, including default values at generation zero. Addresses 0xB0–0xB7 return 32 bytes each. 0xB8 returns eight. |
+
+AS5600 diagnostics sample CONF, magnetic STATUS, AGC, MAGNITUDE and processed ANGLE between scheduled encoder transactions. The native position controller continues using RAW ANGLE. Use the 32-byte little-endian layout `<2sBBIIIIHHHBBHBB` for tag `AS`, version 1, flags, device ticks, RAW ticks, ANGLE ticks, metadata ticks, RAW, ANGLE, CONF, STATUS, AGC, MAGNITUDE, original HYST and one reserved byte. Each device tick is 1/6 microsecond. The metadata tick marks acquisition of MAGNITUDE after CONF, STATUS and AGC. Flag values are 1 for a complete scan, 2 for a live trial request, 4 for pending restoration and 8 for a known original HYST (0-3). Check freshness and actual CONF readback at each transition.
+
+An addressed WRITE to 0xAB takes one opcode and the 12-byte UID. Opcode 1 requests HYST=1 for one second and renews an existing lease. The first request needs a previously acquired CONF. Torque must be released or under bounded A5 control. Opcode 0 ends the trial. Reads never renew the write lease. The device restores original HYST after expiry or cancellation, verifies CONF and retries after a bus fault. The only writable sensor register is the volatile low byte of CONF. Each write preserves its other six bits. A confirmed profile override uses the usual profile transaction and reapplies the setting at startup.
 
 The 264-byte magnetic profile starts with eight u8 values in order: schema=1, controller (0=native or 1=Dual), outer position gain, inner speed P, speed I, PWM cap in tens, rotor compensation percentage and reserved=0. Allowed ranges are 1–64 for both P gains, 0–120 for I, 1–100 for the cap and 0–100 for the percentage. The remaining bytes are 128 interleaved signed int8 force and friction pairs at absolute MT6701 phase knots. Zero percentage disables both map contributions.
 

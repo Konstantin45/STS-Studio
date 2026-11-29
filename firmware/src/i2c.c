@@ -3,6 +3,7 @@
 #include "gd32f1x0.h"
 #include "servo_types.h"
 #include "encoder_bus.h"
+#include "as5600.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -56,104 +57,44 @@ void __attribute__((noinline)) i2c_event_handler(uint8_t *param)
 {
     volatile uint32_t *i2c = (volatile uint32_t *)I2C0_BASE;
 
+    /* The service entry checks the current phase flags before dispatch. */
     switch (*param) {
     case 1:
-        if ((i2c[5] & 1) == 0) {
-            *param = 7;
-            i2c[1] &= ~0x200U;
-            i2c[1] &= ~0x100U;
-            return;
-        }
-        /* Send slave address in WRITE mode */
-        i2c_send_addr_write(param);
-        *param = 4;
-        return;
-
     case 2:
-        if ((i2c[5] & 1) == 0) {
-            *param = 7;
-            i2c[1] &= ~0x200U;
-            i2c[1] &= ~0x100U;
-            return;
-        }
-        /* Send slave address in READ mode */
-        i2c_send_addr_read(param);
-        *param = 5;
+        i2c[4]=(param[6]<<1) | (*param==2);
+        *param+=3;
         return;
-
-    case 3:
-        if ((i2c[5] & 4) == 0) {
-            *param = 7;
-            i2c[1] &= ~0x200U;
-            i2c[1] &= ~0x100U;
-            return;
-        }
-        /* Clear BTC: read STAT0 then DATA (original at 0x182A-0x182C) */
-        (void)i2c[5];  /* read STAT0 */
-        (void)i2c[4];  /* read DATA — clears BTC */
-        i2c[0] |= 0x800;   /* Set POS */
-        i2c[0] |= 0x100;   /* Generate repeated START */
-        *param = 2;
-        return;
-
     case 4:
-        if ((i2c[5] & 2) == 0) {
-            *param = 7;
-            i2c[1] &= ~0x200U;
-            i2c[1] &= ~0x100U;
-            return;
-        }
-        /* Clear ADDR flag by reading STAT0 then STAT1 (required by I2C peripheral).
-         * Original at 0x17F6: ldr [r3,#20]; ldr [r3,#24] before writing DATA. */
-        (void)i2c[5];  /* read STAT0 */
-        (void)i2c[6];  /* read STAT1 — clears ADDR */
-        /* Write data byte (register address for read) */
-        i2c[4] = (uint32_t)(uint8_t)param[5];
-        *param = 3;
+        (void)i2c[5]; (void)i2c[6]; /* Clear ADDSEND. */
+        i2c[4]=param[EI2C_REG_ADDR];
+        *param=3;
         return;
-
-    case 5: {
-        uint32_t stat0 = i2c[5];
-        if ((stat0 & 2) == 0) {
-            /* ADDR not set — check for BTC (transfer complete) */
-            stat0 = i2c[5];  /* re-read STAT0 for BTC check */
-            if ((stat0 & 4) != 0) {
-                /* BTC set — read 2 received data bytes + generate STOP */
-                i2c[0] |= 0x200;   /* STOP */
-                uint8_t idx = param[4];
-                param[idx + 1] = (uint8_t)i2c[4];
-                uint32_t next = idx + 1;
-                param[4] = (uint8_t)next;
-                param[(next & 0xFF) + 1] = (uint8_t)i2c[4];
-                param[4] = idx + 2;
-                *param = 6;
-                i2c[1] &= ~0x200U;
-                i2c[1] &= ~0x100U;
-                return;
-            }
-            *param = 7;
+    case 3:
+        if (param[EI2C_REG_ADDR]==8) {
+            if (!param[4]) { param[4]=1; i2c[4]=as_write_value; return; }
+            i2c[0]|=0x200;
+            break;
+        }
+        (void)i2c[5]; (void)i2c[4];
+        i2c[0]|=0x800; /* ACKPOS before repeated START for a two-byte read. */
+        i2c[0]|=0x100;
+        *param=2;
+        return;
+    case 5:
+        if (i2c[5]&2u) {
+            i2c[0]&=~0x400u; /* NACK on the second byte. */
+            (void)i2c[5]; (void)i2c[6];
             return;
         }
-        /* ADDR is set (slave ACKed read address) */
-        if (param[4] == 0) {
-            /* First entry: disable ACK (NACK on last byte) */
-            i2c[0] &= ~0x400U;
-            /* Clear ADDR flag: read STAT0 then STAT1 (required by I2C peripheral).
-             * Original at 0x18A2: ldr [r3,#20]; ldr [r3,#24] */
-            (void)i2c[5];  /* read STAT0 */
-            (void)i2c[6];  /* read STAT1 — clears ADDR */
-            return;
-        }
+        i2c[0]|=0x200;
+        param[1]=(uint8_t)i2c[4];
+        param[2]=(uint8_t)i2c[4];
+        param[4]=2;
         break;
+    default: return;
     }
-
-    default:
-        /* Match factory: set error state, disable I2C interrupts */
-        *param = 7;
-        i2c[1] &= ~0x200U;
-        i2c[1] &= ~0x100U;
-        return;
-    }
+    *param=6;
+    i2c[1]&=~0x700u;
 }
 
 /* ================================================================
@@ -280,7 +221,6 @@ void __attribute__((noinline)) i2c_configure(uint8_t *param)
         param[EI2C_STATE] = 1;
         param[EI2C_SLAVE_ADDR] = 2;   /* num bytes to read */
         param[EI2C_WRITE_DATA] = 0;   /* byte counter */
-        param[EI2C_REG_ADDR] = 0x0C; /* register address (raw angle) */
         param[6] = 0x36; /* I2C slave address */
         /* Configure I2C0 for read */
         i2c[0] |= 0x400;        /* Enable ACK */

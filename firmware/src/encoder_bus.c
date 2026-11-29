@@ -5,6 +5,7 @@
 #include "dual_feedback.h"
 #include "cal_motion.h"
 #include "profile.h"
+#include "as5600.h"
 #include <string.h>
 
 enum phase { IDLE, BUS_FREE, START_WRITE, SLAVE_WRITE, REGISTER_SENT,
@@ -49,6 +50,7 @@ void encoder_pwm_update(void)
 
 void encoder_bus_init(void)
 {
+    as_boot();
     systick[0] = 0;
     systick[1] = 0xffffff;
     systick[2] = 0;
@@ -80,7 +82,7 @@ static enum phase phase;
 static uint8_t reg, high, low;
 volatile uint32_t encoder_output_error;
 extern void i2c_service_output(uint8_t *state);
-static uint16_t paired_output;
+static uint16_t paired_output,as_raw;
 static uint32_t started, total_motor;
 static uint16_t previous_motor;
 int encoder_health(uint32_t now,uint16_t *raw,uint32_t *m,uint32_t *o,uint32_t *oldest)
@@ -95,12 +97,31 @@ uint16_t encoder_motor_angle(void) { return previous_motor; }
 int encoder_output_fresh(void) { return stock.count && encoder_ticks()-stock.latest < 12000; }
 extern uint8_t servo_regs_arr[];
 
+int encoder_as_read(uint8_t *out,unsigned len)
+{
+    return as_read(out,len,stock.latest,as_raw);
+}
+int encoder_as_complete(uint8_t reg,uint16_t value)
+{
+    if (stock_pending!=2) return 0;
+    uint32_t mask;
+    __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
+    as_complete(reg,value,clock_now());
+    stock_pending=0;
+    __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+    return 1;
+}
+
 void encoder_bus_output_sample(uint16_t output_counts)
 {
-    successful(&stock, clock_now());
+    uint32_t mask;
+    __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
+    successful(&stock,clock_now());
+    paired_output=output_counts;
+    as_raw=encoder_output_reversed ? 4095-output_counts : output_counts;
+    __asm volatile ("msr primask,%0"::"r"(mask):"memory");
     kinematics_sample(1,stock.latest,output_counts);
     dual_output_sample(stock.latest);
-    paired_output = output_counts;
     stock_pending = 0;
     valid_output = 1;
 }
@@ -127,7 +148,7 @@ int encoder_bus_tick(void)
         volatile uint8_t *state = encoder_i2c_arr;
         if (*state == 0) {
             /* encoder_read_complete consumed an error or invalid angle. */
-            ++stock.errors;
+            if (stock_pending==1) ++stock.errors;
             stock_pending = 0;
         } else {
             if (*state < 6 && now-started >= TIMEOUT) {
@@ -156,10 +177,30 @@ int encoder_bus_tick(void)
             }
             stock_due = advance(stock_due, now, STOCK_PERIOD);
             stock_pending = 1;
+            encoder_i2c_arr[EI2C_REG_ADDR]=0x0c;
             started = now;
             return 1;
         }
-        if (!valid_output || (int32_t)(now-motor_due) < 0) return 0;
+        if (!valid_output) return 0;
+        if ((int32_t)(now-motor_due)<0) {
+            /* A 2-byte AS5600 transaction takes ~115 us at 400 kHz.
+             * Give both scheduled control samples priority and >150 us of margin. */
+            if (motor_due-now>900 && stock_due-now>900 && !(bus[0]&STOP) && !(bus[6]&2u)) {
+                uint32_t mask;
+                __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
+                /* Refresh the clock after masking: a UART renewal may have just
+                 * advanced last_trial beyond this tick's initial timestamp. */
+                unsigned r=as_next(clock_now());
+                __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+                if (r) {
+                    encoder_i2c_arr[EI2C_REG_ADDR]=r;
+                    stock_pending=2;
+                    started=now;
+                    return 1;
+                }
+            }
+            return 0;
+        }
         motor_due = advance(motor_due, now, MOTOR_PERIOD);
         started = now;
         reg = 3;

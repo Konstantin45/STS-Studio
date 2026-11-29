@@ -16,3 +16,5 @@ void encoder_pwm_update(void);
 /* Last rejected output transaction: reason, phase, STAT0 or invalid angle. */
 extern volatile uint32_t encoder_output_error;
 extern uint8_t encoder_output_reversed;
+int encoder_as_read(uint8_t *out,unsigned len);
+int encoder_as_complete(uint8_t reg,uint16_t value);

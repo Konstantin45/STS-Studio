@@ -226,7 +226,7 @@ def request(op,tx,tail=b'',*,target=1,instruction=3,command_bank=0xa4):
     m.mem_write(sr+8,b'\0')
     call('uart_dispatch',state)
     return bank(0xa5 if command_bank==0xa5 else 0xa3,32)
-def start(tx,gen,data,identity=uid):
+def start_profile(tx,gen,data,identity=uid):
     return request(1,tx,identity+struct.pack('<IHI',gen,len(data),zlib.crc32(data)))
 def fill(tx,data):
     for off in range(0,len(data),32):
@@ -254,9 +254,9 @@ candidate=bytes([1,1,6,12,5,12,100,0])+bytes([17,18])*128
 for op,target in ((3,254),(4,1),(0x83,254)):
     before=bank(0xa3,32)
     assert request(1,498,uid+struct.pack('<IHI',0,264,zlib.crc32(candidate)),target=target,instruction=op)==before
-assert start(101,0,candidate,bytes(12))[3]==3
-m.mem_write(sr+40,b'\1');assert start(101,0,candidate)[3]==2
-m.mem_write(sr+40,b'\0');assert start(101,0,candidate)[3]==0
+assert start_profile(101,0,candidate,bytes(12))[3]==3
+m.mem_write(sr+40,b'\1');assert start_profile(101,0,candidate)[3]==2
+m.mem_write(sr+40,b'\0');assert start_profile(101,0,candidate)[3]==0
 assert request(2,101,struct.pack('<H',32)+candidate[:32])[3]==6
 assert request(2,101,bytes(2)+candidate[:32])[3]==0
 assert request(2,101,bytes(2)+bytes(32))[3]==6
@@ -264,11 +264,11 @@ assert request(4,101)[3]==7
 call('profile_boot')
 assert active_bytes()==factory
 corrupt=candidate[:-1]+b'\0'
-assert start(100,0,candidate)[3]==0
+assert start_profile(100,0,candidate)[3]==0
 fill(100,corrupt)
 assert request(3,100)[3]==7 and request(4,100)[3]==7
 assert request(5,100)[3]==0 and active_bytes()==factory
-assert start(101,0,candidate)[3]==0
+assert start_profile(101,0,candidate)[3]==0
 fill(101,candidate)
 assert request(3,101)[3]==0
 assert active_bytes()==factory
@@ -280,15 +280,15 @@ assert request(4,101)[3]==0 and request(4,101)[3]==0
 call('profile_boot')
 assert active_bytes()==candidate and dual_state()[4]==1
 next_profile=candidate[:2]+bytes([8])+candidate[3:]
-assert start(102,0,next_profile)[3]==4
-assert start(102,1,next_profile)[3]==0
+assert start_profile(102,0,next_profile)[3]==4
+assert start_profile(102,1,next_profile)[3]==0
 fill(102,next_profile);assert request(3,102)[3]==0
 # Simulate interrupted commit halfwords. A partial marker cannot activate.
 slot=0x08006c00
 for partial in (0xffff,0xff3c,0x5aff):
     m.mem_write(slot,struct.pack('<H',partial));call('profile_boot')
     assert active_bytes()==candidate
-assert start(102,1,next_profile)[3]==0
+assert start_profile(102,1,next_profile)[3]==0
 fill(102,next_profile);assert request(3,102)[3]==0 and request(4,102)[3]==0
 call('profile_boot')
 assert active_bytes()==next_profile and bank(0xa3,32)[22]&4
@@ -385,7 +385,7 @@ print('Compiled ARM passed bounded native motion, signed duty, sequence replay, 
 m.mem_write(sr+40,b'\0')
 advanced=bytes((2,1,6,12,0,12,0,3))+bytes(256)+bytes((4,2,64,32,24,0,0,0))
 gen=int.from_bytes(bank(0xa3,32)[4:8],'little')
-assert start(501,gen,advanced)[3]==0
+assert start_profile(501,gen,advanced)[3]==0
 fill(501,advanced)
 assert request(3,501)[3]==0 and request(4,501)[3]==0
 call('profile_boot')
@@ -508,7 +508,7 @@ assert bytes(m.mem_read(0x08007000,4096))==factory_region
 for token,flags in ((503,1),(504,2)):
     image=advanced[:7]+bytes([flags])+advanced[8:]
     generation=int.from_bytes(bank(0xa3,32)[4:8],'little')
-    assert start(token,generation,image)[3]==0
+    assert start_profile(token,generation,image)[3]==0
     fill(token,image)
     assert request(3,token)[3]==0 and request(4,token)[3]==0
     setup_precision(500)
@@ -545,11 +545,11 @@ assert observed==[(0,1)],observed
 # An older host can still open a v1 active profile on this application version.
 generation=int.from_bytes(bank(0xa3,32)[4:8],'little')
 invalid=advanced[:-1]+b'\x01'
-assert start(505,generation,invalid)[3]==0
+assert start_profile(505,generation,invalid)[3]==0
 fill(505,invalid)
 assert request(3,505)[3]==7 and request(4,505)[3]==7
 assert request(5,505)[3]==0
-assert start(506,generation,candidate)[3]==0
+assert start_profile(506,generation,candidate)[3]==0
 fill(506,candidate)
 assert request(3,506)[3]==0 and request(4,506)[3]==0
 call('profile_boot')
@@ -995,3 +995,145 @@ def verify_temperature(alternate):
 for alternate in (False, True):
     verify_temperature(alternate)
 print('Compiled thermal path passed both ADC layouts, missing EOC, isolated 120°C spikes, sustained heat, hot startup and alarm hysteresis.')
+
+# Exercise 0xAB from native UART dispatch to AS5600 wire bytes. The modeled
+# sensor has nondefault CONF/HYST, different RAW/ANGLE and a real read pointer.
+m.mem_write(0x20000000,initial_ram)
+m.mem_write(0x08006800,b'\xff'*2048)
+word(i2c,0); word(i2c+24,0)
+call('encoder_bus_init'); call('profile_boot')
+control=symbols['encoder_ctrl_arr']; sensor=symbols['encoder_i2c_arr']
+assert bank(0xa2,40)[38]&8
+def as_bank():
+    return struct.unpack('<2sBBIIIIHHHBBHBB',bank(0xab,32))
+def as_write(op,identity=uid,target=1,inst=3):
+    state=symbols['motor_ctrl_arr']
+    payload=bytes([0xab,op])+identity
+    m.mem_write(state+0x85,payload)
+    m.mem_write(state+0x105,bytes([len(payload),1,0,target,inst]))
+    call('uart_dispatch',state)
+conf_original=0x2caa
+chip={7:conf_original,11:0x2003,14:602,26:0x8a02,27:0x0367}
+writes=[]
+def as_transfer(fail=False):
+    reg=m.mem_read(sensor+5,1)[0]
+    assert reg in (*chip,8),hex(reg)
+    call('encoder_start_read',control)
+    def irq(flags):
+        word(i2c+20,flags)
+        call('i2c_service_output',sensor)
+    irq(1); assert getword(i2c+16)==0x6c
+    irq(2); assert getword(i2c+16)==reg
+    if fail:
+        irq(0x400); assert call('encoder_read_complete',control)==0
+        word(i2c,0); return
+    irq(4)
+    if reg==8:
+        value=getword(i2c+16)
+        assert (chip[7]^value)&0xf3==0 and value<256
+        chip[7]=(chip[7]&0xff00)|value
+        writes.append(value)
+        irq(4)
+    else:
+        irq(1); assert getword(i2c+16)==0x6d
+        irq(2)
+        data=iter(chip[reg].to_bytes(2,'big'))
+        def data_read(machine,access,address,size,value,user):
+            word(address,next(data))
+        hook=m.hook_add(UC_HOOK_MEM_READ,data_read,begin=i2c+16,end=i2c+19)
+        try: irq(4)
+        finally: m.hook_del(hook)
+    assert call('encoder_read_complete',control)==0
+    word(i2c,0)
+def scan_ms(n,fail=False):
+    tick=n*6000; set_time(tick); word(i2c,0)
+    assert event(0)==1 and m.mem_read(sensor+5,1)[0]==12
+    call('encoder_start_read',control)
+    m.mem_write(sensor,bytes([6,0x02,0x54]))
+    assert call('encoder_read_complete',control)==1
+    call('encoder_bus_output_sample',596)
+    for dt in (100,1500,1800,4500,4800):
+        set_time(tick+dt)
+        if dt in (1500,4500):
+            transaction(3,0x14); transaction(4,0x78)
+        elif event(0):
+            as_transfer(fail)
+            fail=False
+
+assert as_bank()[0:3]==(b'AS',1,0)
+for n in range(0,7): scan_ms(n)
+record=as_bank()
+assert record[2]==9 and record[7:]==(596,602,conf_original,32,138,0x367,2,0)
+assert record[4]==6*6000 and record[5]!=record[4] and record[6]!=record[4]
+for identity,target,inst in ((bytes(12),1,3),(uid,2,3),(uid,254,3),(uid,1,4),(uid,254,0x83)):
+    as_write(1,identity,target,inst)
+    assert not as_bank()[2]&2
+m.mem_write(sr+40,b'\1'); as_write(1); assert not as_bank()[2]&2
+m.mem_write(sr+40,b'\0'); as_write(1); assert as_bank()[2]&2
+for n in range(7,14): scan_ms(n)
+assert writes==[0xa6] and as_bank()[9]==0x2ca6 and as_bank()[13]==2
+assert timing()[2:4]==(28,0) and timing()[6:8]==(14,0)
+# A failed auxiliary transfer must preserve control health and subsequently
+# refresh all fields. No diagnostic READ can renew the HYST lease.
+scan_ms(14,True); assert not as_bank()[2]&1 and not m.mem_read(sr+65,1)[0]&2
+for n in range(15,122): scan_ms(n)
+assert as_bank()[2]==11
+for n in range(122,1014): scan_ms(n)
+assert writes==[0xa6,0xaa] and as_bank()[9]==conf_original and as_bank()[2]==9
+for n in range(1014,1020): scan_ms(n)
+assert as_bank()[2]==9
+as_write(1)
+for n in range(1020,1026): scan_ms(n)
+assert writes[-1]==0xa6
+as_write(0)
+for n in range(1026,1032): scan_ms(n)
+assert writes[-1]==0xaa and as_bank()[2]==9
+print('Compiled AS5600 native bank passed distinct RAW/ANGLE acquisition, magnetic registers, verified HYST-only writes, UID/torque guards, error recovery, lease expiry and explicit restoration.')
+
+# Confirm profile acceptance and rollback without losing an existing native
+# HYST of two. Opcode 7 uses a reversible profile preview, independent of 0xAB.
+def prepare_as_profile(tx,generation,value):
+    data=bytearray(factory)
+    data[0]=2
+    data.extend(bytes([0,0,0,0,0,value,0,0]))
+    assert start_profile(tx,generation,data)[3]==0
+    fill(tx,data)
+    return request(3,tx)[3]
+assert prepare_as_profile(901,0,2)==7
+assert request(5,901)[3]==0
+assert prepare_as_profile(902,0,0)==0 and request(4,902)[3]==0
+assert prepare_as_profile(903,1,1)==0 and request(7,903)[3]==0
+for n in range(1032,1038): scan_ms(n)
+assert as_bank()[9]==0x2ca6 and not as_bank()[2]&2
+call('motion_stop')
+for n in range(1038,1044): scan_ms(n)
+assert as_bank()[9]==conf_original and not as_bank()[2]&6
+assert request(4,903)[3]==0 and bank(0xb8,16)[13]==1
+for n in range(1044,1050): scan_ms(n)
+assert chip[7]==0x2ca6
+
+def reset_as_board(keep_sensor):
+    # Reset_Handler restores .data, clears .bss and leaves .noinit untouched.
+    cookie=getword(symbols['saved_hyst']) if keep_sensor else 0
+    m.mem_write(0x20000000,initial_ram)
+    word(symbols['saved_hyst'],cookie)
+    if not keep_sensor: chip[7]=conf_original
+    call('encoder_bus_init'); call('profile_boot')
+reset_as_board(False)
+for n in range(0,6): scan_ms(n)
+assert chip[7]==0x2ca6 and bank(0xb8,16)[13]==1
+reset_as_board(True)
+for n in range(0,6): scan_ms(n)
+assert request(6,904,uid+struct.pack('<I',2))[3]==0
+for n in range(6,12): scan_ms(n)
+assert chip[7]==conf_original and bank(0xb8,16)[13]==0
+assert getword(symbols['saved_hyst'])==0
+as_bank()
+for n in range(12,17): scan_ms(n)
+as_write(1)
+for n in range(17,23): scan_ms(n)
+assert chip[7]==0x2ca6
+reset_as_board(True)
+for n in range(0,6): scan_ms(n)
+assert chip[7]==conf_original and getword(symbols['saved_hyst'])==0
+print('Compiled AS5600 profile passed preview, cancellation, commit, power-cycle reapplication, rollback and MCU-only reset during a temporary trial.')

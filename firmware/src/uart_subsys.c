@@ -808,23 +808,11 @@ void __attribute__((noinline)) position_offset_set(uint8_t *param_unused, int16_
  * Checks if a write to registers [write_start, write_start+write_count)
  * overlaps with a specific register field at reg_offset of field_size bytes.
  *
- * the SRAM address of the field and compute the offset the same way.
- *
  * Returns 1 if the field was modified, 0 otherwise.
  * ================================================================ */
-static uint32_t __attribute__((noinline)) reg_changed(uint32_t unused,
-    int32_t reg_sram_addr, int32_t write_start, int32_t write_count,
-    uint8_t field_size)
+static int reg_changed(unsigned field,unsigned size,unsigned start,unsigned count)
 {
-    (void)unused;
-    uint32_t field_offset = (uint32_t)(reg_sram_addr - (int32_t)(uint32_t)servo_regs_arr) & 0xFF;
-    if (((uint32_t)(write_count - 1 + write_start) & 0xFF) < field_offset) {
-        return 0;
-    }
-    if ((int32_t)(((uint32_t)(field_size - 1) + field_offset) & 0xFF) < write_start) {
-        return 0;
-    }
-    return 1;
+    return (uint8_t)(start+count-1)>=field && field+size-1>=start;
 }
 
 /* ================================================================
@@ -839,43 +827,14 @@ static uint32_t __attribute__((noinline)) reg_changed(uint32_t unused,
  * param_2 = start register address of write
  * param_3 = count of bytes written
  * ================================================================ */
-void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1)
+void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1,unsigned start,unsigned count)
 {
-    /* Extract write_start and write_count from the calling convention.
-     * In the original, these come as param_2 (r1) and param_3 (r2)
-     * from the vtable dispatch in handle_write/handle_sync_write.
-     * We receive them via the same register-based convention. */
-    register uint32_t write_start __asm__("r1");
-    register uint32_t write_count __asm__("r2");
-    int32_t start = (int32_t)write_start;
-    int32_t count = (int32_t)(write_count & 0xFF);
-
-    /* Base SRAM address for register offset calculations */
-    int32_t reg_2a_addr = (int32_t)(uint32_t)(servo_regs_arr + SR_GOAL_POS_LO);
-
-    /* Check if CW angle limit (regs 0x2A-0x2B) changed -> flag[PID_CW_CHANGED] */
-    uint8_t uVar3 = (uint8_t)reg_changed(
-        (uint32_t)pwm_ctrl_arr, reg_2a_addr, start, count, 2);
-    pid_state_arr[PID_CW_CHANGED] = uVar3;
-
-    /* Check if CCW angle limit (regs 0x2C-0x2D) changed -> flag[PID_CCW_CHANGED] */
-    uVar3 = (uint8_t)reg_changed(
-        (uint32_t)pwm_ctrl_arr, reg_2a_addr + 2, start, count, 2);
-    pid_state_arr[PID_CCW_CHANGED] = uVar3;
-
-    /* Check if acceleration (reg 0x29) changed -> flag[PID_ACCEL_CHANGED] */
-    uVar3 = (uint8_t)reg_changed(
-        (uint32_t)pwm_ctrl_arr, reg_2a_addr - 1, start, count, 1);
-    pid_state_arr[PID_ACCEL_CHANGED] = uVar3;
-
-    /* Check if speed/torque (regs 0x2E-0x2F) changed -> flag[PID_SPEED_CHANGED] */
-    uVar3 = (uint8_t)reg_changed(
-        (uint32_t)pwm_ctrl_arr, reg_2a_addr + 4, start, count, 2);
-    pid_state_arr[PID_SPEED_CHANGED] = uVar3;
-
-    /* Check if angle offset (regs 0x1F-0x20) changed */
-    int32_t changed = (int32_t)reg_changed(
-        (uint32_t)pwm_ctrl_arr, reg_2a_addr - 0x0B, start, count, 2);
+    count=(uint8_t)count;
+    pid_state_arr[PID_CW_CHANGED]=reg_changed(SR_GOAL_POS_LO,2,start,count);
+    pid_state_arr[PID_CCW_CHANGED]=reg_changed(SR_GOAL_POS_LO+2,2,start,count);
+    pid_state_arr[PID_ACCEL_CHANGED]=reg_changed(SR_ACCELERATION,1,start,count);
+    pid_state_arr[PID_SPEED_CHANGED]=reg_changed(SR_GOAL_POS_LO+4,2,start,count);
+    int changed=reg_changed(SR_GOAL_OFFSET_LO,2,start,count);
     if (changed != 0) {
         /* Re-delinearize position offset and update encoder */
         uint32_t delinear = (uint32_t)position_delinearize(
@@ -889,9 +848,7 @@ void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1)
     }
 
     /* Check if operating mode (reg 0x21) changed */
-    changed = (int32_t)reg_changed(
-        (uint32_t)pwm_ctrl_arr, (int32_t)(uint32_t)(servo_regs_arr + SR_OPERATING_MODE),
-        start, count, 1);
+    changed = (int32_t)reg_changed(SR_OPERATING_MODE,1,start,count);
     if (changed != 0) {
         uint8_t mode = servo_regs_arr[SR_OPERATING_MODE];
         if (*(pwm_ctrl_arr + PWM_OP_MODE) != mode) {
@@ -913,9 +870,7 @@ void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1)
 
     /* Check if baud rate (reg 0x06) changed */
     {
-        int32_t baud_changed = (int32_t)reg_changed(
-            (uint32_t)pwm_ctrl_arr, (int32_t)(uint32_t)(servo_regs_arr + SR_SERVO_ID),
-            start, count, 1);
+        int32_t baud_changed = (int32_t)reg_changed(SR_SERVO_ID,1,start,count);
         if (baud_changed != 0) {
             uint8_t clamped = (uint8_t)clamp_baud_index(
                 (uint32_t)uart_state_arr, (uint32_t)servo_regs_arr[SR_SERVO_ID]);
@@ -926,9 +881,7 @@ void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1)
 
     /* Check if motion flag (reg 0x28) changed -- reboot detection */
     {
-        int32_t motion_changed = (int32_t)reg_changed(
-            (uint32_t)pwm_ctrl_arr, (int32_t)(uint32_t)(servo_regs_arr + SR_TORQUE_ENABLE),
-            start, count, 1);
+        int32_t motion_changed = (int32_t)reg_changed(SR_TORQUE_ENABLE,1,start,count);
         if (motion_changed != 0) {
             if ((int8_t)servo_regs_arr[SR_TORQUE_ENABLE] == -0x80) {
                 /* Reboot flag (0x80 in servo_regs_arr[0x28]): trigger system reboot

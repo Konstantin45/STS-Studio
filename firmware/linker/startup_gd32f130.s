@@ -6,7 +6,7 @@
  *   2. Copy .data from flash to SRAM
  *   3. Zero .bss
  *   4. Call SystemInit (clock setup)
- *   5. Call __libc_init_array (C runtime)
+ *   5. Run board constructors in link order
  *   6. Call main
  *   7. Infinite loop
  */
@@ -63,8 +63,16 @@ LoopFillZerobss:
 
   /* Call system init (clock config) */
   bl    SystemInit
-  /* Call C runtime init */
-  bl    __libc_init_array
+  /* No hosted C runtime. Run the board's C constructors in link order. */
+  ldr   r4, =__init_array_start
+  ldr   r5, =__init_array_end
+1:
+  cmp   r4, r5
+  bhs   2f
+  ldr   r3, [r4], #4
+  blx   r3
+  b     1b
+2:
   /* Call application entry point */
   bl    main
   /* Should never return, but loop if it does */

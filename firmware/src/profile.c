@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "profile.h"
+#include "as5600.h"
 #include "kinematics.h"
 #include "encoder_bus.h"
 #include "cal_motion.h"
@@ -13,7 +14,8 @@ enum { BEGIN=1, CHUNK, VERIFY, COMMIT, ABORT, ROLLBACK, PREVIEW };
 extern uint8_t servo_regs_arr[];
 extern void flash_page_erase(uint32_t address);
 extern void flash_write_halfword(uint16_t *address, uint16_t value);
-static const uint8_t defaults[PROFILE_BYTES]={1,0,6,12,5,12};
+/* The blank rotor map is 256 zeroes. BSS supplies it without a flash copy. */
+static uint8_t defaults[PROFILE_BYTES];
 static int8_t active=-1, stage=-1;
 static uint16_t received;
 static uint32_t transaction,last_request;
@@ -50,6 +52,10 @@ static void read_uid(uint8_t *out)
     for(unsigned i=0;i<3;i++) put32(out+4*i,id[i]);
 }
 static int same_unit(const uint8_t *expected) { uint8_t uid[12]; read_uid(uid); return !memcmp(uid,expected,12); }
+void profile_as_command(const uint8_t *p,unsigned len)
+{
+    if (len==13 && same_unit(p+1)) as_command(p[0]);
+}
 int route_command(const uint8_t *p, unsigned len)
 {
     uint32_t token = len >= 5 ? u32(p+1) : 0;
@@ -80,7 +86,7 @@ static int coefficients_ok(const uint8_t *p,unsigned size)
     if(size==PROFILE_BYTES)return p[0]==1 && !p[7];
     const uint8_t *q=p+PROFILE_BYTES;
     return p[0]==2 && p[7]<=3 && q[0]<=8 && q[1]<=8 && q[2]<=128 && q[3]<=128 &&
-           q[4]<=60 && !(q[5]|q[6]|q[7]) && (!(p[7]&1) || (q[0] && q[1]));
+           q[4]<=60 && q[5]<=1 && !(q[6]|q[7]) && (!(p[7]&1) || (q[0] && q[1]));
 }
 static int body_ok(const uint8_t *p)
 {
@@ -144,6 +150,8 @@ static int program(int i,unsigned off,const uint8_t *data,unsigned len)
 static void clear_stage(void) { stage=-1;received=verified=0;transaction=0; }
 void profile_boot(void)
 {
+    static const uint8_t native[]={1,0,6,12,5,12};
+    memcpy(defaults,native,sizeof native);
     clear_stage();
     int a=committed(0),b=committed(1);
     active=a ? 0 : -1;
@@ -162,7 +170,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         put32(out+24,generation());put32(out+28,6000000);
         out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
         out[36]=2;out[37]=3;
-        out[38]=7; /* Kinematics, signed relative turns and boot-referenced output phase. */
+        out[38]=15; /* Kinematics, turns/phase and AS5600 diagnostic trial. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());
@@ -184,6 +192,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
     else if(address==0xa9 && (len==16 || len==sizeof route)){
         memcpy(out,&route,len);
     }else if(address==0xaa)return kinematics_read(out,len);
+    else if(address==0xab)return encoder_as_read(out,len);
     else if(address>=0xb0 && address<=0xb8){
         unsigned offset=(address-0xb0)*PROFILE_CHUNK;
         unsigned expected=size-offset;

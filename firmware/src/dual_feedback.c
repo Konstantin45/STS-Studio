@@ -2,6 +2,7 @@
  * Runtime overrides are volatile. Mode 0 selects the existing PID;
  * mode 1 selects the cascade for the ordinary position mode only. */
 #include "dual_feedback.h"
+#include "as5600.h"
 #include "encoder_bus.h"
 #include "profile.h"
 #include "servo_types.h"
@@ -132,6 +133,7 @@ void dual_load_profile(const uint8_t *profile)
     rotor_map=(const int8_t *)(profile+8);
     features=profile[0]==2 ? profile[7] : 0;
     options=profile+PROFILE_BYTES;
+    as_profile_hyst=profile[0]==2 && options[5];
     reset_loop();
 }
 void dual_settings(uint8_t bytes[6],int restore)

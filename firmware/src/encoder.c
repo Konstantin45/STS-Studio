@@ -224,6 +224,7 @@ uint32_t __attribute__((noinline)) encoder_read_complete(uint8_t *ctrl)
 
     if (state != 6) {
         if (state == 7) {
+            if (encoder_as_complete(0,0)) return 0;
             volatile uint8_t *sr = servo_regs;
             sr[SR_ERROR_FLAGS] |= 2;  /* set I2C error flag */
         }
@@ -231,6 +232,7 @@ uint32_t __attribute__((noinline)) encoder_read_complete(uint8_t *ctrl)
     }
 
     int32_t val = (int32_t)i2c_read_data(encoder_i2c_arr);
+    if (encoder_as_complete(encoder_i2c_arr[EI2C_REG_ADDR],val)) return 0;
 
     if (val > ENCODER_MAX_VAL) {
         volatile uint8_t *sr = servo_regs;

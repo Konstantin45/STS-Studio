@@ -65,6 +65,16 @@ void subsys_memcpy(void *dst, const void *src, int count)
     memcpy(dst, src, (size_t)count);
 }
 
+int memcmp(const void *left,const void *right,size_t count)
+{
+    const uint8_t *a=left,*b=right;
+    while (count--) {
+        int difference=*a++ - *b++;
+        if (difference) return difference;
+    }
+    return 0;
+}
+
 void subsys_memset(uint8_t *dst, uint8_t value, int count)
 {
     memset(dst, value, (size_t)count);

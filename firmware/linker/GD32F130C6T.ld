@@ -98,6 +98,8 @@ SECTIONS
         _edata = .;
     } >RAM AT> FLASH
 
+    .noinit (NOLOAD) : { *(.noinit) } >RAM
+
     /* Uninitialized data — zeroed at startup */
     . = ALIGN(4);
     .bss :

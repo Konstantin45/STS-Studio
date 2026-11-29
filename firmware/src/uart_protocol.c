@@ -206,70 +206,13 @@ uint32_t uart_packet_parse(uint8_t *s)
 /* Build status response packet: [0xFF][0xFF][ID][LEN=2][ERROR][CHECKSUM] */
 void uart_send_response(uint8_t *state)
 {
-    volatile uint8_t * volatile us = (volatile uint8_t *)uart_state_arr;
-    volatile uint8_t *sr = servo_regs;
-    uint8_t bVar1 = us[UART_TX_LEN];
-    uint32_t idx = (uint32_t)bVar1;
-
-    if (idx < 0x80) {
-        uint32_t next = (idx + 1) & 0xFF;
-        us[UART_TX_LEN] = (uint8_t)(idx + 1);
-        us[idx + UART_TX_BUF] = 0xFF;
-
-        if (next > 0x7F) {
-            /* Overflow path: original still reads servo_regs[0x41]
-             * as dead side-effects (compiler didn't optimize them out) */
-            (void)sr[SR_ERROR_FLAGS];
-            (void)sr[SR_ERROR_FLAGS];
-            goto done;
-        }
-
-        uint8_t bVar5 = bVar1 + 2;
-        us[UART_TX_LEN] = bVar5;
-        us[next + UART_TX_BUF] = 0xFF;
-
-        if (bVar5 > 0x7F) {
-            /* Overflow: dead reads from original */
-            (void)sr[SR_ERROR_FLAGS];
-            goto overflow_error;
-        }
-
-        uint8_t servo_id = state[UART_SERVO_ID];
-        uint8_t bVar6 = bVar1 + 3;
-        us[UART_TX_LEN] = bVar6;
-        us[(uint32_t)bVar5 + UART_TX_BUF] = servo_id;
-
-        if (bVar6 > 0x7F) goto overflow_error;
-
-        us[UART_TX_LEN] = bVar1 + 4;
-        us[(uint32_t)bVar6 + UART_TX_BUF] = 2;
-    }
-
-    /* Error byte section */
-    {
-        uint8_t error = sr[SR_ERROR_FLAGS];
-        uint8_t idx2 = us[UART_TX_LEN];
-        if (idx2 > 0x7F) {
-overflow_error:
-            /* Overflow: dead reads from original */
-            (void)sr[SR_ERROR_FLAGS];
-            goto done;
-        }
-
-        uint8_t next2 = idx2 + 1;
-        us[UART_TX_LEN] = next2;
-        us[(uint32_t)idx2 + UART_TX_BUF] = error;
-
-        char cVar3 = (char)sr[SR_ERROR_FLAGS];
-        uint8_t cVar4 = state[UART_SERVO_ID];
-        char checksum = ~((char)cVar4 + cVar3 + 2);
-        if (next2 < 0x80) {
-            us[UART_TX_LEN] = idx2 + 2;
-            us[(uint32_t)next2 + UART_TX_BUF] = (uint8_t)checksum;
-        }
-    }
-
-done:
+    uint8_t *us=uart_state_arr;
+    uint8_t id=state[UART_SERVO_ID], error=servo_regs[SR_ERROR_FLAGS];
+    const uint8_t packet[]={0xff,0xff,id,2,error,(uint8_t)~(id+2+error)};
+    unsigned count=us[UART_TX_LEN];
+    for (unsigned i=0;i<sizeof packet && count<128;i++)
+        us[UART_TX_BUF+count++]=packet[i];
+    us[UART_TX_LEN]=count;
     state[UART_TX_STATE] = 6;
 }
 
@@ -421,12 +364,14 @@ void uart_dispatch(uint8_t *state)
 
     if (state[UART_PARAMS_LEFT]) {
         uint8_t bank = state[UART_PACKET_BUF];
-        if (bank == 0xa4 || bank == 0xa5 || bank == 0xa9) {
+        if (bank == 0xa4 || bank == 0xa5 || bank == 0xa9 || bank == 0xab) {
             if (inst == INST_WRITE) {
                 if (state[UART_PKT_ID] != 0xfe) {
                     uint8_t *payload = state + UART_PACKET_BUF + 1;
                     unsigned size = state[UART_PARAMS_LEFT] - 1;
-                    if (bank == 0xa9) {
+                    if (bank == 0xab) {
+                        if (state[UART_PKT_ID] == state[UART_SERVO_ID]) profile_as_command(payload,size);
+                    } else if (bank == 0xa9) {
                         if (state[UART_PKT_ID] == state[UART_SERVO_ID]) route_command(payload, size);
                     }
                     else if (bank == 0xa5) motion_command(payload, size);

@@ -46,7 +46,7 @@ extern void uart_send_response(uint8_t *);
 extern void motor_init(uint8_t *);
 extern void timer15_tick_handler(uint8_t *);
 extern void uart_tx_process(uint8_t *);
-extern void uart_parse_byte(uint8_t *);
+extern void uart_parse_byte(uint8_t *,unsigned,unsigned);
 extern void uart_tx_led_tick(uint8_t *);
 extern void motor_safety_apply(uint8_t *);
 extern void uart_motor_init(void);
