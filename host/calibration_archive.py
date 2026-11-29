@@ -212,6 +212,7 @@ def read_run(root, record, level=None, segment=None):
     summary = {"run_outcome": result["state"], "decision": result["message"]}
     plots, groups, parts = [], defaultdict(list), []
     metrics = result.get("metrics", {})
+    accepted_returns = metrics.get("accepted_return_recordings", {})
     sample_file = directory/"samples.csv"
     if sample_file.is_file():
         with sample_file.open(encoding="utf-8-sig", newline="") as stream:
@@ -228,7 +229,7 @@ def read_run(root, record, level=None, segment=None):
         segments=[dict(id=i,label=label,samples=len(rows)) for i,(label,rows) in enumerate(parts)]
         if segment is None:
             if record["stage"]=="returns":
-                preferred="returns-1-2"
+                preferred=accepted_returns.get("returns-1","returns-1")+"-2"
             elif levels:
                 preferred=f"drive-1-{drive['selected_pwm']}"
             else:
@@ -249,7 +250,8 @@ def read_run(root, record, level=None, segment=None):
         settled=defaultdict(list)
         for pair in x:
             for suffix, side in ((2,"above" if pair%2 else "below"),(4,"below" if pair%2 else "above")):
-                rows=groups.get(f"returns-{pair}-{suffix}",[])
+                label=f"returns-{pair}"
+                rows=groups.get(f"{accepted_returns.get(label,label)}-{suffix}",[])
                 if rows:
                     end=int(rows[-1]["tick"])
                     tail=[int(r["native"]) for r in rows if 0<=_signed_delta(end,int(r["tick"]))<=.2*experiment["clock_hz"]]

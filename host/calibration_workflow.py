@@ -23,6 +23,9 @@ import joint_reference
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns")
 
+class ReturnSampleGap(ValueError):
+    """A gap in the acquired waveform prevents scoring this return pair."""
+
 
 def status(session):
     run=getattr(session,"calibration_run",None)
@@ -243,9 +246,15 @@ class Run:
             return
         passes=[]
         for index,speed in enumerate((24,32,40,24)):
-            self.progress("rotor",index,4,f"Rotor disturbance recording {index+1} of 4")
-            legs=self.sweep(speed,bool(index%2),f"rotor-{index+1}")
-            passes.append(rotor_pass(legs,speed,self.cap))
+            # Keep both sweeps of each condition together when holding it out.
+            rows=[]
+            for repeat in range(2):
+                step=2*index+repeat
+                self.progress("rotor",step,8,f"Rotor disturbance recording {step+1} of 8")
+                label=f"rotor-{index+1}" + ("-repeat" if repeat else "")
+                legs=self.sweep(speed,bool(index%2),label)
+                rows.extend(rotor_pass(legs,speed,self.cap))
+            passes.append(rows)
         active=np.frombuffer(old[8:264],dtype=np.int8).reshape((128,2))*float(old[6] if old[1] else 0)/100
         try:
             folds=[rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
@@ -281,8 +290,10 @@ class Run:
             area=energy=duration=0.
             for i in range(1,len(rows)):
                 dt=elapsed[i]-elapsed[i-1]
-                if not 0<dt<=.03:
-                    raise ValueError("Return recording contains a timing gap")
+                if dt<=0:
+                    raise ValueError("Return recording has a non-increasing device timestamp")
+                if dt>.03:
+                    raise ReturnSampleGap(f"Return sample gap of {dt*1000:.1f} ms exceeds 30 ms")
                 area+=dt*(abs(rows[i]["native"]-self.center)+abs(rows[i-1]["native"]-self.center))/2
                 energy+=dt*(rows[i]["applied_pwm"]**2+rows[i-1]["applied_pwm"]**2)/2
                 duration+=dt
@@ -292,14 +303,28 @@ class Run:
                 final_counts=statistics.median(tail),peak_pwm=max(abs(s["applied_pwm"]) for s in rows))
         return result
 
+    def recorded_returns(self, label, reverse, preview):
+        for attempt in range(1,4):
+            self.check()
+            recording=label if attempt==1 else f"{label}-attempt-{attempt}"
+            if preview:
+                with self.session.lock:
+                    profiles.preview_candidate(self.session.serial,self.node,self.tx)
+            try:
+                result=self.returns(recording,reverse)
+            except ReturnSampleGap as exc:
+                self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=str(exc)))
+                if attempt==3:
+                    raise
+            else:
+                self.metrics.setdefault("accepted_return_recordings",{})[label]=recording
+                return result
+
     def return_report(self):
         pairs=[]
         for index in range(3):
             self.progress("returns",index,3,f"Bidirectional return pair {index+1} of 3")
-            if self.candidate is not None:
-                with self.session.lock:
-                    profiles.preview_candidate(self.session.serial,self.node,self.tx)
-            result=self.returns(f"returns-{index+1}",bool(index%2))
+            result=self.recorded_returns(f"returns-{index+1}",bool(index%2),self.candidate is not None)
             pairs.extend(dict(pair=index+1,approach=side,goal_deg=self.center*360/4096,
                               angle_deg=value["final_counts"]*360/4096,source="feedback") for side,value in result.items())
         self.metrics["returns"]=repeatability(pairs)
@@ -318,10 +343,7 @@ class Run:
         runs={"active":[],"candidate":[]}
         for i,name in enumerate(("active","candidate","candidate","active")):
             self.progress("compare",i,4,f"Matched returns on the {name} profile")
-            if name=="candidate":
-                with self.session.lock:
-                    profiles.preview_candidate(*args,self.tx)
-            runs[name].append(self.returns(f"compare-{i+1}-{name}",i>=2))
+            runs[name].append(self.recorded_returns(f"compare-{i+1}-{name}",i>=2,name=="candidate"))
         _save(self.directory/"matched-comparison.json",runs)
         self.metrics["comparison"]=runs
         for i in (0,1):
