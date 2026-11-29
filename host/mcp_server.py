@@ -87,6 +87,8 @@ SPECS = {
             "stage": STRING,
             "fixture": STRING,
             "radius_counts": INTEGER,
+            "center_counts": {"type":"integer","minimum":0,"maximum":4095,
+                              "description":"Optional fixed target for matched bidirectional return trials."},
             "request_id": STRING,
             "supported_load": {"type": "boolean"},
         },

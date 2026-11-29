@@ -38,3 +38,21 @@ The housing was fixed and the output shaft was free. Studio backed up generation
 Two initial four-sweep rotor datasets each had a validation bin with only two samples. Eight fresh sweeps then provided at least ten samples per directional phase bin in each held-out condition. A fresh rotor map reduced PWM prediction error in both directions on all four conditions. In the matched physical return tests, the average tracking error over the four return trajectories fell from 0.492° to 0.277°. In the second comparison the final feedback missed the goal by one count from each side with the candidate, while the baseline reached the goal count from both sides. Studio rejected the candidate and verified that generation 2 with compensation disabled remained active.
 
 The final three paired returns near 202° had settled output medians of 2298, 2299 and 2299 counts from above and 2297, 2298 and 2298 from below. Every pair differed by one AS5600 count (0.08789°). The third pair was reacquired after a 57.3 ms gap in its first recording. Final readback reported torque released, settings locked, no alarm and 37 °C. These results measure encoder feedback. Testing ±0.05 mm static tip accuracy on a 111 mm arm requires an independent displacement reference.
+
+## Motor-position feedback in 0.2.2
+
+Studio installed build `a59a9d087c5240d8861a9dfed29288fe` on the same unloaded unit. All 411 blocks were acknowledged. Readback verified the UID, 45 persistent native settings bytes and the complete previous calibration payload. The 26,304-byte image fits the 26,624-byte application partition.
+
+Returns approached from 12 native counts (1.055°) on each side at 32 counts/s. The reported gap is the difference between settled output encoder medians for each approach pair. Each end of a move had to stay within two counts of its goal in the final 200 ms. An excursion outside that window stopped the test. The position gain was 6, velocity integral gain 5 and PWM ceiling 120. Both rotor compensation and velocity feedforward were disabled. With motor-position feedback enabled, the slow output bias was limited to four counts at up to two counts/s.
+
+| Target (counts) | Velocity P | Motor-position feedback | Result |
+| --- | --- | --- | --- |
+| 2299 (202.061°) | 12 | Off | All three pairs differed by one count. |
+| 2299 | 12 | On | Stopped on the third leg of the second pair. The final window included a three-count error. |
+| 2313 (203.291°) | 24 | On | Pair gaps were 0, 2 and 0 counts in magnitude. |
+| 2313 | 24 | Off | Stopped on the first leg of the second pair at three counts of error. |
+| 2299 | 18 | Off | All three pairs differed by one count. |
+| 2299 | 18 | On | Stopped on the third leg of the second pair. The final window included a three-count error. |
+| 2299 | 24 | On, off, on | The enabled runs on either side of the disabled run both completed. All six enabled pairs differed by one count. With feedback disabled the second pair stopped on its first leg at three counts of error. |
+
+The unit retained motor-position feedback with velocity P of 24 (profile generation 10, CRC32 `db1c3a6a`). The motor-loop counter advanced by 36,228 on the final enabled run and stayed constant on the disabled run. Final readback showed torque released, alarms clear and 37 °C. The enabled controller passed the settling check at this gain. Its six one-count gaps at 2299 matched the original speed-only baseline at gain 12. These measurements did not establish improved mechanical accuracy.

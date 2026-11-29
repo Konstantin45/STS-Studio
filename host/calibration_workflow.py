@@ -161,10 +161,17 @@ class Run:
             if regs[40] or regs[33] or regs[65] or not regs[55] or regs[18]!=12:
                 raise ValueError("Expected released native position mode, locked settings, compatible direction and no alarm")
             word=lambda i:int.from_bytes(regs[i:i+2],"little")
-            self.center=word(56)
+            position=word(56)
+            self.center=self.args.get("center_counts",position)
+            if type(self.center) is not int or not 0<=self.center<=4095:
+                raise ValueError("Calibration center must be a native single-turn count")
+            if "center_counts" in self.args and self.stage!="returns":
+                raise ValueError("A fixed center is supported for bidirectional returns")
             self.lo,self.hi=self.center-self.radius,self.center+self.radius
             if self.lo<max(word(9),0) or self.hi>min(word(11),4095):
                 raise ValueError("Requested arc crosses the native travel limits or the single-turn zero")
+            if not self.lo<=position<=self.hi:
+                raise ValueError("The present position is outside the requested calibration arc")
             if self.fixture=="mounted":
                 joint=joint_reference.loaded(self.uid)
                 frame=bytes(regs[9:13]+regs[18:19]+regs[31:33]).hex()
@@ -389,6 +396,8 @@ class Run:
                 if self.stage in ("sequence","rotor"):
                     self.rotor()
                 if self.stage in ("sequence","returns"):
+                    if "center_counts" in self.args:
+                        self.recenter()
                     self.return_report()
                 self.finish()
             message=self.metrics.get("profile_decision","Measurements saved")

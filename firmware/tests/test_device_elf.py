@@ -39,6 +39,14 @@ def call(name, *args):
     m.emu_start(symbols[name] | 1,0x08006ff0,count=30000)
     assert m.reg_read(UC_ARM_REG_PC)==0x08006ff0, name
     return m.reg_read(UC_ARM_REG_R0)
+
+# Compare the flash-efficient divider to exact integer truncation, including
+# wide motor products, signed endpoints and divisors with the high bit set.
+for n in (0, 1, -1, 2**32-1, 2**32, -(2**32+1), 2**46+719, -(2**57+7), 2**63-1, -2**63):
+    for d in (1, 2, 3000, 10000, 120001, 375000, 2**31+17, 2**32-1):
+        expected=(abs(n)//d)*(-1 if n<0 else 1)
+        assert call('scaled_divide',n&0xffffffff,(n>>32)&0xffffffff,d)==expected&0xffffffff
+
 def snapshot():
     assert call('reg_read',0xa1,scratch,60)==60
     data=bytes(m.mem_read(scratch,60))
@@ -234,7 +242,7 @@ call('profile_boot')
 caps=bank(0xa2,40)
 assert caps[:4]==b'SC\1\0' and caps[4:16]==uid
 assert caps[38]&7==7
-assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,63 | 128))
+assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,127 | 128))
 identity=bank(0xa6,32)
 manifest=json.loads((build/'manifest.json').read_text())
 assert identity[:4]==b'SF\1\0' and identity[4:16].rstrip(b'\0').decode()==manifest['version']
@@ -371,6 +379,182 @@ ready((tick+12001)&0xffffffff);call('encoder_pwm_update')
 assert bank(0xa5,32)[10:12]==bytes([4,3])
 assert motion(5,903)[3]==0 and not m.mem_read(sr+40,1)[0]
 print('Compiled ARM passed bounded native motion, signed duty, sequence replay, travel stop, IRQ deadline across wrap, stale sensors and released restoration.')
+
+# The v2 payload carries separate, optional motor-position/bias and velocity
+# feedforward settings in the same transaction and flash slot as the v1 map.
+m.mem_write(sr+40,b'\0')
+advanced=bytes((2,1,6,12,0,12,0,3))+bytes(256)+bytes((4,2,64,32,24,0,0,0))
+gen=int.from_bytes(bank(0xa3,32)[4:8],'little')
+assert start(501,gen,advanced)[3]==0
+fill(501,advanced)
+assert request(3,501)[3]==0 and request(4,501)[3]==0
+call('profile_boot')
+caps=bank(0xa2,40)
+assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:38]==b'\x02\x03'
+assert bank(0xb8,16)==advanced[-16:] and bank(0xa8,24)[:6]==b'MP\x01\x00\x03\x00'
+assert bytes(m.mem_read(0x08007000,4096))==factory_region
+
+def precision():
+    state=bank(0xa8,24)
+    return struct.unpack_from('<BBbiiiI',state,5)
+
+# Fresh native output is continuous through its raw 4095->0 seam. Each
+# motor-count listener can see a fractional position between output samples.
+tick=1000000
+def setup_precision(native=4095):
+    global tick
+    m.mem_write(sr+40,b'\0')
+    m.mem_write(sr+18,b'\x0c')
+    m.mem_write(sr+33,b'\0')
+    m.mem_write(sr+65,b'\0')
+    m.mem_write(sr+16,struct.pack('<H',500))
+    m.mem_write(sr+48,struct.pack('<H',120))
+    m.mem_write(sr+46,struct.pack('<H',256))
+    for _ in range(70):
+        tick=(tick+3000)&0xffffffff
+        call('dual_watch',tick)
+        call('dual_motor_sample',tick,0,3000)
+        call('dual_output_sample',tick)
+    m.mem_write(scratch,bytes([68,1,1,6,12,0,12,0]))
+    assert call('reg_write',0xa0,scratch,8)==8
+    word(symbols['pid_state_arr']+12,0)
+    m.mem_write(sr+40,b'\1')
+    call('dual_position_output',native,native)
+def acquisition(delta=0):
+    global tick
+    tick=(tick+3000)&0xffffffff
+    call('dual_motor_sample',tick,delta,3000)
+def output(actual,goal):
+    call('dual_output_sample',tick)
+    call('dual_position_output',actual,goal)
+def applied():
+    return struct.unpack('<h',m.mem_read(symbols['pwm_ctrl_arr']+6,2))[0]
+setup_precision()
+before=precision()[-1]
+acquisition(690)
+assert precision()[3]==690 and precision()[-1]==before+1 and applied()>0
+acquisition(690)
+output(4096,4096)
+assert precision()[3:6]==(0,0,0)
+acquisition(-690)
+acquisition(-690)
+output(4095,4095)
+assert precision()[3:6]==(0,0,0) and not dual_state()[9]
+# A positive and negative native tracking error can move the slow bias only
+# within the calibrated limit; test one long run with a stationary rotor.
+for sign in (1,-1):
+    setup_precision(500)
+    for _ in range(2400):
+        acquisition();acquisition();output(500,500+4*sign)
+    assert precision()[4]==sign*64,precision()
+    assert -120<=applied()<=120
+# Stop accumulating even if a subsample bias rate remains after settling.
+held=precision()[4]
+for _ in range(10000):
+    acquisition();acquisition();output(500,500)
+assert precision()[4]==held
+# A rigid gear with normal trajectory lag must not acquire static bias in motion.
+setup_precision(500)
+for sign in (1,-1):
+    word(symbols['pid_state_arr']+12,(sign*1000)&0xffffffff)
+    for k in range(80):
+        acquisition(sign*690);acquisition(sign*690)
+        angle=500+(k+1 if sign==1 else 79-k)
+        output(angle,angle+8*sign)
+assert precision()[3:5]==(0,0)
+# A fixed rotor, saturated PWM and fresh samples freeze the bias.
+setup_precision(500)
+m.mem_write(sr+48,struct.pack('<H',1))
+output(500,520)
+for _ in range(100):
+    acquisition();acquisition();output(500,520)
+assert precision()[1] and not precision()[4] and abs(applied())<=1
+# Test each independent feedforward gain from the actual native reference,
+# zero speed at hold, native torque clamp and instantaneous current guard.
+setup_precision(500)
+for planned,expected in [(160,16),(-160,-8),(0,0),(1000,24)]:
+    word(symbols['pid_state_arr']+12,planned&0xffffffff)
+    acquisition();acquisition();output(500,500);acquisition()
+    assert precision()[2]==expected,(precision(),expected)
+    acquisition();output(500,500)
+m.mem_write(sr+48,struct.pack('<H',7))
+assert pwm32(call('dual_protected_effort',0xffffff9c))==-7
+acquisition()
+assert abs(applied())<=7
+m.mem_write(sr+48,struct.pack('<H',120));m.mem_write(sr+16,struct.pack('<H',3))
+acquisition()
+assert abs(applied())<=3
+m.mem_write(sr+28,struct.pack('<H',10))
+m.mem_write(symbols['adc_on_phase_peak'],struct.pack('<H',30))
+assert call('dual_protected_effort',100)==0
+output(500,500);acquisition()
+assert applied()==0
+m.mem_write(sr+28,bytes(2));m.mem_write(symbols['adc_on_phase_peak'],bytes(2))
+tick=(tick+9001)&0xffffffff
+call('dual_motor_sample',tick,0,3000)
+assert not m.mem_read(sr+40,1)[0] and not precision()[0] and dual_state()[9]
+setup_precision(500);output(2000,500)
+assert not m.mem_read(sr+40,1)[0] and not precision()[0] and dual_state()[9]==4
+setup_precision(500)
+m.mem_write(sr+18,b'\x8c')
+acquisition()
+assert not m.mem_read(sr+40,1)[0] and dual_state()[9]==4
+# Rollback keeps the old v1 profile readable by v1 software.
+assert request(6,502,uid+struct.pack('<I',gen+1))[3]==0
+call('profile_boot')
+assert bank(0xa2,40)[32:34]==struct.pack('<H',264) and bank(0xa8,24)[4:6]==b'\0\0'
+assert bytes(m.mem_read(0x08007000,4096))==factory_region
+# Each feature switch is independent and reserves its own persisted field.
+for token,flags in ((503,1),(504,2)):
+    image=advanced[:7]+bytes([flags])+advanced[8:]
+    generation=int.from_bytes(bank(0xa3,32)[4:8],'little')
+    assert start(token,generation,image)[3]==0
+    fill(token,image)
+    assert request(3,token)[3]==0 and request(4,token)[3]==0
+    setup_precision(500)
+    start_controls=precision()[-1]
+    word(symbols['pid_state_arr']+12,160)
+    acquisition();acquisition();output(500,500);acquisition()
+    assert (precision()[-1]>start_controls)==bool(flags&1)
+    assert precision()[2]==(16 if flags&2 else 0)
+    m.mem_write(sr+18,b'\x8c');output(500,500)
+    assert not m.mem_read(sr+40,1)[0] and dual_state()[9]==4
+# Inspect the actual I2C STOP completion on a motor wrap. The controller must
+# see the new phase and signed delta in the same acquisition.
+ready(tick)
+word(symbols['started'],tick)
+m.mem_write(symbols['previous_motor'],struct.pack('<H',16383))
+m.mem_write(symbols['phase'],b'\x08')
+m.mem_write(symbols['reg'],b'\x04')
+# The motion module also has file-local bounds named "high" and "low".
+for line in subprocess.check_output(["arm-none-eabi-nm","-S",str(elf)],text=True).splitlines():
+    fields=line.split()
+    if len(fields)==4 and fields[3] in ('high','low') and int(fields[1],16)==1:
+        m.mem_write(int(fields[0],16),b'\0')
+m.mem_write(symbols['stock_pending'],b'\0')
+word(i2c,0);word(i2c+20,0);word(i2c+24,0)
+observed=[]
+def on_motor(uc,address,size,data):
+    observed.append((int.from_bytes(uc.mem_read(symbols['previous_motor'],2),'little'),
+                     uc.reg_read(UC_ARM_REG_R1)))
+hook=m.hook_add(UC_HOOK_CODE,on_motor,begin=symbols['dual_motor_sample'],end=symbols['dual_motor_sample'])
+m.ctl_flush_tb()
+call('encoder_bus_tick')
+m.hook_del(hook)
+assert observed==[(0,1)],observed
+# An older host can still open a v1 active profile on this application version.
+generation=int.from_bytes(bank(0xa3,32)[4:8],'little')
+invalid=advanced[:-1]+b'\x01'
+assert start(505,generation,invalid)[3]==0
+fill(505,invalid)
+assert request(3,505)[3]==7 and request(4,505)[3]==7
+assert request(5,505)[3]==0
+assert start(506,generation,candidate)[3]==0
+fill(506,candidate)
+assert request(3,506)[3]==0 and request(4,506)[3]==0
+call('profile_boot')
+assert active_bytes()==candidate
+print('ARM passed v1/v2 migration, independent switches, both feedforward signs, motor-phase and output wraps, zero-error hold, rigid-ramp bias freeze, current/PWM caps and stale/changed-frame shutdown.')
 
 # Run an ordinary addressed WRITE through the same side-effect callback as the UART.
 native_initial_ram=bytes(m.mem_read(0x20000000,4096))

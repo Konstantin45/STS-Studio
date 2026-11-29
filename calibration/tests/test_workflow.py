@@ -85,6 +85,21 @@ class Servo:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_fixed_return_center_preserves_the_travel_guard(self):
+        servo=Servo()
+        session=SimpleNamespace(serial=servo, lock=threading.RLock())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.profiles,"_read",return_value={"uid":servo.uid}), \
+             patch.object(workflow.device,"read_registers",side_effect=servo.read):
+            run=workflow.Run(session,{"center_counts":1010},servo.node,servo.uid,"returns","bare",32)
+            run.directory=Path(tmp)
+            run.preflight()
+            self.assertEqual((run.lo,run.center,run.hi),(978,1010,1042))
+            for center in (1100,0,-1,1000.5,True):
+                run.args["center_counts"]=center
+                with self.subTest(center=center),self.assertRaises(ValueError):
+                    run.preflight()
+            self.assertFalse(servo.log)
+
     def test_rejected_motor_fit_preserves_acquisition_and_finishes_independent_stages(self):
         session=SimpleNamespace(lock=threading.RLock(),closed=threading.Event())
         fault=workflow.MotorFitRejected([dict(pwm=40,pole=-.12,interval_s=.008)])

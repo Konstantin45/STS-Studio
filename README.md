@@ -11,6 +11,8 @@ The tested **Dual feedback** profile runs two nested control loops inside the se
 
 The extra feedback helps control slow moves and reversals. The mechanical clearance remains, and the achievable repeatability depends on the gearbox and load. Both sensors are timestamped by the servo, and it stores its own calibration. An unmodified STS3215 can use the standard bus controls; dual feedback requires the hardware modification and compatible firmware.
 
+Firmware 0.2.2 also offers a motor-position loop. It tracks the MT6701 position through the gearbox ratio and uses the AS5600 to correct the motor target during a hold. Motor-position control and directional velocity feedforward default to off and can be enabled independently. The unloaded bench comparison reports the output encoder readings and the runs that exceeded the settling tolerance. [Controller settings](firmware/README.md#optional-precision-controller) · [Measured returns](docs/bench-verification.md#motor-position-feedback-in-022)
+
 ## Open the workspace
 
 Use Python 3.11 or later. From the checkout, install the host dependencies and open the application.

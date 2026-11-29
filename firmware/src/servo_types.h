@@ -17,6 +17,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+int32_t scaled_divide(int64_t numerator, uint32_t divisor);
+
 /* ================================================================
  * Peripheral base addresses
  * ================================================================ */

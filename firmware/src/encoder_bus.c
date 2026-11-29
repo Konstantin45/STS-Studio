@@ -213,12 +213,12 @@ int encoder_bus_tick(void)
         if (reg == 3) { reg = 4; phase = BUS_FREE; break; }
         {
             uint16_t angle=(uint16_t)((high<<6) | (low>>2));
+            int delta=(int)((angle-previous_motor+8192u)&16383u)-8192;
+            previous_motor=angle;
             if (motor.count) {
-                int delta=(int)((angle-previous_motor+8192u)&16383u)-8192;
                 total_motor+=(uint32_t)delta;
                 dual_motor_sample(now,delta,now-motor.latest);
             } else total_motor=angle;
-            previous_motor=angle;
             kinematics_sample(0,now,angle);
             successful(&motor,now);
         }

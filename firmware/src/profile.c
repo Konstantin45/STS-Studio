@@ -72,15 +72,21 @@ int route_command(const uint8_t *p, unsigned len)
     route.speed = speed;
     return result ? -1 : (int)len;
 }
-static int coefficients_ok(const uint8_t *p)
+static unsigned page_size(const uint8_t *p) { return p[7]=='2' ? PROFILE_BYTES+8 : PROFILE_BYTES; }
+static int coefficients_ok(const uint8_t *p,unsigned size)
 {
-    return p[0]==1 && p[1]<=1 && p[2]>=1 && p[2]<=64 && p[3]>=1 && p[3]<=64 &&
-           p[4]<=120 && p[5]>=1 && p[5]<=100 && p[6]<=100 && !p[7];
+    if(p[1]>1 || !p[2] || p[2]>64 || !p[3] || p[3]>64 || p[4]>120 ||
+       !p[5] || p[5]>100 || p[6]>100)return 0;
+    if(size==PROFILE_BYTES)return p[0]==1 && !p[7];
+    const uint8_t *q=p+PROFILE_BYTES;
+    return p[0]==2 && p[7]<=3 && q[0]<=8 && q[1]<=8 && q[2]<=128 && q[3]<=128 &&
+           q[4]<=60 && !(q[5]|q[6]|q[7]) && (!(p[7]&1) || (q[0] && q[1]));
 }
 static int body_ok(const uint8_t *p)
 {
-    return !memcmp(p+4,"STP1",4) && same_unit(p+8) && u32(p+24) &&
-           u32(p+32)==crc32(p+4,28) && u32(p+28)==crc32(p+BODY,PROFILE_BYTES) && coefficients_ok(p+BODY);
+    unsigned size=page_size(p);
+    return !memcmp(p+4,"STP",3) && (p[7]=='1'||p[7]=='2') && same_unit(p+8) && u32(p+24) &&
+           u32(p+32)==crc32(p+4,28) && u32(p+28)==crc32(p+BODY,size) && coefficients_ok(p+BODY,size);
 }
 static int committed(int i)
 {
@@ -148,12 +154,14 @@ void profile_boot(void)
 
 int profile_read(uint8_t address,uint8_t *out,unsigned len)
 {
+    unsigned size=active<0?PROFILE_BYTES:page_size(page(active));
     if(address==0xa2 && len==40){
         memset(out,0,len);memcpy(out,"SC\1",3);read_uid(out+4);
         put32(out+16,*(volatile const uint32_t *)0x1ffff7e0u);
-        out[20]=1;out[21]=1;out[22]=2;out[23]=63 | 128;
+        out[20]=1;out[21]=1;out[22]=2;out[23]=127 | 128;
         put32(out+24,generation());put32(out+28,6000000);
-        out[32]=PROFILE_BYTES&255;out[33]=PROFILE_BYTES>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
+        out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
+        out[36]=2;out[37]=3;
         out[38]=7; /* Kinematics, signed relative turns and boot-referenced output phase. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
@@ -172,12 +180,13 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         uint32_t staged=stage<0?0:u32(page(stage)+28);
         put32(out+4,trial?staged:(active<0?crc32(defaults,PROFILE_BYTES):u32(page(active)+28)));
         put32(out+8,staged);put32(out+12,generation());
-    }else if(address==0xa9 && (len==16 || len==sizeof route)){
+    }else if(address==0xa8)return dual_precision_status(out,len);
+    else if(address==0xa9 && (len==16 || len==sizeof route)){
         memcpy(out,&route,len);
     }else if(address==0xaa)return kinematics_read(out,len);
     else if(address>=0xb0 && address<=0xb8){
         unsigned offset=(address-0xb0)*PROFILE_CHUNK;
-        unsigned expected=PROFILE_BYTES-offset;
+        unsigned expected=size-offset;
         if(len!=(expected>PROFILE_CHUNK?PROFILE_CHUNK:expected))return -1;
         memcpy(out,payload()+offset,len);
     }else return -1;
@@ -189,13 +198,15 @@ static unsigned execute(const uint8_t *p,unsigned len)
     if(len<5 || !last_request) return BAD_COMMAND;
     if(servo_regs_arr[40] || motion_exclusive()) return TORQUE_ON;
     if(last_op==BEGIN){
-        if(len!=27 || u16(p+21)!=PROFILE_BYTES)return BAD_COMMAND;
+        if(len!=27)return BAD_COMMAND;
+        unsigned size=u16(p+21);
+        if(size!=PROFILE_BYTES && size!=PROFILE_BYTES+8)return BAD_COMMAND;
         if(!same_unit(p+5))return WRONG_UNIT;
         if(u32(p+17)!=generation() || last_request==active_tx())return STALE;
-        if(stage>=0) return last_request==transaction && u32(p+23)==u32(page(stage)+28)?OK:BUSY;
+        if(stage>=0) return last_request==transaction && size==page_size(page(stage)) && u32(p+23)==u32(page(stage)+28)?OK:BUSY;
         int dest=active==0?1:0;
         uint8_t header[32];
-        memcpy(header,"STP1",4);read_uid(header+4);put32(header+16,generation()+1);
+        memcpy(header,size==PROFILE_BYTES?"STP1":"STP2",4);read_uid(header+4);put32(header+16,generation()+1);
         put32(header+20,last_request);put32(header+24,u32(p+23));put32(header+28,crc32(header,28));
         previous_valid=0;
         if(!erase(dest) || !program(dest,4,header,sizeof header))return FLASH_ERROR;
@@ -216,7 +227,7 @@ static unsigned execute(const uint8_t *p,unsigned len)
     if(last_op==CHUNK){
         if(len<9 || len>7+PROFILE_CHUNK)return BAD_CHUNK;
         unsigned offset=u16(p+5),size=len-7;
-        if((offset|size)&1 || offset+size>PROFILE_BYTES)return BAD_CHUNK;
+        if((offset|size)&1 || offset+size>page_size(page(stage)))return BAD_CHUNK;
         if(offset<received) return offset+size<=received && !memcmp(page(stage)+BODY+offset,p+7,size)?OK:BAD_CHUNK;
         if(offset!=received || verified)return BAD_CHUNK;
         if(!program(stage,BODY+offset,p+7,size)){clear_stage();return FLASH_ERROR;}
@@ -230,7 +241,7 @@ static unsigned execute(const uint8_t *p,unsigned len)
     }
     if(last_op==ABORT){profile_end_trial();clear_stage();return OK;}
     if(last_op==VERIFY){
-        verified=received==PROFILE_BYTES && body_ok(page(stage));
+        verified=received==page_size(page(stage)) && body_ok(page(stage));
         return verified ? OK : BAD_PROFILE;
     }
     if(last_op==COMMIT){

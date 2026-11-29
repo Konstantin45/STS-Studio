@@ -49,6 +49,15 @@ extern volatile uint16_t adc_on_phase_peak;
  * up when within limit. Avoids bang-bang oscillation. */
 static int16_t current_limit_ceiling = 970;  /* start at max PWM period */
 
+/* Between ordinary current-limiter updates, the motor-sample controller may
+ * only decrease the last safe ceiling. A fresh overcurrent gates this sample. */
+int dual_current_ceiling(void)
+{
+    uint16_t maximum=*(uint16_t *)(servo_regs_arr+SR_MAX_CURRENT_LO);
+    if(!maximum)return 970;
+    return adc_on_phase_peak>maximum ? 0 : current_limit_ceiling;
+}
+
 static void current_limit_apply(void)
 {
     uint16_t max_curr = *(uint16_t *)(servo_regs_arr + SR_MAX_CURRENT_LO);
@@ -572,7 +581,7 @@ void __attribute__((noinline)) position_motion_guard(uint8_t *state)
     int32_t scale = (punch_div * 10000) / punch_div;
 
     memcpy(&integrator, state + PID_INTEG_64, sizeof integrator);
-    int32_t position = (int32_t)(integrator / (int64_t)scale);
+    int32_t position = scaled_divide(integrator,scale);
     *(int32_t *)(pwm_ctrl_arr + PWM_GOAL_POS) = position;
 
     /* Compute velocity from speed and punch divisor */
@@ -699,9 +708,9 @@ position_mode:
             position_pid_reset(pid_state_arr);
         }
         current_limit_apply();
-        pwm_apply_output(timer_ctrl_arr,
-                         (int32_t)*(int16_t *)(pwm_ctrl_arr + PWM_OUTPUT),
-                         (int32_t)torque_enable, 0);
+        int16_t *output=(int16_t *)(pwm_ctrl_arr+PWM_OUTPUT);
+        *output=dual_protected_effort(*output);
+        pwm_apply_output(timer_ctrl_arr,*output,servo_regs_arr[SR_TORQUE_ENABLE],0);
     }
     return;
 

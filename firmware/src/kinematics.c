@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "kinematics.h"
 #include "encoder_bus.h"
+#include "servo_types.h"
 #include <string.h>
 
 /* Foreground acquisition publishes to both foreground and USART IRQ readers. */
@@ -53,11 +54,11 @@ void kinematics_sample(unsigned axis, uint32_t tick, uint16_t raw)
         uint32_t elapsed=tick-r->rate_tick;
         if (elapsed>=WINDOW) {
             /* CLOCK_HZ * 360 * 16 / counts per turn, exactly. */
-            int32_t average=(int64_t)a->window_counts*(axis ? 8437500 : 2109375)/elapsed;
+            int32_t average=scaled_divide((int64_t)a->window_counts*(axis ? 8437500 : 2109375),elapsed);
             int32_t speed=average;
             if (r->valid&2) {
                 speed=(average+r->speed16)/2;
-                r->acceleration16=(int64_t)(speed-r->speed16)*CLOCK_HZ/elapsed;
+                r->acceleration16=scaled_divide(((int64_t)speed-r->speed16)*CLOCK_HZ,elapsed);
                 r->valid=7;
             } else r->valid=3;
             r->speed16=speed;
