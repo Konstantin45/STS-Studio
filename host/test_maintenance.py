@@ -148,6 +148,20 @@ class MaintenanceTests(unittest.TestCase):
         with patch.object(sys,'argv',[str(test),str(build)]),contextlib.redirect_stdout(io.StringIO()):
             machine=runpy.run_path(str(test))
         emu,call,symbols=machine['m'],machine['call'],machine['symbols']
+        # Start the host transaction with its own released servo at address 1.
+        # The device suite also exercises other addresses and persisted profiles.
+        emu.mem_write(0x20000000, machine['initial_ram'])
+        emu.mem_write(0x08006800, b'\xff' * 2048)
+        emu.mem_write(machine['sr'] + 5, b'\x01')
+        emu.mem_write(machine['sr'] + 40, b'\x00')
+        call('profile_boot')
+        # Rollback requires a previous persisted profile, including when the
+        # fixture's first saved calibration matches the factory coefficients.
+        factory = machine['factory']
+        self.assertEqual(machine['start_profile'](1, 0, factory)[3], 0)
+        machine['fill'](1, factory)
+        self.assertEqual(machine['request'](3, 1)[3], 0)
+        self.assertEqual(machine['request'](4, 1)[3], 0)
         session=SimpleNamespace(serial=object(), selected=1)
         def read(port,node,addr,length):
             self.assertEqual(node,1)
