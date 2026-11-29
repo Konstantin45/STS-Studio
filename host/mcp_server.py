@@ -10,7 +10,7 @@ STRING = {"type": "string"}
 SPECS = {
     "state": ("Read the selected device, telemetry and the displayed trace.", {}, []),
     "view": (
-        "Show a view in the user-visible Studio window.",
+        "Show a view in the user-visible Studio window. The legacy control name opens Devices.",
         {"name": {"type": "string", "enum": ["monitor", "devices", "control", "calibration", "maintenance"]}},
         ["name"],
     ),

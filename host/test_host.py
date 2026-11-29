@@ -239,7 +239,9 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as failed:
                     urlopen(req)
                 self.assertEqual(failed.exception.code, 403)
+                self.assertEqual(studio.call_session("view", {"name": "control"}), {"view": "devices"})
                 state = studio.call_session("state")
+                self.assertEqual(state["view"], "devices")
                 self.assertEqual(state["trace"]["count"], 1070)
                 csv = studio.call_session("export")["csv"]
                 requests = [

@@ -78,6 +78,8 @@ class ArchiveTests(unittest.TestCase):
             dict(tick=1005,motor_tick=1004,output_tick=1002,rotor=-2**31+9,output_raw=1,native=14,goal=13)]
         angle=shaft_plot(rows,dict(clock_hz=1000,output_cpr=4096,motor_cpr=100,gear_ratio=10))
         output,motor,target=angle['series']
+        self.assertEqual((angle['title'],angle['x_unit'],angle['y_unit']),('Shaft displacement','s','°'))
+        self.assertEqual([s['name'] for s in angle['series']],['Output','Motor / 10','Target'])
         self.assertEqual(output['x'],[-.002,.002])
         self.assertEqual(motor['x'],[-.001,.004])
         self.assertEqual(output['y'],[0,720/4096])

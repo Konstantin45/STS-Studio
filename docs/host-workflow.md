@@ -12,8 +12,8 @@ The connection form asks for the serial port and, where necessary, the bus speed
 
 | View | Operator workflow | Expert detail |
 | --- | --- | --- |
-| Devices | Select a named axis and its bus ID. See communication, torque state and faults. | Inspect model, firmware, chip, motor and output sensor, and supported operations. Label fields as reported, configured or unknown. A missing hardware identity requires an explicit profile match before restoring another unit's archive. |
-| Control | See target and measured output angle. Move or release the selected servo. | Inspect motor angle, estimated velocity, command limits, individual controller settings and feature toggles. Display unit, range, persistence and register address for each setting. Read back changes. |
+| Overview | Set the target and speed, compare shaft angles, hold or release the selected servo. | Inspect current feedback, drive output, command limits and the active control mode. |
+| Devices | Connect to the bus, select or change a servo ID, and inspect its control table. | Inspect model, chip, sensors and memory alongside the addressed registers. Read back setting changes. A missing hardware identity requires an explicit profile match before restoring another unit's archive. |
 | Calibration | Select the axis, fixture and travel limits. Show the next physical action and a persistent Stop control. One run follows the stages supported by this unit. | Show excitation range, model fit, sample counts and gaps, independent validation, proposed coefficients and the active profile. Explain each skipped stage. |
 | History | Compare two runs, export recordings, restore a saved calibration. | Record device identity and ID at capture, firmware, sensor configuration, load, travel limits, method version and profile checksum. A bus ID can change. |
 | Firmware | Choose the device, inspect image compatibility and track the update. | Show image digest, addressed or isolated update support, transfer progress, reported version after reconnect and recovery instructions for the actual loader. |

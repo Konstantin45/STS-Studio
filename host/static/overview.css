@@ -29,11 +29,10 @@
 .ov-center { position:absolute; inset:12px; display:grid; align-content:center; justify-items:center; gap:2px; pointer-events:none; }
 .ov-center strong { font:600 19px/1.1 Consolas,monospace; letter-spacing:-.06em; color:var(--ink); }
 .ov-center small { font-family:inherit; font-size:10px; line-height:1.15; color:var(--muted); }
-#ov-angle-actual { color:#17745e; }
-.editing #ov-angle-actual { color:#9c4a22; }
+#ov-angle-actual { color:var(--output); }
 .ov-needle,.ov-handle { position:absolute; inset:0; pointer-events:none; }
 .ov-needle { transform:rotate(var(--actual-angle)); }
-.ov-needle::after { content:''; position:absolute; top:8%; left:calc(50% - 1.5px); width:3px; height:12%; border-radius:3px; background:#b95625; }
+.ov-needle::after { content:''; position:absolute; top:8%; left:calc(50% - 1.5px); width:3px; height:12%; border-radius:3px; background:var(--output); }
 .ov-handle { transform:rotate(var(--draft-angle)); }
 .ov-handle::after { content:''; position:absolute; left:calc(50% - 6px); top:0; width:12px; height:12px; box-sizing:border-box; border:3px solid #137d67; border-radius:50%; background:#fff; box-shadow:0 0 0 2px #fff; }
 .ov-dial[aria-disabled=true] { opacity:.65; cursor:default; }

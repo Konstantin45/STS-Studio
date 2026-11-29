@@ -1,6 +1,7 @@
 'use strict';
 const ShaftChart = (() => {
-  const motor = '#08796a', output = '#ae4a1e';
+  const palette = getComputedStyle(document.documentElement);
+  const motor = palette.getPropertyValue('--motor').trim(), output = palette.getPropertyValue('--output').trim();
   const scales = new WeakMap();
   const fullScale = {min: 0, max: 360};
   const singleTurn = degrees => ((degrees % 360) + 360) % 360;
@@ -74,11 +75,11 @@ const ShaftChart = (() => {
     }
     const cursor = points[selected];
     if (cursor) {
-      c.strokeStyle = '#738079'; c.setLineDash([3, 3]); c.beginPath();
+      c.strokeStyle = '#738079'; c.beginPath();
       c.moveTo(x(cursor[0]), top); c.lineTo(x(cursor[0]), bottom); c.stroke();
     }
-    for (const [time, bounds, color, dash] of [[2,right,output,[]],[0,left,motor,[4,4]]]) {
-      c.lineWidth = 1.8; c.strokeStyle = color; c.setLineDash(dash); c.beginPath();
+    for (const [time, bounds, color] of [[2,right,output],[0,left,motor]]) {
+      c.lineWidth = 2; c.strokeStyle = color; c.beginPath();
       let prior;
       const isolated = [];
       let joined = false;

@@ -5,7 +5,6 @@ const StudioLayout = (() => {
   const remembered = new URLSearchParams(location.search).get('panel');
   let mode = modes.includes(remembered) ? remembered : 'run';
   let previousRun = '', previouslyActive = false, previousAnalysis = null, chosenView = Boolean(remembered);
-  const pagers = new Map();
   const facts = new Set(['servo_id','uid','run_id','source','selected_pwm','selected_segment']);
   const factLabels = {
     worst_feedback_gap_deg: 'Feedback return gap',
@@ -85,10 +84,6 @@ const StudioLayout = (() => {
       };
     }
     byId('setup-section').onchange = () => { selectSetup(); viewChanged(); redraw(); };
-    byId('register-query').oninput = () => {
-      byId('register-scroll').scrollTop = 0;
-      compactTables();
-    };
     for (const id of ['analysis-plot-choice','live-plot-choice']) byId(id).onchange = redraw;
     for (const btn of byId('firmware-options').querySelectorAll('button')) btn.onclick = () => {
       for (const b of byId('firmware-options').querySelectorAll('button')) {
@@ -102,55 +97,11 @@ const StudioLayout = (() => {
     selectSetup();
   }
 
-  function paginate(id, items, pageSize, noun) {
-    const bar = byId(id);
-    let pager = pagers.get(id);
-    if (!pager) {
-      const previous=document.createElement('button'), next=document.createElement('button'), count=document.createElement('span');
-      previous.type=next.type='button';
-      previous.className=next.className='outline';
-      previous.textContent='Previous'; next.textContent='Next';
-      previous.setAttribute('aria-label','Previous '+noun); next.setAttribute('aria-label','Next '+noun);
-      count.setAttribute('aria-live','polite');
-      pager = {index:0,previous,next,count};
-      previous.onclick=()=>{pager.index--; redraw();};
-      next.onclick=()=>{pager.index++; redraw();};
-      bar.replaceChildren(previous,count,next);
-      pagers.set(id,pager);
-    }
-    const pages = Math.ceil(items.length/pageSize);
-    pager.index = Math.max(0,Math.min(pager.index,pages-1));
-    const start = pager.index*pageSize;
-    items.forEach((group,i) => { for (const el of group) el.hidden=i<start || i>=start+pageSize; });
-    bar.hidden = pages < 2;
-    if (!bar.hidden) {
-      const label=(start+1)+'–'+Math.min(start+pageSize,items.length)+' of '+items.length;
-      if(pager.count.textContent!==label)pager.count.textContent=label;
-      pager.previous.disabled=pager.index===0; pager.next.disabled=pager.index===pages-1;
-    }
-  }
-
   function definitionItems(id) {
     return [...byId(id).querySelectorAll('dt')].map(dt=>[dt,dt.nextElementSibling]);
   }
 
-  function compactTables() {
-    if (!byId('control').hidden) {
-      const query=byId('register-query').value.trim().toLowerCase();
-      const rows=[...byId('register-table').tBodies[0].rows];
-      for (const row of rows) {
-        row.hidden = ![row.cells[0],row.cells[1]].some(c => c.textContent.toLowerCase().includes(query));
-      }
-      byId('register-empty').hidden = !rows.length || rows.some(row => !row.hidden);
-    }
-    if (!byId('devices').hidden) {
-      paginate('device-pages',definitionItems('device-detail'),10,'device details');
-      paginate('inventory-pages',[...byId('inventory').children].map(b=>[b]),6,'servos');
-    }
-  }
-
   function update(cal,analysis,active) {
-    compactTables();
     if(byId('calibration').hidden)return;
     const analysisId = analysis?.archive?.run_id || analysis?.run_id || '';
     if(active && (!previouslyActive || cal.run_id!==previousRun)) {
@@ -162,7 +113,6 @@ const StudioLayout = (() => {
     }
     if(analysisId!==previousAnalysis) {
       byId('analysis-plot-choice').dataset.structure='';
-      const p=pagers.get('fact-pages'); if(p)p.index=0;
     }
     previousAnalysis=analysisId; previousRun=cal.run_id; previouslyActive=active;
     const live=Boolean(active && cal.live_plot?.points?.length);
@@ -199,9 +149,7 @@ const StudioLayout = (() => {
       }
       return !omit;
     });
-    items.sort(([a],[b])=>Number(a.dataset.metric.startsWith('settled_range_'))-Number(b.dataset.metric.startsWith('settled_range_')));
     byId('result-facts').hidden = !items.length && byId('save-analysis').hidden;
-    paginate('fact-pages',items,4,'result details');
   }
 
   function plot(container,plots) {

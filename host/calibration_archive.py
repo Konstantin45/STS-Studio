@@ -167,8 +167,8 @@ def shaft_plot(rows, experiment):
     hz, start = experiment["clock_hz"], int(rows[0]["tick"])
     curves = []
     for label, key, stamp, modulus, scale in [
-        ("Output encoder", "output_raw", "output_tick", experiment["output_cpr"], 360/experiment["output_cpr"]),
-        (f"Motor / {experiment['gear_ratio']}:1", "rotor", "motor_tick", 2**32,
+        ("Output", "output_raw", "output_tick", experiment["output_cpr"], 360/experiment["output_cpr"]),
+        (f"Motor / {experiment['gear_ratio']:g}", "rotor", "motor_tick", 2**32,
          360/(experiment["motor_cpr"]*experiment["gear_ratio"]))]:
         x, y, displacement = [], [], 0
         previous = None
@@ -198,8 +198,8 @@ def shaft_plot(rows, experiment):
         curves.append(dict(name=label,x=x,y=y))
     if rows[0]["goal"] != "":
         goal=(int(rows[0]["goal"])-int(rows[0]["native"]))*360/experiment["output_cpr"]
-        curves.append(series("Command from starting native position",[0,_signed_delta(int(rows[-1]["tick"]),start)/hz],[goal,goal]))
-    return plot("Recorded motion of both shafts", "device time from segment start (s)", "relative output degrees", *curves)
+        curves.append(series("Target",[0,_signed_delta(int(rows[-1]["tick"]),start)/hz],[goal,goal]))
+    return plot("Shaft displacement", "s", "°", *curves)
 
 
 def read_run(root, record, level=None, segment=None):
@@ -236,10 +236,7 @@ def read_run(root, record, level=None, segment=None):
             segment=next((i for i,(label,_) in enumerate(parts) if label==preferred or label.startswith(preferred+"-")),0)
         if type(segment) is not int or not 0<=segment<len(parts):
             raise ValueError("Choose a recorded motion segment.")
-        label,rows=parts[segment]
-        chart=shaft_plot(rows,experiment)
-        chart["note"]=f"{label} · Each shaft uses its own acquisition timestamp and starts at zero displacement."
-        plots.insert(0,chart)
+        plots.insert(0,shaft_plot(parts[segment][1],experiment))
     returns = metrics.get("returns", {})
     pairs = returns.get("pairs", [])
     if pairs:
