@@ -1,0 +1,64 @@
+# STS3215 servo application
+
+Target board 1 uses a GD32F130F6P6TR, MT6701 motor encoder and AS5600 output encoder. Standard STS position control remains available after installation. A blank profile starts with the native position controller, released torque and zero motor compensation. Calibrated Dual feedback closes the position loop on the output and the speed loop on the motor. The application uses a 345:1 gearbox model. The optically sensed variant needs separate board support. [Source attribution](../THIRD_PARTY.md) · [Protocol design and memory map](../docs/device-protocol.md)
+
+## Build
+
+Use Linux or WSL with Bash, Make, Git, Arm GNU embedded GCC and newlib-nano. Python needs PyCryptodome for the encoded image and Unicorn for the ARM test. Run from the repository root.
+
+```sh
+bash firmware/build.sh
+python3 firmware/tests/test_device_elf.py build/firmware
+```
+
+The build fetches a pinned Git revision, applies two patches in a temporary tree and records checksums and build identity in `build/firmware/manifest.json`. Set `STS_UPSTREAM` to a Git clone containing the pinned revision for an offline build. `PYTHON` may select a Python environment containing PyCryptodome. The raw binary, encoded update, ELF and map are build outputs. The bootloader consumes the encoded update. Verify the manifest and image identity against a trusted release before installation. Connect only the individual target servo while updating firmware. [Upstream firmware](https://github.com/0o8o0-blip/sts3215-firmware/tree/24ba15ba80bfe8213684c6bb4523a7d7ee079998)
+
+Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
+
+## V1 wire format
+
+Commands use native immediate unicast WRITE. Readbacks use native unicast READ. Multi-byte fields are little-endian. Status must be read after every mutation because the ordinary device ACK does not describe the calibration result. All extension lengths below are exact.
+
+| Register | Operation and layout |
+| --- | --- |
+| 0xA0 | Existing Dual feedback overrides and telemetry. WRITE 7 or 8 bytes with torque off. READ 32, 36 or 40 bytes. |
+| 0xA1 | READ 60 or 70. `DS`, version, reserved byte, then 14 u32 fields containing clock Hz, sample tick, motor sequence/errors/tick/max gap, output sequence/errors/tick/max gap, signed unwrapped motor count, packed motor/output raw angles, goal and PWM interrupt count. At offset 60, DS2 adds PWM transition tick, sequence and signed i16 duty. |
+| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8, current bus ID u8 and four reserved bytes. Features are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM selection of staged calibration for a physical trial. |
+| 0xA3 | READ 32. `SP 01`, last result u8, active generation u32, committed CRC u32, last request token u32, staging token u32, next byte offset u16, status flags u8, last opcode u8, active transaction token u32, previous valid generation u32. Flag values are 1=staging, 2=verified, 4=previous available, 8=trial active. |
+| 0xA4 | WRITE a profile command from the table below. |
+| 0xA5 | WRITE a motion command, or READ 32 for status. |
+| 0xA6 | READ 32. `SF 01 00`, 12-byte NUL-padded ASCII version, 16-byte build ID derived from the source hash, pinned revision and compiler version. The manifest separately gives SHA-256 of the actual binaries. |
+| 0xA7 | READ 16. `PX 01 00`, runtime base-profile CRC, staged CRC or zero, committed generation (all u32). Use 0xA0 for individual volatile overrides. |
+| 0xB0–0xB8 | READ the committed profile, including default values at generation zero. Addresses 0xB0–0xB7 return 32 bytes each. 0xB8 returns eight. |
+
+The 264-byte magnetic profile starts with eight u8 values in order: schema=1, controller (0=native or 1=Dual), outer position gain, inner speed P, speed I, PWM cap in tens, rotor compensation percentage and reserved=0. Allowed ranges are 1–64 for both P gains, 0–120 for I, 1–100 for the cap and 0–100 for the percentage. The remaining bytes are 128 interleaved signed int8 force and friction pairs at absolute MT6701 phase knots. Zero percentage disables both map contributions.
+
+| Profile opcode | Fields after the opcode u8 |
+| --- | --- |
+| 1 BEGIN | Nonzero token u32, UID[12], expected active generation u32, byte count u16=264, payload CRC32 u32. Use IEEE CRC32 as in Python `zlib.crc32`. |
+| 2 CHUNK | Token u32, offset u16, data of even length 2–32. Append in ascending offset order. Identical already-written chunks may be resent. |
+| 3 VERIFY | Token u32. Validates completeness, schema, unit and CRC on the staged page. |
+| 4 COMMIT | Token u32. Requires VERIFY, writes the marker last, selects the verified profile and resets the controller integrator. Query the active generation, transaction token, CRC and bytes. |
+| 5 ABORT | Token u32. Discards the staged transaction and ends its trial. |
+| 6 ROLLBACK | New token u32, UID[12], expected active generation u32. Retires the current slot and selects the previous valid generation. Query the selected profile after a lost reply. |
+| 7 PREVIEW | Verified staging token u32. Selects staged gains and map for one bounded motion session. Arm within two seconds. Session end, loss of lease or reset restores the committed profile. Normal STOP also restores pretrial volatile gains. |
+
+Profile result values are 0=OK, 1=bad command, 2=torque active/busy moving, 3=wrong unit, 4=stale token or generation, 5=another transaction, 6=bad chunk, 7=invalid profile and 8=flash failed. CRC detects accidental corruption and torn writes. It does not authenticate the sender.
+
+## Calibration motion
+
+The actuator accepts ordinary motion commands when outside a calibration session. The bounded v1 session uses the ordinary single-turn coordinate. Targets must stay inside the configured STS position limits and the requested window. Choose the window from the joint's actual available travel. Each new arm needs a new nonzero token and fresh, healthy readings from both encoders. The presently qualified coordinate/scale flags are 0x0C. Clocks for deadlines and samples belong to the servo.
+
+| Motion opcode | Fields after the opcode u8 |
+| --- | --- |
+| 1 ARM | Token u32, UID[12], low and high native coordinates u16, PWM ceiling u8. Use an ordered window of at most 256 counts inside 0–4095 and a ceiling of 1–120 within the existing torque limits. Starts a 250 ms lease with torque released. |
+| 2 MOVE | Token u32, next sequence u16, signed offset from arm origin i16 and rate in output counts/s u16 (1–80). Renews the 250 ms move lease. |
+| 3 PULSE | Token u32, next sequence u16, signed PWM i16 and duration u16 in milliseconds. Limit ±60 and 1–60 ms. Consecutive accepted pulses are limited to 1.8 s per burst. Expiry releases torque. |
+| 4 KEEP | Token u32, next sequence u16. Renews an active MOVE; total session duration is capped at 12 s. |
+| 5 STOP | Token u32. Immediate release takes priority, including after a host reconnect. |
+
+Sequence numbers begin at 1 after ARM. A repeated or late request cannot extend an expired motion. Native unicast or broadcast torque-off WRITE remains available throughout calibration. Standard traffic from other controllers must be coordinated by the robot supervisor.
+
+A 32-byte status read contains `SM 01`, result u8, token u32, last accepted sequence u16, state u8, last stop reason u8, current device tick u32, deadline u32, native origin u16, raw output origin u16, stop tick u32 and low/high limits u16. States are idle=0, armed=1, moving=2, pulsing=3 and finished=4. Stop reasons are clear=0, explicit=1, deadline=2, stale/failed encoder=3, travel=4, alarm=5, native state changed=6 and burst limit=7. Command results are 0=OK, 1=invalid, 2=wrong UID, 3=busy, 4=wrong state/token, 5=out of range, 6=unhealthy and 7=sequence mismatch.
+
+The current snapshot, a local sensor freshness deadline and the timer interrupt protect an accepted session if the host stalls. Release restores the saved speed, cap and mode, clears pending native motion flags and anchors the ordinary goal at the stopped position. Full-revolution calibration through the zero crossing needs a separately qualified multi-turn extension. Bounded v1 moves cover short paths on one side of that crossing.

@@ -1,0 +1,116 @@
+--- a/firmware/Makefile
++++ b/firmware/Makefile
+@@ -51,7 +51,7 @@
+     $(SRC_DIR)/pid.c \
+     $(SRC_DIR)/motor.c \
+     $(SRC_DIR)/uart_subsys.c \
+-    $(SRC_DIR)/dual_feedback.c $(SRC_DIR)/encoder_bus.c \
++    $(SRC_DIR)/dual_feedback.c $(SRC_DIR)/encoder_bus.c $(SRC_DIR)/profile.c $(SRC_DIR)/cal_motion.c \
+     $(SRC_DIR)/servo_regs.c
+ 
+ C_SOURCES = $(SRC_SOURCES)
+--- a/firmware/linker/GD32F130C6T.ld
++++ b/firmware/linker/GD32F130C6T.ld
+@@ -16,7 +16,7 @@
+ 
+ MEMORY
+ {
+-    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 0x7000 /* Keep both settings pages and loader outside application. */
++    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 0x6800 /* Two 1 KiB profile slots precede settings and loader. */
+     RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 4K
+ }
+ 
+--- a/firmware/src/main.c
++++ b/firmware/src/main.c
+@@ -10,6 +10,7 @@
+ #include "gd32f1x0.h"
+ #include "servo_types.h"
+ #include "dual_feedback.h"
++#include "profile.h"
+ #include "encoder_bus.h"
+ #include <string.h>
+ 
+@@ -468,6 +469,7 @@
+  * ================================================================ */
+ int __attribute__((noinline)) reg_read(uint32_t addr, uint8_t *out, uint8_t len)
+ {
++    if (addr >= 0xa2) return profile_read(addr,out,len);
+     if (addr == 0xa0) return dual_status(out,len);
+     if (addr == 0xa1) return encoder_bus_snapshot(addr, out, len);
+     if (addr > 0x56) return -1;
+@@ -948,6 +950,7 @@
+ 
+     servo_regs_arr[SR_LOCK] = 1;
+     encoder_bus_init();
++    profile_boot();
+ 
+     /* Ensure USART1 IRQ is enabled in NVIC — the init sequence should
+      * do this via gpio_config_pin in usart1_dma_init, but verify it
+--- a/firmware/src/uart_protocol.c
++++ b/firmware/src/uart_protocol.c
+@@ -7,6 +7,8 @@
+ 
+ #include "gd32f1x0.h"
+ #include "servo_types.h"
++#include "cal_motion.h"
++#include "profile.h"
+ #include <stdint.h>
+ 
+ /* uart_state struct offsets */
+@@ -399,6 +401,27 @@
+ {
+     uint8_t inst = state[UART_PKT_INST];
+ 
++    if (state[UART_PARAMS_LEFT]) {
++        uint8_t bank = state[UART_PACKET_BUF];
++        if (bank == 0xa4 || bank == 0xa5) {
++            if (inst == INST_WRITE) {
++                if (state[UART_PKT_ID] != 0xfe) {
++                    uint8_t *payload = state + UART_PACKET_BUF + 1;
++                    unsigned size = state[UART_PARAMS_LEFT] - 1;
++                    if (bank == 0xa5) motion_command(payload, size);
++                    else profile_command(payload, size);
++                }
++                goto send_default;
++            }
++            if (inst == INST_REG_WRITE || inst == INST_SYNC_WRITE) goto send_default;
++        }
++    }
++    if ((motion_exclusive() || profile_preview()) && inst != INST_PING && inst != INST_READ && inst != INST_SYNC_READ) {
++        if (inst == INST_WRITE && state[UART_PARAMS_LEFT] == 2 && state[UART_PACKET_BUF] == 40 &&
++            !state[UART_PACKET_BUF + 1]) motion_stop();
++        goto send_default;
++    }
++
+     /* Action instructions (execute then maybe respond) */
+     switch (inst) {
+     case INST_WRITE:        /* 0x03 */
+--- a/firmware/src/motor.c
++++ b/firmware/src/motor.c
+@@ -2,6 +2,8 @@
+ 
+ #include "gd32f1x0.h"
+ #include "servo_types.h"
++#include "cal_motion.h"
++#include "profile.h"
+ #include <stdint.h>
+ #include <string.h>
+ 
+@@ -260,13 +262,16 @@
+ 
+     if (param[6] == 0) {
+         /* Motor enabled */
+-        if (((uint32_t)(brake_state - 1) & 0xFF) < 2) {
++        uint32_t mask;
++        __asm volatile ("mrs %0,primask\ncpsid i":"=r"(mask)::"memory");
++        if (((uint32_t)(brake_state - 1) & 0xFF) < 2 && !motion_gate_off()) {
+             /* brake_state == 1 or 2: set GPIO direction pin */
+             *(volatile uint32_t *)(GPIOA_BASE + 0x18) = 0x40;
+         } else {
+             /* brake_state == 0 or 3+: clear GPIO direction pin */
+             *(volatile uint32_t *)(GPIOA_BASE + 0x28) = 0x40;
+         }
++        __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+         bVar1 = (param[8] != (uint8_t)brake_state);
+         if (bVar1) {
+             param[8] = (uint8_t)brake_state;

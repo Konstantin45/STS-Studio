@@ -1,0 +1,250 @@
+/* Shared 400 kHz angle acquisition for the GD32 position controller. */
+#include "encoder_bus.h"
+#include "servo_types.h"
+#include "dual_feedback.h"
+#include "cal_motion.h"
+#include "profile.h"
+#include <string.h>
+
+enum phase { IDLE, BUS_FREE, START_WRITE, SLAVE_WRITE, REGISTER_SENT,
+             START_READ, SLAVE_READ, BYTE_READY, STOPPED };
+/* SysTick runs at HCLK/8. The foreground samples it more often than its
+ * 2.8 s wrap period. All elapsed and deadline arithmetic is wrap-safe. */
+enum { CLOCK_HZ = 6000000, STOCK_PERIOD = CLOCK_HZ/1000,
+       MOTOR_PERIOD = CLOCK_HZ/2000, TIMEOUT = CLOCK_HZ/1000,
+       RETRY = CLOCK_HZ/10 };
+static volatile uint32_t *const systick = (volatile uint32_t *)0xe000e010;
+struct timing { uint32_t count, errors, latest, max_gap; };
+static struct timing motor, stock;
+static volatile uint32_t cycles;
+static uint32_t origin_counter, stock_due, motor_due;
+static volatile uint32_t pwm_changed_at, pwm_sequence;
+static volatile int16_t applied_pwm;
+static uint8_t stock_pending, valid_output;
+/* ISR reads the last published 32-bit time, without changing the epoch. */
+static inline uint32_t clock_sample(void)
+{
+    uint32_t base=cycles;
+    return base + ((origin_counter - systick[2] - base) & 0xffffff);
+}
+static uint32_t clock_now(void)
+{
+    return cycles=clock_sample();
+}
+uint32_t encoder_ticks(void){return clock_sample();}
+void encoder_pwm_update(void)
+{
+    motion_deadline_irq(clock_sample());
+    volatile uint32_t *timer=(volatile uint32_t *)TIMER0_BASE;
+    int16_t value=0;
+    if (*(volatile uint32_t *)(GPIOA_BASE+0x14) & (1u<<6))
+        value=(int16_t)((int)timer[0x3c/4]-(int)timer[0x34/4]);
+    if (value!=applied_pwm) {
+        applied_pwm=value;
+        pwm_changed_at=clock_sample();
+        ++pwm_sequence;
+    }
+}
+
+void encoder_bus_init(void)
+{
+    systick[0] = 0;
+    systick[1] = 0xffffff;
+    systick[2] = 0;
+    systick[0] = 1; /* enable, HCLK/8, no interrupt */
+    origin_counter = systick[2];
+    motor_due = MOTOR_PERIOD/2;
+}
+
+static void successful(struct timing *sensor, uint32_t now)
+{
+    uint32_t gap = now - sensor->latest;
+    if (sensor->count && gap > sensor->max_gap) sensor->max_gap = gap;
+    sensor->latest = now;
+    ++sensor->count;
+}
+
+/* Skip expired slots after a stall rather than issuing a burst. */
+static uint32_t advance(uint32_t deadline, uint32_t now, uint32_t period)
+{
+    uint32_t late = now - deadline;
+    return now + period - (late < period ? late : late % period);
+}
+enum { START = 1<<8, STOP = 1<<9, ACK = 1<<10, POS = 1<<11 };
+static volatile uint32_t *const bus = (volatile uint32_t *)I2C0_BASE;
+extern uint8_t encoder_i2c_arr[];
+extern void i2c_master_reset(uint8_t *);
+extern void i2c_start_reinit(uint8_t *);
+static enum phase phase;
+static uint8_t reg, high, low;
+volatile uint32_t encoder_output_error;
+extern void i2c_service_output(uint8_t *state);
+static uint16_t paired_output;
+static uint32_t started, total_motor;
+static uint16_t previous_motor;
+int encoder_health(uint32_t now,uint16_t *raw,uint32_t *m,uint32_t *o,uint32_t *oldest)
+{
+    *raw=paired_output;*m=motor.errors;*o=stock.errors;
+    uint32_t age=now-motor.latest;
+    if(now-stock.latest>age)age=now-stock.latest;
+    *oldest=now-age;
+    return motor.count && stock.count && age<12000;
+}
+uint16_t encoder_motor_angle(void) { return previous_motor; }
+extern uint8_t servo_regs_arr[];
+
+void encoder_bus_output_sample(uint16_t output_counts)
+{
+    successful(&stock, clock_now());
+    dual_output_sample(stock.latest);
+    paired_output = output_counts;
+    stock_pending = 0;
+    valid_output = 1;
+}
+
+static void abandon(uint32_t now)
+{
+    /* Restore the stock peripheral setup on NACK, stuck BUSY or timeout.
+     * Back off and give the output encoder the next transaction. */
+    i2c_master_reset(encoder_i2c_arr);
+    i2c_start_reinit(encoder_i2c_arr);
+    ++motor.errors;
+    motor_due = now + RETRY;
+    phase = IDLE;
+}
+
+int encoder_bus_tick(void)
+{
+    uint32_t now = clock_now();
+    motion_poll(now);
+    profile_poll(now);
+    dual_watch(now);
+    if (stock_pending) {
+        volatile uint8_t *state = encoder_i2c_arr;
+        if (*state == 0) {
+            /* encoder_read_complete consumed an error or invalid angle. */
+            ++stock.errors;
+            stock_pending = 0;
+        } else {
+            if (*state < 6 && now-started >= TIMEOUT) {
+                uint32_t mask;
+                __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(mask) :: "memory");
+                if (*state < 6) {
+                    encoder_output_error=(2u<<24) | ((uint32_t)*state<<16) | (uint16_t)bus[5];
+                    bus[1] &= ~0x700u;
+                    *state = 7;
+                }
+                __asm volatile ("msr primask, %0" :: "r"(mask) : "memory");
+            }
+            /* An interrupt can still be pending when its old event has cleared.
+             * Complete that transfer in foreground with the same deadline. */
+            if (*state>0 && *state<6 && !(bus[1]&0x200u))
+                i2c_service_output(encoder_i2c_arr);
+            return 0;
+        }
+    }
+    if (phase == IDLE) {
+        if ((int32_t)(now-stock_due) >= 0) {
+            if ((bus[0]&STOP) || (bus[6]&2u)) {
+                /* Start the normal bounded transfer if the controller gets stuck;
+                 * its elapsed deadline and the independent freshness guard still apply. */
+                if (now-stock_due<TIMEOUT) return 0;
+            }
+            stock_due = advance(stock_due, now, STOCK_PERIOD);
+            stock_pending = 1;
+            started = now;
+            return 1;
+        }
+        if (!valid_output || (int32_t)(now-motor_due) < 0) return 0;
+        motor_due = advance(motor_due, now, MOTOR_PERIOD);
+        started = now;
+        reg = 3;
+        phase = BUS_FREE;
+    }
+    uint32_t flags = bus[5];
+    if ((flags & 0x0f00u) || now-started >= TIMEOUT) {
+        abandon(now);
+        return 0;
+    }
+    switch (phase) {
+    case BUS_FREE:
+        if ((bus[0] & STOP) || (bus[6] & 2u)) break;
+        /* Stock completion has disabled its event/error interrupts. */
+        bus[0] = (bus[0] & ~(POS | ACK)) | START;
+        phase = START_WRITE;
+        break;
+    case START_WRITE:
+        if (flags & 1u) { bus[4] = 0x06u << 1; phase = SLAVE_WRITE; }
+        break;
+    case SLAVE_WRITE:
+        if (flags & 2u) { (void)bus[6]; bus[4] = reg; phase = REGISTER_SENT; }
+        break;
+    case REGISTER_SENT:
+        if (flags & 4u) { bus[0] |= START; phase = START_READ; }
+        break;
+    case START_READ:
+        if (flags & 1u) { bus[4] = (0x06u << 1) | 1u; phase = SLAVE_READ; }
+        break;
+    case SLAVE_READ:
+        if (flags & 2u) {
+            /* ACK and POS already clear. Clear ADDSEND, then issue STOP
+             * before the only byte is received. */
+            uint32_t mask;
+            __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(mask) :: "memory");
+            (void)bus[6];
+            bus[0] |= STOP;
+            __asm volatile ("msr primask, %0" :: "r"(mask) : "memory");
+            phase = BYTE_READY;
+        }
+        break;
+    case BYTE_READY:
+        if (flags & 0x40u) {
+            uint8_t byte = bus[4];
+            if (reg == 3) high = byte; else low = byte;
+            phase = STOPPED;
+        }
+        break;
+    case STOPPED:
+        if ((bus[0] & STOP) || (bus[6] & 2u)) break;
+        if (reg == 3) { reg = 4; phase = BUS_FREE; break; }
+        {
+            uint16_t angle=(uint16_t)((high<<6) | (low>>2));
+            if (motor.count) {
+                int delta=(int)((angle-previous_motor+8192u)&16383u)-8192;
+                total_motor+=(uint32_t)delta;
+                dual_motor_sample(now,delta,now-motor.latest);
+            } else total_motor=angle;
+            previous_motor=angle;
+            successful(&motor,now);
+        }
+        phase = IDLE;
+        return 0;
+    case IDLE: break;
+    }
+    return 0;
+}
+
+/* One current snapshot, assembled on demand. The recorder owns the history. */
+int encoder_bus_snapshot(uint32_t addr,uint8_t *out,uint8_t len)
+{
+    if (addr!=0xa1 || (len!=60 && len!=70)) return -1;
+    uint32_t words[]={ CLOCK_HZ,cycles,motor.count,motor.errors,motor.latest,motor.max_gap,
+        stock.count,stock.errors,stock.latest,stock.max_gap,total_motor,
+        previous_motor|((uint32_t)paired_output<<16),
+        servo_regs_arr[42]|((uint32_t)servo_regs_arr[43]<<8),servo_pwm_ticks };
+    memcpy(out,"DS\1",4);
+    memcpy(out+4,words,sizeof words);
+    if (len==70) {
+        uint32_t mask;
+        __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(mask) :: "memory");
+        uint32_t now=clock_sample(), edge=pwm_changed_at, seq=pwm_sequence;
+        int16_t pwm=applied_pwm;
+        __asm volatile ("msr primask, %0" :: "r"(mask) : "memory");
+        out[2]=2;
+        memcpy(out+8,&now,4);
+        memcpy(out+60,&edge,4);
+        memcpy(out+64,&seq,4);
+        memcpy(out+68,&pwm,2);
+    }
+    return len;
+}

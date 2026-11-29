@@ -1,0 +1,367 @@
+"""Exercise the compiled GD32 diagnostic code with modeled I2C events."""
+import struct
+import json
+import subprocess
+import sys
+import zlib
+from pathlib import Path
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
+
+
+build = Path(sys.argv[1])
+elf = build / "sts3215-f6p6.elf"
+symbols = {}
+for line in subprocess.check_output(["arm-none-eabi-nm", str(elf)], text=True).splitlines():
+    fields = line.split()
+    if len(fields) == 3:
+        symbols[fields[2]] = int(fields[0], 16)
+m = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+for base, size in [(0x08000000, 32768), (0x20000000, 4096),
+                   (0x40005000, 4096), (0x48000000, 4096), (0xe000e000, 4096), (0x40012000,4096)]:
+    m.mem_map(base, size)
+binary = elf.with_suffix(".bin").read_bytes()
+m.mem_write(0x08000000, binary)
+assert struct.unpack_from("<II",binary) == (0x20001000,0x08007801)
+assert symbols["Reset_Handler"] & ~1 == 0x080000cc
+assert len(binary) <= 0x6800 and symbols["_ebss"] + 0x500 <= 0x20001000
+i2c = 0x40005400
+scratch = 0x20000c40
+def word(addr, n):
+    m.mem_write(addr, struct.pack("<I",n))
+def getword(addr):
+    return int.from_bytes(m.mem_read(addr,4),"little")
+def call(name, *args):
+    for reg,num in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2),args):
+        m.reg_write(reg,num)
+    m.reg_write(UC_ARM_REG_SP,0x20001000)
+    m.reg_write(UC_ARM_REG_LR,0x08006ff1)
+    m.emu_start(symbols[name] | 1,0x08006ff0,count=30000)
+    assert m.reg_read(UC_ARM_REG_PC)==0x08006ff0, name
+    return m.reg_read(UC_ARM_REG_R0)
+def snapshot():
+    assert call('reg_read',0xa1,scratch,60)==60
+    data=bytes(m.mem_read(scratch,60))
+    assert data[:4]==b'DS\x01\x00'
+    return struct.unpack_from('<14I',data,4)
+def event(flags, data=0):
+    word(i2c+20,flags)
+    word(i2c+16,data)
+    return call("encoder_bus_tick")
+def transaction(address,value):
+    word(i2c,0)  # model the peripheral clearing START and STOP
+    event(0); event(1)
+    assert getword(i2c+16)==0x0c
+    event(2)
+    assert getword(i2c+16)==address
+    event(4); event(1)
+    assert getword(i2c+16)==0x0d
+    event(2)
+    assert getword(i2c)&0x200 and not getword(i2c)&0xc00
+    event(0x40,value)
+    word(i2c,0)
+    event(0)
+
+# Run the compiled mapping and lock side effects with a synthetic factory page.
+m.mem_write(symbols['_sdata'],bytes(m.mem_read(symbols['_sidata'],symbols['_edata']-symbols['_sdata'])))
+sr, page = symbols['servo_regs_arr'], symbols['eeprom_ctrl_arr']
+call('servo_defaults_init')
+call('servo_regs_load_eeprom',0)
+assert [call('servo_apply_baud',0,n) for n in range(78,87)]==list(range(40,49))
+page_data=bytes([3,10,0,9]+list(range(4,40))+[255,255,1,20,50,1,65,50,1])
+m.mem_write(page,page_data)
+call('eeprom_page_load_defaults',0)
+assert bytes(m.mem_read(sr+78,9))==page_data[40:]
+assert bytes(m.mem_read(sr+50,6))==bytes([3,0,50,0,0,1])
+word(scratch,100)
+call('reg_write',42,scratch,2)
+assert m.mem_read(symbols['pid_state_arr'],1)==b'\x01'
+call('reg_write',21,scratch,1)
+assert bytes(m.mem_read(page,49))==page_data
+motor_before=bytes(m.mem_read(symbols['pwm_ctrl_arr'],64))
+def set_time(t):
+    word(0xe000e018,(-t)&0xffffff)
+    word(symbols['servo_pwm_ticks'],t//6000)
+def timing():
+    return snapshot()[:10]
+for old_bank,length in ((0x90,64),(0x91,44),(0x92,48),(0x93,64)):
+    assert call('reg_read',old_bank,scratch,length)==0xffffffff
+assert call('reg_read',0xa1,scratch,59)==0xffffffff
+initial_ram=bytes(m.mem_read(0x20000000,4096))
+call('encoder_bus_init')
+for n in range(351):
+    t=6000*n
+    set_time(t)
+    assert event(0)==1
+    call('encoder_start_read',symbols['encoder_ctrl_arr'])
+    assert event(0)==0
+    m.mem_write(symbols['encoder_i2c_arr'],bytes([6,0x01,0xce]))
+    assert call('encoder_read_complete',symbols['encoder_ctrl_arr'])==1
+    call('encoder_bus_output_sample',462)
+    for dt in (1500,4500):
+        set_time(t+dt)
+        transaction(3,0xaa)
+        transaction(4,0xbc)
+assert snapshot()[11]==(462<<16)|0x2aaf
+hz,now,mc,me,ml,mg,sc,se,sl,sg=timing()
+assert (hz,mc,me,mg,sc,se,sg)==(6000000,702,0,3000,351,0,6000)
+# A missing motor must neither prevent stock scheduling nor touch PWM.
+t=351*6000
+set_time(t); assert event(0)==1; call('encoder_bus_output_sample',462)
+set_time(t+1500); event(0); event(0x400)
+assert timing()[3]==1
+set_time(t+6000); assert event(0)==1; call('encoder_bus_output_sample',462)
+set_time(t+7500); event(0)
+assert timing()[2:4]==(702,1)
+t+=606000; set_time(t); assert event(0)==1; call('encoder_bus_output_sample',462)
+event(0); set_time(t+6001); event(0)
+assert timing()[3]==2
+assert bytes(m.mem_read(symbols['pwm_ctrl_arr'],64))==motor_before
+
+# Exercise the physical register entry point, configuration guards, PWM limits
+# and loss of either encoder while torque is enabled. No bench motion.
+m.mem_write(sr+33,b'\x00')
+m.mem_write(sr+40,b'\x00')
+m.mem_write(sr+65,b'\x00')
+m.mem_write(sr+48,struct.pack('<H',120))
+def configure(mode):
+    m.mem_write(scratch,bytes([68,1,mode,16,4,12,12]))
+    return call('reg_write',0xa0,scratch,7)
+def dual_state():
+    assert call('reg_read',0xa0,scratch,32)==32
+    return bytes(m.mem_read(scratch,32))
+t=10000000
+for n in range(1,33):
+    call('dual_motor_sample',t+n*3000,0,3000)
+    call('dual_output_sample',t+n*3000)
+t+=32*3000
+assert dual_state()[4:9]==bytes([0,6,12,5,12]) and call('dual_active')==0
+assert configure(1)==7 and call('dual_active')==1
+m.mem_write(sr+40,b'\x01')
+assert configure(0)==0xffffffff
+assert call('dual_position_output',500,510)==(-80)&0xffffffff
+assert call('dual_position_output',500,400)==120
+assert call('dual_position_output',500,1200)==(-120)&0xffffffff
+call('dual_watch',t+9001)
+assert m.mem_read(sr+40,1)==b'\x00' and dual_state()[9]==1
+assert configure(1)==0xffffffff
+for n in range(1,33):
+    call('dual_motor_sample',t+9001+n*3000,45,3000)
+    call('dual_output_sample',t+9001+n*3000)
+t+=9001+32*3000
+assert configure(1)==7
+m.mem_write(sr+40,b'\x01')
+assert call('dual_position_output',500,500)>0 # oppose forward motion
+call('dual_motor_sample',t+9100,45,3000)
+call('dual_watch',t+9100)
+assert m.mem_read(sr+40,1)==b'\x00' and dual_state()[9]==2
+assert configure(0)==7 and call('dual_active')==0
+print('GD32 binary passed: valid settings, released startup, stock mode, 2:1 sampling, current snapshot, motor NACK/timeout, PI signs, torque caps, live-write rejection and both stale-sensor stops.')
+
+# Inject a pending interrupt without this phase's flag; foreground can complete
+# it when the flag arrives. Physical NACK and corrupt angles retain their cause.
+state=symbols['encoder_i2c_arr']; detail=symbols['encoder_output_error']
+m.mem_write(state,bytes([1]))
+word(i2c+20,0);word(i2c+4,0x300)
+call('i2c_service_output',state)
+assert m.mem_read(state,1)==bytes([1]) and not (getword(i2c+4)&0x700)
+word(i2c+20,1);call('i2c_service_output',state)
+assert m.mem_read(state,1)==bytes([4])
+word(i2c+20,0x400);call('i2c_service_output',state)
+assert m.mem_read(state,1)==bytes([7]) and getword(detail)==0x01040400
+m.mem_write(state,bytes([6,0xff,0xaa]))
+assert call('encoder_read_complete',symbols['encoder_ctrl_arr'])==0
+assert getword(detail)==0x0300ffaa
+assert call('reg_read',0xa0,scratch,36)==36 and getword(scratch+32)==0x0300ffaa
+print('GD32 binary passed deferred IRQ, physical NACK and invalid-angle fault detail.')
+
+# Emulate the erase/program operations of the flash peripheral. All profile
+# validation, UART dispatch, slot selection and controller code is compiled ARM.
+m.mem_map(0x40022000,4096)
+m.mem_map(0x1ffff000,4096)
+uid=bytes(range(12))
+m.mem_write(0x1ffff7ac,uid)
+word(0x1ffff7e0,(4<<16)|32)
+m.mem_write(0x08006800,b'\xff'*2048)
+factory_region=bytes((i*19)%256 for i in range(4096))
+m.mem_write(0x08007000,factory_region)
+def emulate_fmc(machine,address,size,user):
+    dest=machine.reg_read(UC_ARM_REG_R0)
+    assert 0x08006800<=dest<0x08007000
+    if address==(symbols['flash_page_erase'] & ~1):
+        assert dest%1024==0
+        machine.mem_write(dest,b'\xff'*1024)
+    else:
+        value=machine.reg_read(UC_ARM_REG_R1)&65535
+        current=int.from_bytes(machine.mem_read(dest,2),'little')
+        assert current & value == value
+        machine.mem_write(dest,struct.pack('<H',value))
+    machine.reg_write(UC_ARM_REG_PC,machine.reg_read(UC_ARM_REG_LR))
+for function in ('flash_page_erase','flash_write_halfword'):
+    addr=symbols[function] & ~1
+    m.hook_add(UC_HOOK_CODE,emulate_fmc,begin=addr,end=addr)
+# Hardware clears status bits on a one write. No errors in this peripheral.
+m.hook_add(UC_HOOK_MEM_READ,lambda *args:word(0x4002200c,0),begin=0x4002200c,end=0x4002200f)
+def bank(addr,size):
+    assert call('reg_read',addr,scratch,size)==size
+    return bytes(m.mem_read(scratch,size))
+def request(op,tx,tail=b'',*,target=1,instruction=3,command_bank=0xa4):
+    payload=bytes([command_bank,op])+struct.pack('<I',tx)+tail
+    state=symbols['motor_ctrl_arr']
+    m.mem_write(state+0x85,payload)
+    m.mem_write(state+0x105,bytes([len(payload),1,0,target,instruction]))
+    m.mem_write(sr+8,b'\0')
+    call('uart_dispatch',state)
+    return bank(0xa5 if command_bank==0xa5 else 0xa3,32)
+def start(tx,gen,data,identity=uid):
+    return request(1,tx,identity+struct.pack('<IHI',gen,len(data),zlib.crc32(data)))
+def fill(tx,data):
+    for off in range(0,len(data),32):
+        tail=struct.pack('<H',off)+data[off:off+32]
+        for _ in range(2):
+            status=request(2,tx,tail)
+            assert status[3]==0 and int.from_bytes(status[20:22],'little')==off+len(data[off:off+32])
+def active_bytes():
+    return b''.join(bank(0xb0+i,32 if i<8 else 8) for i in range(9))
+
+m.mem_write(sr+40,b'\0');m.mem_write(sr+5,b'\1')
+call('profile_boot')
+caps=bank(0xa2,40)
+assert caps[:4]==b'SC\1\0' and caps[4:16]==uid
+assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,63))
+identity=bank(0xa6,32)
+manifest=json.loads((build/'manifest.json').read_text())
+assert identity[:4]==b'SF\1\0' and identity[4:16].rstrip(b'\0').decode()==manifest['version']
+assert identity[16:].hex()==manifest['build_id']
+assert struct.unpack_from('<IIHBB',caps,24)==(0,6000000,264,32,1)
+factory=bytes([1,0,6,12,5,12,0,0])+bytes(256)
+assert active_bytes()==factory
+candidate=bytes([1,1,6,12,5,12,100,0])+bytes([17,18])*128
+for op,target in ((3,254),(4,1),(0x83,254)):
+    before=bank(0xa3,32)
+    assert request(1,498,uid+struct.pack('<IHI',0,264,zlib.crc32(candidate)),target=target,instruction=op)==before
+assert start(101,0,candidate,bytes(12))[3]==3
+m.mem_write(sr+40,b'\1');assert start(101,0,candidate)[3]==2
+m.mem_write(sr+40,b'\0');assert start(101,0,candidate)[3]==0
+assert request(2,101,struct.pack('<H',32)+candidate[:32])[3]==6
+assert request(2,101,bytes(2)+candidate[:32])[3]==0
+assert request(2,101,bytes(2)+bytes(32))[3]==6
+assert request(4,101)[3]==7
+call('profile_boot')
+assert active_bytes()==factory
+corrupt=candidate[:-1]+b'\0'
+assert start(100,0,candidate)[3]==0
+fill(100,corrupt)
+assert request(3,100)[3]==7 and request(4,100)[3]==7
+assert request(5,100)[3]==0 and active_bytes()==factory
+assert start(101,0,candidate)[3]==0
+fill(101,candidate)
+assert request(3,101)[3]==0
+assert active_bytes()==factory
+assert request(7,101)[22]&8 and dual_state()[4]==1
+assert int.from_bytes(bank(0xa7,16)[4:8],'little')==zlib.crc32(candidate)
+call('profile_poll',(call('encoder_ticks')+12000001)&0xffffffff)
+assert not (bank(0xa3,32)[22]&8) and dual_state()[4]==0
+assert request(4,101)[3]==0 and request(4,101)[3]==0
+call('profile_boot')
+assert active_bytes()==candidate and dual_state()[4]==1
+next_profile=candidate[:2]+bytes([8])+candidate[3:]
+assert start(102,0,next_profile)[3]==4
+assert start(102,1,next_profile)[3]==0
+fill(102,next_profile);assert request(3,102)[3]==0
+# Simulate interrupted commit halfwords. A partial marker cannot activate.
+slot=0x08006c00
+for partial in (0xffff,0xff3c,0x5aff):
+    m.mem_write(slot,struct.pack('<H',partial));call('profile_boot')
+    assert active_bytes()==candidate
+assert start(102,1,next_profile)[3]==0
+fill(102,next_profile);assert request(3,102)[3]==0 and request(4,102)[3]==0
+call('profile_boot')
+assert active_bytes()==next_profile and bank(0xa3,32)[22]&4
+assert request(6,103,uid+struct.pack('<I',2))[3]==0
+call('profile_boot')
+assert active_bytes()==candidate and dual_state()[4:9]==candidate[1:6]
+assert bytes(m.mem_read(0x08007000,4096))==factory_region
+print('Compiled ARM passed native profile dispatch, UID guard, chunks, CRC, interrupted writes, reboot, rollback and untouched legacy settings/loader.')
+
+# Verify the synthetic table installed above against the real controller math.
+def mapped_detail():
+    assert call('reg_read',0xa0,scratch,40)==40
+    return bytes(m.mem_read(scratch,40))
+def map_config(percent):
+    m.mem_write(scratch,bytes([68,1,1,6,12,5,12,percent]))
+    return call('reg_write',0xa0,scratch,8)
+def pwm32(n):return n if n<2**31 else n-2**32
+def mapped_at(angle,goal,polarity=0):
+    m.mem_write(sr+18,bytes([4|polarity]))
+    m.mem_write(symbols['previous_motor'],struct.pack('<H',angle))
+    got=pwm32(call('dual_position_output',500,goal))
+    d=mapped_detail()
+    return got, int.from_bytes(d[37:38],'little',signed=True)
+m.mem_write(sr+65,bytes([0]))
+m.mem_write(sr+40,bytes([0]))
+for k in range(40):
+    call('dual_motor_sample',t+k*3000,0,3000)
+    call('dual_output_sample',t+k*3000)
+assert map_config(101)==0xffffffff and map_config(100)==8
+d=mapped_detail()
+assert d[36]==100 and d[38]==1 and d[39] in (0,25,50,75,100)
+m.mem_write(sr+40,bytes([1]))
+assert map_config(0)==0xffffffff
+assert mapped_at(0,510)[1]==-35
+assert mapped_at(0,490)[1]==1
+assert mapped_at(0,500)[1]==-17
+assert abs(mapped_at(16383,510)[1]-mapped_at(0,510)[1])<=1
+assert mapped_at(0,490,128)[1]==35
+m.mem_write(sr+48,struct.pack('<H',12))
+assert abs(mapped_at(0,510)[0])<=12
+m.mem_write(sr+40,bytes([0])); assert call('dual_position_output',500,510)==0 and mapped_detail()[37]==0
+assert configure(1)==7 and mapped_detail()[36]==0
+print('Rotor map passed: absolute phase, wrap, signs, released output, legacy off, native PWM ceiling and write lock.')
+
+def ready(now,raw=500):
+    word(symbols['cycles'],now)
+    word(symbols['origin_counter'],0)
+    word(0xe000e018,(-now)&0xffffff)
+    for name in ('motor','stock'):
+        m.mem_write(symbols[name],struct.pack('<4I',100,0,now,3000))
+    m.mem_write(symbols['paired_output'],struct.pack('<H',raw))
+def motion(op,token,tail=b'',**kw):
+    return request(op,token,tail,command_bank=0xa5,**kw)
+def arm(token,lo=470,hi=530):
+    return motion(1,token,uid+struct.pack('<HHB',lo,hi,60))
+def step(op,token,seq,value,rate):
+    return motion(op,token,struct.pack('<HhH',seq,value,rate))
+now=0xffff0000
+m.mem_write(sr+9,struct.pack('<HH',0,4095))
+m.mem_write(sr+16,struct.pack('<H',700));m.mem_write(sr+18,bytes([12]))
+m.mem_write(sr+48,struct.pack('<H',120));m.mem_write(sr+56,struct.pack('<H',500))
+m.mem_write(sr+33,bytes(1));m.mem_write(sr+64,bytes(2));m.mem_write(symbols['pid_state_arr'],bytes(4))
+ready(now)
+m.mem_write(symbols['fault'],b'\1')
+assert arm(900)[3]==6 and not m.mem_read(sr+40,1)[0]
+m.mem_write(symbols['fault'],b'\0')
+assert arm(901)[3]==0 and bank(0xa5,32)[10]==1 and not m.mem_read(sr+40,1)[0]
+assert step(3,901,1,70,60)[3]!=0
+assert step(3,901,1,-30,50)[3]==0 and m.mem_read(sr+40,1)[0]==1
+assert step(3,901,1,-30,50)[3]!=0
+assert step(3,901,2,30,50)[3]==0
+assert m.mem_read(sr+33,1)[0]==2 and int.from_bytes(m.mem_read(sr+44,2),'little')==30
+# Keep encoder observations fresh until the device deadline across timer wrap.
+for i in range(1,50):
+    tick=(now+i*6000)&0xffffffff
+    ready(tick);call('motion_poll',tick);call('encoder_pwm_update')
+tick=(now+50*6000)&0xffffffff;ready(tick);call('encoder_pwm_update')
+st=bank(0xa5,32);assert st[10:12]==bytes([4,2]) and m.mem_read(sr+40,1)==bytes(1)
+assert step(3,901,3,20,50)[3]!=0 and arm(901)[3]!=0
+assert m.mem_read(sr+33,1)==bytes(1) and int.from_bytes(m.mem_read(sr+48,2),'little')==120
+assert arm(902)[3]==0 and step(2,902,1,12,32)[3]==0
+assert int.from_bytes(m.mem_read(sr+42,2),'little')==512
+ready(tick,531);call('motion_poll',tick)
+assert bank(0xa5,32)[10:12]==bytes([4,4]) and not m.mem_read(sr+40,1)[0]
+ready(tick);assert arm(903)[3]==0 and step(2,903,1,-12,32)[3]==0
+assert motion(4,903,struct.pack('<H',2))[3]==0
+ready((tick+12001)&0xffffffff);call('encoder_pwm_update')
+assert bank(0xa5,32)[10:12]==bytes([4,3])
+assert motion(5,903)[3]==0 and not m.mem_read(sr+40,1)[0]
+print('Compiled ARM passed bounded native motion, signed duty, sequence replay, travel stop, IRQ deadline across wrap, stale sensors and released restoration.')
