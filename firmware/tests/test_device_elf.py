@@ -391,7 +391,7 @@ fill(501,advanced)
 assert request(3,501)[3]==0 and request(4,501)[3]==0
 call('profile_boot')
 caps=bank(0xa2,40)
-assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,15,31))
+assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,15,63))
 assert bank(0xb8,16)==advanced[-16:] and bank(0xa8,24)[:6]==b'MP\x01\x00\x03\x00'
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 
@@ -667,14 +667,14 @@ for controller in (0,1):
             word(pid+12,0)
             word(pid+8,100)
             previous=start
-            for step in range(34000):
+            for trajectory_tick in range(34000):
                 call('position_motion_guard',pid)
                 profiled=current_word(pc+12)
                 assert 0 <= (profiled-previous)*(1 if turns>0 else -1) <= 5
                 previous=profiled
                 if profiled==goal:
                     break
-            assert profiled==goal and step>30000, (start,profiled,goal,step)
+            assert profiled==goal and trajectory_tick>30000, (start,profiled,goal,trajectory_tick)
     # A fresh Enter (new token) starts another relative move from the new position.
     token+=1
     measured(goal)
@@ -1210,14 +1210,14 @@ assert start_profile(1560,0,factory)[3]==0
 fill(1560,factory)
 assert request(3,1560)[3]==0 and request(4,1560)[3]==0
 assert prepare_model(1561,models)==0 and request(7,1561)[3]==0
-assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,15,31))
+assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,15,63))
 call('motion_stop')
 assert bank(0xa8,24)[4]==0  # preview unwinds even before commit
 assert request(4,1561)[3]==0
 reset_as_board(False)
 m.mem_write(sr+5,b'\1')
 caps=bank(0xa2,40)
-assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,15,31))
+assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,15,63))
 assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==models
 assert call('reg_read',0xbe,scratch,1)==0xffffffff
 def expect_model(u,v):
@@ -1259,8 +1259,110 @@ m.mem_write(sr+28,struct.pack('<H',10));m.mem_write(symbols['adc_on_phase_peak']
 acquisition()
 assert applied()==0
 m.mem_write(sr+28,bytes(2));m.mem_write(symbols['adc_on_phase_peak'],bytes(2))
+
+# The loaded-sweep lease freezes only static bias while the motor-position
+# loop runs. Use the same fixed rotor, applied error and nonzero model maps.
+def loaded_arm(token):
+    return motion(6,token,uid+struct.pack('<HHB',470,530,60))
+
+def prepare_sweep():
+    m.mem_write(sr+40,b'\0')
+    setup_precision(500)
+    m.mem_write(sr+40,b'\0')
+    call('dual_watch',tick)
+    m.mem_write(sr+9,struct.pack('<HH',0,4095))
+    m.mem_write(sr+55,b'\1')
+    m.mem_write(sr+56,struct.pack('<H',500))
+    m.mem_write(sr+64,bytes(2))
+    m.mem_write(symbols['pid_state_arr'],bytes(4))
+    ready(tick,500)
+
+for token,loaded in ((1601,True),(1602,False)):
+    prepare_sweep()
+    assert (loaded_arm if loaded else arm)(token)[3]==0
+    assert bank(0xa5,33)[32]==loaded and not m.mem_read(sr+40,1)[0]
+    if loaded:
+        assert step(3,token,1,30,20)[3]!=0 and not m.mem_read(sr+40,1)[0]
+        assert step(2,token,1,38,24)[3]!=0  # outside the armed window
+    assert step(2,token,1,4,64)[3]==0 and bank(0xa5,33)[32]==loaded
+    m.mem_write(symbols['pid_state_arr'],bytes(4))
+    before_count=precision()[-1]
+    sequence=1
+    for j in range(1000):
+        acquisition();acquisition()
+        call('dual_output_sample',tick);call('dual_position_output',500,504)
+        ready(tick,500);call('motion_poll',tick)
+        if j%100==99:
+            sequence+=1
+            assert motion(4,token,struct.pack('<H',sequence))[3]==0
+    assert precision()[-1]-before_count>=1998 and applied()!=0 and abs(applied())<=60
+    assert not precision()[1] and (precision()[4]==0 if loaded else precision()[4]>0),precision()
+    assert motion(5,token)[3]==0 and bank(0xa5,33)[32]==0 and not m.mem_read(sr+40,1)[0]
+
+for token,stop in ((1611,'disconnect'),(1612,'alarm'),(1613,'torque-off'),(1614,'travel'),(1615,'reset')):
+    prepare_sweep()
+    assert loaded_arm(token)[3]==0 and step(2,token,1,3,24)[3]==0
+    if stop=='disconnect':
+        end=int.from_bytes(bank(0xa5,32)[16:20],'little')
+        call('motion_deadline_irq',end)
+        assert bank(0xa5,33)[11]==2
+        call('motion_poll',end)
+    elif stop=='alarm':
+        m.mem_write(sr+65,b'\1')
+        call('motion_poll',tick)
+        assert bank(0xa5,33)[11]==5
+    elif stop=='torque-off':
+        state=symbols['motor_ctrl_arr']
+        m.mem_write(state+0x85,bytes((40,0)))
+        m.mem_write(state+0x105,bytes((2,1,0,1,3)))
+        call('uart_dispatch',state)
+        assert bank(0xa5,33)[11]==1
+    elif stop=='travel':
+        ready(tick,532);call('motion_poll',tick)
+        assert bank(0xa5,33)[11]==4
+    else:
+        reset_as_board(False)
+        m.mem_write(sr+5,b'\1')
+        assert bank(0xa5,33)[10]==0
+    assert bank(0xa5,33)[32]==0 and not m.mem_read(sr+40,1)[0]
+assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==models
 m.mem_write(sr+40,b'\0')
 assert request(6,1562,uid+struct.pack('<I',2))[3]==0
 assert bank(0xa2,40)[32:34]==struct.pack('<H',264) and bank(0xa8,24)[4]==0
+prepare_sweep()
+assert loaded_arm(1699)[3]==6 and bank(0xa5,33)[32]==0
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 print('Compiled schema 3 passed bounded output and drive maps, native PWM/current limits, profile preview, reboot, rollback and untouched legacy flash.')
+print('Compiled loaded-sweep lease preserved motor control, limits and ordinary bias; STOP, release, alarm, travel, expiry and reset cleared the override.')
+
+# Reproduce the host's unloaded rotor acquisition with a calibrated incumbent.
+# These use real addressed A4/A5 dispatch and every byte in the emulated flash.
+rotor_incumbent=bytearray(models)
+rotor_incumbent[6]=57
+rotor_incumbent[8:264]=bytes((17,18))*128
+assert prepare_model(1701,rotor_incumbent)==0 and request(4,1701)[3]==0
+before_capture=struct.unpack_from('<II',bank(0xa3,32),4)
+rotor_capture=bytearray(rotor_incumbent)
+rotor_capture[6]=0
+assert prepare_model(1702,rotor_capture)==0
+for rep in range(8):
+    transaction=1710+rep
+    ready(tick,500)
+    assert bank(0xa0,40)[36]==57 and not bank(0xa3,32)[22]&8
+    assert request(7,1702)[3]==0
+    assert struct.unpack_from('<III',bank(0xa7,16),4)==(zlib.crc32(rotor_capture),zlib.crc32(rotor_capture),before_capture[0])
+    assert bank(0xa0,40)[4:9]==rotor_incumbent[1:6] and bank(0xa0,40)[36]==0
+    assert bank(0xa8,24)[4]==rotor_incumbent[7]
+    assert loaded_arm(transaction)[3]==0 and step(2,transaction,1,4,40)[3]==0
+    assert bank(0xa5,33)[32]==1
+    if rep==3:
+        deadline=int.from_bytes(bank(0xa5,32)[16:20],'little')
+        call('motion_deadline_irq',deadline);call('motion_poll',deadline)
+    else:
+        assert motion(5,transaction)[3]==0
+    assert bank(0xa0,40)[36]==57 and bank(0xa5,33)[32]==0 and m.mem_read(sr+40,1)==bytes(1)
+assert request(5,1702)[3]==0
+assert not bank(0xa3,32)[22]&11 and struct.unpack_from('<II',bank(0xa3,32),4)==before_capture
+assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==rotor_incumbent
+assert arm(1799)[3]==0 and not bank(0xa5,33)[32] and motion(5,1799)[3]==0
+print('Compiled GD32 restored the saved rotor-map strength after eight isolated preview/ARM cycles, including host loss; ordinary comparison ARM retained the original profile.')

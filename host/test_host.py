@@ -1,11 +1,13 @@
 import io
 import json
 import os
+import socket
 import struct
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import ExitStack
 from types import SimpleNamespace
 from pathlib import Path
 from urllib.error import HTTPError
@@ -472,10 +474,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(max(p[5][0][3] for p in preview if p[5][0]),360)
         self.assertNotEqual(preview[0][6],preview[-1][6])
 
+    def test_refresh_can_queue_assets_while_the_http_worker_is_busy(self):
+        with studio.StudioHTTPServer(("127.0.0.1", 0), studio.Handler) as server, ExitStack() as clients:
+            for _ in range(12):
+                clients.enter_context(socket.create_connection(server.server_address, timeout=1))
+
     def test_shared_http_and_mcp_session(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STS_STUDIO_HOME=directory):
             session = studio.Session()
-            server = studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler)
+            server = studio.StudioHTTPServer(("127.0.0.1", 0), studio.Handler)
             server.key = "test-local-owner"
             server.session = session
             path = studio.session_file()

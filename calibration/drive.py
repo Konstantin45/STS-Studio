@@ -38,7 +38,8 @@ def pulse_evidence(repeats, clock_hz=6_000_000):
     return report
 
 
-def _excitation(rows, *, clock_hz, ratio, motor_cpr, output_cpr):
+def _excitation_segments(rows, *, clock_hz, ratio, motor_cpr, output_cpr):
+    """Resample each observed interval independently and account for every source row."""
     def field(name):
         return np.asarray([int(r[name]) for r in rows], dtype=np.int64)
     if len(rows) < 65:
@@ -52,21 +53,43 @@ def _excitation(rows, *, clock_hz, ratio, motor_cpr, output_cpr):
     if np.any(np.diff(now) < 0) or np.any(now-mt > clock_hz*.010) or np.any(now-edge >= word//2):
         raise ValueError("Invalid device times in motor identification")
     change = np.diff(seq) % word
-    if np.any((change == 0) & (np.diff(pwm) != 0)):
+    if np.any((change == 0) & ((np.diff(pwm) != 0) | (np.diff(edge) != 0))):
         raise ValueError("PWM changed without a new edge sequence")
+    if np.any((np.diff(mt) == 0) & (np.diff(rotor) != 0)):
+        raise ValueError("The motor angle changed at the same acquisition timestamp")
     breaks = np.flatnonzero((change > 1) | (np.diff(mt) > clock_hz*.015) | (np.diff(mt) < 0)) + 1
-    part = max(np.split(np.arange(len(rows)), breaks), key=len)
-    samples = part[np.r_[True, np.diff(mt[part]) > 0]]
-    edges = part[np.r_[True, np.diff(seq[part]) != 0]]
-    grid = np.arange(now[part[0]], mt[samples[-1]], clock_hz*.004)
-    if len(grid) < 65 or np.any(np.diff(edge[edges]) < 0):
-        raise ValueError("Insufficient contiguous excitation or reversed PWM time")
-    effort = pwm[edges][np.searchsorted(edge[edges], grid, side="right")-1]
-    if min(effort) >= 0 or max(effort) <= 0 or np.unique(effort).size < 2:
-        raise ValueError("Excitation requires both PWM directions")
-    t = (grid-grid[0])/clock_hz
-    pos = np.interp(grid, mt[samples], rotor[samples]) * output_cpr/(ratio*motor_cpr)
-    return np.column_stack((t, pos-pos[0], effort, t))
+    segments, evidence = [], []
+    for n, part in enumerate(np.split(np.arange(len(rows)), breaks), 1):
+        info = dict(segment=n, first_row=int(part[0]), source_rows=len(part),
+                    start_s=float((now[part[0]]-now[0])/clock_hz),
+                    duration_s=float((now[part[-1]]-now[part[0]])/clock_hz))
+        evidence.append(info)
+        samples = part[np.r_[True, np.diff(mt[part]) > 0]]
+        edges = part[np.r_[True, np.diff(seq[part]) != 0]]
+        if np.any(np.diff(edge[edges]) < 0):
+            raise ValueError("Reversed PWM edge time")
+        grid = np.arange(now[part[0]], mt[samples[-1]], clock_hz*.004)
+        info["grid_samples"] = len(grid)
+        if len(grid) < 65:
+            info["excluded"] = "Fewer than 65 contiguous samples at 4 ms."
+            continue
+        effort = pwm[edges][np.searchsorted(edge[edges], grid, side="right")-1]
+        if min(effort) >= 0 or max(effort) <= 0:
+            info["excluded"] = "Both PWM directions were not observed."
+            continue
+        t = (grid-grid[0])/clock_hz
+        pos = np.interp(grid, mt[samples], rotor[samples]) * output_cpr/(ratio*motor_cpr)
+        # An ARM/release between recordings alone does not measure initial speed.
+        # Only claim rest when the same contiguous interval actually begins with
+        # a sustained zero duty and a stationary MT6701 to within one code.
+        first_drive = edges[np.flatnonzero(pwm[edges])[0]]
+        leading_idle = samples[(mt[samples] >= now[part[0]]) & (mt[samples] < edge[first_drive])]
+        verified_rest = (pwm[edges[0]] == 0 and len(leading_idle) >= 4 and
+                         mt[leading_idle[-1]]-mt[leading_idle[0]] >= .012*clock_hz and
+                         np.ptp(rotor[leading_idle]) <= 1)
+        info["verified_initial_rest"] = bool(verified_rest)
+        segments.append((np.column_stack((t, pos-pos[0], effort, t)), info))
+    return segments, dict(source_rows=len(rows), duration_s=float((now[-1]-now[0])/clock_hz),segments=evidence)
 
 
 def _held_out_velocity(rows, params, linear):
@@ -76,7 +99,8 @@ def _held_out_velocity(rows, params, linear):
         raise ValueError("Invalid drive polarity or friction in the identified motor")
     effort = {key:float(linear.getY(key)) for key in set(rows[:,2])}
     position = np.zeros(len(rows))
-    # Each standalone block starts with the recentered, released shaft.
+    # A zero seed is valid at measured rest. Unknown seeds have a separate
+    # contraction/washout gate before this trajectory contributes to scoring.
     velocity = 0.
     for i, dt in enumerate(np.diff(rows[:,0])):
         u = effort[rows[i,2]]
@@ -107,6 +131,27 @@ def _held_out_velocity(rows, params, linear):
     return speeds(position), speeds(rows[:,1])
 
 
+def _validation_window(rows, info, params, linear):
+    simulated, measured = _held_out_velocity(rows, params, linear)
+    active = rows[3:-3]
+    if info["verified_initial_rest"]:
+        score = active[:,2] != 0
+        info["initialization"] = "measured_rest"
+    else:
+        # The first-order plant contracts velocity differences by exp(-∫a dt).
+        # Opposing Coulomb friction can only decrease that difference. Seven
+        # time constants leave under 0.1% of an unknown initial difference.
+        gains = {u: params[0]+params[3]*abs(linear.getY(u)) for u in set(rows[:,2])}
+        contraction = np.r_[0., np.cumsum([gains[u] for u in rows[:-1,2]] * np.diff(rows[:,0]))]
+        # The central difference uses the preceding position, which also needs
+        # to be beyond the washout. No measured velocity seeds the prediction.
+        score = (contraction[2:-4] >= 7.) & (active[:,2] != 0)
+        info["initialization"] = "pwm_only_washout"
+    info["scored_samples"] = int(np.count_nonzero(score))
+    info["first_scored_s"] = float(active[score][0,0]) if np.any(score) else None
+    return active[score], simulated[score], measured[score]
+
+
 def validation_bands(report):
     bands = []
     for group in np.array_split(sorted(report,key=lambda r:r["level"]),3):
@@ -120,12 +165,19 @@ def validation_bands(report):
 
 def motor_model(train, validation, *, clock_hz=6_000_000, ratio=345, motor_cpr=16384, output_cpr=4096):
     """Accept dictionaries of unsigned PWM level to device-timed runs in both directions."""
+    coverage = []
+    try:
+        return _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_cpr)
+    except ValueError as exc:
+        exc.segment_coverage = coverage
+        raise
+
+
+def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_cpr):
     if train is validation or set(train) != set(validation) or len(train) < 4:
         raise ValueError("Supply two independent passes at matching PWM levels")
     if not all(np.isfinite(x) and x > 0 for x in (clock_hz, motor_cpr, output_cpr)) or not np.isfinite(ratio) or ratio == 0:
         raise ValueError("Invalid encoder geometry")
-    def series(rows):
-        return _excitation(rows, clock_hz=clock_hz, ratio=ratio, motor_cpr=motor_cpr, output_cpr=output_cpr)
     levels = sorted(train, reverse=True)
     if any(train[level] is validation[level] for level in levels):
         raise ValueError("Supply separate fit and comparison recordings")
@@ -133,7 +185,29 @@ def motor_model(train, validation, *, clock_hz=6_000_000, ratio=345, motor_cpr=1
         raise ValueError("A motor recording block is empty")
     if any(a is b for k in levels for a in _blocks(train[k]) for b in _blocks(validation[k])):
         raise ValueError("Supply separate fit and comparison recording blocks")
-    learned = {level:[series(rows) for rows in _blocks(train[level])] for level in levels}
+    def split(recordings, label):
+        blocks_by_level = {}
+        for level in levels:
+            parts = []
+            for index, source in enumerate(_blocks(recordings[level]),1):
+                try:
+                    segments, evidence = _excitation_segments(source, clock_hz=clock_hz,ratio=ratio,
+                                                             motor_cpr=motor_cpr,output_cpr=output_cpr)
+                except ValueError as exc:
+                    coverage.append(dict(pass_name=label,level=int(level),block=index,
+                                         source_rows=len(source),excluded=str(exc)))
+                    raise
+                coverage.append(dict(pass_name=label,level=int(level),block=index,**evidence))
+                parts.append(segments)
+            blocks_by_level[level] = parts
+        return blocks_by_level
+    training = split(train,"training")
+    testing = split(validation,"validation")
+    for entry in coverage:
+        if not any("excluded" not in s for s in entry["segments"]):
+            raise ValueError(f"Insufficient contiguous bidirectional excitation at PWM {entry['level']}, "
+                             f"{entry['pass_name']} block {entry['block']}")
+    learned = {level:[rows for segments in training[level] for rows,_ in segments] for level in levels}
     all_blocks = [block for level in levels for block in learned[level]]
     model = SystemIdentificationObject(all_blocks[0], additionalData=all_blocks[1:],
                                        recordingGroups=[learned[k] for k in levels])
@@ -148,18 +222,27 @@ def motor_model(train, validation, *, clock_hz=6_000_000, ratio=345, motor_cpr=1
         positive, negative = np.mean(speed[signs>0]), np.mean(speed[signs<0])
         max_speed = float(np.max(np.abs(speed)))
         model_errors, baseline_errors = [], []
-        for index, samples in enumerate(_blocks(validation[level]), 1):
-            rows = series(samples)
-            simulated, measured = _held_out_velocity(rows, params, linear)
-            active = rows[3:-3]
-            baseline = np.where(active[:,2] > 0, positive, negative)
-            max_speed = max(max_speed,float(np.max(np.abs(measured))))
-            model_errors.extend(simulated-measured)
-            baseline_errors.extend(baseline-measured)
-            if level in (levels[0],levels[len(levels)//2],levels[-1]):
-                traces.append(dict(level=int(level),block=index,time_s=active[:,0].tolist(),
-                                   applied_pwm=active[:,2].tolist(), observed=np.asarray(measured).tolist(),
-                                   predicted=np.asarray(simulated).tolist()))
+        for index, segments in enumerate(testing[level], 1):
+            signs_scored = set()
+            samples_scored = 0
+            for rows, info in segments:
+                active, simulated, measured = _validation_window(rows,info,params,linear)
+                if not len(measured):
+                    continue
+                signs_scored.update(np.sign(active[:,2]))
+                samples_scored += len(measured)
+                baseline = np.where(active[:,2] > 0, positive, negative)
+                max_speed = max(max_speed,float(np.max(np.abs(measured))))
+                model_errors.extend(simulated-measured)
+                baseline_errors.extend(baseline-measured)
+                if level in (levels[0],levels[len(levels)//2],levels[-1]):
+                    traces.append(dict(level=int(level),block=index,segment=info["segment"],
+                                       time_s=(info["start_s"]+active[:,0]).tolist(),
+                                       applied_pwm=active[:,2].tolist(), observed=measured.tolist(),
+                                       predicted=simulated.tolist()))
+            if samples_scored < 32 or signs_scored != {-1,1}:
+                raise ValueError(f"PWM {level}, validation block {index}: insufficient bidirectional velocity "
+                                 "after initial-state qualification")
         rmse = lambda error: float(np.sqrt(np.mean(np.square(error))))
         report.append(dict(level=int(level), samples=len(model_errors), model_rmse=rmse(model_errors),
                            sign_mean_rmse=rmse(baseline_errors), max_abs_speed_counts_s=max_speed))
@@ -172,7 +255,7 @@ def motor_model(train, validation, *, clock_hz=6_000_000, ratio=345, motor_cpr=1
     return dict(continuous_a=a, continuous_b=b, friction=friction, emf=emf, curve=curve.tolist(),
                 validation_method="free_running_pwm",
                 qualified_pwm=[int(min(levels)),int(max(levels))], validation=report, examples=traces,
-                local_response=local,validation_bands=validation_bands(report),
+                segment_coverage=coverage,local_response=local,validation_bands=validation_bands(report),
                 stable_on_levels=all(item["decay_per_s"]>0 for item in local) and
                                  all(a+emf*abs(linear.getY(k))>0 for k in levels),
                 improves_every_level=all(r["model_rmse"] < r["sign_mean_rmse"] for r in report))

@@ -192,7 +192,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         /* Studio 0.2.4 accepts v2 profiles only with the original format tag.
          * Expose the newer writer separately until a v3 profile is active. */
         out[36]=size==MODEL_BYTES?3:2;out[37]=15;
-        out[38]=31; /* Kinematics, turns/phase, AS5600 trial, model profile v3. */
+        out[38]=63; /* Previous features plus leased output-bias suspension. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());

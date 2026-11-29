@@ -228,7 +228,7 @@ class Session:
         return {"job": job}
 
     def run(self, command, args):
-        if command in ("calibration_stop", "calibration_status"):
+        if command in ("calibration_stop", "calibration_status","calibrate_load_confirm"):
             flow = calibration()
             if flow is None:
                 raise ValueError("Calibration workspace unavailable.")
@@ -479,6 +479,12 @@ class Session:
             return {"ok": True}
 
 
+class StudioHTTPServer(ThreadingHTTPServer):
+    # Browsers open several sockets at once for scripts, styles and polling.
+    # The five-slot default on Windows can refuse an asset during a refresh.
+    request_queue_size = 64
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -569,7 +575,7 @@ def main():
             webbrowser.open(f"http://127.0.0.1:{running['port']}/#{running['key']}")
         print("The workspace is already running.", flush=True)
         return
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = StudioHTTPServer(("127.0.0.1", args.port), Handler)
     server.key = secrets.token_urlsafe()
     server.session = Session()
     info = dict(port=server.server_port, key=server.key)

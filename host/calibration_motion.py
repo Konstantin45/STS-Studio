@@ -17,6 +17,16 @@ class PulseExpired(ValueError):
     """The selected servo released an accepted PWM pulse at its own deadline."""
 
 
+class PositionLeaseExpired(ValueError):
+    """A confirmed deadline stop during a position keepalive."""
+
+
+class EndpointNotSettled(ValueError):
+    def __init__(self, message, observation=None):
+        super().__init__(message)
+        self.observation = observation
+
+
 class Motion:
     def __init__(self, run, stream):
         self.run = run
@@ -112,10 +122,12 @@ class Motion:
             device.send_write(self.port,self.node,0xa5,packet)
             status = device.read_registers(self.port,self.node,0xa5,32)
         magic, result, token, seq, state, reason = struct.unpack_from("<3sBIHBB",status)
-        if (expected_state == 3 and magic == b"SM\x01" and token == self.token
-                and state == 4 and reason == 2 and seq > 0
+        if (magic == b"SM\x01" and token == self.token and state == 4 and reason == 2 and seq > 0
                 and ((result == 4 and seq == self.seq - 1) or (result == 0 and seq == self.seq))):
-            raise PulseExpired("The servo released the motor at the PWM pulse deadline.")
+            if expected_state == 3:
+                raise PulseExpired("The servo released the motor at the PWM pulse deadline.")
+            if expected_state == 2 and packet[:1] == b"\x04":
+                raise PositionLeaseExpired("The servo released the motor before the next position keepalive.")
         if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state:
             if magic==b"SM\x01" and expected_state==1 and result==6:
                 dual = self.read(0xA0, 40)
@@ -200,7 +212,9 @@ class Motion:
             self.run.plot_sample(label,row,native,goal,pwm)
         return rec
 
-    def move(self, goal, speed, label, observe=None):
+    def move(self, goal, speed, label, observe=None, *, settling_extension_s=0):
+        if not 0 <= settling_extension_s <= 2:
+            raise ValueError("Settling extension exceeds the supported range")
         if not self.run.lo<=goal<=self.run.hi:
             raise ValueError("Target outside approved calibration travel")
         initial_row=self.sample(label,goal,0)
@@ -209,8 +223,10 @@ class Motion:
         initial=initial_row["native"]
         self.seq+=1
         self._command(struct.pack("<BIHhH",2,self.token,self.seq,goal-self.origin,speed),2)
-        deadline=time.monotonic()+abs(goal-initial)/speed+1.0
+        check_at=time.monotonic()+abs(goal-initial)/speed+1.0
+        deadline=check_at+settling_extension_s
         rows=[]
+        endpoint_verified=False
         while time.monotonic()<deadline:
             if time.monotonic()-self.last_renewal>=.080:
                 self.seq+=1
@@ -219,21 +235,44 @@ class Motion:
             rows.append(row)
             if observe is not None:
                 observe(row)
+            if settling_extension_s and time.monotonic()>=check_at:
+                if self.settled(rows,goal):
+                    endpoint_verified=True
+                    break
+                check_at=time.monotonic()+.1
         status=self.read(0xa5,32)
         if status[10]!=2 or status[11] or not rows:
             raise ValueError("Servo stopped before the end of the move")
+        if not endpoint_verified and not self.settled(rows,goal):
+            raise EndpointNotSettled(getattr(self, "settle_failure", "Output failed to settle within two counts"),
+                                     getattr(self, "endpoint", None))
+        return rows
+
+    def settled(self, rows, goal):
         # Require a full settled window, including distinct device acquisitions.
         end=rows[-1]["output_tick"]
         settled=[s for s in rows if ((end-s["output_tick"])&0xffffffff)<=1_200_000]
-        if (len({s["output_tick"] for s in settled})<3 or
-                ((end-settled[0]["output_tick"])&0xffffffff)<900_000 or
-                max(abs(s["native"]-goal) for s in settled)>2):
-            raise ValueError("Output failed to settle within two counts")
-        return rows
+        payload = getattr(self.run,"expected_profile",None)
+        if payload is None and getattr(self.run,"active",None):
+            payload = bytes.fromhex(self.run.active["payload_hex"])
+        if payload and payload[0] == 3 and payload[1] and payload[7] & 4:
+            from calibration_models import corrected_native
+            positions = [corrected_native(payload,s,self.run.output_zero) for s in settled]
+        else:
+            positions = [s["native"] for s in settled]
+        return (len({s["output_tick"] for s in settled})>=3 and
+                ((end-settled[0]["output_tick"])&0xffffffff)>=900_000 and
+                all(abs(position-goal)<=2 for position in positions))
 
     def excitation(self, level, signs, label, *, dwell_ms=28):
-        if dwell_ms not in (28,84) or (dwell_ms == 84 and (level > 41 or len(signs) > 12)):
+        if dwell_ms not in (28,84) or (dwell_ms==84 and (len(signs)>12 or level>60 or
+                any(a==b for a,b in zip(signs,signs[1:])))):
             raise ValueError("Extended motor identification requires low PWM and a bounded pulse block")
+        if dwell_ms==84 and level>41:
+            from drive_range import extended_safe
+            report=self.run.metrics.get("drive_range")
+            if not isinstance(report,dict) or not extended_safe(report,level,min(self.origin-self.run.lo,self.run.hi-self.origin)):
+                raise ValueError("Longer identification pulses require proven motion and available travel.")
         rows=[]
         for sign in signs:
             duty=sign*level

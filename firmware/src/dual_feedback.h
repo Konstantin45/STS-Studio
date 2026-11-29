@@ -9,4 +9,5 @@ int dual_status(uint8_t *out, unsigned size);
 int dual_active(void);
 int dual_protected_effort(int effort);
 int dual_faulted(void);
+int dual_prepare_loaded_sweep(void);
 int dual_position_output(int32_t actual, int32_t goal);

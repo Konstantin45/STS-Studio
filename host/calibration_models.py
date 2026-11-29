@@ -11,6 +11,26 @@ from calibration import output_map
 from calibration._servoproject import SystemIdentificationObject
 
 
+def corrected_native(payload, row, output_zero):
+    """Return the board-1 calibrated angle in the native turn of this sample."""
+    phase = int(row['output_raw'])
+    native = int(row['native'])
+    # Keep the native turn at the seam, using the same persistent zero on all
+    # runs. ARM's two instantaneous origin registers can differ by one sample.
+    base = native + ((phase-output_zero-native+2048) % 4096 - 2048)
+    if payload is None or payload[0] != 3 or not payload[1] or not payload[7] & 4:
+        return base
+    i, fraction = divmod(phase,32)
+    left = int.from_bytes(payload[272+i:273+i], 'little', signed=True)
+    j = (i+1) % 128
+    right = int.from_bytes(payload[272+j:273+j], 'little', signed=True)
+    # Firmware interpolates signed Q2 knots to Q4 with C truncation toward zero.
+    product = (right-left)*fraction
+    delta = abs(product)//8
+    correction16 = left*4 + (-delta if product < 0 else delta)
+    return base - correction16/16
+
+
 def slope_factors(payload):
     """Continuous local drive-gain envelope, before integer duty rounding."""
     if payload[0] != 3 or not payload[7] & 8:
@@ -159,7 +179,7 @@ def _collect_revolutions(run):
                     run.progress('output_map',index,6,'Measuring output angle across the verified bare-shaft range')
                     with run.arm() as guard:
                         label = f"output-map-{index}-{goal}"
-                        rows = guard.move(goal,80,label)
+                        rows = guard.move(goal,80,label,settling_extension_s=2)
                         if previous_errors is not None and guard.errors != previous_errors:
                             raise ValueError("Encoder acquisition errors changed between output-map segments.")
                         previous_errors = guard.errors
@@ -177,6 +197,8 @@ def _collect_revolutions(run):
 
 
 def output_candidate(run, payload):
+    from calibration_workflow import _save
+
     report = run.metrics['output_correction'] = {}
     dev = run.session.devices.get(run.node,{})
     if run.args.get('full_turn_output') is not True:
@@ -205,7 +227,9 @@ def output_candidate(run, payload):
     except ValueError as exc:
         report.update(state='inconclusive',reason=str(exc))
         return payload
-    report.update(scores=fit['scores'], measured_knots=fit['measured_knots'])
+    report.update(scores=fit['scores'], measured_knots=fit['measured_knots'],
+                  travel_improves_both=fit['improves_both'])
+    _save(run.directory/'output-map-validation.json',fit['sector_residuals'])
     if not fit['improves_both']:
         report.update(state='retained',reason='The quantized correction did not improve both held-out directions.')
         return payload

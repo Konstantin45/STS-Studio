@@ -101,12 +101,15 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
     candidate = tuple(max(1, min(limit, old + max(1,old//2), round(value)))
                       for value,old,limit in zip(raw,original,(64,64,120)))
     alpha = 1 - (7/8)**(dt/motor_period_s)
-    worst = max(_worst_pole(float(decay),float(slope)*bt,dt,alpha,candidate,factor,dv)
-                for decay,slope in zip((damping[:-1]+damping[1:])/2,slopes)
-                for factor in set((f_min,f_max))
-                for dv in set((-velocity_slope_bound,velocity_slope_bound))
-                for bt in set((1-emf_fraction,1+emf_fraction)))
+    def worst_pole(gains):
+        return max(_worst_pole(float(decay),float(slope)*bt,dt,alpha,gains,factor,dv)
+                   for decay,slope in zip((damping[:-1]+damping[1:])/2,slopes)
+                   for factor in set((f_min,f_max))
+                   for dv in set((-velocity_slope_bound,velocity_slope_bound))
+                   for bt in set((1-emf_fraction,1+emf_fraction)))
+    worst = worst_pole(candidate)
     report.update(requested_speed_pole_rad_s=omega, worst_discrete_pole=worst,
+                  baseline_worst_discrete_pole=worst if candidate==original else worst_pole(original),
                   motor_period_s=motor_period_s, output_period_s=output_period_s,
                   qualified_speed_counts_s=speed_limit)
     if not math.isfinite(worst) or worst >= 1:

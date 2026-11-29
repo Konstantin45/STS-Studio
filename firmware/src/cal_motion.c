@@ -13,6 +13,7 @@ enum { OFF, EXPLICIT, EXPIRED, STALE_SENSOR, TRAVEL, ALARM, CHANGED, LIMIT };
 enum { OK, INVALID, WRONG_UNIT, BUSY, WRONG_STATE, OUT_OF_RANGE, UNHEALTHY, SEQUENCE };
 enum { MS=6000 };
 static volatile uint8_t state,reason,cleanup;
+static volatile uint8_t loaded_sweep;
 static volatile uint32_t deadline,health_due,stop_tick;
 static uint32_t token,hard_end,pulse_end;
 static uint16_t seq,low,high,origin,raw_origin,raw_last;
@@ -26,11 +27,13 @@ static uint32_t disable_irq(void){uint32_t mask;__asm volatile("mrs %0,primask\n
 static void restore_irq(uint32_t mask){__asm volatile("msr primask,%0"::"r"(mask):"memory");}
 int motion_exclusive(void){return (state>=ARMED && state<=PULSING) || cleanup;}
 int motion_gate_off(void){return cleanup || state==ARMED;}
+int motion_bias_paused(void){return loaded_sweep && state==MOVING && servo_regs_arr[40]==1;}
 
 /* GPIOA6 is the board gate. This path does not wait for foreground UART or I2C. */
 static void trip(uint8_t cause,uint32_t now)
 {
     servo_regs_arr[40]=0;
+    loaded_sweep=0;
     *(volatile uint32_t *)(GPIOA_BASE+0x28)=1u<<6;
     cleanup=1;reason=cause;stop_tick=now;state=FINISHED;
 }
@@ -98,9 +101,11 @@ static int arm(const uint8_t *p,unsigned len,uint32_t now)
     if(servo_regs_arr[65] || dual_faulted() || servo_regs_arr[18]!=0x0c || !servo_regs_arr[55] ||
        pid_state_arr[0] || pid_state_arr[1] || pid_state_arr[2] ||
        !encoder_health(now,&raw_origin,&motor_errors,&output_errors,&oldest))return UNHEALTHY;
+    if(p[0]==6 && !dual_prepare_loaded_sweep())return UNHEALTHY;
     memcpy(saved,servo_regs_arr+41,sizeof saved);
     raw_last=raw_origin;origin=pos;low=l;high=h;cap=p[21];
     token=u32(p+1);seq=0;reason=OFF;
+    loaded_sweep=p[0]==6;
     deadline=now+250*MS;hard_end=now+12000*MS;health_due=oldest+2*MS;
     state=ARMED;return OK;
 }
@@ -112,7 +117,7 @@ static int act(const uint8_t *p,unsigned len,uint32_t now)
         motion_stop();return OK;
     }
     motion_poll(now);
-    if(p[0]==1)return arm(p,len,now);
+    if(p[0]==1 || p[0]==6)return arm(p,len,now);
     if(len<7 || !motion_exclusive() || cleanup || u32(p+1)!=token)return WRONG_STATE;
     if(u16(p+5)!=seq+1u)return SEQUENCE;
     if(p[0]<2 || p[0]>4 || (p[0]==4?len!=7:len!=11))return INVALID;
@@ -120,7 +125,7 @@ static int act(const uint8_t *p,unsigned len,uint32_t now)
     if(p[0]!=4){value=(int16_t)u16(p+7);rate=u16(p+9);}
     if(p[0]==2 && ((state!=ARMED && state!=MOVING) || origin+value<low ||
         origin+value>high || rate<1 || rate>80))return OUT_OF_RANGE;
-    if(p[0]==3 && ((state!=ARMED && state!=PULSING) || value < -60 || value>60 ||
+    if(p[0]==3 && (loaded_sweep || (state!=ARMED && state!=PULSING) || value < -60 || value>60 ||
         value<-(int)cap || value>cap || rate<1 || rate>60))return OUT_OF_RANGE;
     if(p[0]==4 && state!=MOVING)return WRONG_STATE;
     uint32_t mask=disable_irq();
@@ -150,12 +155,13 @@ int motion_command(const uint8_t *p,unsigned len)
 }
 int motion_status(uint8_t *out,unsigned len)
 {
-    if(len!=32)return -1;
+    if(len!=32 && len!=33)return -1;
     uint32_t mask=disable_irq(),now=encoder_ticks();
     memcpy(out,"SM\1",3);out[3]=result;memcpy(out+4,&token,4);set16(out+8,seq);
     out[10]=state;out[11]=reason;memcpy(out+12,&now,4);
     uint32_t d=deadline,t=stop_tick;memcpy(out+16,&d,4);
     set16(out+20,origin);set16(out+22,raw_origin);memcpy(out+24,&t,4);
     set16(out+28,low);set16(out+30,high);
+    if(len==33)out[32]=state==ARMED ? loaded_sweep : motion_bias_paused();
     restore_irq(mask);return len;
 }

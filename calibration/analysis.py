@@ -186,7 +186,7 @@ def output_map(train_rows, validation_rows, *, active_knots=None, device_table=F
             for i in range(128):
                 if len(np.unique(raw[(bins == i) & (labels == side)])) < 8:
                     raise ValueError("Held-out motion must cover all output sectors in both directions")
-    def score(knots, side):
+    def centered_sector_errors(knots, side):
         if device_table and len(knots) == 128:
             # Match the signed division in the GD32 Q4 position loop exactly.
             q2 = np.rint(knots*4).astype(int)
@@ -206,11 +206,24 @@ def output_map(train_rows, validation_rows, *, active_knots=None, device_table=F
                 codes = raw[selection]
                 part = [np.median(part[codes == code]) for code in np.unique(codes)]
             medians.append(np.median(part))
-        return float(np.sqrt(np.mean((medians-np.mean(medians))**2))/scale)
-    scores = {side:dict(active_deg=score(active, side), candidate_deg=score(proposed, side))
-              for side in ("ascending", "descending")}
+        medians = np.asarray(medians)
+        return (medians - medians.mean()) / scale
+    scores = {}
+    sectors = dict(phase_deg=((np.arange(128) + .5) * 360 / 128).tolist())
+    for side in ("ascending", "descending"):
+        before = centered_sector_errors(active, side)
+        after = centered_sector_errors(proposed, side)
+        # Count strict reductions in absolute error. Roundoff at a tie is immaterial.
+        improved = np.abs(before) - np.abs(after) > 1e-12
+        scores[side] = dict(active_deg=float(np.sqrt(np.mean(before**2))),
+                            candidate_deg=float(np.sqrt(np.mean(after**2))),
+                            active_peak_deg=float(np.max(np.abs(before))),
+                            candidate_peak_deg=float(np.max(np.abs(after))),
+                            improved_sectors=int(np.count_nonzero(improved)), total_sectors=len(before))
+        sectors[side] = dict(active_deg=before.tolist(), candidate_deg=after.tolist())
     return dict(knots_counts=(proposed if device_table else proposed.astype(int)).tolist(), measured_knots=measured_knots,
-                scores=scores, improves_both=all(s["candidate_deg"] < s["active_deg"] for s in scores.values()))
+                scores=scores, sector_residuals=sectors,
+                improves_both=all(s["candidate_deg"] < s["active_deg"] for s in scores.values()))
 
 
 def rotor_pass(legs, speed, pwm_ceiling):

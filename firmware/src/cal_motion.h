@@ -7,4 +7,5 @@ void motion_poll(uint32_t now);
 void motion_deadline_irq(uint32_t now);
 int motion_exclusive(void);
 int motion_gate_off(void);
+int motion_bias_paused(void);
 void motion_stop(void);

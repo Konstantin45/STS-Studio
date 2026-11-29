@@ -104,7 +104,7 @@ def profile_support(description):
     mask = description[37] & {1: 0, 2: 3, 3: 15}[schema]
     return dict(profile_bytes=size, max_profile_schema=schema, precision_mask=mask,
                 output_correction=bool(mask & 4), drive_compensation=bool(mask & 8),
-                as5600_diagnostics=bool(description[38] & 8))
+                as5600_diagnostics=bool(description[38] & 8), loaded_output_sweep=bool(description[38] & 32))
 
 
 def supports_relative_turns(description):

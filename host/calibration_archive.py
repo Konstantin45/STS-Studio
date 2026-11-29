@@ -1,9 +1,11 @@
 """Read previously recorded commissioning data for one unit without touching its bus."""
 import csv
 import json
+import math
 import re
 import struct
 import zlib
+import wizard_evidence
 from collections import defaultdict
 from datetime import datetime, timezone
 from itertools import groupby
@@ -15,7 +17,9 @@ from profile_transactions import validate
 
 def list_runs(root, node=None, uid=None):
     records = []
-    for path in root.glob("*/*/*/result.json"):
+    files=list(root.glob("*/*/*/result.json"))
+    files.extend(p for p in root.glob("*/*/*/wizard-progress.json") if not p.with_name("result.json").is_file())
+    for path in files:
         unit, address, run_id = path.parts[-4:-1]
         if not (re.fullmatch("[a-f0-9]{24}", unit) and re.fullmatch("id-[0-9]{1,3}", address)
                 and re.fullmatch("[a-f0-9]{32}", run_id)):
@@ -318,16 +322,41 @@ def as5600_window_plot(windows, hz):
     return chart
 
 
+def replay_output_sectors(directory, before, candidate, scores):
+    """Recover phase plots only when this replay reproduces the archived candidate and scores."""
+    from calibration import output_map
+
+    baseline = bytes.fromhex(before["payload_hex"])
+    proposed = bytes.fromhex(candidate["payload_hex"])
+    if len(proposed) != 424 or not proposed[7] & 4:
+        raise ValueError("The archived candidate contains no active output table")
+    previous = [n/4 for n in struct.unpack_from("128b",baseline,272)] if baseline[7]&4 else None
+    captures = {0:[], 1:[]}
+    with (directory/"output-map-records.csv").open(newline="",encoding="utf-8-sig") as stream:
+        for row in csv.DictReader(stream):
+            captures[int(row["repeat"])].append(row)
+    fit = output_map(captures[0],captures[1],active_knots=previous,device_table=True)
+    if tuple(round(4*n) for n in fit["knots_counts"]) != struct.unpack_from("128b",proposed,272):
+        raise ValueError("The replay did not reproduce the archived candidate table")
+    for side in ("ascending", "descending"):
+        for key in ("active_deg", "candidate_deg"):
+            if not math.isclose(fit["scores"][side][key],scores[side][key],abs_tol=1e-10,rel_tol=1e-10):
+                raise ValueError("The replay did not reproduce the archived RMS scores")
+    return fit
+
+
 def read_run(root, record, level=None, segment=None):
     directory = root / record["uid"] / f"id-{record['id']}" / record["run_id"]
     def load(name):
         path = directory/name
         return json.loads(path.read_bytes()) if path.is_file() else {}
-    result = load("result.json")
+    result = load("result.json") or load("wizard-progress.json")
     experiment = load("experiment.json")
     summary = {"run_outcome": result["state"], "decision": result["message"]}
     plots, groups, parts = [], defaultdict(list), []
     metrics = result.get("metrics", {})
+    if metrics.get("resumed_drive",{}).get("source_run"):
+        summary["motor_recording_run"]=metrics["resumed_drive"]["source_run"]
     accepted_returns = metrics.get("accepted_return_recordings", {})
     sample_file = directory/"samples.csv"
     if sample_file.is_file():
@@ -336,6 +365,12 @@ def read_run(root, record, level=None, segment=None):
                 rows=list(grouped)
                 parts.append((label,rows))
                 groups[label].extend(rows)
+    resumed_samples=directory/"resumed-drive-samples.csv"
+    if resumed_samples.is_file():
+        # Keep earlier device times out of the new session's chronological shaft trace.
+        with resumed_samples.open(encoding="utf8",newline="") as stream:
+            for row in csv.DictReader(stream):
+                groups[row["stage"]].append(row)
     recorded_model = load("motor-model.json")
     replay = load("motor-model-replay.json")
     # Keep the physical run outcome; show a subsequent offline estimate as such.
@@ -373,7 +408,8 @@ def read_run(root, record, level=None, segment=None):
             elif levels:
                 preferred=f"drive-1-{drive['selected_pwm']}"
             else:
-                preferred="rotor-1-1"
+                prefix=metrics.get("rotor_acquisition",{}).get("fit_recording_prefix") or "rotor"
+                preferred=f"{prefix}-1-1"
             segment=next((i for i,(label,_) in enumerate(parts) if label==preferred or label.startswith(preferred+"-")),0)
         if type(segment) is not int or not 0<=segment<len(segments):
             raise ValueError("Choose a recorded motion segment.")
@@ -432,14 +468,78 @@ def read_run(root, record, level=None, segment=None):
                 for side in ("above", "below"):
                     curves.append(series(f"{name.title()} · {side}", x, [r[side][field] for r in runs]))
             plots.append(plot(title, "repeat", unit, *curves))
+    positions = load("output-return-positions.json") or metrics.get("output_return_positions", [])
+    if positions:
+        positions = sorted(positions, key=lambda row: row["center_counts"])
+        targets = [row["center_counts"] * 360 / 4096 for row in positions]
+        curves = []
+        for name in ("active", "candidate"):
+            peak = [max(abs(pair[side]["final_counts"] - row["center_counts"])
+                        for pair in row["comparison"][name] for side in ("above", "below")) for row in positions]
+            curves.append(series(name.title() + " map", targets, peak))
+        chart = plot("Local returns · peak settled error", "target (deg)", "output counts", *curves)
+        chart["note"] = "Worst absolute settled encoder error across repeats and approaches at each tested target."
+        failed = [f"{angle:.2f}°" for angle, row in zip(targets, positions) if not row["accepted"]]
+        if failed:
+            chart["note"] += " Return criteria failed at " + ", ".join(failed) + "."
+        plots.append(chart)
     folds = metrics.get("rotor", {}).get("folds", [])
-    if record["stage"] == "rotor" or folds or comparison:
+    if record["stage"] in ("rotor","output_map") or folds or comparison:
         curves, errors = rotor_profile_plots(record, {
             "Before":load("active-before.json"), "Candidate":load("candidate.json"), "Final":load("active-after.json")
         }, metrics.get("device_readback",{}).get("generation"))
+        if record["stage"] == "output_map":
+            curves = [c for c in curves if c["title"] == "Stored output encoder correction"]
         plots.extend(curves)
         if errors:
             summary["profile_curves_unavailable"]="; ".join(errors)
+    output_scores = metrics.get("output_correction", {}).get("scores", {})
+    if all(side in output_scores for side in ("ascending","descending")):
+        chart = plot("Output encoder agreement on independent passes", "motion direction", "RMS error (deg)",
+                     *[series(label, [-1,1], [output_scores[side][key] for side in ("descending","ascending")])
+                       for key, label in (("active_deg","Active map"),("candidate_deg","Candidate map"))])
+        chart["note"] = "−1 descending, +1 ascending. RMS of centered sector medians relative to geared motor position."
+        plots.append(chart)
+        sectors = load("output-map-validation.json")
+        if not sectors and record["stage"] == "output_map" and not errors and (directory/"output-map-records.csv").is_file():
+            before, candidate = load("active-before.json"), load("candidate.json")
+            if before and candidate:
+                try:
+                    fit = replay_output_sectors(directory,before,candidate,output_scores)
+                    sectors = fit["sector_residuals"]
+                    metrics["output_correction"] = dict(metrics["output_correction"],scores=fit["scores"])
+                    summary["output_phase_replay"] = "Archived candidate and both directional RMS comparisons reproduced."
+                except (ValueError, KeyError, TypeError, OSError) as exc:
+                    summary["output_phase_replay"] = f"Phase replay unavailable. {exc}"
+        phases = sectors.get("phase_deg", [])
+        for side in ("ascending", "descending"):
+            values = sectors.get(side, {})
+            if len(phases) == 128 and all(len(values.get(k, [])) == len(phases) for k in ("active_deg","candidate_deg")):
+                chart = plot(f"Full-turn encoder agreement · {side}", "AS5600 phase (deg)", "centered residual (deg)",
+                             series("Active map", phases, values["active_deg"]),
+                             series("Candidate map", phases, values["candidate_deg"]))
+                chart["note"] = "Independent sweep. Each point is a sector median relative to the geared motor, with the directional mean removed."
+                plots.append(chart)
+    loaded=metrics.get("loaded_output",{})
+    if loaded:
+        summary["loaded_output_fixture"]=f"{loaded['mass_g']:g} g at {loaded['pulley_radius_mm']:g} mm · ±{loaded['nominal_torque_nm']:.4g} N·m"
+        phases_by_load=load("loaded-output-validation.json")
+        for sign,curves in phases_by_load.items():
+            phases=curves["phase_deg"]
+            for side in ("ascending","descending"):
+                values=curves[side]
+                torque=int(sign)*loaded["nominal_torque_nm"]
+                chart=plot(f"Loaded output residual · {torque:+.4g} N·m · {side}","AS5600 phase (deg)","centered residual (deg)",
+                           series("Active map",phases,values["active_deg"]),series("Candidate map",phases,values["candidate_deg"]))
+                chart["note"]="Held-out sweep relative to the geared motor encoder, at the indicated load and direction."
+                plots.append(chart)
+        separation=load("loaded-output-separation.json")
+        if separation:
+            phases=[(i+.5)*360/128 for i in range(128)]
+            chart=plot("Loaded output separation","AS5600 phase (deg)","difference (+load minus −load, deg)",
+                       *[series(side.title(),phases,separation[side]) for side in ("ascending","descending")])
+            chart["note"]="Difference in raw output-minus-motor agreement under opposite torques at matching phase and direction. Includes compliance and gear clearance."
+            plots.append(chart)
     if folds:
         def fold_chart(title, rows):
             x = list(range(1, len(rows)+1))
@@ -478,7 +578,32 @@ def read_run(root, record, level=None, segment=None):
         report.update(guided=True, steps=result.get("steps", []),
                       device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
                       profile_decision=metrics.get("profile_decision", ""))
-        for key in ("encoder_health", "as5600", "controller_tuning", "drive_compensation", "output_correction"):
+        for key in ("current_stage","stage_progress","progress"):
+            if key in result:
+                report[key]=result[key]
+        recorded=metrics.get("commissioning",{})
+        for stage in ("controller","rotor"):
+            if stage in recorded and "observations" not in recorded[stage]:
+                archived=load(stage+"-comparison.json")
+                if (archived and archived.get("base_generation")==recorded[stage].get("base_generation") and
+                        archived.get("generation")==recorded[stage].get("generation") and
+                        archived.get("accepted")==recorded[stage].get("accepted")):
+                    recorded[stage]["observations"]=wizard_evidence.comparison_rows(archived.get("comparisons",{}))
+                    recorded[stage]["tracking_plot"]=wizard_evidence.tracking_plot(archived.get("comparisons",{}))
+        report["steps"]=wizard_evidence.attach(report["steps"],metrics,archived=True)
+        if result["state"]=="snapshot":
+            for step in report["steps"]:
+                if step["state"]=="running":
+                    step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
+        for key in ("encoder_health", "as5600", "drive_range", "commissioning", "controller_tuning", "drive_compensation", "output_correction",
+                    "output_sensor_configuration","return_reference","center_map_change_counts","loaded_output"):
             if key in metrics:
                 report[key] = metrics[key]
+        from drive_resume import offer_recording
+        if offer_recording(directory,result):
+            report["resume_drive_run"]=record["run_id"]
+        output = report.get("output_correction")
+        if output and record["stage"] == "output_map" and comparison and not positions and "local_returns" not in output:
+            report["output_correction"] = dict(output,local_returns=dict(state="recorded",
+                reason="Historical single-target trial. See the matched return plots."))
     return report

@@ -109,12 +109,21 @@ The actuator accepts ordinary motion commands when outside a calibration session
 | 3 PULSE | Token u32, next sequence u16, signed PWM i16 and duration u16 in milliseconds. Limit ±60 and 1–60 ms. Consecutive accepted pulses are limited to 1.8 s per burst. Expiry releases torque. |
 | 4 KEEP | Token u32, next sequence u16. Renews an active MOVE; total session duration is capped at 12 s. |
 | 5 STOP | Token u32. Immediate release takes priority, including after a host reconnect. |
+| 6 ARM loaded output sweep | Same payload and limits as ARM. Requires the MT6701 motor-position loop and healthy acquisitions. Allows MOVE, KEEP and STOP. Suspends the slow output-position bias for this lease. |
 
 Sequence numbers begin at 1 after ARM. A repeated or late request cannot extend an expired motion. Native unicast or broadcast torque-off WRITE remains available throughout calibration. Standard traffic from other controllers must be coordinated by the robot supervisor.
 
 A 32-byte status read contains `SM 01`, result u8, token u32, last accepted sequence u16, state u8, last stop reason u8, current device tick u32, deadline u32, native origin u16, raw output origin u16, stop tick u32 and low/high limits u16. States are idle=0, armed=1, moving=2, pulsing=3 and finished=4. Stop reasons are clear=0, explicit=1, deadline=2, stale/failed encoder=3, travel=4, alarm=5, native state changed=6 and burst limit=7. Command results are 0=OK, 1=invalid, 2=wrong UID, 3=busy, 4=wrong state/token, 5=out of range, 6=unhealthy and 7=sequence mismatch.
 
 The current snapshot, a local sensor freshness deadline and the timer interrupt protect an accepted session if the host stalls. Release restores the saved speed, cap and mode, clears pending native motion flags and anchors the ordinary goal at the stopped position. Full-revolution calibration through the zero crossing needs a separately qualified multi-turn extension. Bounded v1 moves cover short paths on one side of that crossing.
+
+#### Loaded output-encoder measurement
+
+Firmware 0.3.1 advertises the position-only sweep in bit 5 of capability bank 0xA2 byte 38. A 33-byte read from 0xA5 appends a byte to the usual 32-byte status. A value of 1 confirms that the special lease is armed or actively moving with bias suspended. The host helper `loaded_output_sweep.LoadedOutputSweep` checks the UID, sensor pair and capability, sends opcode 6 and verifies the lease readback before exposing any move. Ordinary ARM and STS position commands retain their usual output correction.
+
+Mount a fixture that applies a known external torque of consistent sign and supports its load even when the servo releases. A hanging mass on a freely rotating single lever changes torque with angle. Each segment starts with torque off and zero accumulated output bias. During the move, motor-position and velocity feedback, the device-time sample stream, PWM/current limits, alarms and raw output travel checks remain active. Explicit STOP, a native torque-off, an expired lease, a fault or reset clears the override. No profile write is required. Each lease covers up to 256 native counts, expires after 250 ms without renewal, and releases after at most 12 s. Separate leases re-anchor the inner motor coordinate and release torque between segments.
+
+The output correction table still contributes its starting correction when the motor anchor is established. For a new raw-output fit, clear feature bit 2 in an otherwise identical RAM profile preview before **each** segment when an output table is active. Release ends the preview. Fit the independently timestamped raw output and continuous motor measurements, preserving their reference across segments. The rotor cogging/friction map adds phase-dependent PWM in the inner controller and can change the mechanical loading. Preserve and record its table and strength in every compared run, together with the direction, torque and drive settings.
 
 ### Position routes
 

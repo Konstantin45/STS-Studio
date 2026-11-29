@@ -126,18 +126,22 @@ class ProfileSchemaTests(unittest.TestCase):
 
     def test_rotor_fit_preserves_precision_flags_and_every_tail_byte(self):
         import calibration_workflow as flow
+        import rotor_acquisition
         import numpy as np
         fitted = np.full((128, 2), -5, dtype=np.int8)
         for initial in [legacy(), extended(), bytes([2])+legacy()[1:]+extended()[264:]]:
             with self.subTest(initial=initial[:8]), tempfile.TemporaryDirectory() as directory:
-                run = SimpleNamespace(active={'payload_hex': initial.hex()}, progress=Mock(), sweep=Mock(return_value=[]),
+                run = SimpleNamespace(active={'payload_hex': initial.hex(), 'uid': 'abc', 'generation': 5,
+                                              'loaded_output_sweep': False},
+                                      uid='abc', fixture='bare', tx=None, progress=Mock(), sweep=Mock(return_value=[]),
                                       directory=Path(directory), metrics={}, cap=120, compare_candidate=Mock())
                 fold = dict(knots=fitted.tolist(), improves_both=True, all_validation_bins_repeated=True,
                             direction_consistent=True)
-                with patch.object(flow, 'rotor_map', return_value=fold) as fit:
+                with patch.object(rotor_acquisition, 'held_out', return_value=fold) as fit:
                     sent = flow.Run.rotor_candidate(run, initial)
                 self.assertEqual(sent, initial[:8]+fitted.tobytes()+initial[264:])
-                self.assertEqual(fit.call_args.kwargs['active_knots'].shape, (128, 2))
+                self.assertEqual(fit.call_args.args[2], initial)
+                self.assertFalse(run.metrics['rotor_acquisition']['outer_bias_suspended'])
                 self.assertEqual(run.sweep.call_count, 8)
                 self.assertEqual(fit.call_count, 4)
 

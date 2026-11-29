@@ -38,7 +38,57 @@ class ArchiveTests(unittest.TestCase):
         self.put('result.json', self.result)
         report = read_run(self.root, list_runs(self.root)[0])
         self.assertTrue(report['guided'])
-        self.assertEqual((report['steps'], report['device_readback'], report['elapsed_s']), (steps, verified, 151))
+        self.assertEqual([{k:s[k] for k in steps[0]} for s in report['steps']],steps)
+        self.assertEqual((report['device_readback'],report['elapsed_s']),(verified,151))
+
+    def test_progress_snapshot_exposes_partial_stage_without_claiming_a_final_readback(self):
+        snapshot=dict(self.result,state="snapshot",stage="sequence",guided=True,current_stage="drive",
+                      progress=.31,stage_progress=.12,message="Saved progress",steps=[
+                          dict(id="range",state="completed",label="Range"),
+                          dict(id="drive",state="running",label="Motor")])
+        self.put("wizard-progress.json",snapshot)
+        (self.path/"result.json").unlink()
+        row,=list_runs(self.root)
+        self.assertEqual(row["outcome"],"snapshot")
+        result=read_run(self.root,row)
+        self.assertEqual(result["current_stage"],"drive")
+        self.assertEqual([s["state"] for s in result["steps"]],["completed","partial"])
+        self.assertEqual(result["device_readback"],{})
+        self.put("result.json",self.result)
+        final,=list_runs(self.root)
+        self.assertEqual(final["outcome"],"failed")
+
+    def test_live_rotor_and_saved_rotor_have_the_same_directional_evidence(self):
+        from wizard_evidence import attach
+        steps=[dict(id="rotor",state="running")]
+        metrics=dict(rotor_acquisition=dict(outer_bias_suspended=True,capture_map_percent=0),
+                     rotor=dict(folds=[dict(active_pwm_rmse={-1:3.,1:4.},candidate_pwm_rmse={-1:2.,1:3.})]))
+        live,=attach(steps,metrics)
+        replay,=attach(steps,json.loads(json.dumps(metrics)))
+        self.assertEqual(live["plots"],replay["plots"])
+        self.assertEqual(live["facts"],replay["facts"])
+        self.assertEqual(len(live["plots"][0]["series"]),4)
+        self.assertIn(["Rotor map during capture","0%"],live["facts"])
+
+    def test_legacy_grouped_steps_only_expand_when_a_checkpoint_supplies_evidence(self):
+        self.result.update(guided=True,stage='sequence',steps=[
+            dict(id='drive',label='Motor model',state='completed'),dict(id='rotor',label='Rotor',state='retained')],
+            metrics={'drive_range':{'state':'qualified','working_pwm':[45,60]},
+                     'commissioning':{'controller':dict(accepted=False,reason='Tracking increased.',generation=12,base_generation=12)}})
+        self.put('result.json',self.result)
+        def obs(error): return dict(mean_abs_counts=error,rms_pwm=12)
+        self.put('controller-comparison.json',dict(accepted=False,generation=12,base_generation=12,
+                 comparisons=dict(active=[{'above':obs(1),'below':obs(2.88475)}],
+                                  candidate=[{'above':obs(.9),'below':obs(3.57852)}])))
+        def stages(): return {s['id']:s for s in read_run(self.root,list_runs(self.root)[0])['steps']}
+        s=stages()
+        self.assertEqual(list(s),['range','drive','controller','rotor'])
+        self.assertEqual(s['controller']['state'],'retained')
+        self.assertIn('2.885 → 3.579',s['controller']['facts'][0][1])
+        self.assertEqual(s['controller']['plots'][0]['title'],'Matched tracking error')
+        del self.result['metrics']['commissioning']
+        self.put('result.json',self.result)
+        self.assertNotIn('controller',stages())
 
     def test_matched_sensor_windows_preserve_separate_clocks_zero_seam_and_gaps(self):
         modes = ('baseline', 'trial')
@@ -190,6 +240,89 @@ class ArchiveTests(unittest.TestCase):
         damaged=read_run(self.root,list_runs(self.root)[0])
         self.assertIn("Final",damaged["summary"]["profile_curves_unavailable"])
         self.assertEqual(damaged["plots"][0]["series"][0]["name"],"Before · g5 · 50%")
+
+    def test_output_only_result_shows_both_independent_direction_scores(self):
+        self.result.update(stage="output_map",metrics={"output_correction":{"scores":{
+            "ascending":{"active_deg":.08,"candidate_deg":.03},
+            "descending":{"active_deg":.07,"candidate_deg":.04}}}})
+        self.put("result.json",self.result)
+        chart, = read_run(self.root,list_runs(self.root)[0])["plots"]
+        self.assertEqual(chart["y_unit"],"RMS error (deg)")
+        self.assertEqual([s["y"] for s in chart["series"]],[[.07,.08],[.04,.03]])
+
+    def test_full_turn_residuals_and_local_returns_have_separate_coordinates_and_units(self):
+        scores={side:dict(active_deg=.08,candidate_deg=.04) for side in ("ascending","descending")}
+        self.result.update(stage="output_map",guided=True,metrics={"output_correction":{"scores":scores}})
+        self.put("result.json",self.result)
+        phases=[(i+.5)*360/128 for i in range(128)]
+        curves=dict(phase_deg=phases)
+        for side,sign in (("ascending",1),("descending",-1)):
+            before=[sign*(i-63.5)/128 for i in range(128)]
+            curves[side]=dict(active_deg=before,candidate_deg=[v/2 for v in before])
+        self.put("output-map-validation.json",curves)
+        def pair(center,above,below):
+            return {"above":{"final_counts":center+above},"below":{"final_counts":center-below}}
+        positions=[dict(center_counts=c,accepted=ok,comparison={"active":[pair(c,1,2),pair(c,3,0)],
+                    "candidate":[pair(c,4 if not ok else 1,0),pair(c,0,1)]})
+                   for c,ok in ((2048,False),(1024,True))]
+        self.put("output-return-positions.json",positions)
+        archive=read_run(self.root,list_runs(self.root)[0])
+        plots={p["title"]:p for p in archive["plots"]}
+        for side in ("ascending","descending"):
+            graph=plots["Full-turn encoder agreement · "+side]
+            self.assertEqual(graph["y_unit"],"centered residual (deg)")
+            self.assertEqual(graph["series"][0]["x"],phases)
+            self.assertEqual([s["y"] for s in graph["series"]],list(curves[side].values()))
+        local=plots["Local returns · peak settled error"]
+        self.assertEqual(local["series"][0]["x"],[90,180])
+        self.assertEqual([s["y"] for s in local["series"]],[[3,3],[1,4]])
+        self.assertIn("180.00°",local["note"])
+
+    def test_historical_single_target_evidence_stays_a_single_target(self):
+        self.result.update(stage="output_map",guided=True,metrics={"output_correction":{"state":"retained"}})
+        self.put("result.json",self.result)
+        side={"mean_abs_counts":1,"rms_pwm":7}
+        pair={"above":side,"below":side}
+        self.put("matched-comparison.json",{"active":[pair],"candidate":[pair]})
+        archive=read_run(self.root,list_runs(self.root)[0])
+        self.assertEqual(archive["output_correction"]["local_returns"]["state"],"recorded")
+        self.assertIn("single-target",archive["output_correction"]["local_returns"]["reason"])
+        self.assertFalse(any(p["title"].startswith("Full-turn encoder agreement") for p in archive["plots"]))
+
+    def test_archived_phase_replay_requires_the_recorded_candidate_rms_and_profile_identity(self):
+        from profile_transactions import convert
+        baseline=bytes([1,1,6,12,5,12,0,0])+bytes(256)
+        proposed=bytearray(convert(baseline,3))
+        proposed[7]=4
+        self.put("active-before.json",dict(id=3,uid=self.uid,generation=5,
+                 crc32=zlib.crc32(baseline),payload_hex=baseline.hex()))
+        self.put("candidate.json",dict(uid=self.uid,base_generation=5,payload_hex=proposed.hex()))
+        scores={side:dict(active_deg=.1,candidate_deg=.05) for side in ("ascending","descending")}
+        self.result.update(stage="output_map",guided=True,metrics={"output_correction":
+                           {"state":"retained","scores":scores}})
+        self.put("result.json",self.result)
+        (self.path/"output-map-records.csv").write_text("repeat\n0\n1\n",encoding="utf8")
+        sector_data=dict(phase_deg=[(i+.5)*360/128 for i in range(128)])
+        for side in scores:
+            sector_data[side]=dict(active_deg=[0]*128,candidate_deg=[0]*128)
+        fit=dict(knots_counts=[0]*128,scores=scores,sector_residuals=sector_data)
+        record=list_runs(self.root)[0]
+        with patch("calibration.output_map",return_value=fit) as replay:
+            good=read_run(self.root,record)
+            self.assertIn("reproduced",good["summary"]["output_phase_replay"])
+            self.assertEqual(good["output_correction"]["state"],"retained")
+            fit["knots_counts"][0]=.25
+            self.assertIn("candidate table",read_run(self.root,record)["summary"]["output_phase_replay"])
+            fit["knots_counts"][0]=0
+            fit["scores"]["descending"]["candidate_deg"]=.08
+            bad=read_run(self.root,record)
+            self.assertIn("RMS scores",bad["summary"]["output_phase_replay"])
+            self.assertFalse(any(p["title"].startswith("Full-turn encoder agreement") for p in bad["plots"]))
+            replay.reset_mock()
+            self.put("candidate.json",dict(uid="b"*24,base_generation=5,payload_hex=proposed.hex()))
+            damaged=read_run(self.root,record)
+            self.assertIn("UID mismatch",damaged["summary"]["profile_curves_unavailable"])
+            replay.assert_not_called()
 
     def test_motor_fit_uses_only_the_archived_example_for_selected_level(self):
         model=dict(validation=[dict(level=v,model_rmse=2,sign_mean_rmse=4) for v in (30,40)],

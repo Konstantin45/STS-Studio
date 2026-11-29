@@ -207,14 +207,43 @@
             <button type="button" class="primary" id="guided-open" disabled>Start Calibration Wizard</button>
             <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
           </div>
+          <section id="wizard-tracker" aria-label="Calibration wizard progress" hidden>
+            <div class="wizard-heading"><strong id="wizard-stage-title"></strong><span id="wizard-total"></span>
+              <button type="button" id="wizard-rerun" class="outline" hidden>Run again</button></div>
+            <progress id="wizard-overall" value="0" max="1" aria-label="Overall wizard progress"></progress>
+            <ol id="wizard-rail" aria-label="Select a calibration stage"></ol>
+          </section>
+          <section id="wizard-detail" hidden>
+            <div id="wizard-stage-evidence">
+              <div class="wizard-heading"><strong id="wizard-inspected"></strong><button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button></div>
+              <span id="wizard-benefit"></span><span id="wizard-criterion"></span><span id="wizard-actual"></span>
+              <dl id="wizard-facts"></dl>
+            </div>
+            <div id="wizard-operator" hidden><strong id="wizard-operator-instruction"></strong>
+              <button type="button" id="wizard-confirm" class="primary">Confirm setup</button></div>
+          </section>
           <dialog id="guided-dialog" aria-labelledby="guided-title" aria-describedby="guided-instructions">
             <form id="guided-form">
               <h2 id="guided-title">Prepare the servo</h2>
               <p id="guided-target"></p>
               <p id="guided-instructions">Secure the servo housing. Remove the lever, payload and any clamp from the output shaft. Leave the shaft free to rotate through 360° and keep your hands clear.</p>
-              <p>Ready releases holding torque. Studio checks both encoders, measures the motor response and compares the proposed settings on matched returns.</p>
+              <label id="guided-scope-label" hidden>Calibration<select id="guided-scope">
+                <option value="sequence">Complete calibration</option>
+                <option value="output_only">AS5600 output correction only</option>
+                <option value="loaded_output" id="guided-loaded-option" hidden disabled>Output correction with measured preload</option>
+              </select></label>
+              <p id="guided-scope-info">Ready releases holding torque. Studio checks both encoders, measures the motor response and compares the proposed settings on matched returns.</p>
+              <fieldset id="guided-load-fields" hidden><legend>Constant tangential load</legend>
+                <label>Hanging mass (g)<input id="guided-load-mass" type="number" min="0" step="any"></label>
+                <label>Pulley radius (mm)<input id="guided-load-radius" type="number" min="0" step="any"></label>
+                <label><span><input type="checkbox" id="guided-load-supported"> The fixture supports the load whenever torque is released.</span></label>
+              </fieldset>
+              <label id="guided-filter-label" hidden><span><input id="guided-keep-filter" type="checkbox" /> Keep current output sensor filter</span></label>
+              <label id="guided-resume-label" hidden><span><input id="guided-resume-drive" type="checkbox" /> Use the motor recording from the selected interrupted run</span></label>
               <label id="guided-full-turn-label" hidden><span><input id="guided-full-turn" type="checkbox" /> Measure output encoder correction across the full turn</span></label>
-              <details class="time-limit"><summary>Time limit (optional)</summary>
+              <details class="time-limit"><summary>Optional criteria</summary>
+                <label id="guided-gap-label">Maximum encoder return gap (°)<input id="guided-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
+                <p id="guided-gap-note">One output encoder count is 0.08789°. Tip accuracy requires an external reference.</p>
                 <label>Stop after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
                 <p>At the limit, Studio stops and saves the recording.</p>
               </details>
@@ -229,7 +258,6 @@
             <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>
             <div id="guided-live" hidden>
               <div class="guided-run-head"><strong id="guided-phase"></strong><span id="guided-time"></span></div>
-              <ol id="guided-steps" class="guide-steps" aria-label="Calibration stages"></ol>
               <p id="guided-live-models" hidden></p>
               <div id="guided-live-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
             </div>

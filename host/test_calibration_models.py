@@ -1,5 +1,6 @@
 """Model-profile compatibility and calibration acceptance on the host."""
 import csv
+import json
 import math
 import struct
 import tempfile
@@ -25,6 +26,21 @@ def model_profile():
 
 
 class ProfileModelsTests(unittest.TestCase):
+    def test_common_goal_frame_uses_fixed_native_zero_and_signed_device_interpolation(self):
+        p=bytearray(model_profile())
+        p[272]=2
+        p[273]=254  # -2
+        row={'native':4094,'output_raw':14}
+        # At phase 14 the GD32 subtracts (8 - 7)/16 count. Both ARM origins
+        # resolve to the same result on the same physical side of the seam.
+        self.assertEqual(models.corrected_native(p,row,15),4095-1/16)
+        self.assertEqual(models.corrected_native(p,dict(row,native=4095),15),4095-1/16)
+        self.assertEqual(models.corrected_native(p,dict(row,native=0,output_raw=15),15),-1/16)
+        self.assertEqual(models.corrected_native(legacy(),row,15),4095)
+        # The last knot wraps round to the first, with finite subcount precision.
+        p[399]=251  # -5
+        self.assertEqual(models.corrected_native(p,dict(row,native=4079,output_raw=4095),15),4080-(27-20)/16)
+
     def test_migration_readback_sensor_preference_and_downgrade(self):
         p = model_profile()
         for old in (legacy(),extended()):
@@ -120,7 +136,8 @@ class ProfileModelsTests(unittest.TestCase):
             run=SimpleNamespace(center=2161,lo=2129,hi=2193,directory=Path(folder),check=Mock(),progress=Mock())
             guard=Mock()
             run.arm=lambda:nullcontext(guard)
-            def move(goal,speed,label):
+            def move(goal,speed,label,*,settling_extension_s):
+                self.assertEqual(settling_extension_s,2)
                 self.assertLessEqual(run.hi-run.lo,256)
                 self.assertLessEqual(run.lo,goal)
                 self.assertLessEqual(goal,run.hi)
@@ -149,9 +166,12 @@ class ProfileModelsTests(unittest.TestCase):
                                      rotor=round(1380*(angle-signal)),leg='ascending' if side>0 else 'descending'))
             return rows
         p=legacy()
+        directory=tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         run=SimpleNamespace(active={'payload_hex':p.hex(),'generation':1}, session=SimpleNamespace(
             devices={1:{'output_correction':True}},lock=nullcontext(),serial=object()),node=1,uid=bytes(12).hex(),
-            guide=object(),fixture='bare',args={'full_turn_output':True,'ready':True},metrics={},check=Mock())
+            directory=Path(directory.name), guide=object(),fixture='bare',args={'full_turn_output':True,'ready':True},
+            metrics={},check=Mock())
         with patch.object(profiles,'_identity',return_value=(bytes(12),{})),patch.object(
                 profiles,'_status',return_value={'generation':1}),patch.object(models.device,'read_registers',
                 return_value=b'\0\0\xff\x0f'), patch.object(models,'_collect_revolutions',
@@ -162,8 +182,31 @@ class ProfileModelsTests(unittest.TestCase):
         self.assertEqual(candidate[8:264],p[8:264])
         self.assertAlmostEqual(candidate[272+32]/4,4,delta=.25)
         self.assertEqual(run.metrics['output_correction']['state'],'candidate')
-        for score in run.metrics['output_correction']['scores'].values():
+        sectors=json.loads((run.directory/'output-map-validation.json').read_bytes())
+        self.assertEqual(sectors['phase_deg'],[(i+.5)*360/128 for i in range(128)])
+        self.assertTrue(run.metrics['output_correction']['travel_improves_both'])
+        for side,score in run.metrics['output_correction']['scores'].items():
             self.assertLess(score['candidate_deg'],score['active_deg']/5)
+            before,after=(sectors[side][key] for key in ('active_deg','candidate_deg'))
+            self.assertAlmostEqual(sum(before),0)
+            self.assertAlmostEqual(sum(after),0)
+            self.assertAlmostEqual(score['active_peak_deg'],max(map(abs,before)))
+            self.assertAlmostEqual(score['candidate_peak_deg'],max(map(abs,after)))
+            self.assertEqual(score['total_sectors'],128)
+            self.assertEqual(score['improved_sectors'],sum(abs(a)-abs(b)>1e-12 for a,b in zip(before,after)))
+        # A local defect on the independent descending leg can raise peak error while overall RMS improves.
+        disturbed=capture(2)
+        for row in disturbed:
+            if row['leg']=='descending' and 900<row['output_raw']<1120:
+                row['rotor']+=6*1380
+        validation=models.output_map(capture(1),disturbed,device_table=True)
+        self.assertTrue(validation['improves_both'])
+        descent=validation['scores']['descending']
+        self.assertGreater(descent['candidate_peak_deg'],descent['active_peak_deg'])
+        self.assertLess(descent['improved_sectors'],validation['scores']['ascending']['improved_sectors'])
+        same=models.output_map(capture(1),disturbed,active_knots=validation['knots_counts'],device_table=True)
+        self.assertFalse(same['improves_both'])
+        self.assertTrue(all(s['improved_sectors']==0 for s in same['scores'].values()))
         missing=[s for s in capture(1) if s['leg'] != 'ascending' or not 484 <= s['output_raw'] <= 540]
         with self.assertRaisesRegex(ValueError,'each output knot'):
             models.output_map(missing,capture(2),device_table=True)

@@ -3,6 +3,7 @@
  * mode 1 selects the cascade for the ordinary position mode only. */
 #include "dual_feedback.h"
 #include "as5600.h"
+#include "cal_motion.h"
 #include "encoder_bus.h"
 #include "profile.h"
 #include "servo_types.h"
@@ -125,6 +126,14 @@ int dual_configure(const uint8_t *d, unsigned len)
 int dual_active(void) { return config[0] && servo_regs_arr[SR_OPERATING_MODE]==0; }
 int dual_faulted(void) { return fault!=0; }
 
+int dual_prepare_loaded_sweep(void)
+{
+    /* ARM has verified released torque. Anchor the new move with zero bias. */
+    if (!dual_active() || !(features&MOTOR_POSITION) || warm<WARM_SAMPLES || !have_output) return 0;
+    reset_loop();
+    return 1;
+}
+
 /* A validated, committed page remains immutable until a different page is active. */
 void dual_load_profile(const uint8_t *profile)
 {
@@ -216,7 +225,7 @@ int dual_position_output(int32_t actual, int32_t goal)
             rotor_gap-=change*TICKS_PER_OUTPUT_COUNT;
             /* The output loop acts on a one-second time scale. A 32 ms filter limits
              * bias-rate transients. Freeze the bias when the effort is saturated. */
-            if (saturated || !corrected_error || *(int32_t *)(pid_state_arr+12)!=0) {
+            if (saturated || motion_bias_paused() || !corrected_error || *(int32_t *)(pid_state_arr+12)!=0) {
                 bias_rate256=0;
             } else {
                 int requested=limit(corrected_error,16*options[1])*16;

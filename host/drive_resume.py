@@ -1,0 +1,199 @@
+"""Resume a completed direct-PWM acquisition from this servo's own run archive."""
+import csv
+import hashlib
+import itertools
+import json
+import random
+import re
+import struct
+import time
+
+import device
+import drive_range
+
+RUN_ID=re.compile(r"[0-9a-f]{32}")
+FIELDS=("tick","motor_tick","rotor","output_tick","output_raw","motor_raw","pwm_tick","pwm_seq","applied_pwm","native")
+GEOMETRY=dict(clock_hz=6_000_000,motor_cpr=16384,output_cpr=4096,gear_ratio=345)
+MAX_AGE_S=3600
+
+
+def schedule(levels,long_levels):
+    for repeat in range(2):
+        for index,level in enumerate(levels):
+            rng=random.Random(3215+repeat*len(levels)+index)
+            label=f"drive-{repeat+1}-{level}"
+            if level in long_levels:
+                first=rng.choice((-1,1))
+                for block in (0,1):
+                    yield repeat,level,block,f"{label}-block-{block+1}",[first*(-1)**(i+block) for i in range(12)],84
+            else:
+                signs=[]
+                for _ in range(12):
+                    sign=rng.choice((-1,1))
+                    signs.extend((sign,-sign))
+                yield repeat,level,None,label,signs,28
+
+
+def fingerprint(rows):
+    sha=hashlib.sha256()
+    for row in rows:
+        sha.update((",".join(str(int(row[k])) for k in FIELDS)+"\n").encode("ascii"))
+    return dict(rows=len(rows),sha256=sha.hexdigest())
+
+
+def marker(repeats,levels,long_levels):
+    blocks={}
+    for rep,level,block,label,_,_ in schedule(levels,long_levels):
+        data=repeats[rep][level]
+        rows=data if block is None else data[block]
+        if not rows:
+            return None
+        blocks[label]=fingerprint(rows)
+    return dict(version=1,blocks=blocks,long_levels=sorted(long_levels))
+
+
+def interrupted_motor_stage(result):
+    steps={item["id"]:item["state"] for item in result.get("steps",())}
+    pending={"not_run","skipped"}
+    return (result.get("guided") and result.get("state")=="failed" and
+            result.get("stage")=="sequence" and result.get("fixture")=="bare" and
+            steps.get("encoders")=="completed" and steps.get("drive")=="failed" and
+            all(steps.get(key) in pending for key in ("rotor","returns","verify")) and
+            ("controller" not in steps or steps["controller"] in pending))
+
+
+def offer_recording(directory,result):
+    """Cheap archive check. Starting the wizard verifies the timebase, live state and every waveform."""
+    path=directory/"samples.csv"
+    if not interrupted_motor_stage(result) or not path.is_file():
+        return False
+    metrics=result.get("metrics",{})
+    readback=metrics.get("device_readback",{})
+    near_final_block=result.get("total",0)>1 and result.get("step",-1)+1>=result["total"]
+    return (metrics.get("drive_range",{}).get("state")=="qualified" and
+            [readback.get(k) for k in ("torque","lock","alarm")]==[0,1,0] and
+            -2<=time.time()-path.stat().st_mtime<=MAX_AGE_S and
+            ((directory/"drive-capture-complete.json").is_file() or near_final_block))
+
+
+def load(root,key,node,uid,profile,now=None):
+    if not isinstance(key,str) or not RUN_ID.fullmatch(key):
+        raise ValueError("Invalid motor recording run ID.")
+    root=root.resolve(strict=True)
+    source=(root/key).resolve(strict=True)
+    if source.parent!=root or source.name!=key:
+        raise ValueError("Motor recording lies outside the selected servo's archive.")
+    def file(name):
+        path=(source/name).resolve()
+        if path.parent!=source:
+            raise ValueError("Motor recording contains a file outside its run directory.")
+        return path
+    def read(name):
+        return json.loads(file(name).read_text(encoding="utf8"))
+    result,experiment=read("result.json"),read("experiment.json")
+    if (result.get("run_id")!=key or result.get("state")!="failed" or not result.get("guided") or
+            any(r.get("id")!=node or r.get("uid")!=uid or r.get("fixture")!="bare" or r.get("stage")!="sequence"
+                for r in (result,experiment)) or any(experiment.get(k)!=v for k,v in GEOMETRY.items())):
+        raise ValueError("Motor recording requires a failed full wizard on this bare servo and encoder geometry.")
+    readback=result["metrics"].get("device_readback",{})
+    if (not interrupted_motor_stage(result) or
+            [readback.get(k) for k in ("torque","lock","alarm","generation")]!=[0,1,0,profile["generation"]]):
+        raise ValueError("The source must confirm healthy encoders, an interrupted motor stage and a released unchanged servo.")
+    for name in ("active-before.json","active-after.json"):
+        snapshot=read(name)
+        if any(snapshot.get(k)!=profile.get(k) for k in ("id","uid","generation","crc32","payload_hex")):
+            raise ValueError("The recorded motor profile or servo identity differs from the installed profile.")
+    measured=read("drive-range.json")
+    levels=list(reversed(measured["levels"]))
+    if (measured.get("state")!="qualified" or len(levels)<6 or levels!=sorted(set(levels),reverse=True)
+            or measured["working_pwm"]!=[min(levels),max(levels)] or not 0<min(levels)<max(levels)<=min(60,experiment["pwm_ceiling"])):
+        raise ValueError("The recorded PWM working range is incomplete.")
+    receipt=read("drive-capture-complete.json") if file("drive-capture-complete.json").is_file() else None
+    if receipt and receipt.get("version")!=1:
+        raise ValueError("Unknown motor capture receipt.")
+    center=experiment["center"]
+    room=min(center-experiment["low"],experiment["high"]-center)-2
+    longs=({v for v in levels if drive_range.extended_safe(measured,v,room)}
+           if receipt is None else set(receipt["long_levels"]))
+    if not longs<=set(levels):
+        raise ValueError("A recorded long PWM level is outside the measured range.")
+    path=file("samples.csv")
+    mtime=path.stat().st_mtime
+    age=(time.time() if now is None else now)-mtime
+    if not -2<=age<=MAX_AGE_S:
+        raise ValueError("The motor recording exceeds the one-hour resume window.")
+    waves={}
+    order=[]
+    last_drive=False
+    recentered=False
+    last=None
+    with path.open(encoding="utf-8-sig",newline="") as stream:
+        for row in csv.DictReader(stream):
+            label=row["stage"]
+            if label.startswith("drive-"):
+                match=re.fullmatch(r"(drive-[12]-[0-9]+(?:-block-[12])?)-attempt-([12])",label)
+                if not match:
+                    raise ValueError("Unrecognized motor block label in archive.")
+                group,attempt=match[1],int(match[2])
+                if not last_drive or group!=last_drive:
+                    order.append(group)
+                last_drive=group
+                waves.setdefault(group,{}).setdefault(attempt,[]).append(row)
+                recentered=False
+            else:
+                if label=="recenter" and last_drive:
+                    recentered=True
+                last_drive=False
+            last=row
+    plan=list(schedule(levels,longs))
+    labels=[item[3] for item in plan]
+    # A timed-out attempt may be followed by a recenter and a new recording of the same block.
+    if [k for k,_ in itertools.groupby(order)]!=labels or not (receipt or recentered):
+        raise ValueError("Scheduled motor blocks or proof of capture completion are missing.")
+    if receipt and set(receipt["blocks"])!=set(labels):
+        raise ValueError("Capture receipt does not match the complete motor schedule.")
+    repeats=[{},{}]
+    for rep,level,block,label,signs,dwell in plan:
+        attempts=waves[label]
+        rows=attempts[max(attempts)]
+        actual=[int(r["requested_pwm"]) for r in rows]
+        expected=[s*level for s,_ in itertools.groupby(signs)]
+        first_seq=int(rows[0]["pwm_seq"])
+        edge_indexes=[(int(r["pwm_seq"])-first_seq)&device.MASK for r in rows]
+        duration=((int(rows[-1]["tick"])-int(rows[0]["tick"]))&device.MASK)/device.TICK_HZ
+        # A host may miss an interior PWM interval. Its hardware sequence still
+        # counts the edge. The fitter separates the recording at the gap.
+        if (len(rows)<65 or edge_indexes[-1]!=len(expected)-1 or len(set(edge_indexes))<.8*len(expected) or
+                any(i>=len(expected) or expected[i]!=u for i,u in zip(edge_indexes,actual)) or
+                any(a>b for a,b in zip(edge_indexes,edge_indexes[1:])) or
+                any(int(row["applied_pwm"])!=-duty for row,duty in zip(rows,actual)) or
+                duration<(len(signs)*dwell-2*dwell)*.001 or duration>=1.8):
+            raise ValueError(f"Incomplete or inconsistent independent excitation in {label}.")
+        if receipt and receipt["blocks"][label]!=fingerprint(rows):
+            raise ValueError(f"Motor capture fingerprint differs for {label}.")
+        if block is None: repeats[rep][level]=rows
+        else: repeats[rep].setdefault(level,[]).append(rows)
+    return dict(repeats=repeats,levels=levels,longs=longs,measured=measured,experiment=experiment,
+                mtime=mtime,last_tick=int(last["tick"]),last_seq=int(last["pwm_seq"]),receipt=bool(receipt),
+                zero=result["metrics"]["output_zero_counts"])
+
+
+def save_waveforms(source,path):
+    first=next(iter(source["repeats"][0].values()))
+    header=(first[0] if isinstance(first[0],dict) else first[0][0]).keys()
+    with path.open("x",encoding="utf8",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=header)
+        writer.writeheader()
+        for repeat,level,idx,_,_,_ in schedule(source["levels"],source["longs"]):
+            rows=source["repeats"][repeat][level]
+            writer.writerows(rows if idx is None else rows[idx])
+
+
+def check_clock(source,raw,wall):
+    row,_=device.decode_snapshot(raw)
+    age=wall-source["mtime"]
+    error=drive_range.delta(row[0],source["last_tick"]+round(age*device.TICK_HZ))/device.TICK_HZ
+    edges=(struct.unpack_from("<I",raw,64)[0]-source["last_seq"])&device.MASK
+    if not -2<=age<=MAX_AGE_S or abs(error)>5+.015*max(age,0) or edges>128+7000*max(age,0):
+        raise ValueError("Device time or PWM edge counter is inconsistent with the recorded boot.")
+    return dict(elapsed_s=round(age,3),device_clock_error_s=round(error,4),pwm_edges=edges)

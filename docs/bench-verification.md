@@ -101,3 +101,42 @@ At the same target, the original and one-count hysteresis settings were compared
 Two passes covered the same 30 signed PWM levels. At 4.1% PWM the earlier short acquisition measured a median constant-duty interval of 33 ms in both directions. In the extended recording the servo clock measured 94 ms forward and 95 ms reverse, from 20 complete intervals in each direction. Studio completed all 96 blocks. The final readback showed torque released, alarm zero, and the original generation 11 profile with 100% rotor compensation.
 
 The initial calculation rejected 13 levels. A missing future velocity sample at the boundary between separately armed blocks had entered the regression. Replaying the original samples with the boundary excluded gave finite positive discrete poles at all 30 levels. On the independent second pass the model still missed motor speed at 4.1% PWM by 40.71 output-equivalent counts/s RMS. The directional-mean reference scored 35.42 counts/s. The corresponding ratios of model RMS error to reference error were 1.11 for 2.0–3.1% duty, 1.26 for 3.2–4.4%, and 0.69 for 4.5–6.0%. The host retained the installed controller gains. These figures measure speed prediction on a bare servo.
+
+## Output encoder map with rotor compensation enabled
+
+Firmware 0.3.0 acknowledged all 411 update blocks on the isolated STS3215. Studio verified the firmware identity, all 45 checked persistent settings bytes and the complete generation 11 profile. A voltage alarm latched during startup. Before the experiment, 40 fresh frames showed 12.0–12.1 V within the configured limits and the controller was rearmed with torque released. The AS5600 configuration was 0x0000 throughout the map comparison (16× slow filter, fast filter and hysteresis off).
+
+The first attempt ended during positioning, three output counts from an intermediate target with a two-count tolerance. The long moves in the wizard now allow up to two additional seconds to settle at that same tolerance. On the repeat with a bare shaft and the existing rotor compensation at 100%, the servo completed four traversals. The first pair supplied the 128 map knots. The second pair evaluated the stored-format correction on independent data. Together the four traversals supplied 63,202 recorded samples. The candidate correction ranged from −2.00 to +2.25 raw output counts.
+
+| Held-out direction | RMS without output correction | RMS with output correction |
+| --- | ---: | ---: |
+| Increasing angle | 0.0966° | 0.0198° |
+| Decreasing angle | 0.0906° | 0.0203° |
+
+RMS here measures the angle-dependent disagreement with the geared motor encoder after removing each direction's mean offset. The return comparison used physical moves with rotor compensation alone, then both maps twice, then rotor compensation alone. All four pairs used the same target of 1539 counts (135.26°), drive limit of 12% and common output-angle reference. The candidate changed the reference by just 0.0625 counts at that target. In the first return from above, mean absolute tracking error rose from 3.17 to 3.49 counts. The settled raw output code shifted from 1539 to 1540. The other returns did not establish a consistent improvement.
+
+Studio retained the original profile. Readback showed rotor compensation at 100%, output correction disabled, the original profile bytes, torque released and no active alarm. After candidate staging the cumulative motor acquisition error counter read one; it still read one at final verification. The output acquisition error counter read zero. These tests used an unloaded shaft and an internal angular reference. Absolute accuracy and performance under external preload require separate measurements.
+
+## Commissioning from the measured motor range
+
+The isolated servo ran firmware 0.3.0 with the lever removed and one AS5600 count of hysteresis selected in the saved profile. Readback showed AS5600 CONF 0x0004 (16× slow filter). The MT6701 confirmed sustained movement from rest in two trials per direction at 4.5% duty. Both directions also passed at the 6.0% direct-drive ceiling. Each of two independent passes recorded all 16 native duty levels between those limits. A communication timeout interrupted the return to the initial position after the last recorded block. Studio verified the signed waveforms, original servo identity, profile, limits and device time before reusing the 32 blocks. Fresh acquisition counters measured 2,000 Hz on the motor and 1,000 Hz on the output, rounded to the nearest hertz.
+
+| Held-out PWM range | Model speed RMSE / directional-mean RMSE |
+| --- | ---: |
+| 4.5–5.0% | 0.918 |
+| 5.1–5.5% | 0.799 |
+| 5.6–6.0% | 0.687 |
+
+The measured motor model qualified for gain tuning. At 4.5% and 4.6% duty its speed prediction error exceeded the directional-mean baseline by 8.5% and 4.4% respectively. The other 14 duty levels improved. Reconstructing the inverse PWM curve on the measured interval gave zero at all 17 quantized correction knots and the estimated back-EMF term was zero. In this range, applying the fitted transform would issue the same PWM commands.
+
+Studio previewed gains of 9, 4 and 7 (position gain, velocity P and velocity I) against the installed 6, 24 and 5 on matched bidirectional moves near 135.79°. In the first return from below the candidate reduced RMS drive from 3.82% to 2.65% and increased mean absolute tracking error from 2.88 to 3.58 output counts. In the second return from above the candidate settled one count further from the goal. The original gains passed the model stability check and remained installed.
+
+Eight rotor sweeps followed on the retained controller. One of the four held-out conditions showed improvement in both directions. Studio kept the original rotor map. All three final pairs returned one AS5600 count apart (0.08789°). Readback verified the exact original generation 12 payload, rotor strength 100%, output correction disabled, one-count hysteresis, torque released and alarm zero. This run measured bare-shaft encoder feedback. The constant-load output calibration and external tip measurement require separate fixtures.
+
+## Isolated rotor capture in 0.3.1
+
+The GD32 acknowledged all 414 update blocks. After restart, the build identity, 45 persistent settings bytes and complete generation 12 calibration profile matched the backup. The controller latched a voltage alarm during startup. Forty fresh observations showed 12.0–12.1 V with torque released and no active native alarm before rearming with the same settings. AS5600 CONF read back as 0x0004.
+
+With rotor compensation temporarily at 0% and slow output correction suspended, the original gains (6/24/5) did not settle reliably on the free shaft. In one rejected endpoint at 1569 counts the servo reported the intended trajectory goal, a motor error of 1559 ticks, a motor position span of 565 ticks and drive saturation. The permitted motor span in the settled window was 345 ticks. In the final second the applied PWM had RMS 84 native units and reached the 120-unit cap for about 19% of the sampled time. Studio restored the saved controller and map.
+
+On the installed controller and 100% rotor map, three subsequent pairs of returns to 1545 counts (135.79°) had signed gaps of −0.08789°, −0.08789° and 0°. The standalone return measurement checks a settled 200 ms window on each approach. It requires at least 150 ms between distinct device acquisitions and limits gaps to 30 ms. The matched gain and map comparisons also require continuous trajectory data to evaluate tracking and PWM. The final readback showed generation 12, torque released, settings locked and no active alarm.
