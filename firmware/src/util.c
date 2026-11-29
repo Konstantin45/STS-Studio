@@ -18,25 +18,31 @@ const struct baud_entry baud_table_ext[8] = {
     {   38400, 261 },
 };
 
-/* Simple forward byte copy for register buffer copies. */
-void __attribute__((noinline)) subsys_memcpy(void *dst, const void *src, int count)
+/* The standard library's unrolled copy and fill cost nearly 400 bytes on
+ * this 32 KiB part. The same forward loops serve the STS register buffers. */
+void *__attribute__((optimize("no-tree-loop-distribute-patterns"))) memcpy(void *restrict dst, const void *restrict src, size_t count)
 {
-    uint8_t *d = (uint8_t *)dst - 1;
-    const uint8_t *s = (const uint8_t *)src;
-    const uint8_t *end = s + count;
-    for (; s != end; s++) {
-        d++;
-        *d = *s;
-    }
+    uint8_t *d = dst;
+    const uint8_t *s = src;
+    while (count--) *d++ = *s++;
+    return dst;
 }
 
-/* Simple forward byte fill. */
-void __attribute__((noinline)) subsys_memset(uint8_t *dst, uint8_t val, int count)
+void *__attribute__((optimize("no-tree-loop-distribute-patterns"))) memset(void *dst, int value, size_t count)
 {
-    uint8_t *end = dst + count;
-    for (; dst != end; dst++) {
-        *dst = val;
-    }
+    uint8_t *d = dst;
+    while (count--) *d++ = (uint8_t)value;
+    return dst;
+}
+
+void subsys_memcpy(void *dst, const void *src, int count)
+{
+    memcpy(dst, src, (size_t)count);
+}
+
+void subsys_memset(uint8_t *dst, uint8_t value, int count)
+{
+    memset(dst, value, (size_t)count);
 }
 
 /* Clamp baud rate index to valid range [0,7]. If > 7, returns 0. */

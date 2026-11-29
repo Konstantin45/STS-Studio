@@ -135,7 +135,28 @@ function render() {
   $('full-turn').setAttribute('aria-pressed', String(fullTurn));
   $('shaft-chart').setAttribute('aria-label', fullTurn ? 'Motor and output angles on a shared 0 to 360 degree scale by device time.' :
     'Unwrapped motor angle on the left and raw output angle on the right by device time.');
+  const kinematics=ShaftChart.motion(t,live && !paused);
+  const native=kinematics.source==='servo';
+  $('motion-source').hidden=!p;
+  $('motion-source').textContent=(native?'Servo motion':'Host estimates')+(kinematics.stale?' · Waiting':'');
+  for (const shaft of ['motor','output']) {
+    const turns=$(shaft+'-turns'), rates=$(shaft+'-rates');
+    const origin=kinematics.turns?.origin;
+    const rev=kinematics.turns?.[shaft];
+    turns.textContent=Number.isFinite(rev) ? fmt(rev,2)+' rev'+(origin==='gap'?' · since gap':origin==='window'?' · window':'') : (p?'— rev':'');
+    turns.title='Net revolutions since '+(origin==='encoder'?'servo startup or the last encoder reset':
+      origin==='gap'?'the last uninterrupted segment began':origin==='window'?'the first visible sample':'the first capture sample');
+    const [v,a,rpm]=kinematics.latest[shaft], rate=(n,unit)=> (Number.isFinite(n)?fmt(n,1):'—')+' '+unit;
+    rates.textContent=[rate(rpm,'rpm'),rate(v,'°/s'),rate(a,'°/s²')].join(' · ');
+    rates.title=native?'Servo readings at the end of each filtered 20 ms measurement window.':
+      'Host estimates near the center of a 0.6 s sensor-time window. Motion within one encoder count reads zero.';
+  }
+  for (const name of ['velocity','acceleration']) $(name+'-plot').hidden=!$('show-'+name).checked;
   ShaftChart.draw($('shaft-chart'), points, hover, acquisition, fullTurn);
+  for (const [name,field] of [['velocity',1],['acceleration',2]]) {
+    if (!$('show-'+name).checked) continue;
+    ShaftChart.drawRate($(name+'-chart'),$('shaft-chart'),kinematics.points,field);
+  }
   const h = hover === null ? null : points[Math.min(hover, points.length - 1)];
   $('cursor').hidden = !h;
   $('cursor').textContent = h
@@ -182,7 +203,7 @@ function render() {
     deviceKey = nk;
   }
   if (state.profile && state.profile.id === d?.id) report = state.profile;
-  const extra = Object.entries(state.details).map(([k, v]) => [k.replaceAll('_', ' '), v]);
+  const extra = Object.entries(state.details).filter(([k])=>k!=='kinematics').map(([k, v]) => [k.replaceAll('_', ' '), v]);
   const desc = d
     ? [
         ['Bus ID', d.id],
@@ -979,6 +1000,7 @@ $('adapter-form').onsubmit = async (e) => {
   }
 };
 const shaftChart = $('shaft-chart');
+$('show-velocity').onchange=$('show-acceleration').onchange=()=>{if (state) render();};
 shaftChart.onpointermove = event => {
   if (!state) return;
   const points = (paused && frozen ? frozen : state.trace).points;

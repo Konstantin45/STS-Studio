@@ -125,6 +125,7 @@ def probe(port, node):
                 motor=motor,
                 output=output,
                 caps=flags,
+                kinematics=bool(description[38] & 1),
                 generation=generation,
                 clock=clock,
                 chunk=description[34],
@@ -155,12 +156,34 @@ def decode_snapshot(raw):
     return (now, mt, rotor, ot, output), dict(motor_errors=motor_errors, output_errors=output_errors)
 
 
+def decode_kinematics(raw):
+    if len(raw) != 72 or raw[:4] != b"SK\1\0":
+        raise ValueError("Unrecognized shaft kinematics format.")
+    now, = struct.unpack_from("<I", raw, 4)
+    result = dict(source="servo", clock_hz=TICK_HZ, tick=now)
+    for i, (axis, cpr) in enumerate((("motor", 16384), ("output", 4096))):
+        tick, rate_tick, counts, speed, rpm, accel, epoch, valid, reserved = struct.unpack_from(
+            "<IIqiiiHBB", raw, 8+32*i)
+        if reserved or valid not in (0, 1, 3, 7) or (valid and not epoch):
+            raise ValueError("Invalid shaft kinematics flags.")
+        result[axis] = dict(tick=tick, rate_tick=rate_tick, epoch=epoch, valid=valid,
+                            counts=counts if valid & 1 else None, turns=counts/cpr if valid & 1 else None,
+                            speed_deg_s=speed/16 if valid & 2 else None, rpm=rpm/16 if valid & 2 else None,
+                            acceleration_deg_s2=accel/16 if valid & 4 else None)
+    return result
+
+
 def sample(port, device):
     if device["timed"]:
         raw=read_registers(port, device["id"], 0xA1, 70 if device["timed"] == 2 else 60,allow_alarm_status=True)
         row, details=decode_snapshot(raw)
         if device["timed"]==2:
             details["applied_pwm"]=struct.unpack_from("<h",raw,68)[0]
+        if device.get("kinematics"):
+            try:
+                details["kinematics"]=decode_kinematics(read_registers(port, device["id"], 0xaa, 72, allow_alarm_status=True))
+            except (OSError, ValueError) as error:
+                details["kinematics_error"]=str(error)
         return row, details
     position = int.from_bytes(read_registers(port, device["id"], 56, 2,allow_alarm_status=True), "little")
     signed = -(position & 0x7FFF) if position & 0x8000 else position

@@ -34,13 +34,6 @@
           <button class="nav" data-tab="calibration"><span aria-hidden="true">◎</span> Calibration</button>
           <button class="nav" data-tab="maintenance"><span aria-hidden="true">⇧</span> Firmware</button>
         </nav>
-        <div class="aside-line"></div>
-        <h2>Recordings</h2>
-        <button class="side-action" id="demo">Open demo</button>
-        <label class="side-action file"
-          >Import CSV<input id="file" type="file" accept=".csv,text/csv"
-        /></label>
-        <button class="side-action" id="export">Export trace</button>
       </aside>
       <main>
         <div id="notification" role="alert" hidden></div>
@@ -68,9 +61,9 @@
               <div class="ov-fields">
             <div class="overview-commands">
               <form id="ov-motion">
-                <button type="button" id="ov-arm" class="outline">Hold current position</button>
-                <button id="ov-go" class="primary">Move to target</button>
-                <button type="button" id="ov-release" class="outline">Release torque</button>
+                <button type="button" id="ov-torque" class="outline" aria-label="Torque" aria-pressed="mixed" disabled><span class="switch-track" aria-hidden="true"></span>Torque <strong id="ov-torque-state">—</strong></button>
+                <button type="button" id="ov-route" class="outline" aria-label="Shortest path" aria-pressed="false" disabled><span id="ov-route-icon" aria-hidden="true">↔</span><span id="ov-route-name">Scale</span></button>
+                <button id="ov-go" class="primary" hidden>Set drive</button>
               </form>
               <form id="ov-mode-form">
                 <label>Operating mode<select id="ov-mode">
@@ -99,23 +92,39 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h3>Shaft angles</h3>
+                <h3>Shaft angles <small id="motion-source" hidden></small></h3>
                 <p id="trace-name">No recording loaded</p>
               </div>
               <div class="chart-actions">
+                <div class="motion-switches" role="group" aria-label="Motion plots">
+                  <label><input type="checkbox" id="show-velocity" /> Speed</label>
+                  <label><input type="checkbox" id="show-acceleration" /> Acceleration</label>
+                </div>
                 <div class="angle-scale" role="group" aria-label="Vertical angle scale">
                   <button type="button" id="fit-y" aria-pressed="true" title="Fit each shaft to its visible readings">Fit Y</button>
                   <button type="button" id="full-turn" aria-pressed="false" title="Show both shafts on a common single-turn scale">0–360°</button>
                 </div>
-                <button id="pause" class="outline" disabled>Pause view</button></div>
+                <button id="pause" class="outline" disabled>Pause view</button>
+                <details id="trace-files"><summary aria-label="Trace files" title="Trace files">⋯</summary>
+                  <div>
+                    <button class="side-action" id="demo">Open demo</button>
+                    <label class="side-action file">Import CSV<input id="file" type="file" aria-label="Import CSV" accept=".csv,text/csv" /></label>
+                    <button class="side-action" id="export">Export trace</button>
+                  </div>
+                </details>
+              </div>
             </div>
             <div class="graphs">
               <div class="shaft-legend">
-                <span class="trace-0"><b id="motor-axis">Motor · left</b><strong id="motor">—</strong></span>
-                <span class="trace-1"><b id="output-axis">Output · right</b><strong id="output">—</strong></span>
+                <div class="trace-0"><span><b id="motor-axis">Motor · left</b><strong id="motor">—</strong></span>
+                  <small id="motor-turns"></small><div class="shaft-rates" id="motor-rates"></div></div>
+                <div class="trace-1"><span><b id="output-axis">Output · right</b><strong id="output">—</strong></span>
+                  <small id="output-turns"></small><div class="shaft-rates" id="output-rates"></div></div>
               </div>
               <canvas id="shaft-chart" role="img" tabindex="0" aria-describedby="cursor"
                 aria-label="Motor angle on the left axis and output angle on the right, by device time. Use arrow keys to inspect samples."></canvas>
+              <div class="motion-plot" id="velocity-plot" hidden><b>Speed (°/s)</b><canvas id="velocity-chart" role="img" aria-label="Angular velocity by device time. Motor scale on left, output scale on right."></canvas></div>
+              <div class="motion-plot" id="acceleration-plot" hidden><b>Acceleration (°/s²)</b><canvas id="acceleration-chart" role="img" aria-label="Angular acceleration by device time. Motor scale on left, output scale on right."></canvas></div>
               <output id="cursor" class="plot-cursor" hidden></output>
             </div>
           </div>

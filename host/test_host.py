@@ -64,6 +64,9 @@ class FakeWire:
             struct.pack_into("<HH", payload, 16, 32, 4)
             payload[20:24] = bytes([1, 1, 2, 15])
             struct.pack_into("<IIHBB", payload, 24, 2, 6_000_000, 264, 32, node)
+            payload[38] = int(hasattr(self, "kinematics"))
+        elif addr == 0xaa and hasattr(self, "kinematics"):
+            payload = self.kinematics
         elif addr == 0xA1:
             payload = (
                 b"DS\2\0"
@@ -165,10 +168,33 @@ class Tests(unittest.TestCase):
         row, details = device.sample(port, info)
         self.assertEqual(row, (20000, 19950, -16, 19850, 1500))
         self.assertFalse(details["motor_errors"])
+        self.assertNotIn("kinematics", details)
+        self.assertNotIn(0xaa, [p[5] for p in port.sent])
         self.assertTrue(all(p[2] == 17 and p[4] == 2 and sum(p[2:]) & 255 == 255 for p in port.sent))
         device.send_write(port, 17, 0xA4, b"\x05")
         self.assertEqual(port.sent[-1], bytes.fromhex("ffff110403a4053e"))
 
+    def test_device_kinematics_are_addressed_and_independently_valid(self):
+        port = FakeWire()
+        port.kinematics = (b"SK\1\0" + struct.pack("<I", 21000) +
+                           struct.pack("<IIqiiiHBB", 20500, 20000, -(2**34+4000), -360, -60, 84, 2, 7, 0) +
+                           struct.pack("<IIqiiiHBB", 20700, 20300, 3072, 20, 3, 64, 1, 1, 0))
+        dev = device.probe(port, 17)
+        self.assertTrue(dev["kinematics"])
+        row, details = device.sample(port, dev)
+        native = details["kinematics"]
+        self.assertEqual((row[0], native["tick"], native["clock_hz"]), (20000, 21000, 6000000))
+        motor, output = native["motor"], native["output"]
+        self.assertEqual((motor["turns"], motor["rpm"], motor["speed_deg_s"], motor["acceleration_deg_s2"]),
+                         (-(2**34+4000)/16384, -3.75, -22.5, 5.25))
+        self.assertEqual((output["tick"], output["turns"], output["speed_deg_s"], output["rpm"]),
+                         (20700, .75, None, None))
+        self.assertEqual([p[5] for p in port.sent[-2:]], [0xa1, 0xaa])
+        port.kinematics = bytes(72)
+        retry_row, details = device.sample(port, dev)
+        self.assertEqual(retry_row, row)
+        self.assertIn("kinematics_error", details)
+        self.assertNotIn("kinematics", details)
     def test_native_linux_tty(self):
         if os.name != "posix":
             self.skipTest("PTYs require POSIX")
@@ -220,6 +246,63 @@ class Tests(unittest.TestCase):
                 self.assertLessEqual(len(reduced), 100)
                 self.assertEqual(max(p[3] for p in reduced), max(p[3] for p in points))
                 self.assertEqual(min(p[1] for p in reduced), min(p[1] for p in points))
+
+    def test_signed_turns_outlive_window_and_restart_after_ambiguity(self):
+        trace = Trace(2)
+        # Motor crosses signed int32; output crosses zero in each direction.
+        rotor = 2**31-8192
+        for i, (motor_turns, output) in enumerate([(0,4000),(2,200),(-1,3900),(3,100)]):
+            tick = 600000*i
+            raw = (rotor+16384*motor_turns+2**31) % (2**32)-2**31
+            trace.append((tick,tick,raw,tick,output))
+        self.assertEqual(trace.view()['turns'],dict(motor=3,output=196/4096,origin='capture'))
+        self.assertEqual(len(trace.view()['points']),2)
+        tick += 600000
+        trace.append((tick,tick,raw,tick,2148))
+        self.assertEqual(trace.view()['turns'],dict(motor=0,output=0,origin='gap'))
+        tick += 600000
+        trace.append((tick,tick,raw-8192,tick,1900))
+        self.assertEqual(trace.view()['turns'],dict(motor=-.5,output=-248/4096,origin='gap'))
+        tick += 2000000
+        trace.append((tick,tick,raw,tick,1900))
+        self.assertEqual(trace.view()['turns'],dict(motor=0,output=0,origin='gap'))
+
+    def test_servo_kinematics_clock_validity_and_csv_replay(self):
+        trace = Trace(5)
+        trace.append((MASK-1,MASK-2,100,MASK-2,200))
+        motor = dict(tick=11,rate_tick=MASK-10,epoch=6,turns=-14.5,rpm=-91.125,
+                     speed_deg_s=-546.75,acceleration_deg_s2=None)
+        output = dict(tick=10,rate_tick=9,epoch=2,turns=.5,rpm=1,speed_deg_s=6,acceleration_deg_s2=-3)
+        trace.append((8,7,100,6,200),native_motion=dict(tick=12,motor=motor,output=output))
+        view = trace.view()
+        self.assertEqual(view['turns'],dict(motor=-14.5,output=.5,origin='encoder'))
+        a,b = view['points'][-1][5]
+        self.assertAlmostEqual(a[0],-9/6000000)
+        self.assertAlmostEqual(b[0],11/6000000)
+        self.assertEqual(a[1:],(-14.5,-91.125,-546.75,None,6))
+        self.assertEqual(b[1:],(.5,1,6,-3,2))
+        trace.append((2000000,2000000,100,2000000,200),native_motion=dict(tick=2000001,motor=motor,output=output))
+        self.assertIsNone(trace.view()['turns']['motor'])
+        self.assertEqual(trace.view()['points'][-1][5][0][1:5],(None,None,None,None))
+        trace.append((2000010,2000010,100,2000010,200),native_motion=False)
+        self.assertEqual(trace.view()['points'][-1][5],(None,None))
+        restored=load_trace(trace.csv())
+        self.assertEqual(restored.view()['points'],trace.view()['points'])
+        self.assertEqual(restored.view()['turns'],trace.view()['turns'])
+        with self.assertRaises(ValueError):
+            load_trace(trace.csv().replace('-91.125','inf'))
+
+    def test_native_rate_peaks_and_gaps_survive_angle_preview(self):
+        trace = Trace(200)
+        for i in range(120):
+            tick = i*60000
+            speed = 360 if i == 42 else 0
+            axis = dict(tick=tick,rate_tick=tick,epoch=1,turns=0,rpm=speed/6,speed_deg_s=speed,acceleration_deg_s2=0)
+            trace.append((tick,tick,0,tick,0), False if i==75 else dict(tick=tick,motor=axis,output=axis))
+        preview = trace.view(50)['points']
+        self.assertLessEqual(len(preview),50)
+        self.assertEqual(max(p[5][0][3] for p in preview if p[5][0]),360)
+        self.assertNotEqual(preview[0][6],preview[-1][6])
 
     def test_shared_http_and_mcp_session(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STS_STUDIO_HOME=directory):

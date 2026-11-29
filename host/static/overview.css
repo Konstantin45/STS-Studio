@@ -44,7 +44,19 @@
 #overview-console label { display:grid; gap:2px; color:var(--muted); font-size:11px; }
 #overview-console input,#overview-console select,#overview-console button { font-size:12px; min-height:27px; padding:3px 7px; }
 #overview-console input[type=number] { width:78px; }
-#ov-release { color:#963c2e; }
+#ov-torque, #ov-route { display:inline-flex; align-items:center; gap:5px; }
+#ov-route[hidden] { display:none; }
+#ov-torque .switch-track { width:24px; height:14px; border-radius:8px; background:#778582; position:relative; }
+#ov-torque .switch-track::after { content:''; position:absolute; top:2px; left:2px; width:10px; height:10px; background:white; border-radius:50%; }
+#ov-torque[aria-pressed=true] .switch-track { background:var(--accent); }
+#ov-torque[aria-pressed=true] .switch-track::after { left:12px; }
+#ov-torque[aria-pressed=mixed] .switch-track::after { left:7px; }
+#ov-route-icon { font-size:16px; line-height:1; }
+#trace-files { position:relative; margin:0; }
+#trace-files summary { list-style:none; cursor:pointer; color:var(--muted); padding:1px 6px; font-size:19px; line-height:1.1; }
+#trace-files summary::-webkit-details-marker { display:none; }
+#trace-files > div { position:absolute; z-index:3; right:0; top:100%; min-width:120px; padding:4px; border:1px solid var(--line); border-radius:5px; background:var(--surface); }
+#trace-files .side-action { white-space:nowrap; padding:5px 8px; font-size:12px; }
 #overview-console .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 @media (max-width:830px) { .overview-telemetry { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @media (min-width:1180px) and (min-height:745px) {

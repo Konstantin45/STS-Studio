@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "profile.h"
+#include "kinematics.h"
 #include "encoder_bus.h"
 #include "cal_motion.h"
+#include "dual_feedback.h"
 #include "build_identity.h"
 #include <string.h>
 
@@ -18,6 +20,13 @@ static uint32_t transaction,last_request;
 static uint8_t verified,result,last_op;
 static uint8_t trial,prior_settings[6],previous_valid;
 static uint32_t arm_by;
+static struct {
+    uint8_t tag[3], result;
+    uint32_t token;
+    int32_t accepted;
+    uint16_t target, speed;
+} route = {{'R','T',1},1,0,0,0,0};
+static uint8_t route_kind;
 
 static const uint8_t *page(int slot) { return (const uint8_t *)(0x08006800u+(unsigned)slot*PAGE_BYTES); }
 static uint16_t u16(const uint8_t *p) { uint16_t x; memcpy(&x,p,2); return x; }
@@ -38,6 +47,25 @@ static void read_uid(uint8_t *out)
     for(unsigned i=0;i<3;i++) put32(out+4*i,id[i]);
 }
 static int same_unit(const uint8_t *expected) { uint8_t uid[12]; read_uid(uid); return !memcmp(uid,expected,12); }
+int route_command(const uint8_t *p, unsigned len)
+{
+    uint32_t token = len >= 5 ? u32(p+1) : 0;
+    uint16_t target = len == 21 ? u16(p+17) : 0, speed = len == 21 ? u16(p+19) : 0;
+    unsigned result = 1;
+    if (len == 21 && token) {
+        if (!same_unit(p+5)) result = 2;
+        else if (token == route.token) {
+            if (p[0] == route_kind && target == route.target && speed == route.speed) return route.result ? -1 : (int)len;
+        } else if (motion_exclusive() || profile_preview() || !encoder_output_fresh() || dual_faulted()) result = 3;
+        else result = route_position(target,speed,p[0],&route.accepted);
+    }
+    route.result = result;
+    route.token = token;
+    route_kind = len ? p[0] : 0;
+    route.target = target;
+    route.speed = speed;
+    return result ? -1 : (int)len;
+}
 static unsigned page_size(const uint8_t *p) { return p[7]=='2' ? PROFILE_BYTES+8 : PROFILE_BYTES; }
 static int coefficients_ok(const uint8_t *p,unsigned size)
 {
@@ -124,10 +152,11 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
     if(address==0xa2 && len==40){
         memset(out,0,len);memcpy(out,"SC\1",3);read_uid(out+4);
         put32(out+16,*(volatile const uint32_t *)0x1ffff7e0u);
-        out[20]=1;out[21]=1;out[22]=2;out[23]=127;
+        out[20]=1;out[21]=1;out[22]=2;out[23]=127 | 128;
         put32(out+24,generation());put32(out+28,6000000);
         out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
         out[36]=2;out[37]=3;
+        out[38]=1;
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());
@@ -146,6 +175,9 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         put32(out+4,trial?staged:(active<0?crc32(defaults,PROFILE_BYTES):u32(page(active)+28)));
         put32(out+8,staged);put32(out+12,generation());
     }else if(address==0xa8)return dual_precision_status(out,len);
+    else if(address==0xa9 && len==sizeof route){
+        memcpy(out,&route,sizeof route);
+    }else if(address==0xaa)return kinematics_read(out,len);
     else if(address>=0xb0 && address<=0xb8){
         unsigned offset=(address-0xb0)*PROFILE_CHUNK;
         unsigned expected=size-offset;

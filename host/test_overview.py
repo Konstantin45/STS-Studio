@@ -1,9 +1,10 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import controls
 import overview
+import studio
 
 
 class OverviewTests(unittest.TestCase):
@@ -70,6 +71,37 @@ class OverviewTests(unittest.TestCase):
         self.regs[40]=1
         with self.assertRaises(ValueError):
             self.call('operating_mode_set',expected=0,value=2)
+
+    def test_position_commands_publish_measured_feedback_before_returning(self):
+        with patch.object(studio.Session, "poll"):
+            session = studio.Session()
+        self.addCleanup(session.close)
+        session.serial, session.selected, session.devices = Mock(), self.node, {self.node: self.device}
+        self.regs[11:13] = (4095).to_bytes(2, "little")
+        self.regs[56:58] = (427).to_bytes(2, "little")
+        args = dict(id=self.node, uid=self.device["uid"], keep_view=True, speed=64)
+        for command, torque, goal in [("hold", 1, 427), ("move", 1, 500), ("release", 0, 500)]:
+            controls.read_registers.reset_mock()
+            session.run(command, dict(args, position=500))
+            observed = session.run("state", {})["overview"]
+            self.assertEqual((observed["torque"], observed["goal_position"], observed["position"]), (torque, goal, 427))
+            self.assertGreater(observed["updated"], 0)
+            self.assertIsNone(session.registers)
+            reads = [call.args[2:] for call in controls.read_registers.call_args_list]
+            self.assertNotIn((71, 16), reads)
+            if command != "release":
+                self.assertEqual(reads[:2], [(0, 67), (0xa2, 40)])
+
+        last_write = len(self.writes)
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            session.run("hold", dict(args, uid="different"))
+        self.assertEqual(len(self.writes), last_write)
+        self.assertNotIn("updated", session.overview)
+        self.assertIn("identity changed", session.overview["error"])
+        with patch.object(overview, "read", side_effect=OSError("Feedback timed out")):
+            session.run("hold", args)
+        self.assertEqual(session.overview, {"id": self.node, "error": "Feedback timed out"})
+        self.assertEqual(self.regs[40], 1)
 
     def test_native_modes_and_deliberate_zero_arm(self):
         for mode,address,raw in ((1,46,0x8014),(2,44,0x414),(3,42,0x8014),(4,44,0x414)):

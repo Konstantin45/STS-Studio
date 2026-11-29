@@ -403,12 +403,15 @@ void uart_dispatch(uint8_t *state)
 
     if (state[UART_PARAMS_LEFT]) {
         uint8_t bank = state[UART_PACKET_BUF];
-        if (bank == 0xa4 || bank == 0xa5) {
+        if (bank == 0xa4 || bank == 0xa5 || bank == 0xa9) {
             if (inst == INST_WRITE) {
                 if (state[UART_PKT_ID] != 0xfe) {
                     uint8_t *payload = state + UART_PACKET_BUF + 1;
                     unsigned size = state[UART_PARAMS_LEFT] - 1;
-                    if (bank == 0xa5) motion_command(payload, size);
+                    if (bank == 0xa9) {
+                        if (state[UART_PKT_ID] == state[UART_SERVO_ID]) route_command(payload, size);
+                    }
+                    else if (bank == 0xa5) motion_command(payload, size);
                     else profile_command(payload, size);
                 }
                 goto send_default;

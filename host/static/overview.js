@@ -1,7 +1,9 @@
 'use strict';
 const Overview = (() => {
   const el=id=>document.getElementById(id);
-  let current=null, device=null, scope='', lastMode='', lastLoop='', lastSetting='', sending=false, queuedRelease=false;
+  let current=null, device=null, scope='', lastMode='', lastLoop='', lastSetting='';
+  let sending='', queuedRelease=null, queuedMove=null, moveFeedbackUntil=0, feedbackPort='';
+  let shortest=false, routeSupported=false;
   const text=(id,value)=>{el(id).textContent=value;};
   const number=(id)=>Number(el(id).value);
   const modeNumber=()=>current?.mode ?? 0;
@@ -19,11 +21,19 @@ const Overview = (() => {
     dragging=null;
     gestureScope=null;
   }
-  function commitDial() {
-    const submit=gestureScope!==null && gestureScope===scope && !el('ov-go').disabled &&
-      !sending && modeNumber()===0 && state?.view==='monitor' && Date.now()/1000-current.updated<4;
+  function cancelDialCommands() {
     clearGesture();
-    if (submit) el('ov-motion').requestSubmit(el('ov-go'));
+    queuedMove=null;
+    moveFeedbackUntil=0;
+  }
+  function canMove() {
+    return current && Date.now()/1000-current.updated<4 && modeNumber()===0 && !queuedRelease &&
+      state?.view==='monitor' && !el('ov-go').disabled && (!sending || sending==='move');
+  }
+  function commitDial() {
+    const submit=gestureScope!==null && gestureScope===scope && canMove();
+    clearGesture();
+    if (submit) el('ov-motion').requestSubmit();
   }
   function paintDraft() {
     const valid=target.value!=='' && target.validity.valid && !!current && modeNumber()===0;
@@ -64,8 +74,8 @@ const Overview = (() => {
     commitDial();
   };
   dial.onpointercancel=dial.onlostpointercapture=dial.onblur=clearGesture;
-  document.addEventListener('studio-view-changed',clearGesture);
-  window.addEventListener('blur',clearGesture);
+  document.addEventListener('studio-view-changed',cancelDialCommands);
+  window.addEventListener('blur',cancelDialCommands);
   const angleKeys={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1};
   dial.onkeydown=event=>{
     if (dial.getAttribute('aria-disabled')==='true' || dragging!==null) return;
@@ -91,16 +101,30 @@ const Overview = (() => {
   fader.oninput=()=>{if(!fader.disabled){speed.value=fader.value;paintDraft();}};
   target.oninput=speed.oninput=paintDraft;
   function render(s, selected, calActive, maintaining) {
-    device=selected;
-    current=s.source==='live' && s.overview?.id===selected?.id && !s.overview?.error && s.overview?.updated ? s.overview : null;
     const online=s.source==='live' && selected?.model==='9.3';
-    const fresh=current && Date.now()/1000-current.updated<4 && !s.scanning;
-    const allow=Boolean(fresh && !calActive && !maintaining && !sending);
+    const sameDevice=online && s.port===feedbackPort && selected.id===device?.id && selected.uid===device?.uid;
+    if (!sameDevice) {
+      cancelDialCommands();
+      shortest=false;
+    }
+    // Older running hosts briefly return an empty overview after an absolute move.
+    const feedback=s.overview;
+    const awaitingSample=sameDevice && !s.error && feedback?.id==null && !feedback?.error &&
+      (sending==='move' || performance.now()<moveFeedbackUntil);
+    if (online && feedback?.id===selected.id && !feedback.error && feedback.updated) current=feedback;
+    else if (!awaitingSample) current=null;
+    device=selected;
+    feedbackPort=s.port;
+    const fresh=current && Date.now()/1000-current.updated<4 && !s.scanning && !s.error;
+    const allow=Boolean(fresh && !calActive && !maintaining && !queuedRelease && (!sending || sending==='move'));
     const mode=modeNumber(), position=mode===0, step=mode===3;
     const supported=Boolean(current?.mode_options?.length);
     const released=allow && current.torque===0 && current.lock===1 && !current.alarm && !current.pending;
     const held=allow && current.torque===1 && !current.alarm && !current.pending && current.lock===1;
-    if (!held) gestureScope=null;
+    if (!held) {
+      gestureScope=null;
+      queuedMove=null;
+    }
     const stamp=[s.port,selected?.uid,selected?.id,mode].join('/');
     const diagnostic=s.overview?.error || s.error;
     const status=calActive?'Calibration in progress':maintaining?'Firmware update in progress':
@@ -119,11 +143,30 @@ const Overview = (() => {
     text('ov-speed-feedback',fresh?current.speed+' STS':'—');
     text('ov-limit-value',fresh?(current.limit/10).toFixed(1)+'%':'—');
     const safeMode=position || supported && mode>=1 && mode<=4;
-    el('ov-release').disabled=!online || calActive || maintaining || Boolean(s.scanning);
-    el('ov-arm').disabled=!released || !safeMode || (!position && (current.limit<=0 || (mode===4 && current.current==null)));
+    const torque=el('ov-torque');
+    const torqueKnown=Boolean(fresh && [0,1].includes(current.torque));
+    const off=torqueKnown && current.torque===0;
+    const arming=sending==='hold' || sending==='drive_arm';
+    const releasing=sending==='release' || !!queuedRelease;
+    const canArm=released && safeMode && (position || (current.limit>0 && (mode!==4 || current.current!=null)));
+    torque.dataset.action=off && !arming?'arm':'release';
+    torque.disabled=!online || calActive || maintaining || Boolean(s.scanning) || releasing ||
+      (torque.dataset.action==='arm' && !canArm);
+    torque.setAttribute('aria-pressed',torqueKnown?String(!off):'mixed');
+    text('ov-torque-state',releasing?'Releasing…':arming?'Enabling…':torqueKnown?(off?'Off':'On'):'—');
+    torque.title=torque.dataset.action==='release'?'Release torque':position?'Hold current position':'Enable at zero';
+    routeSupported=Boolean(s.routed_moves && (selected?.caps & 128));
+    const route=el('ov-route');
+    route.hidden=!position;
+    route.disabled=!allow || !position || !routeSupported || current.resolution!==1 || Boolean(current.config & 16);
+    route.setAttribute('aria-pressed',String(shortest));
+    text('ov-route-icon',shortest?'↻':'↔');
+    text('ov-route-name',shortest?'Shortest':'Scale');
+    route.title=routeSupported?'Choose the shortest arc or follow the 0–359° scale.':
+      'Scale path. Shortest path requires circular routing support from Studio and the servo.';
     el('ov-go').disabled=!held || !safeMode;
-    text('ov-arm',position?'Hold current position':'Enable at zero');
-    text('ov-go',position?'Move to target':step?'Move by step':'Set drive');
+    el('ov-go').hidden=position;
+    if (!position) text('ov-go',step?'Move by step':'Set drive');
     const unit= ['Target (°)','Signed speed (STS)','Signed PWM','Relative step (counts)','Signed current (ADC)'][mode] || 'Setpoint';
     text('ov-target-label',unit);
     el('ov-speed-field').hidden=!(position || step);
@@ -173,38 +216,77 @@ const Overview = (() => {
     if (id!==lastSetting) {input.value=fresh?setting:'';input.max=address===48?100:254;input.step=address===48?.1:1;lastSetting=id;}
     el('ov-setting').disabled=!released;input.disabled=!released;
     el('ov-setting-apply').disabled=!released || !input.value || number('ov-setting-value')===setting;
-    text('ov-hint',!fresh?'':position?(current.torque===0?'Torque released':'Device goal '+(current.goal_position*360/4096).toFixed(2)+'°'):
+    text('ov-hint',!fresh?'':position?(current.torque===0?'':'Device goal '+(current.goal_position*360/4096).toFixed(2)+'°'):
       step?'Remaining '+current.position+' counts':mode===4?'Peak-current ADC goal persists until Release.':'Setpoint persists until Release.');
   }
   async function command(name,args) {
     if (!device) return;
-    if (sending) { if (name==='release') queuedRelease=true; return; }
     const addressed={id:device.id,uid:device.uid};
-    sending=true;
+    const initialScope=scope;
+    if (name==='release') {
+      cancelDialCommands();
+      if (sending) { queuedRelease=addressed; return; }
+    }
+    if (name==='move' && !canMove()) return;
+    if (sending) {
+      if (name==='move' && sending==='move') queuedMove={scope,args};
+      return;
+    }
+    sending=name;
     try {
-      await api(name,{...addressed,...args});
+      while (true) {
+        await api(name==='move' && args.route?'move_routed':name,{...addressed,...args});
+        if (name!=='move') break;
+        if (scope===initialScope) moveFeedbackUntil=performance.now()+1500;
+        const next=queuedMove;
+        queuedMove=null;
+        if (!next || scope!==initialScope || next.scope!==scope || !canMove()) break;
+        args=next.args;
+      }
       notice('');
-    } catch (error) { notice(error.message); }
+    } catch (error) {
+      cancelDialCommands();
+      notice(error.message);
+    }
     finally {
       if (queuedRelease) {
-        queuedRelease=false;
-        try { await api('release',{...addressed,keep_view:true}); } catch (error) { notice(error.message); }
+        const release=queuedRelease;
+        queuedRelease=null;
+        sending='release';
+        moveFeedbackUntil=0;
+        try { await api('release',{...release,keep_view:true}); } catch (error) { notice(error.message); }
       }
-      sending=false;await refresh();
+      const refreshNow=sending!=='move' || !moveFeedbackUntil;
+      queuedRelease=null;
+      sending='';
+      if (refreshNow) await refresh();
     }
   }
   el('ov-mode-form').onsubmit=e=>{e.preventDefault();if(current)command('operating_mode_set',{expected:current.mode,value:number('ov-mode')});};
   el('ov-loop-form').onsubmit=e=>{e.preventDefault();if(current)command('control_loop_set',{expected:current.loop,value:number('ov-loop')});};
   el('ov-mode').onchange=el('ov-loop').onchange=el('ov-setting').onchange=el('ov-setting-value').oninput=()=>{if(state)window.render();};
-  el('ov-release').onclick=()=>command('release',{keep_view:true});
-  el('ov-arm').onclick=()=>{
-    if (modeNumber()!==0) command('drive_arm',{mode:modeNumber()});
-    else if (speed.reportValidity()) command('hold',{speed:rawSpeed(),keep_view:true});
+  el('ov-torque').onclick=()=>{
+    if (el('ov-torque').dataset.action==='release') command('release',{keep_view:true});
+    else if (!sending) {
+      if (modeNumber()!==0) command('drive_arm',{mode:modeNumber()});
+      else if (speed.reportValidity()) command('hold',{speed:rawSpeed(),keep_view:true});
+    }
+    if (state) window.render();
+  };
+  el('ov-route').onclick=()=>{
+    if (el('ov-route').disabled) return;
+    shortest=!shortest;
+    if (state) window.render();
   };
   el('ov-motion').onsubmit=e=>{
     e.preventDefault();
     if (el('ov-go').disabled || !el('ov-motion').reportValidity()) return;
-    if (modeNumber()===0) command('move',{position:Math.round(number('ov-target')*4096/360),speed:rawSpeed(),keep_view:true});
+    if (modeNumber()===0) {
+      const args={position:Math.round(number('ov-target')*4096/360),speed:rawSpeed(),keep_view:true};
+      if (routeSupported && current.resolution===1 && !(current.config & 16)) args.route=shortest?'shortest':'scale';
+      else if (shortest) { notice('Shortest path is unavailable for this device configuration.'); return; }
+      command('move',args);
+    }
     else command('drive_set',{mode:modeNumber(),value:number('ov-target'),speed:rawSpeed(),request_id:crypto.randomUUID()});
   };
   el('ov-setting-form').onsubmit=e=>{

@@ -47,12 +47,14 @@ Commands use native immediate unicast WRITE. Readbacks use native unicast READ. 
 | --- | --- |
 | 0xA0 | Existing Dual feedback overrides and telemetry. WRITE 7 or 8 bytes with torque off. READ 32, 36 or 40 bytes. |
 | 0xA1 | READ 60 or 70. `DS`, version, reserved byte, then 14 u32 fields containing clock Hz, sample tick, motor sequence/errors/tick/max gap, output sequence/errors/tick/max gap, signed unwrapped motor count, packed motor/output raw angles, goal and PWM interrupt count. At offset 60, DS2 adds PWM transition tick, sequence and signed i16 duty. |
-| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8, current bus ID u8 and four reserved bytes. Features are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM selection of staged calibration for a physical trial. |
+| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8 and current bus ID u8. Byte 23 flags are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM profile trial, 64=extended precision profile when supported and 128=position routes. Byte 38 bit 0 advertises shaft kinematics. |
 | 0xA3 | READ 32. `SP 01`, last result u8, active generation u32, committed CRC u32, last request token u32, staging token u32, next byte offset u16, status flags u8, last opcode u8, active transaction token u32, previous valid generation u32. Flag values are 1=staging, 2=verified, 4=previous available, 8=trial active. |
 | 0xA4 | WRITE a profile command from the table below. |
 | 0xA5 | WRITE a motion command, or READ 32 for status. |
 | 0xA6 | READ 32. `SF 01 00`, 12-byte NUL-padded ASCII version, 16-byte build ID derived from the source hash, pinned revision and compiler version. The manifest separately gives SHA-256 of the actual binaries. |
 | 0xA7 | READ 16. `PX 01 00`, runtime base-profile CRC, staged CRC or zero, committed generation (all u32). Use 0xA0 for individual volatile overrides. |
+| 0xA9 | Position route, advertised by bit 128 in 0xA2 byte 23. WRITE 21 bytes: route u8 (0 = Scale, 1 = Shortest), nonzero request token u32, 12-byte UID, target u16 in 0–4095 and speed u16 in 1–4095 native units. READ 16 bytes: `RT 01`, result u8, token u32, accepted unwrapped native goal i32, requested target u16 and speed u16. |
+| 0xAA | READ 72 when bit 0 at byte 38 of 0xA2 is set. Returns both shafts' signed displacement, RPM, angular speed and acceleration from the servo. See Shaft kinematics below. |
 | 0xB0–0xB8 | READ the committed profile, including default values at generation zero. Addresses 0xB0–0xB7 return 32 bytes each. 0xB8 returns eight. |
 
 The 264-byte magnetic profile starts with eight u8 values in order: schema=1, controller (0=native or 1=Dual), outer position gain, inner speed P, speed I, PWM cap in tens, rotor compensation percentage and reserved=0. Allowed ranges are 1–64 for both P gains, 0–120 for I, 1–100 for the cap and 0–100 for the percentage. The remaining bytes are 128 interleaved signed int8 force and friction pairs at absolute MT6701 phase knots. Zero percentage disables both map contributions.
@@ -86,3 +88,24 @@ Sequence numbers begin at 1 after ARM. A repeated or late request cannot extend 
 A 32-byte status read contains `SM 01`, result u8, token u32, last accepted sequence u16, state u8, last stop reason u8, current device tick u32, deadline u32, native origin u16, raw output origin u16, stop tick u32 and low/high limits u16. States are idle=0, armed=1, moving=2, pulsing=3 and finished=4. Stop reasons are clear=0, explicit=1, deadline=2, stale/failed encoder=3, travel=4, alarm=5, native state changed=6 and burst limit=7. Command results are 0=OK, 1=invalid, 2=wrong UID, 3=busy, 4=wrong state/token, 5=out of range, 6=unhealthy and 7=sequence mismatch.
 
 The current snapshot, a local sensor freshness deadline and the timer interrupt protect an accepted session if the host stalls. Release restores the saved speed, cap and mode, clears pending native motion flags and anchors the ordinary goal at the stopped position. Full-revolution calibration through the zero crossing needs a separately qualified multi-turn extension. Bounded v1 moves cover short paths on one side of that crossing.
+
+### Position routes
+
+Each 0xA9 write addresses one servo in position mode with torque already enabled, EEPROM locked, and fresh output feedback. Scale follows the native 0–4095 scale in the measured turn. Shortest chooses the equivalent target within half a turn of the measured output. An exact half turn moves in the increasing direction. Both use the configured position offset and polarity, a resolution divisor of one and ordinary 12-bit position reporting. Native PID and Dual feedback share the chosen trajectory. The command changes RAM only.
+
+The servo accepts a route inside the configured sector, including both endpoints. Crossing zero requires the full 0–4095 limits. Results are 0 for accepted, 1 for malformed input or token conflict, 2 for UID mismatch, 3 for busy or unhealthy and 4 for incompatible scale, travel or speed. Match a successful readback to the request token and setpoints. An identical repeat of the latest token returns its prior result without applying another move. A standard position write continues to follow the native scale in the current turn, including after a circular move. Release and calibration commands retain their existing behavior.
+
+### Shaft kinematics
+
+Register 0xAA starts with `SK 01 00` and a u32 snapshot tick at 6 MHz. It contains two 32-byte records, first MT6701 motor and then AS5600 output. Each record packs `<IIqiiiHBB` in little-endian order.
+
+| Field | Meaning |
+| --- | --- |
+| Two u32 ticks | Latest accepted encoder sample and endpoint of the most recent velocity window |
+| i64 displacement | Signed encoder counts since the current measurement origin. Divide by 16,384 on the motor or 4,096 on the output for signed revolutions. |
+| Three i32 measurements | Speed in °/s, RPM and acceleration in °/s², each multiplied by 16. Positive follows increasing raw encoder angle on that shaft. |
+| u16 epoch, u8 valid, u8 reserved | Epoch 1 begins with the first accepted sample after power-up. Bits 0, 1 and 2 mark valid displacement, speed/RPM and acceleration respectively. |
+
+The servo unwraps each consecutive sample and uses each shaft's acquisition timestamps independently of host polling. A gap over 1.5 ms on the motor or 4 ms on the output, a half-turn ambiguity, or a changing angle with a duplicate timestamp starts a new epoch with zero displacement. A stale sensor clears that shaft's validity until fresh data arrives. A continuous interval assumes less than half a revolution between consecutive samples. The 16-bit epoch wraps to 1. After reconnecting, check the epoch and device time before joining records.
+
+Speed uses a window of at least 20 ms. After the first window, each update averages the new measured velocity and the previous filtered velocity. Acceleration uses the difference of successive filtered velocities and their elapsed device time. The first valid acceleration needs two windows. RPM is one sixth of angular speed in °/s. Missing values have cleared validity bits.

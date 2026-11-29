@@ -69,6 +69,12 @@ SPECS = {
         {"id": INTEGER, "position": INTEGER, "speed": INTEGER},
         ["id", "position", "speed"],
     ),
+    "move_routed": (
+        "Move one held servo to a single-turn target. Scale follows the numbered scale. Shortest can cross zero on supported full-turn servos.",
+        {"id": INTEGER, "uid": STRING, "position": INTEGER, "speed": INTEGER,
+         "route": {"type": "string", "enum": ["scale", "shortest"]}},
+        ["id", "position", "speed", "route"],
+    ),
     "release": ("Release torque and read back the torque register.", {"id": INTEGER}, ["id"]),
     "calibrate": (
         "Start a bounded calibration run on the selected physical axis.",
