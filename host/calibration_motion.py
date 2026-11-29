@@ -59,7 +59,14 @@ class Motion:
                 raise ValueError("Servo reported an origin outside the selected range")
             return self
         except BaseException:
-            self.release()
+            # A rejected ARM can belong to another caller. STOP is a device-wide
+            # emergency release, so resolve ambiguous acceptance by token first.
+            with self.session.lock:
+                if self.port is self.session.serial:
+                    current=device.read_registers(self.port,self.node,0xa5,32)
+                    self.armed=(current[:3]==b"SM\1" and int.from_bytes(current[4:8],"little")==self.token)
+                    if self.armed:
+                        self.release()
             raise
 
     def release(self):

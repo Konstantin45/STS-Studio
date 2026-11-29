@@ -20,9 +20,9 @@ import studio
 from traces import MASK, Trace, load_trace
 
 
-def status(node,payload):
-    body=bytes((node,len(payload)+2,0))+payload
-    return b'\xff\xff'+body+bytes((~sum(body)&255,))
+def status(node, payload):
+    body = bytes((node, len(payload) + 2, 0)) + payload
+    return b"\xff\xff" + body + bytes((~sum(body) & 255,))
 
 
 class FakeWire:
@@ -31,101 +31,150 @@ class FakeWire:
         self.sent = []
         self.closed = False
 
-    def reset_input_buffer(self): self.buffer.clear()
-    def close(self): self.closed = True
-    def flush(self): pass
+    def reset_input_buffer(self):
+        self.buffer.clear()
+
+    def close(self):
+        self.closed = True
+
+    def flush(self):
+        pass
+
     @property
-    def in_waiting(self): return len(self.buffer)
-    def read(self,n):
+    def in_waiting(self):
+        return len(self.buffer)
+
+    def read(self, n):
         result = self.buffer[:n]
         del self.buffer[:n]
         return bytes(result)
 
-    def write(self,packet):
+    def write(self, packet):
         self.sent.append(packet)
         node, instruction, addr = packet[2], packet[4], packet[5]
         if instruction == 3:
             return len(packet)
         n = packet[6]
-        if addr == 3: payload = bytes((9,3,node))
-        elif addr == 0xa2:
-            payload=bytearray(40)
-            payload[:4]=b'SC\1\0'
-            payload[4:16]=b'EXAMPLE-UNIT'
-            struct.pack_into('<HH',payload,16,32,4)
-            payload[20:24]=bytes([1,1,2,15])
-            struct.pack_into('<IIHBB',payload,24,2,6_000_000,264,32,node)
-        elif addr==0xa1:
-            payload=b'DS\2\0'+struct.pack('<14I',6_000_000,20000,10,0,19950,0,5,0,19850,0,0xfffffff0,1500<<16|66,5,0)+b'\0'*10
-        else: payload=b'\0'*n
-        self.buffer.extend(packet+b'\x7f'+status(node,b'')+status(node,payload))
+        if addr == 3:
+            payload = bytes((9, 3, node))
+        elif addr == 0xA2:
+            payload = bytearray(40)
+            payload[:4] = b"SC\1\0"
+            payload[4:16] = b"EXAMPLE-UNIT"
+            struct.pack_into("<HH", payload, 16, 32, 4)
+            payload[20:24] = bytes([1, 1, 2, 15])
+            struct.pack_into("<IIHBB", payload, 24, 2, 6_000_000, 264, 32, node)
+        elif addr == 0xA1:
+            payload = (
+                b"DS\2\0"
+                + struct.pack(
+                    "<14I",
+                    6_000_000,
+                    20000,
+                    10,
+                    0,
+                    19950,
+                    0,
+                    5,
+                    0,
+                    19850,
+                    0,
+                    0xFFFFFFF0,
+                    1500 << 16 | 66,
+                    5,
+                    0,
+                )
+                + b"\0" * 10
+            )
+        else:
+            payload = b"\0" * n
+        self.buffer.extend(packet + b"\x7f" + status(node, b"") + status(node, payload))
         return len(packet)
 
 
 class Tests(unittest.TestCase):
     def test_native_settings_lock_and_manual_motion(self):
-        raw=bytearray(87)
-        raw[3:6]=bytes((9,3,17))
-        raw[11:13]=(4095).to_bytes(2,'little')
-        raw[55]=1
-        raw[56:58]=(430).to_bytes(2,'little')
-        def write(_,node,addr,payload):
-            self.assertEqual(node,17)
-            if addr<40:self.assertEqual(raw[55],0)
-            raw[addr:addr+len(payload)]=payload
-        selected=SimpleNamespace(serial=object(),selected=17,scanning=[])
-        def run(command,**kw):return controls.execute(selected,command,dict(id=17,**kw))
-        with patch.object(controls,'read_registers',side_effect=lambda _,n,a,s:bytes(raw[a:a+s])),patch.object(controls,'send_write',side_effect=write):
-            self.assertEqual(run('registers')['position'],430)
-            self.assertEqual(run('register_set',address=21,value=4,expected=0)['lock'],1)
-            with self.assertRaises(ValueError):run('register_set',address=21,value=5,expected=0)
-            with self.assertRaises(ValueError):run('move',speed=32,position=435)
-            self.assertEqual(run('hold',speed=32)['target'],430)
-            self.assertEqual(run('move',speed=32,position=435)['torque'],1)
-            with self.assertRaises(ValueError):run('register_set',address=21,value=5,expected=4)
-            with self.assertRaises(ValueError):run('move',speed=32,position=4096)
-            self.assertEqual(run('release')['torque'],0)
+        raw = bytearray(87)
+        raw[3:6] = bytes((9, 3, 17))
+        raw[11:13] = (4095).to_bytes(2, "little")
+        raw[55] = 1
+        raw[56:58] = (430).to_bytes(2, "little")
+
+        def write(_, node, addr, payload):
+            self.assertEqual(node, 17)
+            if addr < 40:
+                self.assertEqual(raw[55], 0)
+            raw[addr : addr + len(payload)] = payload
+
+        selected = SimpleNamespace(serial=object(), selected=17, scanning=[])
+
+        def run(command, **kw):
+            return controls.execute(selected, command, dict(id=17, **kw))
+
+        with (
+            patch.object(controls, "read_registers", side_effect=lambda _, n, a, s: bytes(raw[a : a + s])),
+            patch.object(controls, "send_write", side_effect=write),
+        ):
+            self.assertEqual(run("registers")["position"], 430)
+            self.assertEqual(run("register_set", address=21, value=4, expected=0)["lock"], 1)
+            with self.assertRaises(ValueError):
+                run("register_set", address=21, value=5, expected=0)
+            with self.assertRaises(ValueError):
+                run("move", speed=32, position=435)
+            self.assertEqual(run("hold", speed=32)["target"], 430)
+            self.assertEqual(run("move", speed=32, position=435)["torque"], 1)
+            with self.assertRaises(ValueError):
+                run("register_set", address=21, value=5, expected=4)
+            with self.assertRaises(ValueError):
+                run("move", speed=32, position=4096)
+            self.assertEqual(run("release")["torque"], 0)
 
     def test_stop_does_not_wait_for_serial_mutex(self):
-        session=studio.Session()
+        session = studio.Session()
         try:
-            signal=threading.Event()
+            signal = threading.Event()
             from types import SimpleNamespace
-            flow=SimpleNamespace(execute=lambda *args:signal.set())
-            with patch.object(studio,'calibration',return_value=flow):
+
+            flow = SimpleNamespace(execute=lambda *args: signal.set())
+            with patch.object(studio, "calibration", return_value=flow):
                 with session.lock:
-                    caller=threading.Thread(target=session.run,args=('calibration_stop',{'id':3}))
+                    caller = threading.Thread(target=session.run, args=("calibration_stop", {"id": 3}))
                     caller.start()
-                    self.assertTrue(signal.wait(.5))
+                    self.assertTrue(signal.wait(0.5))
                 caller.join()
         finally:
             session.close()
 
     def test_native_echo_address_and_descriptor(self):
-        port=FakeWire()
-        info=device.probe(port,17)
-        self.assertEqual((info['id'],info['caps'],info['chunk'],info['timed']),(17,15,32,2))
-        row,details=device.sample(port,info)
-        self.assertEqual(row,(20000,19950,-16,19850,1500))
-        self.assertFalse(details['motor_errors'])
-        self.assertTrue(all(p[2]==17 and p[4]==2 and sum(p[2:])&255==255 for p in port.sent))
-        device.send_write(port,17,0xa4,b'\x05')
-        self.assertEqual(port.sent[-1],bytes.fromhex('ffff110403a4053e'))
+        port = FakeWire()
+        info = device.probe(port, 17)
+        self.assertEqual((info["id"], info["caps"], info["chunk"], info["timed"]), (17, 15, 32, 2))
+        row, details = device.sample(port, info)
+        self.assertEqual(row, (20000, 19950, -16, 19850, 1500))
+        self.assertFalse(details["motor_errors"])
+        self.assertTrue(all(p[2] == 17 and p[4] == 2 and sum(p[2:]) & 255 == 255 for p in port.sent))
+        device.send_write(port, 17, 0xA4, b"\x05")
+        self.assertEqual(port.sent[-1], bytes.fromhex("ffff110403a4053e"))
 
     def test_native_linux_tty(self):
-        if os.name!='posix':self.skipTest('PTYs require POSIX')
-        try: import serial, pty, tty
-        except ImportError: self.skipTest('Install pyserial to exercise POSIX serial')
-        master,slave=pty.openpty()
+        if os.name != "posix":
+            self.skipTest("PTYs require POSIX")
+        try:
+            import serial, pty, tty
+        except ImportError:
+            self.skipTest("Install pyserial to exercise POSIX serial")
+        master, slave = pty.openpty()
         tty.setraw(slave)
-        port=serial.Serial(os.ttyname(slave),baudrate=1_000_000,timeout=.008)
+        port = serial.Serial(os.ttyname(slave), baudrate=1_000_000, timeout=0.008)
+
         def responder():
-            req=os.read(master,8)
-            os.write(master,req+status(req[2],bytes((9,3,42))))
-        thread=threading.Thread(target=responder)
+            req = os.read(master, 8)
+            os.write(master, req + status(req[2], bytes((9, 3, 42))))
+
+        thread = threading.Thread(target=responder)
         try:
             thread.start()
-            self.assertEqual(device.read_registers(port,42,3,3),bytes((9,3,42)))
+            self.assertEqual(device.read_registers(port, 42, 3, 3), bytes((9, 3, 42)))
         finally:
             port.close()
             thread.join(timeout=1)
@@ -133,60 +182,70 @@ class Tests(unittest.TestCase):
             os.close(master)
 
     def test_timer_rollover_and_recording(self):
-        trace=Trace(5)
-        for tick in (MASK-10,20,1):
-            trace.append((tick,(tick-2)&MASK,500,(tick-5)&MASK,150))
-        self.assertEqual(trace.segment,1)
-        self.assertEqual(trace.elapsed,31)
-        self.assertAlmostEqual(trace.points[1][0]-trace.points[1][2],3/6_000_000)
-        other=load_trace(trace.csv())
-        self.assertEqual(other.view(),trace.view())
-        with self.assertRaises(ValueError):load_trace('bad\n1')
+        trace = Trace(5)
+        for tick in (MASK - 10, 20, 1):
+            trace.append((tick, (tick - 2) & MASK, 500, (tick - 5) & MASK, 150))
+        self.assertEqual(trace.segment, 1)
+        self.assertEqual(trace.elapsed, 31)
+        self.assertAlmostEqual(trace.points[1][0] - trace.points[1][2], 3 / 6_000_000)
+        other = load_trace(trace.csv())
+        self.assertEqual(other.view(), trace.view())
+        with self.assertRaises(ValueError):
+            load_trace("bad\n1")
 
     def test_shared_http_and_mcp_session(self):
-        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,STS_STUDIO_HOME=directory):
-            session=studio.Session()
-            server=studio.ThreadingHTTPServer(('127.0.0.1',0),studio.Handler)
-            server.key='test-local-owner'
-            server.session=session
-            path=studio.session_file()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STS_STUDIO_HOME=directory):
+            session = studio.Session()
+            server = studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler)
+            server.key = "test-local-owner"
+            server.session = session
+            path = studio.session_file()
             path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(dict(port=server.server_port,key=server.key)))
-            thread=threading.Thread(target=server.serve_forever)
+            path.write_text(json.dumps(dict(port=server.server_port, key=server.key)))
+            thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                base=f'http://127.0.0.1:{server.server_port}/'
-                self.assertIn(b'<title>STS Studio',urlopen(base).read())
-                req=Request(base+'api',data=b'{}',headers={'Origin':'https://external.invalid'})
-                with self.assertRaises(HTTPError) as failed:urlopen(req)
-                self.assertEqual(failed.exception.code,403)
-                state=studio.call_session('state')
-                self.assertEqual(state['trace']['count'],1070)
-                csv=studio.call_session('export')['csv']
-                requests=[
-                    {'id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}},
-                    {'method':'notifications/initialized'},{'id':2,'method':'tools/list'},
-                    {'id':3,'method':'tools/call','params':{'name':'import','arguments':{'name':'from-mcp.csv','csv':csv}}},
-                    {'id':4,'method':'tools/call','params':{'name':'state'}}]
-                reader=io.StringIO(''.join(json.dumps(dict(jsonrpc='2.0',**r))+'\n' for r in requests))
-                output=io.StringIO()
-                mcp_server.serve(reader,output)
-                results=[json.loads(s)['result'] for s in output.getvalue().splitlines()]
-                self.assertTrue(any(t['name']=='profile_apply' for t in results[1]['tools']))
-                self.assertEqual(studio.call_session('state')['name'],'from-mcp.csv')
-                self.assertEqual(json.loads(results[-1]['content'][0]['text'])['source'],'file')
-                with patch.object(device,'open_port',return_value=FakeWire()):
-                    studio.call_session('connect',{'id':27,'port':'test'})
+                base = f"http://127.0.0.1:{server.server_port}/"
+                self.assertIn(b"<title>STS Studio", urlopen(base).read())
+                req = Request(base + "api", data=b"{}", headers={"Origin": "https://external.invalid"})
+                with self.assertRaises(HTTPError) as failed:
+                    urlopen(req)
+                self.assertEqual(failed.exception.code, 403)
+                state = studio.call_session("state")
+                self.assertEqual(state["trace"]["count"], 1070)
+                csv = studio.call_session("export")["csv"]
+                requests = [
+                    {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+                    {"method": "notifications/initialized"},
+                    {"id": 2, "method": "tools/list"},
+                    {
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "import", "arguments": {"name": "from-mcp.csv", "csv": csv}},
+                    },
+                    {"id": 4, "method": "tools/call", "params": {"name": "state"}},
+                ]
+                reader = io.StringIO("".join(json.dumps(dict(jsonrpc="2.0", **r)) + "\n" for r in requests))
+                output = io.StringIO()
+                mcp_server.serve(reader, output)
+                results = [json.loads(s)["result"] for s in output.getvalue().splitlines()]
+                self.assertTrue(any(t["name"] == "profile_apply" for t in results[1]["tools"]))
+                self.assertEqual(studio.call_session("state")["name"], "from-mcp.csv")
+                self.assertEqual(json.loads(results[-1]["content"][0]["text"])["source"], "file")
+                with patch.object(device, "open_port", return_value=FakeWire()):
+                    studio.call_session("connect", {"id": 27, "port": "test"})
                     import time
-                    until=time.monotonic()+2
-                    while time.monotonic()<until and not studio.call_session('state')['trace']['count']:
-                        time.sleep(.03)
-                    graph=studio.call_session('state')
-                    self.assertEqual(graph['selected'],27)
-                    self.assertGreater(graph['trace']['count'],0)
-                    with self.assertRaises(HTTPError):studio.call_session('demo')
-                    studio.call_session('disconnect')
-                    self.assertEqual(studio.call_session('state')['source'],'capture')
+
+                    until = time.monotonic() + 2
+                    while time.monotonic() < until and not studio.call_session("state")["trace"]["count"]:
+                        time.sleep(0.03)
+                    graph = studio.call_session("state")
+                    self.assertEqual(graph["selected"], 27)
+                    self.assertGreater(graph["trace"]["count"], 0)
+                    with self.assertRaises(HTTPError):
+                        studio.call_session("demo")
+                    studio.call_session("disconnect")
+                    self.assertEqual(studio.call_session("state")["source"], "capture")
             finally:
                 server.shutdown()
                 server.server_close()
@@ -194,5 +253,5 @@ class Tests(unittest.TestCase):
                 session.close()
 
 
-if __name__=='__main__':
+if __name__ == "__main__":
     unittest.main()
