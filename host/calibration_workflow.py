@@ -12,7 +12,7 @@ import uuid
 
 import device
 import profile_transactions as profiles
-from calibration_motion import CSV_FIELDS, Cancelled, Motion
+from calibration_motion import CSV_FIELDS, Cancelled, Motion, PulseExpired
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import motor_model, repeatability, rotor_map
@@ -154,20 +154,31 @@ class Run:
             if abs(guard.origin-self.center)>2:
                 guard.move(self.center,32,"recenter")
 
+    def drive_level(self, level, signs, label, step):
+        for attempt in (1, 2):
+            self.recenter()
+            try:
+                with self.arm() as guard:
+                    return guard.excitation(level,signs,f"{label}-attempt-{attempt}")
+            except PulseExpired:
+                # The guard has confirmed torque-off. Restart this level as a separate recording.
+                self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
+                if attempt == 2:
+                    raise PulseExpired(f"PWM {level} expired twice. Motor released. Check the host connection before retrying.")
+                self.progress("drive",step,60,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording")
+
     def drive(self):
         levels=[60-i-round(11*(i/29)**.5) for i in range(30)]
         repeats=[{},{}]
         for rep in range(2):
             for i,level in enumerate(levels):
                 self.progress("drive",len(levels)*rep+i,60,f"Motor identification, repeat {rep+1}, PWM {level}")
-                self.recenter()
                 rng=random.Random(3215+rep*len(levels)+i)
                 signs=[]
                 for _ in range(12):
                     sign=rng.choice((-1,1))
                     signs.extend((sign,-sign))
-                with self.arm() as guard:
-                    repeats[rep][level]=guard.excitation(level,signs,f"drive-{rep+1}-{level}")
+                repeats[rep][level]=self.drive_level(level,signs,f"drive-{rep+1}-{level}",len(levels)*rep+i)
         self.recenter()
         self.progress("drive",60,60,"Fitting and validating the time-stamped motor model")
         result=motor_model(*repeats)

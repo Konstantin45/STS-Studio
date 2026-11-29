@@ -11,6 +11,10 @@ class Cancelled(Exception):
     pass
 
 
+class PulseExpired(ValueError):
+    """The selected servo released an accepted PWM pulse at its own deadline."""
+
+
 class Motion:
     def __init__(self, run, stream):
         self.run = run
@@ -40,6 +44,10 @@ class Motion:
             device.send_write(self.port,self.node,0xa5,packet)
             status = device.read_registers(self.port,self.node,0xa5,32)
         magic, result, token, seq, state, reason = struct.unpack_from("<3sBIHBB",status)
+        if (expected_state == 3 and magic == b"SM\x01" and token == self.token
+                and state == 4 and reason == 2 and seq > 0
+                and ((result == 4 and seq == self.seq - 1) or (result == 0 and seq == self.seq))):
+            raise PulseExpired("The servo released the motor at the PWM pulse deadline.")
         if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state:
             raise ValueError(f"Servo rejected calibration command (result {result}, state {state}, reason {reason})")
         self.last_renewal=time.monotonic()
@@ -136,9 +144,12 @@ class Motion:
         for sign in signs:
             duty=sign*level
             self.seq+=1
-            self._command(struct.pack("<BIHhH",3,self.token,self.seq,duty,60),3)
-            # Finish comfortably before the servo's independent 60 ms expiry.
-            until=time.monotonic()+.023
+            sent=time.monotonic()
+            status=self._command(struct.pack("<BIHhH",3,self.token,self.seq,duty,60),3)
+            now,deadline=struct.unpack_from("<II",status,12)
+            remaining=((deadline-now)&0xffffffff)/device.TICK_HZ
+            # A delayed acknowledgement consumes the pulse budget too.
+            until=min(sent+.028, time.monotonic()+remaining-.030)
             while time.monotonic()<until:
                 rows.append(self.sample(label,"",duty))
         return rows
