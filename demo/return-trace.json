@@ -1,0 +1,45 @@
+{
+    "source":  "Unloaded bidirectional return on a modified STS3215",
+    "hardware":  "Output AS5600, motor MT6701, 345:1 gearbox",
+    "clock_hz":  6000000,
+    "output_cpr":  4096,
+    "motor_cpr":  16384,
+    "goals_counts":  [
+                         1535,
+                         1523,
+                         1511,
+                         1523
+                     ],
+    "legs":  [
+                 {
+                     "goal":  1535,
+                     "settled":  1535,
+                     "native_offset":  -4096,
+                     "peak_past_goal_counts":  1,
+                     "aligned":  231
+                 },
+                 {
+                     "goal":  1523,
+                     "settled":  1523,
+                     "native_offset":  -4096,
+                     "peak_past_goal_counts":  0,
+                     "aligned":  234
+                 },
+                 {
+                     "goal":  1511,
+                     "settled":  1511,
+                     "native_offset":  -4096,
+                     "peak_past_goal_counts":  0,
+                     "aligned":  236
+                 },
+                 {
+                     "goal":  1523,
+                     "settled":  1523,
+                     "native_offset":  -4096,
+                     "peak_past_goal_counts":  1,
+                     "aligned":  239
+                 }
+             ],
+    "samples":  1070,
+    "external_angle_reference":  false
+}

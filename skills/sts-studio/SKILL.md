@@ -1,0 +1,15 @@
+---
+name: sts-studio
+description: Operate the user's visible STS Studio session through MCP to inspect addressed servos, plot recordings, run commissioning and verify the active calibration.
+---
+
+# STS Studio
+
+Use the Studio MCP tools for the same session displayed in the window. Read `state` first and use `view` to show the operator a workspace page. A file, a demo and a live port have distinct `source` values. If Studio is offline, launch `python host/studio.py` from the checkout and connect the stdio server using the [host instructions](../../host/README.md). The running Studio process owns its port. Device IDs, health and capabilities come from that session.
+
+- **Review a recording.** Use `demo` or `import` for shaft traces and `analysis_demo` or `analysis_import` for fitted curves. Read `state.analysis` until the job finishes. Use the device acquisition times and the phase, direction and units given with each plot.
+- **Select a servo.** Use `ports`, `connect`, `scan` and `select`. Match the requested bus ID and, for calibration archives, the physical unit UID. Inspect `registers` for torque, lock, mode and native position. A stock servo can report standard position even when the extended descriptor is unavailable.
+- **Commission the selected axis.** Choose the requested stage and fixture. Confirm device support for timed DS2, a device-side motion guard, the fitted sensor pair and persistent profiles. Send `calibrate` with the selected ID, fixture, stage, bounded radius in output counts, and one request ID. A mounted return test requires the joint to be physically supported upon release. If the operator is reserving the Calibrate click, leave the selected device ready and observe `calibration_status` after they start. Reuse the same request ID after a client reconnect. To interrupt a run, send `calibration_stop`, wait for its terminal status and verify torque in the register table when the link is available.
+- **Interpret the result.** Use the run's decision and the verified generation to distinguish a retained profile, a tested candidate and an automatic commit. Read `profile_read` for the active UID, generation, CRC32 and payload. Report recording conditions and the source of the angle reference alongside repeatability. The 0.05° target needs an independent measurement for external mechanical verification.
+- **Normal control.** `hold` enables torque at the current position. `move` accepts native output counts and speed. Normal STS hold persists after disconnect. `release` addresses the selected servo and checks torque-off readback. Other connected joints have their own torque states.
+- **Maintenance.** Firmware transfer to a servo requires that servo to be physically isolated, its board selected and its release manifest verified. On profile-capable firmware, save the matching archive first. Use `servo_update` for that unit and `adapter_update` for an explicitly selected compatible adapter. Read `state.maintenance` through completion. If acknowledgement is lost, report the last confirmed state and check the device and installed build before another write.

@@ -1,0 +1,92 @@
+"""Offline regression cases for device time, calibration evidence and mechanical claims."""
+import math
+import unittest
+from pathlib import Path
+import csv
+from calibration import repeatability, rotor_map, shaft_report, optical_map
+from calibration.joint import gravity_fit, velocity_fit, reference_profile
+
+ROOT=Path(__file__).resolve().parents[2]
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_returns_require_an_external_error_bound(self):
+        rows = [dict(pair=i, approach=s, goal_deg=0, angle_deg=angle, source="feedback")
+                for i in range(3) for s,angle in (("below",359.99),("above",0.01))]
+        first = repeatability(rows)
+        self.assertAlmostEqual(first["worst_gap_deg"], .02)
+        self.assertEqual(first["status"], "external_reference_required")
+        for row in rows:
+            row.update(source="external", uncertainty_deg=.005)
+        self.assertEqual(repeatability(rows)["status"], "met_on_tested_pairs")
+        rows[0]["angle_deg"]=359.9
+        self.assertEqual(repeatability(rows)["status"], "exceeded_on_tested_pairs")
+        rows[0]["uncertainty_deg"]=None
+        self.assertEqual(repeatability(rows)["status"], "inconclusive")
+
+    def test_zero_wrap_and_stale_measurement(self):
+        rows=[]
+        for i in range(8):
+            time=(2**32-4+i)%2**32
+            rows.append(dict(tick=time,motor_tick=time,output_tick=time,rotor=i*345*4,output_raw=(4094+i)%4096))
+        result=shaft_report(rows)
+        self.assertLess(result["relative_peak_to_peak_deg"],1e-10)
+        self.assertEqual(result["samples"],8)
+        rows[3]["motor_tick"]=(rows[3]["tick"]-60001)%2**32
+        with self.assertRaisesRegex(ValueError,"stale"):
+            shaft_report(rows)
+
+    def test_real_dual_encoder_replay(self):
+        with (ROOT/"demo"/"return-trace.csv").open(newline="") as stream:
+            result=shaft_report(csv.DictReader(stream))
+        self.assertGreater(result["samples"],500)
+        self.assertGreater(result["output_travel_deg"],1)
+        self.assertLess(result["output_travel_deg"],4)
+
+    def test_compensation_requires_per_direction_evidence(self):
+        def sweep(shift):
+            return [dict(motor_raw=raw, effort=10*math.sin(2*math.pi*raw/16384)+8*side,
+                         direction=side) for side in (-1,1) for raw in range(shift,16384,64)]
+        tr, va = sweep(0), sweep(32)
+        result=rotor_map([tr],va)
+        self.assertTrue(result["improves_both"])
+        self.assertEqual(len(result["knots"]),128)
+        with self.assertRaisesRegex(ValueError,"coverage"):
+            rotor_map([tr],va[:256])
+
+    def test_optical_requires_simultaneous_ab(self):
+        with self.assertRaisesRegex(ValueError,"optical channels"):
+            optical_map([[0,2],[1,3],[2,4]], [[0,3],[1,4],[2,5]], constant_speed_start=2)
+
+    def test_pose_limits_keep_reference_and_direction(self):
+        captures=dict(reference_a=dict(count=1500,angle_deg=40),reference_b=dict(count=2012,angle_deg=-5),
+                      minimum=dict(count=1024),maximum=dict(count=2560))
+        profile=reference_profile(captures,margin_counts=10)
+        self.assertEqual((profile["reference_count"],profile["direction"],profile["min_count"],profile["max_count"]),
+                         (1500,-1,1034,2550))
+        captures["reference_b"]["angle_deg"]=3
+        with self.assertRaises(ValueError):reference_profile(captures,margin_counts=10)
+
+    def test_static_load_model_requires_independent_supported_poses(self):
+        rows=[]
+        for run,points in (("train",[-80,-40,0,40,80]),("test",[-60,-20,20,60])):
+            for q in points:
+                for side,friction in (("above",3),("below",-3)):
+                    rows.append(dict(run=run,pose_deg=q,speed_deg_s=0,approach=side,payload_kg=.2,
+                                effort_pwm=5+20*math.sin(math.radians(q))+friction))
+        result=gravity_fit(rows)
+        self.assertTrue(result["improves_constant"])
+        self.assertLess(result["candidate_rmse"],1e-10)
+        with self.assertRaises(ValueError):gravity_fit(rows[:2])
+        rows[-1]["payload_kg"]=.5
+        with self.assertRaisesRegex(ValueError,"payload"):gravity_fit(rows)
+
+    def test_positive_and_negative_velocity_gain(self):
+        rows=[]
+        for sign,gain in ((1,3),(-1,2)):
+            for run,speeds in (("train",[6,12,22]),("test",[10,18])):
+                for v in speeds:
+                    rows.append(dict(run=run,velocity_counts_s=sign*v,effort_pwm=sign*(gain*v+8)))
+        result=velocity_fit(rows)
+        self.assertTrue(result["improves_both"])
+        self.assertAlmostEqual(result["directions"]["negative"]["gain_pwm_per_count_s"],2.)

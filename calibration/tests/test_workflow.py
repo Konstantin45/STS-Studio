@@ -1,0 +1,188 @@
+"""Exercise Studio's real return worker against a clocked, addressed fake. No serial port."""
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"host"))
+import calibration_workflow as workflow
+
+
+class Servo:
+    uid="0102030405060708090a0b0c"
+    def __init__(self):
+        self.seconds=0.
+        self.node=3
+        self.position=self.goal=1000.
+        self.torque=self.state=self.seq=self.token=self.reason=0
+        self.speed=32
+        self.raw0=1084
+        self.origin=1000
+        self.log=[]
+
+    def monotonic(self):
+        self.seconds+=.0005
+        return self.seconds
+
+    def write(self, port, node, addr, data):
+        assert port is self and node==self.node and addr==0xa5
+        op,token=struct.unpack_from("<BI",data)
+        self.log.append(op)
+        if op==1:
+            self.token=token
+            self.state,self.seq=1,0
+            uid,lo,hi,cap=struct.unpack_from("<12sHHB",data,5)
+            assert uid.hex()==self.uid and lo<=self.position<=hi and cap<=120
+            self.origin=round(self.position)
+            self.raw0=(self.origin+84)%4096
+        else:
+            assert self.token==token
+            if op==5:
+                self.state,self.torque=4,0
+            else:
+                seq=struct.unpack_from("<H",data,5)[0]
+                assert seq==self.seq+1
+                self.seq=seq
+                if op==2:
+                    delta,self.speed=struct.unpack_from("<hH",data,7)
+                    self.goal=self.origin+delta
+                    self.state,self.torque=2,1
+                else:
+                    assert op==4 and self.state==2
+
+    def read(self, port, node, addr, length):
+        assert port is self and node==self.node
+        self.seconds+=.004
+        if self.torque:
+            self.position+=max(-.004*self.speed,min(.004*self.speed,self.goal-self.position))
+        now=round(self.seconds*6e6)&0xffffffff
+        if addr==40:
+            return bytes([self.torque])
+        if addr in (55,65):
+            return bytes([int(addr==55)])
+        if addr==0:
+            buf=bytearray(71)
+            for address,value in ((11,4095),(16,120),(48,120),(56,round(self.position))):
+                struct.pack_into("<H",buf,address,value)
+            buf[18],buf[55]=12,1
+            return bytes(buf)
+        if addr==0xa5:
+            return struct.pack("<3sBIHBBIIHHIHH",b"SM\x01",0,self.token,self.seq,self.state,self.reason,
+                               now,now+1500000,self.origin,self.raw0,now,968,1032)
+        assert addr==0xa1 and length==70
+        raw=round(self.position+84)%4096
+        rotor=round(self.position*4*345)
+        return b"DS\2\0"+struct.pack("<14IIIh",6000000,now,now,0,now,3000,now,0,now,6000,
+                                      rotor,raw*65536+rotor%16384,0,0,now,0,0)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_reference_capture_saves_uid_bound_mount_on_host(self):
+        uid=Servo.uid
+        regs=bytearray(71)
+        regs[18],regs[55]=12,1
+        struct.pack_into("<H",regs,11,4095)
+        def read(port,node,address,length):
+            self.assertEqual(node,3)
+            if address==0xa2:
+                caps=bytearray(40)
+                caps[:4]=b"SC\1\0"
+                caps[4:16]=bytes.fromhex(uid)
+                caps[35]=node
+                return bytes(caps)
+            return bytes(regs[address:address+length])
+        session=SimpleNamespace(serial=object(),selected=3,devices={3:{"uid":uid}})
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
+             patch("device.read_registers",side_effect=read),patch("device.send_write") as write, \
+             patch("joint_reference.time.sleep"):
+            for role,count,angle in (("reference_a",1500,40),("reference_b",2012,-5),("minimum",1024,None),("maximum",2560,None)):
+                struct.pack_into("<H",regs,56,count)
+                workflow.execute(session,"joint_capture",dict(id=3,role=role,angle_deg=angle,supported_load=True))
+            outcome=workflow.execute(session,"joint_save",dict(id=3,name="Elbow",payload_kg=.2))
+            profile=outcome["profile"]
+            self.assertEqual(json.loads(Path(profile["path"]).read_text())["min_count"],1034)
+            self.assertEqual(profile["direction"],-1)
+            regs[18]=140
+            with self.assertRaisesRegex(ValueError,"frame changed"):
+                workflow.execute(session,"joint_save",dict(id=3,name="Elbow",payload_kg=.2))
+            write.assert_not_called()
+
+    def test_real_worker_reports_encoder_only_and_releases(self):
+        servo=Servo()
+        profile={"uid":servo.uid,"generation":0,"payload_hex":bytes(264).hex()}
+        session=SimpleNamespace(lock=threading.RLock(),serial=servo,selected=3,scanning=[],closed=threading.Event(),
+                devices={3:dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2)},
+                trace=SimpleNamespace(append=lambda _:None))
+        args=dict(id=3,stage="returns",radius_counts=32,request_id="run-once")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
+             patch("calibration_motion.time",servo), patch("device.read_registers",servo.read), \
+             patch("device.send_write",servo.write), patch("profile_transactions._read",return_value=profile):
+            first=workflow.execute(session,"calibrate",args)
+            session.calibration_run.thread.join(8)
+            end=workflow.status(session)
+            self.assertEqual(end["state"],"completed",end["message"])
+            self.assertEqual(end["metrics"]["returns"]["status"],"external_reference_required")
+            self.assertEqual(servo.torque,0)
+            self.assertEqual(servo.log.count(1),servo.log.count(5))
+            self.assertEqual(servo.log.count(2),12)
+            self.assertEqual(workflow.execute(session,"calibrate",args)["run_id"],first["run_id"])
+            record=json.loads((Path(end["directory"])/"result.json").read_text())
+            self.assertEqual(record["id"],3)
+
+    def test_unqualified_fixtures_rejected_before_any_command(self):
+        session=SimpleNamespace(serial=object(),selected=3,scanning=[],devices={3:dict(timed=2,caps=63,board=1,motor=1,output=2)})
+        for args in (dict(stage="rotor",fixture="mounted"),dict(stage="returns",fixture="mounted")):
+            with self.assertRaisesRegex(ValueError,"supported load"):
+                workflow.execute(session,"calibrate",dict(args,id=3,request_id="preflight"))
+
+    def test_candidate_is_committed_only_after_every_planned_stage(self):
+        original=b"\1"+bytes(263)
+        candidate=bytearray(original)
+        candidate[1]=1
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,closed=threading.Event(),lock=threading.RLock())
+        run=workflow.Run(session,{},servo.node,servo.uid,"rotor","bare",32)
+        run.active=dict(uid=servo.uid,generation=2,payload_hex=original.hex())
+        run.center=1000
+        def trial(label,reverse):
+            candidate_run="candidate" in label
+            score=1 if candidate_run else 2
+            return {s:dict(mean_abs_counts=score,rms_pwm=score,final_counts=1000) for s in ("above","below")}
+        with tempfile.TemporaryDirectory() as tmp, patch("profile_transactions.stage_candidate",return_value=44), \
+             patch("profile_transactions.preview_candidate") as preview, patch.object(run,"returns",side_effect=trial), \
+             patch("profile_transactions._read",return_value=run.active), patch("device.read_registers",servo.read), \
+             patch("profile_transactions.commit_candidate",return_value=dict(run.active,generation=3,payload_hex=candidate.hex())) as commit:
+            run.directory=Path(tmp)
+            run.compare_candidate(bytes(candidate))
+            self.assertEqual(preview.call_count,2)
+            commit.assert_not_called()
+            run.stop.set()
+            with self.assertRaises(workflow.Cancelled):run.finish()
+            commit.assert_not_called()
+            run.stop.clear()
+            run.finish()
+            commit.assert_called_once()
+            self.assertIsNone(run.tx)
+
+    def test_losing_direction_retains_the_committed_profile(self):
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,closed=threading.Event(),lock=threading.RLock())
+        run=workflow.Run(session,{},3,servo.uid,"rotor","bare",32)
+        run.active=dict(uid=servo.uid,generation=2,payload_hex=bytes(264).hex())
+        run.center=1000
+        def trial(label,reverse):
+            cand="candidate" in label
+            return {s:dict(mean_abs_counts=(1 if s=="above" else 3) if cand else 2,rms_pwm=10,final_counts=1000)
+                    for s in ("above","below")}
+        with tempfile.TemporaryDirectory() as tmp, patch("profile_transactions.stage_candidate",return_value=77), \
+                patch("profile_transactions.preview_candidate"),patch.object(run,"returns",side_effect=trial):
+            run.directory=Path(tmp)
+            run.compare_candidate(bytes([1])*264)
+            self.assertIsNone(run.candidate)
+            self.assertEqual(run.tx,77)  # Worker discards the staged slot on exit.

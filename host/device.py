@@ -1,0 +1,119 @@
+"""Addressed, read-only Feetech STS transport and timed diagnostic samples."""
+import struct
+import time
+
+TICK_HZ = 6_000_000
+MASK = (1 << 32) - 1
+
+
+def ports():
+    try:
+        from serial.tools.list_ports import comports
+    except ImportError:
+        return []
+    return sorted(p.device for p in comports())
+
+
+def open_port(name, baud):
+    try:
+        import serial
+    except ImportError as exc:
+        raise ValueError("Install pyserial to use a serial port.") from exc
+    if name not in ports():
+        raise ValueError("Choose a port reported by this operating system.")
+    connection = serial.Serial(port=None, baudrate=baud, timeout=.008, write_timeout=.15)
+    connection.dtr = connection.rts = False
+    connection.port = name
+    connection.open()
+    return connection
+
+
+def read_registers(port, node, address, length):
+    if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= length <= 250:
+        raise ValueError("Invalid addressed read.")
+    body = bytes((node, 4, 2, address, length))
+    frame = b'\xff\xff' + body + bytes((~sum(body) & 255,))
+    port.reset_input_buffer()
+    port.write(frame)
+    buffer = bytearray()
+    end = time.monotonic() + .065
+    while time.monotonic() < end:
+        buffer.extend(port.read(max(1, min(512, port.in_waiting))))
+        while len(buffer) >= 4:
+            if buffer[:2] != b'\xff\xff' or buffer[2] != node:
+                del buffer[0]
+                continue
+            size = buffer[3] + 4
+            if size not in (len(frame), length + 6, 6):
+                del buffer[0]
+                continue
+            if len(buffer) < size:
+                break
+            packet = bytes(buffer[:size])
+            del buffer[:size]
+            if packet == frame or sum(packet[2:]) & 255 != 255:
+                continue
+            if size == 6 and packet[4] == 0:
+                continue  # A preceding register write may have returned a late acknowledgement.
+            if packet[4] or size != length + 6:
+                raise ValueError(f"ID {node} returned STS status 0x{packet[4]:02x}.")
+            return packet[5:-1]
+    raise TimeoutError(f"No valid reply from ID {node}.")
+
+
+def send_write(port, node, address, payload):
+    if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= len(payload) <= 250:
+        raise ValueError("Invalid addressed write.")
+    body=bytes((node,len(payload)+3,3,address))+bytes(payload)
+    packet=b'\xff\xff'+body+bytes((~sum(body)&255,))
+    if port.write(packet)!=len(packet):
+        raise OSError("Incomplete STS register write.")
+    port.flush()
+
+
+def probe(port, node):
+    model = read_registers(port, node, 3, 3)
+    if model[-1] != node:
+        raise ValueError("Address and reported ID differ.")
+    device = dict(id=node, model=f"{model[0]}.{model[1]}", timed=0, chip=None)
+    if model[:2] == b'\x09\x03':
+        try:
+            description = read_registers(port, node, 0xa2, 40)
+        except (TimeoutError, ValueError):
+            description = b''
+        if description[:4] == b'SC\x01\0' and description[35] == node:
+            flash, ram = struct.unpack_from('<HH', description, 16)
+            board, motor, output, flags = description[20:24]
+            generation, clock = struct.unpack_from('<II', description, 24)
+            device.update(uid=description[4:16].hex(), flash_kib=flash, ram_kib=ram, board=board,
+                          motor=motor, output=output, caps=flags, generation=generation, clock=clock,
+                          profile_bytes=int.from_bytes(description[32:34], 'little'), chunk=description[34])
+            if board == 1:
+                device['chip'] = 'GD32F130F6 · board profile'
+        for version, length in ((2, 70), (1, 60)):
+            try:
+                decode_snapshot(read_registers(port, node, 0xa1, length))
+            except (TimeoutError, ValueError):
+                continue
+            device["timed"] = version
+            break
+    return device
+
+
+def decode_snapshot(raw):
+    if (len(raw), raw[:4]) not in ((70, b'DS\x02\0'), (60, b'DS\x01\0')):
+        raise ValueError("Unrecognized dual-encoder diagnostic format.")
+    hz, now, _, motor_errors, mt, _, _, output_errors, ot, _, rotor, angles, _, _ = struct.unpack_from('<14I', raw, 4)
+    output, motor = angles >> 16, angles & 65535
+    if hz != TICK_HZ or output >= 4096 or motor >= 16384:
+        raise ValueError("Invalid diagnostic clock or sensor range.")
+    rotor = (rotor + (1 << 31)) % (1 << 32) - (1 << 31)
+    return (now, mt, rotor, ot, output), dict(motor_errors=motor_errors, output_errors=output_errors)
+
+
+def sample(port, device):
+    if device["timed"]:
+        return decode_snapshot(read_registers(port, device['id'], 0xa1, 70 if device['timed'] == 2 else 60))
+    position = int.from_bytes(read_registers(port, device['id'], 56, 2), 'little')
+    signed = -(position & 0x7fff) if position & 0x8000 else position
+    return None, dict(position_counts=signed)
