@@ -210,6 +210,7 @@
                 >Fixture<select id="fixture">
                   <option value="bare">Bare servo</option>
                   <option value="mounted">Installed joint</option>
+                  <option value="fixed_output">Output clamped in both directions</option>
                 </select></label
               >
               <label
@@ -218,9 +219,10 @@
                   <option value="drive">Motor response</option>
                   <option value="rotor">Rotor compensation</option>
                   <option value="returns">Bidirectional returns</option>
+                  <option value="fixed_output" disabled>Fixed-output pulse test</option>
                 </select></label
               >
-              <label
+              <label id="radius-label"
                 >Travel from center (counts)<input
                   id="radius"
                   type="number"
@@ -414,7 +416,7 @@
               <fieldset id="precision-box" hidden>
                 <legend>Experimental precision control</legend>
                 <p>Each feature works independently in dual-feedback position control. Slow bias corrects the output after the commanded motion settles.</p>
-                <p>The two-direction return target is 0.05°. Verifying it requires an independent measurement at the output shaft.</p>
+                <p>The bench goal is ±0.05 mm at a 111 mm lever tip. Verification requires an external displacement reference.</p>
                 <div id="precision-position">
                   <label>Motor position and slow output bias<select id="tune-bias">
                     <option value="0">Off</option><option value="1">Enabled</option>

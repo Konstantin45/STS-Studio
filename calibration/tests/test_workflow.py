@@ -85,6 +85,39 @@ class Servo:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_fixed_output_uses_a_single_expiring_pulse_and_loaded_endpoint(self):
+        from fixed_output import pulse
+        guard=MagicMock(token=93,seq=0)
+        guard.__enter__.return_value=guard
+        run=SimpleNamespace(arm=lambda:guard)
+        deadline=2000000
+        reply=bytearray(32)
+        struct.pack_into("<I",reply,16,deadline)
+        guard._command.return_value=reply
+        stop=bytearray(32)
+        stop[:4]=b"SM\x01\x00"
+        struct.pack_into("<I",stop,4,guard.token)
+        stop[10:12]=bytes((4,2))
+        guard.read.side_effect=[stop,b"\0"]
+        guard.sample.side_effect=[
+            dict(tick=deadline+dt,motor_tick=deadline+dt-100,rotor=rotor,
+                 output_raw=4095,applied_pwm=applied)
+            for dt,rotor,applied in [(-60000,100,20),(-25000,102,20),(70000,99,0)]]
+        endpoint,positions=pulse(run,"test",20,0)
+        self.assertEqual((endpoint,positions),(101,[-1]*3))
+        guard._command.assert_called_once_with(struct.pack("<BIHhH",3,93,1,20,50),3)
+        guard.__exit__.assert_called_once()
+
+    def test_fixed_output_guard_stops_if_fixture_moves(self):
+        from fixed_output import pulse
+        guard=MagicMock(token=9,seq=0)
+        guard.__enter__.return_value=guard
+        guard._command.return_value=bytes(32)
+        guard.sample.return_value=dict(output_raw=103)
+        with self.assertRaisesRegex(ValueError,"moved"):
+            pulse(SimpleNamespace(arm=lambda:guard),"guard",10,100)
+        guard.__exit__.assert_called_once()
+
     def test_fixed_return_center_preserves_the_travel_guard(self):
         servo=Servo()
         session=SimpleNamespace(serial=servo, lock=threading.RLock())

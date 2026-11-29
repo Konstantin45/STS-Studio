@@ -56,3 +56,16 @@ Returns approached from 12 native counts (1.055°) on each side at 32 counts/s. 
 | 2299 | 24 | On, off, on | The enabled runs on either side of the disabled run both completed. All six enabled pairs differed by one count. With feedback disabled the second pair stopped on its first leg at three counts of error. |
 
 The unit retained motor-position feedback with velocity P of 24 (profile generation 10, CRC32 `db1c3a6a`). The motor-loop counter advanced by 36,228 on the final enabled run and stayed constant on the disabled run. Final readback showed torque released, alarms clear and 37 °C. The enabled controller passed the settling check at this gain. Its six one-count gaps at 2299 matched the original speed-only baseline at gain 12. These measurements did not establish improved mechanical accuracy.
+
+## Rotor travel with the output clamped
+
+The operator secured the output lever to the base in both directions. With the same 0.2.2 firmware, Studio recorded the released encoders and ran two series of 50 ms direct PWM pulses. Each series covered four duty levels and three opposite-direction pairs per level. Each direction received two pulses with at least 250 ms released between pulses. The table uses the loaded endpoint of the second pulse in each direction. All six pairs per level produced usable samples.
+
+| PWM duty | Median motor span (MT6701 counts) | Median span referred to output | Range across six pairs |
+| ---: | ---: | ---: | ---: |
+| 1% | 19.5 | 0.0012° | 0.0011–0.0045° |
+| 2% | 167 | 0.0106° | 0.0092–0.0129° |
+| 3% | 448.5 | 0.0286° | 0.0278–0.0290° |
+| 4% | 1092.75 | 0.0696° | 0.0603–0.0725° |
+
+The conversion uses 16,384 counts per motor revolution and a 345:1 gear ratio. The AS5600 reported the same two adjacent raw codes (2825 and 2826) during the released baselines and throughout the pulses. The rotor span grew with duty across the tested range. Friction, gear clearance and elastic deflection can all affect this measurement. It does not isolate backlash or measure lever-tip repeatability. Final readback confirmed torque released, no alarms, 37 °C and the original profile generation and checksum.

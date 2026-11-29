@@ -202,6 +202,26 @@ def shaft_plot(rows, experiment):
     return plot("Shaft displacement", "s", "°", *curves)
 
 
+def fixed_output_plots(metrics):
+    # Partial runs can have a PWM level with no complete pair.
+    levels = [level for level in metrics["levels"] if level["pairs_motor_counts"]]
+    if not levels:
+        return []
+    motor_to_output_deg = 360 / (16384 * metrics["ratio"])
+    pairs = defaultdict(list)
+    for level in levels:
+        for repeat, counts in enumerate(level["pairs_motor_counts"], start=1):
+            pairs[repeat].append((level["pwm"] / 10, abs(counts) * motor_to_output_deg))
+    curves = [series(f"Pair {repeat}", *zip(*points)) for repeat, points in pairs.items()]
+    span = plot("Motor travel referred to output", "PWM duty (%)", "°", *curves)
+    span["note"] = ("Each pair spans opposite pulse endpoints, scaled by the gear ratio. "
+                    "The span includes gear clearance and elastic deflection.")
+    output = plot("Clamped output encoder span", "PWM duty (%)", "AS5600 counts",
+                  series("Output span", [level["pwm"] / 10 for level in levels],
+                         [level["output_span_counts"] for level in levels]))
+    return [span, output]
+
+
 def read_run(root, record, level=None, segment=None):
     directory = root / record["uid"] / f"id-{record['id']}" / record["run_id"]
     def load(name):
@@ -238,6 +258,11 @@ def read_run(root, record, level=None, segment=None):
         if type(segment) is not int or not 0<=segment<len(parts):
             raise ValueError("Choose a recorded motion segment.")
         plots.insert(0,shaft_plot(parts[segment][1],experiment))
+    fixed = metrics.get("fixed_output")
+    if fixed:
+        summary.update(baseline_motor_span=f'{fixed["baseline_motor_span_counts"]:g} MT6701 counts',
+                       baseline_output_span=f'{fixed["baseline_output_span_counts"]:g} AS5600 counts')
+        plots[:0] = fixed_output_plots(fixed)
     returns = metrics.get("returns", {})
     pairs = returns.get("pairs", [])
     if pairs:

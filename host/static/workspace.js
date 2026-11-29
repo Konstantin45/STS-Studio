@@ -19,7 +19,9 @@ const StudioLayout = (() => {
   };
 
   function stageLabel(value) {
-    const names={sequence:'Calibration sequence',drive:'Motor response',rotor:'Rotor compensation',returns:'Bidirectional returns',recenter:'Return to center'};
+    const names={sequence:'Calibration sequence',drive:'Motor response',rotor:'Rotor compensation',returns:'Bidirectional returns',recenter:'Return to center',fixed_output:'Fixed-output pulse test','released-baseline':'Released baseline'};
+    const pulse=/^fixed-(\d+)-pair-(\d+)-try-(\d+)-pwm-(-?\d+)-seat-(\d+)$/.exec(value);
+    if(pulse)return 'PWM '+(Number(pulse[4])/10)+'% · pair '+pulse[2]+' · seat '+pulse[5]+(pulse[3]==='1'?'':' · attempt '+pulse[3]);
     let m=/^returns-(\d+)-(\d+)$/.exec(value);
     if(m)return 'Pair '+m[1]+' · leg '+m[2];
     m=/^rotor-(\d+)-(\d+)$/.exec(value);

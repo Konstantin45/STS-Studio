@@ -214,11 +214,22 @@ function render() {
   if (state.view==='monitor') Overview.render(state, d, active, maintenance);
   const motion = Boolean(d && d.caps & 16);
   const trials = Boolean(d && d.caps & 32);
+  if (active && cal.fixture) $('fixture').value = cal.fixture;
+  else if (active && cal.stage === 'fixed_output') $('fixture').value = 'fixed_output';
+  else if (active && $('fixture').value === 'fixed_output') $('fixture').value = 'bare';
+  if (active && cal.stage) $('stage').value = cal.stage;
   const mounted = $('fixture').value === 'mounted';
+  const fixed = $('fixture').value === 'fixed_output';
   for (const option of $('stage').options) {
-    option.disabled = (mounted && option.value !== 'returns') ||
+    option.disabled = (fixed !== (option.value === 'fixed_output')) || (mounted && option.value !== 'returns') ||
       (Boolean(d) && !trials && ['sequence', 'rotor'].includes(option.value));
   }
+  if ($('stage').selectedOptions[0]?.disabled)
+    $('stage').value = [...$('stage').options].find(option => !option.disabled).value;
+  $('radius-label').hidden = fixed;
+  $('load-label').hidden = !mounted;
+  $('load-supported').required = mounted;
+  $('calibrate').textContent = fixed ? 'Run pulse test' : 'Calibrate';
   fields($('cal-detail'), [
     ['Timed capture', d && d.timed ? 'Available' : d ? 'Unavailable' : 'Awaiting device'],
     ['Persistent calibration', capable ? 'Supported' : 'Unavailable'],
@@ -332,7 +343,8 @@ function render() {
   );
   const stageAvailable = !$('stage').selectedOptions[0]?.disabled;
   $('calibrate').disabled = !canCal || !stageAvailable || active || Boolean(state.scanning);
-  $('stage').disabled = $('fixture').disabled = $('radius').disabled = active || maintenance;
+  $('stage').disabled = $('fixture').disabled = active || maintenance;
+  $('radius').disabled = fixed || active || maintenance;
   $('stop-run').disabled = !active;
   const progress = Math.max(
     0,
@@ -382,10 +394,11 @@ function render() {
         ]
       : [])
   ]);
-  $('travel-description').textContent =
-    'From current position: ±' +
+  $('travel-description').textContent = fixed
+    ? 'Keep the output clamped. Short pulses alternate direction with a ±2-count output guard.'
+    : 'From current position: ±' +
     fmt((Number($('radius').value || 0) * 360) / 4096, 2) +
-    '° of output travel. Return repeatability target: 0.05°.';
+    '° of output travel.';
   StudioLayout.update(cal, state.analysis, active);
   if (!$('calibration').hidden) {
     if (!active) updateHistory(d, cal);
@@ -435,9 +448,12 @@ function renderLive(cal, active) {
   $('live-label').textContent = StudioLayout.stageLabel(live.label || live.stage);
   const line = (name, column, origin=0, stamp=0) => ({name, x:live.points.map(p => (p[stamp] ?? p[0])/1000),
     y:live.points.map(p => p[column] == null ? null : p[column]-origin)});
+  const fixed = cal.stage === 'fixed_output';
+  const output = [line('Output',1,live.origin_count,6)];
+  if (!fixed) output.push(line('Target',2,live.origin_count));
   const plots = [
-    {title:'Position from center', x_unit:'s', y_unit:'output counts',
-     series:[line('Output',1,live.origin_count,6), line('Target',2,live.origin_count)]},
+    {title:fixed ? 'Clamped output displacement' : 'Position from center', x_unit:'s', y_unit:'output counts',
+     series:output},
     {title:'Motor travel', x_unit:'s', y_unit:'output counts', series:[line('Motor / ratio',3,0,5)]},
     {title:'Applied drive', x_unit:'s', y_unit:'signed PWM', series:[line('PWM',4)]}
   ];
@@ -849,13 +865,7 @@ $('archive-run').onchange = () => {
 $('archive-duty').onchange = () => $('archive-form').requestSubmit();
 $('archive-segment').onchange = () => $('archive-form').requestSubmit();
 $('radius').oninput = () => state && render();
-$('fixture').onchange = () => {
-  const mounted = $('fixture').value === 'mounted';
-  for (const opt of $('stage').options) opt.disabled = mounted && opt.value !== 'returns';
-  if (mounted) $('stage').value = 'returns';
-  $('load-label').hidden = !mounted;
-  $('load-supported').required = mounted;
-};
+$('fixture').onchange = $('stage').onchange = () => state && render();
 $('cal-run').onsubmit = (e) => {
   e.preventDefault();
   action('calibrate', {
@@ -863,7 +873,7 @@ $('cal-run').onsubmit = (e) => {
     stage: $('stage').value,
     fixture: $('fixture').value,
     supported_load: $('load-supported').checked,
-    radius_counts: Number($('radius').value),
+    radius_counts: $('fixture').value === 'fixed_output' ? 2 : Number($('radius').value),
     request_id: crypto.randomUUID()
   });
 };

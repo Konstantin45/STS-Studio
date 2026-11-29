@@ -28,7 +28,7 @@ The workspace opens locally in your browser. Open the supplied recording to insp
 
 Select the individual servo and check its reported hardware, sensor roles and available operations. The bench target has an AS5600 output encoder and an MT6701 motor encoder. The servo timestamps acquisitions. The host fits and compares candidates, and the servo stores accepted coefficients. A profile belongs to the physical unit; its bus ID can change.
 
-The bidirectional return target is **0.05°**. At a 111 mm radius that corresponds to about 0.097 mm of tangential travel. One AS5600 count represents 0.08789°. Confirm the return target on the output shaft with an independent reference and a stated uncertainty. The demo includes four completed native position commands and the corresponding internal measurements. [Demo recording](demo/README.md)
+The bench goal is **±0.05 mm at the tip of a 111 mm lever** after settling, equivalent to about ±0.026° at the output shaft. One AS5600 count represents 0.08789°. Verifying tip accuracy requires an independent displacement reference with known uncertainty. Studio also reports the angular gap between returns from opposite directions, with a default comparison threshold of 0.05°. The demo includes four completed native position commands and the corresponding internal measurements. [Demo recording](demo/README.md)
 
 On an assembled mechanism, assign unique IDs first, define a safe travel range for each joint and calibrate one selected joint at a time. Support the load before allowing torque release. Servo firmware installation requires a physically isolated servo. Use the addressed calibration protocol on a shared bus. [Firmware and protocol](firmware/README.md)
 

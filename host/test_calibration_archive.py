@@ -72,6 +72,20 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(pwm['series'][1]['y'],[40])
         self.assertIn('earlier effort sign',fold['note'])
 
+    def test_fixed_output_partial_run_keeps_individual_pairs_and_output_span(self):
+        fixed = dict(ratio=345, baseline_motor_span_counts=3, baseline_output_span_counts=1,
+                     levels=[dict(pwm=10, pairs_motor_counts=[-16384, 8192], output_span_counts=1),
+                             dict(pwm=20, pairs_motor_counts=[32768], output_span_counts=2),
+                             dict(pwm=30, pairs_motor_counts=[], output_span_counts=0)])
+        self.result.update(stage='fixed_output', metrics={'fixed_output': fixed}, message='Missing endpoint')
+        self.put('result.json', self.result)
+        report = read_run(self.root, list_runs(self.root)[0])
+        motor, output = report['plots']
+        self.assertEqual([s['x'] for s in motor['series']], [[1, 2], [1]])
+        self.assertEqual([s['y'] for s in motor['series']], [[360/345, 720/345], [180/345]])
+        self.assertEqual(output['series'][0]['y'], [1, 2])
+        self.assertEqual(report['summary']['baseline_motor_span'], '3 MT6701 counts')
+
     def test_independent_dual_shaft_clocks_and_wrap(self):
         rows=[
             dict(tick=1000,motor_tick=999,output_tick=998,rotor=2**31-1,output_raw=4095,native=12,goal=13),

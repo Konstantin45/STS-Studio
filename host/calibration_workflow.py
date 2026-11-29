@@ -21,7 +21,7 @@ from calibration.analysis import rotor_pass
 import joint_reference
 
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
-STAGES=("sequence","drive","rotor","returns")
+STAGES=("sequence","drive","rotor","returns","fixed_output")
 
 class ReturnSampleGap(ValueError):
     """A gap in the acquired waveform prevents scoring this return pair."""
@@ -90,8 +90,13 @@ def execute(session, command, args):
     stage=args.get("stage","sequence")
     fixture=args.get("fixture","bare")
     radius=args.get("radius_counts",32)
-    if stage not in STAGES or fixture not in ("bare","mounted") or type(radius) is not int or not 12<=radius<=100:
-        raise ValueError("Select a supported stage, fixture and radius of 12–100 output counts")
+    if stage not in STAGES or fixture not in ("bare","mounted","fixed_output") or type(radius) is not int:
+        raise ValueError("Select a supported stage, fixture and travel radius")
+    if fixture=="fixed_output" or stage=="fixed_output":
+        if fixture!=stage or radius!=2:
+            raise ValueError("A secured output requires the fixed-output pulse test and a two-count guard")
+    elif not 12<=radius<=100:
+        raise ValueError("Select a radius of 12–100 output counts")
     if stage in ("sequence","rotor") and not dev["caps"] & 32:
         raise ValueError("The selected stage requires temporary profile trials on this device")
     if fixture=="mounted" and (stage!="returns" or not args.get("supported_load") is True):
@@ -115,7 +120,7 @@ class Run:
         self.directory=base/"sts-studio"/"calibrations"/uid/f"id-{node}"/self.id
         self.stop=threading.Event()
         self.thread=threading.Thread(target=self.worker,daemon=True)
-        self.view=dict(state="running",stage=stage,phase="preflight",step=0,total=1,progress=0.0,
+        self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
                        message="Checking servo and working range",run_id=self.id,id=node,uid=uid,directory=str(self.directory))
         self.stream=None
         self.tx=None
@@ -179,6 +184,10 @@ class Run:
                     raise ValueError("Capture the mounted joint references and choose an arc inside its usable range")
                 _save(self.directory/"mounted-joint.json",joint)
             self.cap=min(120,word(48),word(16))
+            if self.stage=="fixed_output":
+                self.cap=min(self.cap,40)
+                if self.cap<10:
+                    raise ValueError("The effort limit is below the first fixed-output pulse")
             if self.cap < (60 if self.stage in ("sequence","drive") else 1):
                 raise ValueError("Current configured effort ceiling is insufficient for the selected experiment")
             self.amplitude=min(23,self.radius-4)
@@ -391,6 +400,9 @@ class Run:
             with (self.directory/"samples.csv").open("x",newline="",encoding="utf8") as stream:
                 self.stream=stream
                 csv.writer(stream).writerow(CSV_FIELDS)
+                if self.stage=="fixed_output":
+                    from fixed_output import measure
+                    measure(self)
                 if self.stage in ("sequence","drive"):
                     self.drive()
                 if self.stage in ("sequence","rotor"):
