@@ -15,7 +15,7 @@ import profile_transactions as profiles
 from calibration_motion import CSV_FIELDS, Cancelled, Motion, PulseExpired
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from calibration import motor_model, repeatability, rotor_map
+from calibration import MotorFitRejected, motor_model, repeatability, rotor_map
 import joint_reference
 
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
@@ -181,9 +181,18 @@ class Run:
                 repeats[rep][level]=self.drive_level(level,signs,f"drive-{rep+1}-{level}",len(levels)*rep+i)
         self.recenter()
         self.progress("drive",60,60,"Fitting and validating the time-stamped motor model")
-        result=motor_model(*repeats)
+        try:
+            result=motor_model(*repeats)
+        except MotorFitRejected as exc:
+            report=dict(status="rejected", reason=str(exc), invalid_poles=exc.invalid_poles,
+                        recorded_levels=len(levels), repeats=len(repeats))
+            _save(self.directory/"motor-model.json",report)
+            self.metrics["motor_model"]=report
+            with self.session.lock:
+                self.view["metrics"]=self.metrics.copy()
+            return
         _save(self.directory/"motor-model.json",result)
-        self.metrics["motor_model"]=dict(stable=result["stable_on_levels"],levels=len(result["validation"]),
+        self.metrics["motor_model"]=dict(status="fitted",stable=result["stable_on_levels"],levels=len(result["validation"]),
                  improved=sum(r["model_rmse"]<r["sign_mean_rmse"] for r in result["validation"]),
                  series=result["validation"],examples=result["examples"])
 
@@ -343,6 +352,13 @@ class Run:
                     self.return_report()
                 self.finish()
             message=self.metrics.get("profile_decision","Measurements saved")
+            model=self.metrics.get("motor_model",{})
+            if model.get("status")=="rejected":
+                if self.stage=="drive":
+                    state="rejected"
+                    message="Motor model rejected. "+model["reason"]
+                else:
+                    message="Motor model rejected. "+model["reason"]+" "+message
         except Cancelled as exc:
             state,message="stopped",str(exc)
         except Exception as exc:
@@ -356,7 +372,7 @@ class Run:
                     state,message="failed",f"{message}. Staged profile cleanup requires reconnection: {exc}"
             with self.session.lock:
                 self.view.update(state=state,message=message,phase="finished",metrics=self.metrics)
-                if state=="completed":
+                if state in ("completed","rejected"):
                     self.view["progress"]=1.
                 if self.directory.is_dir():
                     _save(self.directory/"result.json",self.view)
