@@ -9,6 +9,7 @@ import statistics
 import sys
 import threading
 import uuid
+from collections import deque
 
 import device
 import profile_transactions as profiles
@@ -25,7 +26,15 @@ STAGES=("sequence","drive","rotor","returns")
 
 def status(session):
     run=getattr(session,"calibration_run",None)
-    return run.view.copy() if run else {"state":"idle"}
+    if run is None:
+        return {"state":"idle"}
+    with session.lock:
+        result=run.view.copy()
+        if result["state"]=="running" and run.plot_points:
+            result["live_plot"]=dict(run_id=run.id,stage=run.view["phase"],label=run.plot_label,
+                clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
+                points=list(run.plot_points))
+        return result
 
 
 def busy(session):
@@ -109,6 +118,24 @@ class Run:
         self.tx=None
         self.candidate=None
         self.metrics={}
+        self.plot_points=deque(maxlen=480)
+        self.plot_label=None
+        self.plot_revision=0
+
+    def plot_sample(self, label, row, native, goal, pwm):
+        # Called under the session lock. The polling UI copies only the current segment.
+        tick,motor_tick,rotor,output_tick,_=row
+        if self.plot_label!=label:
+            self.plot_points.clear()
+            self.plot_label=label
+            self.plot_origin=tick,rotor
+        start,first_rotor=self.plot_origin
+        elapsed_ms=((tick-start)&device.MASK)/6000
+        delta=((rotor-first_rotor+2**31)&device.MASK)-2**31
+        motor_ms=elapsed_ms-((tick-motor_tick)&device.MASK)/6000
+        output_ms=elapsed_ms-((tick-output_tick)&device.MASK)/6000
+        self.plot_points.append((elapsed_ms,native,goal if goal!="" else None,delta/(4*345),pwm,motor_ms,output_ms))
+        self.plot_revision+=1
 
     def progress(self, phase, step, total, message):
         self.check()

@@ -1,0 +1,150 @@
+"""Native STS operating state and explicit released-mode changes."""
+import time
+
+from controls import checked
+from device import read_registers, send_write
+
+MODES = ("Position", "Speed", "PWM", "Multi-turn", "Current")
+
+
+def signed(word, sign):
+    return -(word & (sign-1)) if word & sign else word & (sign-1)
+
+
+def read(port, dev):
+    node=dev["id"]
+    board=bool(dev.get("uid") and dev.get("board")==1)
+    size=72 if board else 68
+    raw=read_registers(port,node,3,size,allow_alarm_status=True)
+    if len(raw)!=size or raw[:3]!=bytes([9,3,node]):
+        raise ValueError("Overview requires a responding STS3215 model 9.3.")
+    def byte(address):
+        return raw[address-3]
+    def word(address):
+        return int.from_bytes(raw[address-3:address-1],"little")
+    result=dict(id=node,uid=dev.get("uid"),updated=time.time(),mode=byte(33),mode_options=list(range(5)) if board else [],
+                torque=byte(40),lock=byte(55),alarm=byte(65),pending=byte(64),moving=bool(byte(66)),config=byte(18),
+                position=signed(word(56),0x8000),goal_position=signed(word(42),0x8000),min_position=word(9),
+                relative_base=signed(word(67),0x8000),resolution=max(1,byte(30)),effort_raw=word(44),
+                max_position=word(11),speed=signed(word(58),0x8000),goal_speed=signed(word(46),0x8000),limit=word(48),
+                current_limit=word(28),acceleration=byte(41),effort_goal=signed(word(44),0x400),
+                current=None if board and byte(18)&32 else signed(word(69),0x8000),
+                current_peak=word(73) if board and not byte(18)&32 else None,
+                load=signed(word(60),0x400),voltage=byte(62)/10,temperature=byte(63),loop=None)
+    if dev.get("caps",0)&4:
+        dual=read_registers(port,node,0xa0,40,allow_alarm_status=True)
+        if len(dual)!=40 or dual[:3]!=b"DF\x01" or dual[4]>1:
+            raise ValueError("Unrecognized runtime controller settings.")
+        result.update(loop=dual[4],loop_fault=dual[9],regulating=bool(dual[11]),warm=dual[10],
+                      loop_coefficients=list(dual[5:9])+[dual[36]])
+    return result
+
+
+def execute(session, command, args):
+    node=args.get("id")
+    dev=session.devices.get(node,{})
+    if (type(node) is not int or session.serial is None or node!=session.selected or session.scanning or
+            dev.get("model")!="9.3"):
+        raise ValueError("Select one discovered STS3215.")
+    port=session.serial
+    state=read(port,dev)
+    if command=="overview_status":
+        return state
+    if command not in ("operating_mode_set","control_loop_set","drive_arm","drive_set"):
+        raise ValueError("Unknown overview operation.")
+    if not state["mode_options"] or args.get("uid")!=state["uid"]:
+        raise ValueError("Mode switching requires the selected supported board and its UID.")
+    identity=read_registers(port,node,0xa2,40)
+    if (len(identity)!=40 or identity[:4]!=b"SC\x01\x00" or identity[35]!=node or
+            identity[4:16].hex()!=state["uid"] or identity[20]!=1):
+        raise ValueError("Device identity changed. Scan the bus again.")
+    if command in ("drive_arm","drive_set"):
+        return drive(port,dev,state,command,args)
+    if state["torque"] or state["lock"]!=1 or state["alarm"] or state["pending"] or state["moving"]:
+        raise ValueError("Release the idle servo, lock EEPROM and clear alarms before switching modes.")
+    field="mode" if command=="operating_mode_set" else "loop"
+    value=args.get("value")
+    if type(args.get("expected")) is not int or state[field]!=args["expected"]:
+        raise ValueError("The servo mode changed. Refresh its operating state.")
+    if type(value) is not int or value not in (state["mode_options"] if field=="mode" else (0,1)):
+        raise ValueError("Choose a supported mode.")
+    if field=="loop" and (state["loop"] is None or state["mode"]!=0 or not identity[23]&4 or state["loop_fault"]):
+        raise ValueError("A healthy position servo with runtime controller selection is required.")
+    if value==state[field]:
+        return state
+    if field=="mode":
+        try:
+            checked(port,node,55,0,1)
+            checked(port,node,33,value,1)
+        finally:
+            checked(port,node,55,1,1)
+    else:
+        send_write(port,node,0xa0,bytes([ord('D'),1,value,*state["loop_coefficients"]]))
+    after=read(port,dev)
+    if after[field]!=value or after["torque"] or after["lock"]!=1:
+        raise OSError("Mode change did not verify with torque released and EEPROM locked.")
+    return after
+
+
+def drive(port,dev,state,command,args):
+    node=dev["id"]
+    mode=state["mode"]
+    arm=command=="drive_arm"
+    if (type(args.get("mode")) is not int or args["mode"]!=mode or mode not in (1,2,3,4) or
+            state["torque"]!=int(not arm) or state["lock"]!=1 or state["alarm"] or state["pending"]):
+        raise ValueError("Check the selected native mode, torque, EEPROM lock and alarm state.")
+    if state["limit"]<=0 or (mode==4 and state["current"] is None):
+        raise ValueError("The drive needs an enabled output limit and an available current sensor in current mode.")
+    limits={1:32767,2:min(1000,state["limit"]),3:32766,4:min(1023,state["current_limit"])}
+    limit=limits[mode]
+    value=0 if arm else args.get("value")
+    if type(value) is not int or not -limit<=value<=limit or limit<=0:
+        raise ValueError(f"Setpoint must be an integer between {-limit} and {limit}.")
+    if mode==3 and not arm:
+        speed=args.get("speed")
+        if type(speed) is not int or not 1<=speed<=4095:
+            raise ValueError("Multi-turn steps require a speed limit from 1 to 4095.")
+    if mode==3:
+        # Reg 56 reports remaining travel; 67 is the profiled target. It becomes
+        # the base for the next relative step only once the previous motion settles.
+        time.sleep(.012)
+        repeat=read(port,dev)
+        for observed in (state,repeat):
+            if (observed["moving"] or observed["position"] or observed["speed"] or
+                    abs(observed["relative_base"])>=32766):
+                raise ValueError("Wait for a settled multi-turn target within the observable range.")
+        if any(state[key]!=repeat[key] for key in ("relative_base","resolution","mode","torque","limit","lock",
+                                                  "alarm","pending","min_position","max_position","effort_raw")):
+            raise ValueError("Multi-turn state changed during the check. Refresh before moving.")
+        base=state["relative_base"]
+        end=base+value
+        div=state["resolution"]
+        low,high=state["min_position"],state["max_position"]
+        if (abs(end)>=32766 or (low!=high and
+                not low <= min(base,end)*div-(div-1) <= max(base,end)*div+(div-1) <= high)):
+            raise ValueError("The step would exceed the native position limits or observable target range.")
+    address={1:46,2:44,3:42,4:44}[mode]
+    sign=0x8000 if mode in (1,3) else 0x400
+    try:
+        encoded=abs(value)|(sign if value<0 else 0)
+        if mode==3 and not arm:
+            # One goal event: a later UART WRITE can replace unprocessed PID flags.
+            payload=encoded | (state["effort_raw"]<<16) | (speed<<32)
+            checked(port,node,42,payload,6)
+        else:
+            checked(port,node,address,encoded,2)
+        if arm and mode==4:
+            checked(port,node,40,1,1)
+        # Native modes 1–3 arm when their zero-goal event reaches pid_compute.
+        # A second WRITE to reg 40 before that tick can cancel the event.
+        deadline=time.monotonic()+.075
+        while read_registers(port,node,40,1)!=b"\x01":
+            if not arm or time.monotonic()>=deadline:
+                raise OSError("Drive torque did not remain enabled.")
+            time.sleep(.002)
+    except (OSError,ValueError):
+        send_write(port,node,40,b"\x00")
+        if read_registers(port,node,40,1,allow_alarm_status=True)!=b"\x00":
+            raise OSError("Drive failed and the torque release could not be verified.")
+        raise
+    return dict(id=node,mode=mode,torque=1,value=value)

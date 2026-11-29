@@ -340,6 +340,10 @@ h3 {
   font-size: 12px;
   color: var(--muted);
 }
+#controller-message:empty { display: none; }
+#controller-types { flex-wrap: wrap; margin-block: 12px 5px; }
+#dual-coefficients { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+#dual-coefficients,
 #precision-box {
   flex-basis: 100%;
   min-width: 0;
@@ -348,6 +352,7 @@ h3 {
   border-radius: 6px;
   padding: 12px;
 }
+#dual-coefficients legend,
 #precision-box legend {
   padding: 0 6px;
   font-weight: 600;
@@ -498,17 +503,43 @@ dd {
     padding: 5px;
   }
 }
-#analysis-plots section {
-  margin-top: 18px;
+.result-plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr));
+  gap: 12px;
 }
-#analysis-plots canvas {
+.result-plots section {
+  position: relative;
+  min-width: 0;
+  padding: 12px 12px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  margin: 6px 0;
+}
+.plot-cursor {
+  position: absolute;
+  pointer-events: none;
+  inset: auto 8px 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: #f7fbf8;
+  color: var(--ink);
+  font: 11px/1.4 Consolas, monospace;
+}
+.result-plots canvas {
   width: 100%;
   height: 178px;
   display: block;
 }
-#analysis-plots h4 {
+.result-plots h4 {
   margin: 0;
 }
+.secondary { margin: 12px 0; }
+.secondary > summary { width: fit-content; cursor: pointer; font-weight: 600; color: var(--ink); }
+#results-card .result-summary { max-width: 80ch; }
+#archive-run { max-width: min(100%, 44ch); }
+#run-live h4 { margin: 12px 0 0; }
 .plot-legend {
   display: flex;
   gap: 18px;

@@ -113,13 +113,21 @@ def demo():
             series("Candidate",[1,2,3,4],[s["candidate_deg"] for f in r["output_folds"] for s in f["scores"].values()]))]
 
 
-def execute(session, command, args):
-    if command not in COMMANDS:
+def execute(session, command, args, archive_root=None):
+    if command not in (*COMMANDS, "archive_open"):
         raise ValueError("Unknown replay operation")
     if getattr(session,"analysis",{}).get("state")=="running":
         raise ValueError("An analysis is already running")
     files=args.get("files",[])
-    method="demo" if command=="analysis_demo" else args.get("method")
+    method="archive" if command=="archive_open" else "demo" if command=="analysis_demo" else args.get("method")
+    record=None
+    if command=="archive_open":
+        from calibration_archive import list_runs, read_run
+        selected=session.devices.get(session.selected, {})
+        record=next((r for r in list_runs(archive_root,session.selected,selected.get("uid"))
+                     if r["run_id"]==args.get("run_id")),None)
+        if record is None:
+            raise ValueError("Archived run does not belong to the selected servo or has no saved result.")
     options=args.get("options",{})
     if command=="analysis_import" and (method not in METHODS or not isinstance(options,dict) or
             not isinstance(files,list) or not 1<=len(files)<=16 or
@@ -127,11 +135,16 @@ def execute(session, command, args):
             sum(len(f["csv"].encode("utf8")) for f in files)>7*1024*1024):
         raise ValueError("Choose a supported analysis and CSV recordings within the upload limit")
     progress=dict(run_id=uuid4().hex,state="running",method=method,summary={},plots=[])
+    if record:
+        progress["archive"]=record
     session.analysis=progress
     def work():
         try:
-            summary,plots=demo() if command=="analysis_demo" else analyze(method,files,options)
-            result=dict(progress,state="completed",summary=summary,plots=plots)
+            if record:
+                result=dict(progress,state="completed",**read_run(archive_root,record,args.get("pwm_level"),args.get("segment")))
+            else:
+                summary,plots=demo() if command=="analysis_demo" else analyze(method,files,options)
+                result=dict(progress,state="completed",summary=summary,plots=plots)
         except Exception as error:
             result=dict(progress,state="failed",error=str(error))
         with session.lock:

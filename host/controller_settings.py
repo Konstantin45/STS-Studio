@@ -1,0 +1,60 @@
+"""Inspect controller selection, runtime overrides and stored settings without actuating the servo."""
+from device import read_registers
+from profile_transactions import _read, _precision
+
+
+def read(session, node):
+    dev = session.devices.get(node, {})
+    if (type(node) is not int or node != session.selected or session.serial is None or session.scanning
+            or dev.get("model") != "9.3"):
+        raise ValueError("Select a discovered STS3215 and finish scanning first.")
+    port = session.serial
+    regs = read_registers(port, node, 3, 64, allow_alarm_status=True)
+    if len(regs) != 64 or regs[:3] != bytes((9, 3, node)):
+        raise ValueError("The device identity changed. Scan the bus again.")
+    def at(addr):
+        return regs[addr - 3]
+    native = dict(position_p=at(21), position_i=at(23), position_d=at(22),
+                  clockwise_deadband=at(26), counterclockwise_deadband=at(27))
+    result = dict(id=node, uid=dev.get("uid"), native=native, torque=at(40), operating_mode=at(33),
+                  lock=at(55), alarm=at(65), dual=None, precision=None, precision_mask=0, saved=None)
+    caps = dev.get("caps", 0)
+    if not caps & 4:
+        return result
+    # Confirm the UID and refresh a cached durable profile when its generation changes.
+    identity = read_registers(port, node, 0xa2, 40, allow_alarm_status=True)
+    if (len(identity) != 40 or identity[:4] != b"SC\x01\0" or identity[35] != node
+            or identity[4:16].hex() != dev.get("uid")):
+        raise ValueError("The servo UID changed. Scan the bus again.")
+    raw = read_registers(port, node, 0xa0, 40, allow_alarm_status=True)
+    if len(raw) != 40 or raw[:3] != b"DF\x01" or raw[4] > 1:
+        raise ValueError("Unsupported dual-feedback status.")
+    result["dual"] = dict(mode=raw[4], position_gain=raw[5], velocity_kp=raw[6], velocity_ki=raw[7],
+                          pwm_limit=10*raw[8], fault=raw[9], regulating=bool(raw[11]), map_percent=raw[36],
+                          map_pwm=int.from_bytes(raw[37:38], "little", signed=True))
+    fresh = False
+    if identity[23] & 2:
+        profile = session.profile
+        generation = int.from_bytes(identity[24:28], "little")
+        if not profile or (profile["id"], profile["uid"], profile["generation"]) != (node, dev["uid"], generation):
+            profile = None if result["alarm"] else _read(port, node)
+            if profile:
+                if profile["uid"] != dev["uid"]:
+                    raise ValueError("The servo UID changed during profile readback.")
+                session.profile = profile
+                fresh = True
+        if profile:
+            result["saved"] = dict(generation=profile["generation"], **profile["parameters"])
+    if identity[23] & 64 and identity[36] == 2:
+        result["precision_mask"] = identity[37] & 3
+        if result["precision_mask"]:
+            if fresh and profile.get("precision_error"):
+                result["precision_error"] = profile["precision_error"]
+            elif fresh and profile.get("precision_status"):
+                result["precision"] = profile["precision_status"]
+            else:
+                try:
+                    result["precision"] = _precision(port, node, allow_alarm_status=True)
+                except (ValueError, OSError) as exc:
+                    result["precision_error"] = str(exc)
+    return result

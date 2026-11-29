@@ -22,6 +22,8 @@ SPECS = {
     ),
     "scan": ("Discover responding servo IDs in an inclusive range.", {"first": INTEGER, "last": INTEGER}, []),
     "select": ("Select a discovered servo for monitoring.", {"id": INTEGER}, ["id"]),
+    "servo_id_set": ("Assign a free bus address and verify the servo and EEPROM lock at its new ID.",
+                     {"id": INTEGER, "new_id": INTEGER, "isolated":{"type":"boolean"}}, ["id", "new_id"]),
     "disconnect": ("Close the live port and retain its trace.", {}, []),
     "demo": ("Open the bundled recorded demonstration in the visible workspace.", {}, []),
     "import": (
@@ -43,6 +45,15 @@ SPECS = {
         ["id", "uid", "expected_generation"],
     ),
     "registers": ("Read the native STS registers of the selected servo.", {"id": INTEGER}, ["id"]),
+    "controller_status": ("Inspect runtime controller selection, torque, native gains, supported features and saved profile without changing device settings.", {"id": INTEGER}, ["id"]),
+    "overview_status": ("Read operating mode, torque enable and live electrical and mechanical feedback.", {"id":INTEGER}, ["id"]),
+    "operating_mode_set": ("Change native operating mode on a released supported servo. Verify readback and EEPROM lock.",
+                           {"id":INTEGER,"uid":STRING,"expected":INTEGER,"value":INTEGER}, ["id","uid","expected","value"]),
+    "control_loop_set": ("Switch the runtime position controller on a released servo while preserving its gains.",
+                         {"id":INTEGER,"uid":STRING,"expected":INTEGER,"value":INTEGER}, ["id","uid","expected","value"]),
+    "drive_arm": ("Enable the selected non-position mode with a zero setpoint.", {"id":INTEGER,"uid":STRING,"mode":INTEGER}, ["id","uid","mode"]),
+    "drive_set": ("Set native directional speed, PWM, relative steps or current ADC counts. Release stops the drive. Give each relative step a unique request_id.",
+                  {"id":INTEGER,"uid":STRING,"mode":INTEGER,"value":INTEGER,"speed":INTEGER,"request_id":STRING}, ["id","uid","mode","value"]),
     "register_set": (
         "Edit one allowed field, compare its previous value and verify the result.",
         {"id": INTEGER, "address": INTEGER, "value": INTEGER, "expected": INTEGER},
@@ -73,6 +84,9 @@ SPECS = {
     ),
     "calibration_stop": ("Stop the active calibration run.", {"id": INTEGER}, ["id"]),
     "calibration_status": ("Read calibration progress and results.", {"id": INTEGER}, ["id"]),
+    "archive_list": ("List recorded calibration runs for the selected unit, or all units while disconnected.", {}, []),
+    "archive_open": ("Show a saved calibration and its measured graphs in the shared Calibration view.",
+                     {"run_id": STRING, "pwm_level": INTEGER, "segment": INTEGER}, ["run_id"]),
     "analysis_import": (
         "Analyse uploaded CSV recordings on the host and display results in Studio.",
         {

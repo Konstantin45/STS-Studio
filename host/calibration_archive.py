@@ -1,0 +1,319 @@
+"""Read previously recorded commissioning data for one unit without touching its bus."""
+import csv
+import json
+import re
+import struct
+import zlib
+from collections import defaultdict
+from datetime import datetime, timezone
+from itertools import groupby
+from statistics import median
+
+from calibration_replay import plot, series
+from profile_transactions import validate
+
+
+def list_runs(root, node=None, uid=None):
+    records = []
+    for path in root.glob("*/*/*/result.json"):
+        unit, address, run_id = path.parts[-4:-1]
+        if not (re.fullmatch("[a-f0-9]{24}", unit) and re.fullmatch("id-[0-9]{1,3}", address)
+                and re.fullmatch("[a-f0-9]{32}", run_id)):
+            continue
+        bus_id = int(address[3:])
+        if (uid is not None and uid != unit) or (uid is None and node is not None):
+            continue
+        try:
+            result = json.loads(path.read_bytes())
+            if (result["id"], result["uid"], result["run_id"]) != (bus_id, unit, run_id):
+                continue
+            completed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+            records.append(dict(id=bus_id, uid=unit, run_id=run_id, stage=result["stage"],
+                                outcome=result["state"], completed_at=completed))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return sorted(records, key=lambda r: (r["completed_at"], r["run_id"]), reverse=True)
+
+
+def _signed_delta(new, old):
+    return (new-old+2**31) % 2**32 - 2**31
+
+
+def drive_plots(groups, experiment, model, level):
+    pulses = {}
+    for label, rows in groups.items():
+        match = re.fullmatch(r"drive-(\d+)-(\d+)(?:-attempt-(\d+))?", label)
+        if match:
+            rep, duty, attempt = (int(i or 1) for i in match.groups())
+            key = rep, duty
+            if key not in pulses or attempt > pulses[key][0]:
+                pulses[key] = attempt, rows
+    validation = model.get("validation") if model.get("status") != "rejected" else None
+    levels = sorted({duty for rep, duty in pulses} | {v["level"] for v in validation or []})
+    if not levels:
+        return [], {}, []
+    if level is None:
+        rejected = model.get("invalid_poles") or []
+        problem = rejected[0].get("pwm") if rejected else None
+        level = int(problem) if problem in levels else levels[-1]
+    if type(level) is not int or level not in levels:
+        raise ValueError("Choose a recorded PWM level.")
+    effort, speed = [], []
+    for (rep, duty), (attempt, rows) in sorted(pulses.items()):
+        if duty != level:
+            continue
+        hz, cpr = experiment["clock_hz"], experiment["motor_cpr"]
+        first = int(rows[0]["tick"])
+        secs = lambda tick: _signed_delta(int(tick), first)/hz
+        et, ey, st, sy = [], [], [], []
+        previous = None
+        for row in rows:
+            if previous is None:
+                et.append(0.0)
+                ey.append(int(row["applied_pwm"]))
+            elif row["pwm_seq"] != previous["pwm_seq"]:
+                edge = secs(row["pwm_tick"])
+                if edge >= et[-1]:
+                    if (int(row["pwm_seq"])-int(previous["pwm_seq"])) % 2**32 != 1:
+                        et.extend((None, edge))
+                        ey.extend((None, int(row["applied_pwm"])))
+                    else:
+                        et.extend((edge, edge))
+                        ey.extend((ey[-1], int(row["applied_pwm"])))
+            if previous is not None:
+                dt = _signed_delta(int(row["motor_tick"]), int(previous["motor_tick"]))
+                if dt > 0:
+                    # Cover gaps explicitly; a velocity joining the two sides would hide lost samples.
+                    st.append(secs(row["motor_tick"])-dt/(2*hz))
+                    ticks = _signed_delta(int(row["rotor"]), int(previous["rotor"]))
+                    sy.append(ticks*60*hz/(dt*cpr) if dt <= hz*.015 else None)
+            previous = row
+        et.append(secs(rows[-1]["tick"]))
+        ey.append(ey[-1])
+        name = f"Repeat {rep} · attempt {attempt}"
+        effort.append(series(name, et, ey))
+        speed.append(series(name, st, sy))
+    summary = dict(recorded_pwm_levels=len(levels), selected_pwm=level)
+    if model:
+        if model.get("status") == "rejected":
+            summary["model_fit"] = "Rejected"
+        summary["motor_model"] = model.get("reason") or ("Fitted" if model.get("validation") else model.get("status"))
+    plots = []
+    if effort:
+        plots.extend([plot(f"Applied motor drive · PWM {level}", "device time (s)", "signed PWM", *effort),
+                      plot(f"Measured rotor speed · PWM {level}", "device time (s)", "motor rpm", *speed)])
+    if validation:
+        x = [r["level"] for r in validation]
+        plots.append(plot("Holdout motor speed error", "PWM", "output counts/s",
+                          series("Model RMSE", x, [r["model_rmse"] for r in validation]),
+                          series("Directional mean RMSE", x, [r["sign_mean_rmse"] for r in validation])))
+        examples = model.get("examples", [])
+        if examples:
+            summary["recorded_fit_waveforms_pwm"] = ", ".join(str(e["level"]) for e in examples)
+        example = next((e for e in examples if e["level"] == level), None)
+        if example:
+            plots.append(plot(f"Held-out speed · PWM {level}", "device time (s)", "output counts/s",
+                              series("Measured", example["time_s"], example["observed"]),
+                              series("Model", example["time_s"], example["predicted"])))
+    return levels, summary, plots
+
+
+def rotor_profile_plots(record, archives, final_generation):
+    profiles, errors = [], []
+    for label, saved in archives.items():
+        if not saved:
+            continue
+        try:
+            payload = bytes.fromhex(saved["payload_hex"])
+            validate(payload)
+            if saved.get("uid") != record["uid"]:
+                raise ValueError("UID mismatch")
+            if label == "Candidate":
+                if archives["Before"] and saved.get("base_generation") != archives["Before"].get("generation"):
+                    raise ValueError("base generation mismatch")
+            else:
+                if saved.get("id") != record["id"] or zlib.crc32(payload) != saved.get("crc32"):
+                    raise ValueError("readback identity or CRC mismatch")
+                if label == "Final" and final_generation is not None and saved.get("generation") != final_generation:
+                    raise ValueError("readback generation mismatch")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"{label}: {exc}")
+            continue
+        generation = saved.get("generation")
+        if (label == "Final" and profiles and profiles[0] == ("Before", generation, payload)):
+            profiles[0] = ("Before = final", generation, payload)
+        else:
+            profiles.append((label, generation, payload))
+    if not profiles:
+        return [], errors
+    phases = [i*360/128 for i in range(129)]
+    plots = []
+    for column,title in enumerate(("Periodic rotor correction", "Directional friction correction")):
+        curves = []
+        for label,generation,payload in profiles:
+            mode, percent = payload[1], payload[6]
+            gain = percent/100 if mode else 0
+            knots = struct.unpack_from("256b",payload,8)[column::2]
+            name = label + (f" · g{generation}" if generation is not None else "")
+            state = f"{percent}%" if mode and percent else f"off, {percent}% set"
+            curves.append(series(f"{name} · {state}", phases, [k*gain for k in (*knots,knots[0])]))
+        chart=plot(title, "motor phase (deg)", "scaled PWM", *curves)
+        chart["note"]="Archived profile knots. The controller combines periodic and signed friction terms before rounding."
+        plots.append(chart)
+    return plots, errors
+
+
+def shaft_plot(rows, experiment):
+    hz, start = experiment["clock_hz"], int(rows[0]["tick"])
+    curves = []
+    for label, key, stamp, modulus, scale in [
+        ("Output encoder", "output_raw", "output_tick", experiment["output_cpr"], 360/experiment["output_cpr"]),
+        (f"Motor / {experiment['gear_ratio']}:1", "rotor", "motor_tick", 2**32,
+         360/(experiment["motor_cpr"]*experiment["gear_ratio"]))]:
+        x, y, displacement = [], [], 0
+        previous = None
+        for r in rows:
+            tick, value = int(r[stamp]), int(r[key])
+            if previous:
+                dt = _signed_delta(tick, previous[0])
+                if dt == 0:
+                    continue
+                if dt < 0 or dt > hz*.030:
+                    x.append(None); y.append(None)
+                displacement += (value-previous[1]+modulus//2) % modulus-modulus//2
+            x.append(_signed_delta(tick,start)/hz)
+            y.append(displacement*scale)
+            previous = tick, value
+        # Retain peaks, troughs and gap boundaries when a long segment exceeds the canvas resolution.
+        if len(x) > 1200:
+            indices = {0,len(x)-1}
+            width = (len(x)+499)//500
+            for i in range(0,len(x),width):
+                valid = [j for j in range(i,min(i+width,len(x))) if y[j] is not None]
+                if valid:
+                    indices.update((min(valid,key=y.__getitem__), max(valid,key=y.__getitem__)))
+                indices.update(j for j in range(i,min(i+width,len(x))) if y[j] is None)
+            order=sorted(indices)
+            x,y=[x[j] for j in order],[y[j] for j in order]
+        curves.append(dict(name=label,x=x,y=y))
+    if rows[0]["goal"] != "":
+        goal=(int(rows[0]["goal"])-int(rows[0]["native"]))*360/experiment["output_cpr"]
+        curves.append(series("Command from starting native position",[0,_signed_delta(int(rows[-1]["tick"]),start)/hz],[goal,goal]))
+    return plot("Recorded motion of both shafts", "device time from segment start (s)", "relative output degrees", *curves)
+
+
+def read_run(root, record, level=None, segment=None):
+    directory = root / record["uid"] / f"id-{record['id']}" / record["run_id"]
+    def load(name):
+        path = directory/name
+        return json.loads(path.read_bytes()) if path.is_file() else {}
+    result = load("result.json")
+    experiment = load("experiment.json")
+    summary = {"run_outcome": result["state"], "decision": result["message"]}
+    plots, groups, parts = [], defaultdict(list), []
+    metrics = result.get("metrics", {})
+    sample_file = directory/"samples.csv"
+    if sample_file.is_file():
+        with sample_file.open(encoding="utf-8-sig", newline="") as stream:
+            for label, grouped in groupby(csv.DictReader(stream),key=lambda row:row["stage"]):
+                rows=list(grouped)
+                parts.append((label,rows))
+                groups[label].extend(rows)
+    levels, drive, motor_plots = drive_plots(groups, experiment, load("motor-model.json") or
+                                             load("motor-model-replay.json"), level)
+    summary.update(drive)
+    plots.extend(motor_plots)
+    segments=[]
+    if parts and all(key in parts[0][1][0] for key in ("goal","native","output_tick","output_raw","motor_tick","rotor")):
+        segments=[dict(id=i,label=label,samples=len(rows)) for i,(label,rows) in enumerate(parts)]
+        if segment is None:
+            if record["stage"]=="returns":
+                preferred="returns-1-2"
+            elif levels:
+                preferred=f"drive-1-{drive['selected_pwm']}"
+            else:
+                preferred="rotor-1-1"
+            segment=next((i for i,(label,_) in enumerate(parts) if label==preferred or label.startswith(preferred+"-")),0)
+        if type(segment) is not int or not 0<=segment<len(parts):
+            raise ValueError("Choose a recorded motion segment.")
+        label,rows=parts[segment]
+        chart=shaft_plot(rows,experiment)
+        chart["note"]=f"{label} · Each shaft uses its own acquisition timestamp and starts at zero displacement."
+        plots.insert(0,chart)
+    returns = metrics.get("returns", {})
+    pairs = returns.get("pairs", [])
+    if pairs:
+        target = returns["target_deg"]
+        x = [r["pair"] for r in pairs]
+        summary.update(worst_feedback_gap_deg=returns["worst_gap_deg"], mechanical_repeatability="External reference required")
+        plots.append(plot("Bidirectional return gap · output encoder", "return pair", "degrees",
+                          series("Below minus above", x, [r["signed_deg"] for r in pairs]),
+                          series("− target", x, [-target]*len(x)), series("+ target", x, [target]*len(x))))
+        settled=defaultdict(list)
+        for pair in x:
+            for suffix, side in ((2,"above" if pair%2 else "below"),(4,"below" if pair%2 else "above")):
+                rows=groups.get(f"returns-{pair}-{suffix}",[])
+                if rows:
+                    end=int(rows[-1]["tick"])
+                    tail=[int(r["native"]) for r in rows if 0<=_signed_delta(end,int(r["tick"]))<=.2*experiment["clock_hz"]]
+                    settled[side].append((pair,median(tail)))
+        if settled:
+            curves=[]
+            for side, values in settled.items():
+                px, py=zip(*values)
+                curves.append(series("From "+side,list(px),list(py)))
+                summary[f"settled_medians_from_{side}"]= ", ".join(f"{v:g}" for v in py)+" counts"
+                summary[f"settled_range_from_{side}"]=f"{min(py):g} – {max(py):g} counts"
+            plots.append(plot("Settled output · median of final 200 ms","return pair","native output counts",*curves))
+    comparison = load("matched-comparison.json") or metrics.get("comparison")
+    if comparison:
+        for field, title, unit in [("mean_abs_counts", "Matched returns · mean absolute error", "output counts"),
+                                   ("rms_pwm", "Matched returns · RMS effort", "PWM")]:
+            curves = []
+            for name, runs in comparison.items():
+                x = list(range(1, len(runs)+1))
+                for side in ("above", "below"):
+                    curves.append(series(f"{name.title()} · {side}", x, [r[side][field] for r in runs]))
+            plots.append(plot(title, "repeat", unit, *curves))
+    folds = metrics.get("rotor", {}).get("folds", [])
+    if record["stage"] == "rotor" or folds or comparison:
+        curves, errors = rotor_profile_plots(record, {
+            "Before":load("active-before.json"), "Candidate":load("candidate.json"), "Final":load("active-after.json")
+        }, metrics.get("device_readback",{}).get("generation"))
+        plots.extend(curves)
+        if errors:
+            summary["profile_curves_unavailable"]="; ".join(errors)
+    if folds:
+        def fold_chart(title, rows):
+            x = list(range(1, len(rows)+1))
+            curves = []
+            for key in ("active","candidate"):
+                for sign,direction in ((-1,"reverse"),(1,"forward")):
+                    errors = [r[key+"_pwm_rmse"] for r in rows]
+                    values = [e[sign] if sign in e else e[str(sign)] for e in errors]
+                    curves.append(series(f"{key.title()} · {direction}", x, values))
+            return plot(title, "validation pass", "PWM RMS", *curves)
+        historical = any(r.get("effort_convention") != "positive_motor_direction" for r in folds)
+        chart = fold_chart("Historical rotor fit · original sign" if historical else "Rotor fit · held-out error", folds)
+        if historical:
+            chart["note"]="Historical calculation using the earlier effort sign. Use measured position and PWM in the matched return plots to judge this candidate."
+            from calibration.analysis import rotor_map, rotor_pass
+            import numpy as np
+            try:
+                baseline = bytes.fromhex(load("active-before.json")["payload_hex"])
+                active = np.frombuffer(baseline[8:264], dtype=np.int8).reshape(128,2)*float(baseline[6] if baseline[1] else 0)/100
+                passes = [rotor_pass([groups[f"rotor-{i}-{leg}"] for leg in range(1,5)], speed, experiment["pwm_ceiling"])
+                          for i,speed in enumerate((24,32,40,24),1)]
+                replay = [rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
+                plots.append(fold_chart("Rotor fit · corrected sign replay", replay))
+                summary["corrected_folds_improving_both_directions"]=f"{sum(r['improves_both'] for r in replay)} / {len(replay)}"
+            except (KeyError, ValueError, IndexError) as exc:
+                summary["corrected_rotor_replay"]="Unavailable. "+str(exc)
+        plots.append(chart)
+    if not plots and groups and experiment:
+        label, rows = max(groups.items(), key=lambda item: len(item[1]))
+        t0 = int(rows[0]["tick"])
+        x = [_signed_delta(int(r["tick"]), t0)/experiment["clock_hz"] for r in rows]
+        plots.append(plot("Recorded output · "+label, "device time (s)", "native counts",
+                          series("Output encoder", x, [int(r["native"]) for r in rows])))
+    return dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record)
