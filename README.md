@@ -11,6 +11,8 @@ The tested **Dual feedback** profile runs two nested control loops inside the se
 
 The extra feedback helps control slow moves and reversals. The mechanical clearance remains, and the achievable repeatability depends on the gearbox and load. Both sensors are timestamped by the servo, and it stores its own calibration. An unmodified STS3215 can use the standard bus controls; dual feedback requires the hardware modification and compatible firmware.
 
+This development branch also offers an experimental motor-position controller. It tracks motor travel through the gearbox ratio and slowly adjusts the motor target using the output encoder during a hold. Directional velocity feedforward can be enabled separately. These options default to off. The control logic has passed firmware emulator tests. Its effect on physical return repeatability still needs a comparison on the same servo. [Experimental controller and settings](firmware/README.md#optional-precision-controller-020)
+
 ## Open the workspace
 
 Use Python 3.11 or later. From the checkout, install the host dependencies and open the application.
