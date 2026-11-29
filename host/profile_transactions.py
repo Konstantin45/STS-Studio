@@ -4,10 +4,11 @@ import struct
 import time
 import zlib
 
-from device import read_registers, send_write
+from device import profile_support, read_registers, send_write
 
 COMMANDS = ("profile_read", "profile_apply", "profile_rollback")
 SIZE = 264
+EXTENDED_SIZE = SIZE + 8
 CHUNK = 32
 
 
@@ -23,25 +24,85 @@ def _status(port, node):
 
 def _identity(port, node):
     caps = read_registers(port, node, 0xA2, 40)
-    if (caps[:4] != b"SC\x01\x00" or caps[35] != node or not caps[23] & 2 or
-            int.from_bytes(caps[32:34], "little") != SIZE or caps[34] < CHUNK):
+    if (len(caps) != 40 or caps[:4] != b"SC\x01\x00" or caps[35] != node or
+            not caps[23] & 2 or caps[34] < CHUNK):
         raise ValueError("This servo does not advertise the supported writable profile.")
-    return caps[4:16]
+    support = profile_support(caps)
+    if support["profile_bytes"] != SIZE and not (
+            support["max_profile_schema"] == 2 and support["profile_bytes"] == EXTENDED_SIZE):
+        raise ValueError("Unsupported active profile size.")
+    return caps[4:16], support
+
+
+def validate(payload):
+    if ((len(payload), payload[:1]) not in ((SIZE, b'\x01'), (EXTENDED_SIZE, b'\x02')) or
+            payload[1] > 1 or not 1 <= payload[2] <= 64 or not 1 <= payload[3] <= 64 or
+            payload[4] > 120 or not 1 <= payload[5] <= 100 or payload[6] > 100):
+        raise ValueError("Profile format or controller coefficients are outside the supported ranges.")
+    flags = payload[7]
+    if len(payload) == SIZE:
+        if flags:
+            raise ValueError("Reserved flags must be zero in profile schema 1.")
+    else:
+        limit, rate, positive, negative, clamp = payload[264:269]
+        if (flags & ~3 or limit > 8 or rate > 8 or max(positive, negative) > 128 or
+                clamp > 60 or any(payload[269:]) or (flags & 1 and not (limit and rate))):
+            raise ValueError("Extended profile flags or coefficients are outside the supported ranges.")
+
+
+def convert(payload, schema):
+    validate(payload)
+    if type(schema) is not int or schema not in (1, 2):
+        raise ValueError("Choose profile schema 1 or 2.")
+    if schema == payload[0]:
+        return payload
+    if schema == 2:
+        return b'\x02' + payload[1:] + bytes(8)
+    return b'\x01' + payload[1:7] + b'\x00' + payload[8:SIZE]
+
+
+def _parameters(payload):
+    params = dict(mode=payload[1], position_gain=payload[2], velocity_kp=payload[3],
+                  velocity_ki=payload[4], pwm_limit=payload[5]*10, map_percent=payload[6])
+    if len(payload) == EXTENDED_SIZE:
+        params.update(motor_position=bool(payload[7] & 1), velocity_feedforward=bool(payload[7] & 2),
+                      bias_limit_counts=payload[264], bias_rate_counts_s=payload[265],
+                      feedforward_positive_gain=payload[266]/64, feedforward_negative_gain=payload[267]/64,
+                      feedforward_limit_pwm=payload[268])
+    return params
+
+
+def _precision(port, node):
+    raw = read_registers(port, node, 0xA8, 24)
+    if len(raw) != 24 or raw[:4] != b"MP\x01\x00":
+        raise ValueError("Unrecognized precision status.")
+    configured, active, saturated, pwm, delta, bias, error, updates = struct.unpack_from("<BBBbiiiI", raw, 4)
+    return dict(configured_flags=configured, active_flags=active, saturated=bool(saturated),
+                feedforward_pwm=pwm, rotor_delta_ticks=delta, bias_counts=bias / 16,
+                tracking_error_counts=error, motor_updates=updates)
 
 
 def _read(port, node):
-    uid = _identity(port, node)
+    uid, support = _identity(port, node)
+    size = support["profile_bytes"]
     before = _status(port, node)
-    payload = b"".join(read_registers(port, node, 0xB0+i//CHUNK, min(CHUNK, SIZE-i))
-                       for i in range(0, SIZE, CHUNK))
+    payload = b"".join(read_registers(port, node, 0xB0+i//CHUNK, min(CHUNK, size-i))
+                       for i in range(0, size, CHUNK))
     after = _status(port, node)
     if (before["generation"] != after["generation"] or before["crc32"] != after["crc32"] or
-            zlib.crc32(payload) != after["crc32"] or _identity(port, node) != uid):
+            len(payload) != size or zlib.crc32(payload) != after["crc32"] or
+            _identity(port, node) != (uid, support)):
         raise ValueError("Profile changed during readback or failed its checksum.")
-    return dict(id=node, uid=uid.hex(), generation=after["generation"], crc32=after["crc32"],
+    validate(payload)
+    result = dict(id=node, uid=uid.hex(), generation=after["generation"], crc32=after["crc32"],
                 previous_generation=after["previous_generation"], payload_hex=payload.hex(),
-                parameters=dict(mode=payload[1], position_gain=payload[2], velocity_kp=payload[3],
-                                velocity_ki=payload[4], pwm_limit=payload[5]*10, map_percent=payload[6]))
+                schema=payload[0], parameters=_parameters(payload), **support)
+    if support["precision_mask"]:
+        try:
+            result["precision_status"] = _precision(port, node)
+        except (ValueError, OSError) as exc:
+            result["precision_error"] = str(exc)
+    return result
 
 
 def _write(port, node, opcode, tx, tail=b""):
@@ -105,9 +166,16 @@ def execute(session, command, args):
         if restored["uid"] != current["uid"] or restored["generation"] != before["previous_generation"]:
             raise ValueError("Restored profile did not pass readback.")
         return restored
-    payload = bytes.fromhex(args["payload_hex"])
-    if len(payload) != SIZE or payload[0] != 1:
-        raise ValueError("Expected a 264-byte version 1 profile.")
+    raw = args.get("payload_hex")
+    if not isinstance(raw, str) or len(raw) not in (SIZE*2, EXTENDED_SIZE*2):
+        raise ValueError("Provide the complete 264- or 272-byte profile as hex.")
+    payload = bytes.fromhex(raw)
+    if len(payload) * 2 != len(raw):
+        raise ValueError("Profile hex must contain two hex digits per byte.")
+    if "archive_crc32" in args and (type(args["archive_crc32"]) is not int or
+                                    args["archive_crc32"] != zlib.crc32(payload)):
+        raise ValueError("Profile archive failed its checksum.")
+    payload = convert(payload, args.get("target_schema", payload[0]))
     if payload.hex() == current["payload_hex"]:
         return current
     tx = stage_candidate(port,node,current["uid"],expected,payload)
@@ -117,18 +185,18 @@ def execute(session, command, args):
 def stage_candidate(port,node,uid_hex,expected_generation,payload):
     # BEGIN erases the inactive rollback slot. Reject invalid user data before
     # touching either flash page, including all controller field limits.
-    if (len(payload) != SIZE or payload[0] != 1 or payload[1] > 1 or not 1 <= payload[2] <= 64 or
-            not 1 <= payload[3] <= 64 or payload[4] > 120 or not 1 <= payload[5] <= 100 or
-            payload[6] > 100 or payload[7]):
-        raise ValueError("Profile coefficients are outside the v1 controller ranges.")
-    if (_identity(port,node).hex() != uid_hex or
+    validate(payload)
+    uid, support = _identity(port, node)
+    if payload[0] > support["max_profile_schema"] or payload[7] & ~support["precision_mask"]:
+        raise ValueError("This device does not advertise this profile schema or selected feature.")
+    if (uid.hex() != uid_hex or
             _status(port,node)["generation"] != expected_generation or read_registers(port,node,40,1) != b'\x00'):
         raise ValueError("Profile staging requires the selected unit, current generation and released torque.")
     tx = secrets.randbelow(0xffffffff) + 1
     crc = zlib.crc32(payload)
     try:
-        _write(port, node, 1, tx, struct.pack("<12sIHI", bytes.fromhex(uid_hex), expected_generation, SIZE, crc))
-        for offset in range(0, SIZE, CHUNK):
+        _write(port, node, 1, tx, struct.pack("<12sIHI", uid, expected_generation, len(payload), crc))
+        for offset in range(0, len(payload), CHUNK):
             data = payload[offset:offset+CHUNK]
             status = _write(port, node, 2, tx, struct.pack("<H", offset) + data)
             if status["stage_tx"] != tx:

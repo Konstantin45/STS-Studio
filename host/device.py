@@ -72,6 +72,13 @@ def send_write(port, node, address, payload):
     port.flush()
 
 
+def profile_support(description):
+    size = int.from_bytes(description[32:34], "little")
+    extended = bool(description[23] & 64) and description[36] == 2
+    return dict(profile_bytes=size, max_profile_schema=2 if extended else 1,
+                precision_mask=description[37] & 3 if extended else 0)
+
+
 def probe(port, node):
     model = read_registers(port, node, 3, 3)
     if model[-1] != node:
@@ -96,8 +103,8 @@ def probe(port, node):
                 caps=flags,
                 generation=generation,
                 clock=clock,
-                profile_bytes=int.from_bytes(description[32:34], "little"),
                 chunk=description[34],
+                **profile_support(description),
             )
             if board == 1:
                 device["chip"] = "GD32F130F6 · board profile"

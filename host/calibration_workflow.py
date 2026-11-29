@@ -187,6 +187,12 @@ class Run:
 
     def rotor(self):
         import numpy as np
+        old=bytearray.fromhex(self.active["payload_hex"])
+        if not old[1] and old[7]:
+            self.metrics["profile_decision"]=(
+                "Active profile retained. Switching to dual feedback would activate stored precision features."
+            )
+            return
         passes=[]
         for index,speed in enumerate((24,32,40,24)):
             self.progress("rotor",index,4,f"Rotor disturbance recording {index+1} of 4")
@@ -205,8 +211,7 @@ class Run:
                         continue
                     rows.append(dict(motor_raw=b["motor_raw"],direction=1 if velocity>0 else -1,effort=-b["applied_pwm"]))
             passes.append(rows)
-        old=bytearray.fromhex(self.active["payload_hex"])
-        active=np.frombuffer(old[8:],dtype=np.int8).reshape((128,2))*float(old[6] if old[1] else 0)/100
+        active=np.frombuffer(old[8:264],dtype=np.int8).reshape((128,2))*float(old[6] if old[1] else 0)/100
         try:
             folds=[rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
         except ValueError as exc:
@@ -222,7 +227,8 @@ class Run:
         candidate=bytearray(old)
         candidate[1]=1
         candidate[6]=100
-        candidate[8:]=np.asarray(folds[-1]["knots"],dtype=np.int8).tobytes()
+        knots=np.asarray(folds[-1]["knots"],dtype=np.int8).reshape((128,2))
+        candidate[8:264]=knots.tobytes()
         self.compare_candidate(bytes(candidate))
 
     def returns(self, label, reverse=False):
