@@ -33,7 +33,13 @@ The **⋯** menu on the shaft chart contains file actions. **Import CSV** opens 
 
 In **Devices → Control table**, choose **Read registers** to inspect the selected servo’s 87-byte native table. Scroll through the named fields under fixed column headers. Editing a setting requires released torque and a matching last-read value. Studio reads the setting back after writing it.
 
-**Calibration** runs commissioning on one selected ID. Choose a fixture, stage, and travel radius, then click **Calibrate**. The radius is in native output counts and its equivalent in degrees appears below the form. Mounted return tests require physical support for the joint when torque releases. Stop signals the running trial immediately. Read its final state to confirm release. The servo's timed motion guard limits each calibration action independently. The host archives runs by unit identity and bus ID in its application data directory.
+### Guided calibration
+
+Select the physical servo and open **Calibration → Calibrate**. The preparation window identifies the unit. Secure its housing, remove the lever, payload and clamps, and keep the output shaft clear. **Ready** allows Studio to release an existing hold and start bounded movement. On the supported AS5600 and MT6701 hardware, the wizard measures motor response, compares rotor compensation and checks returns from both directions. It selects the travel window automatically. Live graphs use sensor acquisition times.
+
+Allow about three minutes on the tested setup. Repeated measurements and host processing can change the duration. The optional limit of 1–60 minutes stops an unfinished sequence and preserves its recording. It never qualifies a map from shortened measurements. Use **Stop calibration** to interrupt a run. The report shows the outcome of each step and the active profile when the servo confirms readback. Reopen a run under **Results** to see its plots and decisions.
+
+For individual experiments, open the advanced tests and select the fixture, stage and travel radius. Mounted return tests require physical support for the joint when torque releases. Studio archives runs by physical unit and bus ID in its application data directory.
 
 For a lever secured to the housing in both directions, choose **Output clamped in both directions** in Calibration. The **Fixed-output pulse test** captures both encoders with the drive released, then applies opposing 50 ms pulses at 1–4% PWM with a two-count output travel guard. Results show the rotor travel for each pair, scaled by the gear ratio, and the observed span of the clamped output encoder. This diagnostic preserves the active profile.
 

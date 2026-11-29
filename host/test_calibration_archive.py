@@ -30,6 +30,16 @@ class ArchiveTests(unittest.TestCase):
     def put(self, file, data):
         (self.path/file).write_text(json.dumps(data),encoding='utf8')
 
+    def test_guided_archive_reopens_verification_and_original_step_outcomes(self):
+        steps = [dict(id='rotor', label='Rotor map', state='retained', detail='Settling error increased')]
+        verified = dict(generation=11, map_percent=100)
+        self.result.update(guided=True, stage='sequence', state='completed', steps=steps,
+                           elapsed_s=151, metrics={'device_readback': verified})
+        self.put('result.json', self.result)
+        report = read_run(self.root, list_runs(self.root)[0])
+        self.assertTrue(report['guided'])
+        self.assertEqual((report['steps'], report['device_readback'], report['elapsed_s']), (steps, verified, 151))
+
     def test_rejected_archive_survives_address_change_and_keeps_measured_speed(self):
         self.put('motor-model-replay.json', dict(status='rejected', reason='Negative pole', invalid_poles=[{'pwm':40}]))
         with (self.path/'samples.csv').open('w',newline='') as stream:

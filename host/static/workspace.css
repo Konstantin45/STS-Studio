@@ -41,6 +41,40 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
   background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px #183c311c;
 }
 #run-controls { margin-bottom: 10px; }
+.cal-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin:0 0 10px; }
+.cal-toolbar .view-switch { margin:0; }
+#guided-dialog {
+  width:min(430px, calc(100vw - 24px)); max-height:calc(100dvh - 32px);
+  padding:20px; border:1px solid var(--line); border-radius:10px; color:var(--ink);
+  background:var(--surface); box-shadow:0 12px 48px #102c2433;
+}
+#guided-dialog::backdrop { background:#1229235c; }
+#guided-dialog form { display:block; }
+#guided-dialog h2 { margin:0 0 4px; font-size:21px; }
+#guided-dialog p { margin:10px 0; font-size:14px; line-height:1.45; }
+#guided-target, #guided-time, #guided-profile { color:var(--muted); font-size:12px; }
+#guided-dialog #guided-target { margin-top:0; font-size:12px; }
+#guided-dialog #guided-error { color:#9c321d; }
+#advanced-tests summary, #guided-result summary, .time-limit summary { width:fit-content; cursor:pointer; color:var(--accent); font-size:13px; font-weight:600; }
+#advanced-tests form { margin-top:10px; }
+.time-limit { margin-top:12px; }
+.time-limit label { margin-top:8px; display:flex; align-items:center; gap:8px; }
+.time-limit input { width:8ch; }
+#guided-dialog .time-limit p { color:var(--muted); font-size:12px; }
+.dialog-actions, .guided-run-head { display:flex; align-items:center; gap:8px; }
+.dialog-actions { margin-top:18px; justify-content:flex-end; flex-wrap:wrap; }
+.guided-run-head { justify-content:space-between; flex-wrap:wrap; }
+.guide-steps { display:flex; flex-wrap:wrap; list-style:none; padding:0; margin:8px 0; gap:6px; }
+.guide-steps li { border:1px solid var(--line); border-radius:4px; padding:4px 7px; font-size:12px; }
+.guide-steps li small { margin-left:5px; color:var(--muted); }
+.guide-steps li[aria-current=step] { border-color:var(--accent); background:#e9f5ef; }
+.guide-steps li:is([data-state=failed],[data-state=rejected],[data-state=stopped]) { border-color:#c08342; }
+#guided-result { border-bottom:1px solid var(--line); padding-bottom:9px; margin-bottom:12px; }
+#guided-result h3 { margin-bottom:3px; }
+#guided-result p { margin:3px 0; }
+#guided-result details { margin-top:6px; }
+#guided-final-steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); }
+#run-controls #run-state:empty { display:none; }
 #run-controls #cal-state { margin: 0 0 8px; font-weight: 600; color: var(--ink); }
 #run-controls #travel-description { font-size: 12px; }
 #run-controls #run-state { margin-bottom: 0; overflow-wrap: anywhere; }

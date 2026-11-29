@@ -110,6 +110,27 @@ class Tests(unittest.TestCase):
         )
         self.assertFalse(set(native) - set(mcp_server.SPECS))
 
+    def test_mcp_guided_and_manual_calibration_arguments(self):
+        guided = dict(id=3, uid="a"*24, guided=True, ready=True, request_id="one", max_minutes=8)
+        manual = dict(id=3, stage="returns", fixture="bare", radius_counts=32, request_id="two")
+        messages = [
+            dict(id=1, method="initialize", params={"protocolVersion":"2025-11-25"}),
+            dict(method="notifications/initialized"),
+            dict(id=2, method="tools/list"),
+        ]
+        for i, args in enumerate((guided, manual, dict(id=3, request_id="missing")), start=3):
+            messages.append(dict(id=i, method="tools/call", params=dict(name="calibrate", arguments=args)))
+        reader = io.StringIO("".join(json.dumps(dict(jsonrpc="2.0", **m))+"\n" for m in messages))
+        out = io.StringIO()
+        with patch.object(mcp_server, "call_session", return_value={"state":"running"}) as call:
+            mcp_server.serve(reader, out)
+        replies = {r["id"]: r for r in map(json.loads, out.getvalue().splitlines())}
+        schema = next(t["inputSchema"] for t in replies[2]["result"]["tools"] if t["name"] == "calibrate")
+        self.assertEqual(schema["required"], ["id", "request_id"])
+        self.assertEqual(len(schema["oneOf"]), 2)
+        self.assertIn("error", replies[5])
+        self.assertEqual([c.args for c in call.call_args_list], [("calibrate", guided), ("calibrate", manual)])
+
     def test_native_settings_lock_and_manual_motion(self):
         raw = bytearray(87)
         raw[3:6] = bytes((9, 3, 17))

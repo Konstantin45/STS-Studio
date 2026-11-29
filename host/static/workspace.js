@@ -109,7 +109,8 @@ const StudioLayout = (() => {
     if(active && (!previouslyActive || cal.run_id!==previousRun)) {
       chosenView=false; selectMode('run');
     } else if(!active && previouslyActive) {
-      chosenView=false; selectMode('results');
+      chosenView=false;
+      selectMode(analysis?.archive?.run_id===cal.run_id ? 'results' : 'run');
     } else if(!active && analysisId && analysisId!==previousAnalysis && (previousAnalysis!==null || !chosenView)) {
       selectMode('results');
     }
@@ -118,6 +119,7 @@ const StudioLayout = (() => {
     }
     previousAnalysis=analysisId; previousRun=cal.run_id; previouslyActive=active;
     const live=Boolean(active && cal.live_plot?.points?.length);
+    byId('cal-run-view').hidden = mode !== 'run' || !active;
     byId('live-empty').hidden=live;
     byId('live-tools').hidden=!live;
     byId('cal-tab-results').disabled=active;

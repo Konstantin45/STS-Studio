@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/workspace.css" />
     <link rel="stylesheet" href="/overview.css" />
     <script src="/workspace.js" defer></script>
+    <script src="/calibration-guide.js" defer></script>
     <script src="/shaft-chart.js" defer></script>
     <script src="/controller-settings.js" defer></script>
     <script src="/overview.js" defer></script>
@@ -198,13 +199,39 @@
               <h1>Calibration</h1>
             </div>
           </div>
-          <div id="cal-view-switch" class="view-switch" role="tablist" aria-label="Calibration views">
+          <div class="cal-toolbar"><div id="cal-view-switch" class="view-switch" role="tablist" aria-label="Calibration views">
             <button role="tab" id="cal-tab-run" aria-controls="cal-run-view" aria-selected="true">Run</button>
             <button role="tab" id="cal-tab-results" aria-controls="cal-results-view" aria-selected="false" tabindex="-1">Results</button>
             <button role="tab" id="cal-tab-setup" aria-controls="cal-setup-view" aria-selected="false" tabindex="-1">Setup</button>
           </div>
+            <button type="button" class="primary" id="guided-open" disabled>Calibrate</button>
+            <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
+          </div>
+          <dialog id="guided-dialog" aria-labelledby="guided-title" aria-describedby="guided-instructions">
+            <form id="guided-form">
+              <h2 id="guided-title">Prepare the servo</h2>
+              <p id="guided-target"></p>
+              <p id="guided-instructions">Secure the servo housing. Remove the lever, payload and any clamp from the output shaft. Leave the shaft free to rotate through 360° and keep your hands clear.</p>
+              <p>Ready releases holding torque and starts motion. Studio measures motor response, compares rotor maps and checks returns from both directions.</p>
+              <details class="time-limit"><summary>Time limit (optional)</summary>
+                <label>Stop after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
+                <p>At the limit, Studio stops and saves the recording.</p>
+              </details>
+              <p id="guided-error" role="alert" hidden></p>
+              <div class="dialog-actions">
+                <button type="button" class="outline" id="guided-cancel" autofocus>Cancel</button>
+                <button type="submit" class="primary" id="guided-ready">Ready · start calibration</button>
+              </div>
+            </form>
+          </dialog>
           <div class="card form-card" id="run-controls">
             <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>
+            <div id="guided-live" hidden>
+              <div class="guided-run-head"><strong id="guided-phase"></strong><span id="guided-time"></span></div>
+              <ol id="guided-steps" class="guide-steps" aria-label="Calibration stages"></ol>
+            </div>
+            <details id="advanced-tests">
+              <summary>Advanced tests</summary>
             <form id="cal-run">
               <label
                 >Fixture<select id="fixture">
@@ -234,10 +261,10 @@
               <label id="load-label" class="check" hidden
                 ><input type="checkbox" id="load-supported" />Joint is supported when torque releases</label
               >
-              <button id="calibrate" class="primary">Calibrate</button>
-              <button type="button" class="outline" id="stop-run" disabled>Stop</button>
+              <button id="calibrate" class="outline">Run selected test</button>
             </form>
             <p id="travel-description"></p>
+            </details>
             <progress id="cal-progress" value="0" max="1" aria-label="Calibration completion"></progress>
             <p id="run-state" role="status"></p>
           </div>
@@ -251,6 +278,12 @@
           </div>
           <div id="cal-results-view" role="tabpanel" aria-labelledby="cal-tab-results" hidden>
             <div id="results-card" class="card form-card">
+              <section id="guided-result" aria-live="polite" hidden>
+                <h3 id="guided-outcome"></h3>
+                <p id="guided-decision"></p>
+                <p id="guided-profile"></p>
+                <details><summary>Stage results</summary><ol id="guided-final-steps" class="guide-steps" aria-label="Stage results"></ol></details>
+              </section>
               <div class="archive-tools">
                 <form id="archive-form">
               <label>Recorded run<select id="archive-run"><option value="">Loading history…</option></select></label>

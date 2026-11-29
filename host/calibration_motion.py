@@ -31,6 +31,8 @@ class Motion:
         self.last_renewal = 0
 
     def check(self):
+        if getattr(self.run,"guide",None):
+            self.run.check()
         if (self.run.stop.is_set() or self.session.closed.is_set() or self.session.serial is not self.port or
                 self.session.selected != self.node):
             raise Cancelled("Calibration was stopped")

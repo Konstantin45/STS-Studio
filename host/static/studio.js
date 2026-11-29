@@ -229,7 +229,7 @@ function render() {
   $('radius-label').hidden = fixed;
   $('load-label').hidden = !mounted;
   $('load-supported').required = mounted;
-  $('calibrate').textContent = fixed ? 'Run pulse test' : 'Calibrate';
+  $('calibrate').textContent = fixed ? 'Run pulse test' : 'Run selected test';
   fields($('cal-detail'), [
     ['Timed capture', d && d.timed ? 'Available' : d ? 'Unavailable' : 'Awaiting device'],
     ['Persistent calibration', capable ? 'Supported' : 'Unavailable'],
@@ -342,6 +342,7 @@ function render() {
       !maintenance
   );
   const stageAvailable = !$('stage').selectedOptions[0]?.disabled;
+  CalibrationGuide.render(state, d, cal, active, canCal && trials);
   $('calibrate').disabled = !canCal || !stageAvailable || active || Boolean(state.scanning);
   $('stage').disabled = $('fixture').disabled = active || maintenance;
   $('radius').disabled = fixed || active || maintenance;
@@ -352,12 +353,9 @@ function render() {
   );
   $('cal-progress').value = progress;
   $('cal-progress').hidden = !cal.run_id;
-  $('run-state').textContent =
-    [cal.run_id ? 'ID ' + cal.id : null, cal.message || StudioLayout.stageLabel(cal.phase)].filter(Boolean).join(' · ') ||
-    (!canCal
-      ? 'Requires firmware with device-timed calibration commands.'
-      : !stageAvailable ? 'Choose a stage supported by this servo and fixture.'
-      : 'Ready to start from the current position.');
+  $('run-state').textContent = cal.run_id ? cal.message || StudioLayout.stageLabel(cal.phase)
+    : !canCal ? 'Automatic calibration requires a supported servo with two encoders.'
+    : !trials ? 'This servo supports individual tests. Automatic calibration requires profile trials.' : '';
   $('flash-start').disabled = !allow || (capable && (!report || savedGeneration !== report.generation));
   $('flash-note').textContent = capable
     ? 'Save the currently active profile under Calibration before installing firmware.'
@@ -401,11 +399,15 @@ function render() {
     '° of output travel.';
   StudioLayout.update(cal, state.analysis, active);
   if (!$('calibration').hidden) {
-    if (!active) updateHistory(d, cal);
+    if (!active && !$('cal-results-view').hidden) updateHistory(d, cal);
     renderLive(cal, active);
     $('results-card').hidden = active;
     const a = state.analysis || {};
-    if (!active) renderAnalysis(a.archive && d && a.archive.uid !== d.uid ? {} : a);
+    if (!active) {
+      const selectedAnalysis = a.archive && d && a.archive.uid !== d.uid ? {} : a;
+      CalibrationGuide.renderResult(selectedAnalysis, cal, d?.uid);
+      renderAnalysis(selectedAnalysis);
+    }
   }
 }
 async function updateHistory(device, cal) {
@@ -457,6 +459,12 @@ function renderLive(cal, active) {
     {title:'Motor travel', x_unit:'s', y_unit:'output counts', series:[line('Motor / ratio',3,0,5)]},
     {title:'Applied drive', x_unit:'s', y_unit:'signed PWM', series:[line('PWM',4)]}
   ];
+  if (cal.guided) {
+    const first = live.points[0], toDegrees = 360 / 4096;
+    const travel = [line('Output',1,first[1],6), line('Motor / gear ratio',3,first[3],5)];
+    plots.unshift({title:'Shaft displacement', x_unit:'s', y_unit:'°',
+      series:travel.map(s => ({...s, y:s.y.map(value => value === null ? null : value*toDegrees)}))});
+  }
   renderPlots($('live-plots'), plots, [live.run_id,live.stage,live.label,live.revision].join(':'));
 }
 function renderAnalysis(a) {

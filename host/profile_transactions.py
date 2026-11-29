@@ -206,7 +206,7 @@ def stage_candidate(port,node,uid_hex,expected_generation,payload):
             raise ValueError("Staged calibration did not pass verification.")
     except (ValueError, OSError):
         try:
-            _write(port, node, 5, tx)
+            discard_candidate(port,node,tx,uid_hex)
         except (ValueError, OSError):
             pass  # A disconnected device retains its previous committed profile.
         raise
@@ -223,7 +223,14 @@ def preview_candidate(port,node,tx):
     return dict(crc32=live, generation=generation)
 
 
-def discard_candidate(port,node,tx):
+def discard_candidate(port,node,tx,uid_hex):
+    if _identity(port,node)[0].hex()!=uid_hex:
+        raise ValueError("Servo identity changed before discard")
+    before = _status(port,node)
+    if not before["flags"] & 1:
+        return
+    if before["stage_tx"]!=tx:
+        raise ValueError("Another transaction owns the staged profile")
     _write(port,node,5,tx)
     status = _status(port,node)
     if status["flags"] & 1:

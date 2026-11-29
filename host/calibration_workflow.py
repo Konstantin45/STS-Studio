@@ -8,6 +8,7 @@ import random
 import statistics
 import sys
 import threading
+import time
 import uuid
 from collections import deque
 
@@ -19,6 +20,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability, rotor_map
 from calibration.analysis import rotor_pass
 import joint_reference
+from guided_calibration import Guide, validate_request, working_arc
 
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns","fixed_output")
@@ -33,6 +35,8 @@ def status(session):
         return {"state":"idle"}
     with session.lock:
         result=run.view.copy()
+        if run.guide:
+            result.update(run.guide.snapshot())
         if result["state"]=="running" and run.plot_points:
             result["live_plot"]=dict(run_id=run.id,stage=run.view["phase"],label=run.plot_label,
                 clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
@@ -81,10 +85,19 @@ def execute(session, command, args):
         old=cached[request]
         if old.args!=args:
             raise ValueError("This calibration request ID was used with other arguments")
-        return old.view.copy()
+        with session.lock:
+            result=old.view.copy()
+            if old.guide:
+                result.update(old.guide.snapshot())
+            return result
     if busy(session) or session.scanning or getattr(session,"maintenance",{}).get("state")=="running":
         raise ValueError("Another device operation is active")
     dev=session.devices[node]
+    guided=args.get("guided",False)
+    if type(guided) is not bool or (not guided and ("ready" in args or "max_minutes" in args)):
+        raise ValueError("A guided start requires the guided flag and explicit preparation confirmation")
+    if guided:
+        validate_request(args,dev.get("uid"))
     if dev.get("timed")!=2 or (dev.get("caps",0)&18)!=18 or dev.get("board")!=1 or (dev.get("motor"),dev.get("output"))!=(1,2):
         raise ValueError("The selected board needs timed magnetic sensors, an addressed motion guard and writable profiles")
     stage=args.get("stage","sequence")
@@ -108,7 +121,7 @@ def execute(session, command, args):
     cached[request]=run
     session.calibration_requests=cached
     run.thread.start()
-    return run.view.copy()
+    return status(session)
 
 
 class Run:
@@ -119,6 +132,8 @@ class Run:
         base=Path(os.environ.get("STS_STUDIO_HOME") or os.environ.get("LOCALAPPDATA") or Path.home()/".local"/"share")
         self.directory=base/"sts-studio"/"calibrations"/uid/f"id-{node}"/self.id
         self.stop=threading.Event()
+        self.guide=Guide(args.get("max_minutes")) if args.get("guided") else None
+        self.start_port=getattr(session,"serial",None)
         self.thread=threading.Thread(target=self.worker,daemon=True)
         self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
                        message="Checking servo and working range",run_id=self.id,id=node,uid=uid,directory=str(self.directory))
@@ -149,10 +164,14 @@ class Run:
         self.check()
         with self.session.lock:
             self.view.update(phase=phase,step=step,total=total,progress=step/total,message=message)
+            if self.guide:
+                self.guide.update(phase,step,total)
 
     def check(self):
         if self.stop.is_set() or self.session.closed.is_set():
             raise Cancelled("Calibration stopped")
+        if self.guide and self.guide.deadline is not None and time.monotonic() >= self.guide.deadline:
+            raise Cancelled("Time limit reached. Incomplete measurements were saved.")
 
     def arm(self):
         return Motion(self,self.stream)
@@ -162,12 +181,19 @@ class Run:
             self.active=profiles._read(self.session.serial,self.node)
             if self.active["uid"]!=self.uid:
                 raise ValueError("The selected servo identity changed")
+            _save(self.directory/"active-before.json",self.active)
             regs=device.read_registers(self.session.serial,self.node,0,71)
-            if regs[40] or regs[33] or regs[65] or not regs[55] or regs[18]!=12:
-                raise ValueError("Expected released native position mode, locked settings, compatible direction and no alarm")
+            if regs[33] or regs[65] or regs[55]!=1 or regs[18]!=12:
+                raise ValueError("Expected native position mode, locked settings, compatible direction and no alarm")
+            if regs[40] and (not self.guide or regs[40]!=1):
+                raise ValueError("Release servo torque before starting this experiment")
+            if self.guide and (regs[64] or regs[66]):
+                raise ValueError("Wait for the servo to stop and clear pending motion before calibration")
             word=lambda i:int.from_bytes(regs[i:i+2],"little")
             position=word(56)
             self.center=self.args.get("center_counts",position)
+            if self.guide:
+                self.center,self.radius=working_arc(position,word(9),word(11))
             if type(self.center) is not int or not 0<=self.center<=4095:
                 raise ValueError("Calibration center must be a native single-turn count")
             if "center_counts" in self.args and self.stage!="returns":
@@ -191,10 +217,40 @@ class Run:
             if self.cap < (60 if self.stage in ("sequence","drive") else 1):
                 raise ValueError("Current configured effort ceiling is insufficient for the selected experiment")
             self.amplitude=min(23,self.radius-4)
-        _save(self.directory/"active-before.json",self.active)
+            if self.guide:
+                guard=device.read_registers(self.session.serial,self.node,0xa5,32)
+                if guard[:3]!=b"SM\1" or guard[10] not in (0,4):
+                    raise ValueError("Another timed motion owns this servo. Wait for its release")
+                self.check_sensors()
+                self.check()
+                if regs[40]:
+                    # Ready authorizes releasing the confirmed bare, stationary axis.
+                    device.send_write(self.session.serial,self.node,40,b"\0")
+                    if device.read_registers(self.session.serial,self.node,40,1)!=b"\0":
+                        raise OSError("Could not verify release of the prepared servo")
         _save(self.directory/"experiment.json",dict(id=self.node,uid=self.uid,stage=self.stage,fixture=self.fixture,
               low=self.lo,center=self.center,high=self.hi,pwm_ceiling=self.cap,
               clock_hz=6000000,motor_cpr=16384,output_cpr=4096,gear_ratio=345))
+
+    def check_sensors(self):
+        previous=None
+        until=time.monotonic()+.25
+        while time.monotonic()<until:
+            self.check()
+            raw=device.read_registers(self.session.serial,self.node,0xa1,70)
+            sample,errors=device.decode_snapshot(raw)
+            now,mt,_,ot,_=sample
+            if raw[:4]!=b"DS\2\0" or max((now-t)&device.MASK for t in (mt,ot))>60000:
+                raise ValueError("Stale shaft measurement during preparation")
+            if previous:
+                if previous[2]!=errors:
+                    raise ValueError("Shaft sensor errors increased during preparation")
+                if all(0<((new-old)&device.MASK)<2**31 for new,old in zip((mt,ot),previous[:2])):
+                    return
+            else:
+                previous=mt,ot,errors
+            self.stop.wait(.01)
+        raise ValueError("Both shaft acquisition clocks must advance before starting")
 
     def recenter(self):
         with self.arm() as guard:
@@ -365,9 +421,16 @@ class Run:
         for i in (0,1):
             for side in ("above","below"):
                 old,new=(runs[which][i][side] for which in ("active","candidate"))
-                if (new["mean_abs_counts"]>=old["mean_abs_counts"] or new["rms_pwm"]>old["rms_pwm"] or
-                        abs(new["final_counts"]-self.center)>abs(old["final_counts"]-self.center)):
-                    self.metrics["profile_decision"]="Active profile retained after the matched return comparison"
+                differences=[]
+                if new["mean_abs_counts"]>=old["mean_abs_counts"]:
+                    differences.append("tracking error did not improve")
+                if new["rms_pwm"]>old["rms_pwm"]:
+                    differences.append("required drive increased")
+                if abs(new["final_counts"]-self.center)>abs(old["final_counts"]-self.center):
+                    differences.append("settled position error increased")
+                if differences:
+                    reason=", ".join(differences)
+                    self.metrics["profile_decision"]=f"Active profile retained. On return from {side}, {reason}."
                     return
         self.candidate=candidate
 
@@ -385,18 +448,54 @@ class Run:
             if any(saved[k]!=self.active[k] for k in ("uid","generation","payload_hex")):
                 raise ValueError("Committed profile changed during the experiment")
             if self.candidate is not None:
+                self.check()
                 saved=profiles.commit_candidate(port,self.node,self.tx,self.uid,self.active["generation"],self.candidate)
                 self.tx=None
                 self.metrics["profile_decision"]=f"Committed and verified generation {saved['generation']}"
             self.session.profile=saved
-            self.metrics["device_readback"]=dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"])
+            self.metrics["device_readback"]=dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"],
+                                                map_percent=bytes.fromhex(saved["payload_hex"])[6])
         _save(self.directory/"active-after.json",saved)
+
+    def perform(self,key,operation):
+        if self.guide is None:
+            operation()
+            return
+        with self.session.lock:
+            self.guide.begin(key)
+            self.view.update(phase=key,step=0,total=1,message=self.guide.steps[key]["label"])
+        self.check()
+        operation()
+        if key=="rotor" and self.candidate is not None and self.metrics["motor_model"]["status"]=="rejected":
+            self.candidate=None
+            self.metrics["profile_decision"]="Active profile retained because the motor model was rejected."
+        with self.session.lock:
+            self.guide.end_step(key,self.metrics)
+
+    def interrupted_readback(self):
+        """Only read the original servo. Acquisition or flash can fail after a device has acted."""
+        port=self.session.serial
+        if port is None or port is not self.start_port or self.session.selected!=self.node:
+            raise OSError("Reconnect the original servo to verify its profile and torque")
+        saved=profiles._read(port,self.node)
+        if saved["uid"]!=self.uid:
+            raise ValueError("Servo identity changed before final readback")
+        self.metrics["device_readback"]=dict(torque=device.read_registers(port,self.node,40,1)[0],
+            lock=device.read_registers(port,self.node,55,1)[0],alarm=device.read_registers(port,self.node,65,1)[0],
+            generation=saved["generation"],map_percent=bytes.fromhex(saved["payload_hex"])[6])
+        self.session.profile=saved
+        _save(self.directory/"active-after.json",saved)
+        if hasattr(self,"active") and all(saved[k]==self.active[k] for k in ("uid","generation","payload_hex")):
+            self.metrics["profile_decision"]="Previous profile retained and verified."
+        elif hasattr(self,"active"):
+            strength=self.metrics["device_readback"]["map_percent"]
+            self.metrics["profile_decision"]=f"Profile changed. Final readback: generation {saved['generation']}, rotor map {strength}%."
 
     def worker(self):
         state,message="completed","Calibration complete"
         try:
             self.directory.mkdir(parents=True,exist_ok=False)
-            self.preflight()
+            self.perform("preflight",self.preflight)
             with (self.directory/"samples.csv").open("x",newline="",encoding="utf8") as stream:
                 self.stream=stream
                 csv.writer(stream).writerow(CSV_FIELDS)
@@ -404,14 +503,14 @@ class Run:
                     from fixed_output import measure
                     measure(self)
                 if self.stage in ("sequence","drive"):
-                    self.drive()
+                    self.perform("drive",self.drive)
                 if self.stage in ("sequence","rotor"):
-                    self.rotor()
+                    self.perform("rotor",self.rotor)
                 if self.stage in ("sequence","returns"):
                     if "center_counts" in self.args:
                         self.recenter()
-                    self.return_report()
-                self.finish()
+                    self.perform("returns",self.return_report)
+                self.perform("verify",self.finish)
             message=self.metrics.get("profile_decision","Measurements saved")
             model=self.metrics.get("motor_model",{})
             if model.get("status")=="rejected":
@@ -428,10 +527,20 @@ class Run:
             if self.tx is not None:
                 try:
                     with self.session.lock:
-                        profiles.discard_candidate(self.session.serial,self.node,self.tx)
+                        if self.session.serial is not self.start_port or self.session.selected!=self.node:
+                            raise OSError("Reconnect the original servo to discard the staged candidate")
+                        profiles.discard_candidate(self.session.serial,self.node,self.tx,self.uid)
                 except (OSError,ValueError) as exc:
                     state,message="failed",f"{message}. Staged profile cleanup requires reconnection: {exc}"
             with self.session.lock:
+                if self.guide:
+                    if state in ("stopped","failed") and self.directory.is_dir():
+                        try:
+                            self.interrupted_readback()
+                        except (OSError,ValueError) as exc:
+                            message+=f" Final readback unavailable: {exc}."
+                    self.guide.close(state,message)
+                    self.view.update(self.guide.snapshot())
                 self.view.update(state=state,message=message,phase="finished",metrics=self.metrics)
                 if state in ("completed","rejected"):
                     self.view["progress"]=1.

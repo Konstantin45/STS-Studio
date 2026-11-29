@@ -501,6 +501,7 @@ class Handler(BaseHTTPRequestHandler):
             "/studio.js": ("studio.js", "text/javascript"),
             "/workspace.css": ("workspace.css", "text/css"),
             "/workspace.js": ("workspace.js", "text/javascript"),
+            "/calibration-guide.js": ("calibration-guide.js", "text/javascript"),
             "/shaft-chart.js": ("shaft-chart.js", "text/javascript"),
             "/overview.js": ("overview.js", "text/javascript"),
             "/overview.css": ("overview.css", "text/css"),

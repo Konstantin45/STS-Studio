@@ -81,9 +81,14 @@ SPECS = {
     ),
     "release": ("Release torque and read back the torque register.", {"id": INTEGER}, ["id"]),
     "calibrate": (
-        "Start a bounded calibration run on the selected physical axis.",
+        "Start guided calibration after the operator confirms the unloaded shaft is free, or specify a manual stage and fixture. A guided run may release an existing hold.",
         {
             "id": INTEGER,
+            "uid": STRING,
+            "guided": {"type":"boolean"},
+            "ready": {"type":"boolean","description":"The operator has confirmed the guided preparation for this physical servo."},
+            "max_minutes": {"type":"integer","minimum":1,"maximum":60,
+                            "description":"Optional guided time limit. A partial run cannot qualify a new profile."},
             "stage": STRING,
             "fixture": STRING,
             "radius_counts": INTEGER,
@@ -92,7 +97,7 @@ SPECS = {
             "request_id": STRING,
             "supported_load": {"type": "boolean"},
         },
-        ["id", "stage", "fixture", "radius_counts", "request_id"],
+        ["id", "request_id"],
     ),
     "calibration_stop": ("Stop the active calibration run.", {"id": INTEGER}, ["id"]),
     "calibration_status": ("Read calibration progress and results.", {"id": INTEGER}, ["id"]),
@@ -204,6 +209,12 @@ def serve(reader, writer):
                                 properties=spec[1],
                                 required=spec[2],
                                 additionalProperties=False,
+                                **({"oneOf": [
+                                    {"required":["uid","guided","ready"],
+                                     "properties":{"guided":{"const":True},"ready":{"const":True}}},
+                                    {"required":["stage","fixture","radius_counts"],
+                                     "properties":{"guided":{"const":False}}}
+                                ]} if name == "calibrate" else {}),
                             ),
                         )
                         for name, spec in SPECS.items()
@@ -217,6 +228,8 @@ def serve(reader, writer):
                 _, fields, required = SPECS[name]
                 if not isinstance(args, dict) or set(args) - fields.keys() or set(required) - args.keys():
                     raise ValueError("Invalid tool arguments")
+                if name == "calibrate" and args.get("guided") is not True and not {"stage","fixture","radius_counts"} <= args.keys():
+                    raise ValueError("Manual calibration requires a stage, fixture and radius")
                 try:
                     data = call_session(name, args)
                     result = {"content": [{"type": "text", "text": json.dumps(data, separators=(",", ":"))}]}

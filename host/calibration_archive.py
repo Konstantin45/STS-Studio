@@ -340,4 +340,9 @@ def read_run(root, record, level=None, segment=None):
         x = [_signed_delta(int(r["tick"]), t0)/experiment["clock_hz"] for r in rows]
         plots.append(plot("Recorded output · "+label, "device time (s)", "native counts",
                           series("Output encoder", x, [int(r["native"]) for r in rows])))
-    return dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record)
+    report = dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record)
+    if result.get("guided"):
+        report.update(guided=True, steps=result.get("steps", []),
+                      device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
+                      profile_decision=metrics.get("profile_decision", ""))
+    return report
