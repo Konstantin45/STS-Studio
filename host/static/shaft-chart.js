@@ -3,7 +3,7 @@ const ShaftChart = (() => {
   const palette = getComputedStyle(document.documentElement);
   const motor = palette.getPropertyValue('--motor').trim(), output = palette.getPropertyValue('--output').trim();
   const scales = new WeakMap();
-  const fullScale = {min: 0, max: 360};
+  const fullScale = {min: 0, max: 360, step: 90};
   const singleTurn = degrees => ((degrees % 360) + 360) % 360;
   const motorPeriod = 360 * (2 ** 32 / 16384);
   const signedStep = (step, period) => step - Math.floor(step / period + .5) * period;
@@ -39,27 +39,21 @@ const ShaftChart = (() => {
 
   function motion(trace, live) {
     const points=trace.points, p=points.at(-1);
-    if (!p) return {turns:trace.turns,latest:{motor:[null,null,null],output:[null,null,null]},points:[]};
+    if (!p) return {turns:trace.turns,latest:{motor:[null,null,null],output:[null,null,null]}};
     const key=[trace.capture_id,trace.count,points.length,p[0],p[2]].join('/');
     if (motionCache?.key!==key && p[5]) {
       // Servo timestamp, turns, rpm, degrees/s, degrees/s² and encoder epoch.
-      const history=points.map(p=>{
-        const m=p[5]?.[0], o=p[5]?.[1];
-        return [m?.[0]??p[0],m?.[3]??null,m?.[4]??null,o?.[0]??p[2],o?.[3]??null,o?.[4]??null,
-          p[4],p[6]?.[0]??m?.[5],p[6]?.[1]??o?.[5]];
-      });
       const rates=axis=>axis ? [axis[3],axis[4],axis[2]] : [null,null,null];
-      motionCache={key,updated:performance.now(),points:history,source:'servo',turns:trace.turns,
+      motionCache={key,updated:performance.now(),source:'servo',turns:trace.turns,
         latest:{motor:rates(p[5][0]),output:rates(p[5][1])}};
     } else if (motionCache?.key!==key) {
-      const estimates=points.map(p=>[p[0],null,null,p[2],null,null,p[4]]);
       const turns={origin:trace.count>points.length?'window':'capture'};
       const latest={};
-      for (const [shaft,col,offset,period,resolution] of [
-        ['motor',0,0,motorPeriod,360/16384],['output',2,3,360,360/4096]
+      for (const [shaft,col,period,resolution] of [
+        ['motor',0,motorPeriod,360/16384],['output',2,360,360/4096]
       ]) {
-        let samples=[], first=0, displacement=0, previous=null, fit=null;
-        for (const [i,point] of points.entries()) {
+        let samples=[], first=0, displacement=0, previous=null;
+        for (const point of points) {
           const time=point[col], angle=point[col+1];
           const dt=previous ? time-previous[col] : 0;
           const step=previous ? signedStep(angle-previous[col+1],period) : 0;
@@ -71,16 +65,15 @@ const ShaftChart = (() => {
           if (!samples.length || dt!==0) {
             samples.push([time,displacement]);
             while (first<samples.length-1 && time-samples[first][0]>.600001) first++;
-            fit=estimate(samples,first,resolution);
           }
-          for (let k=0;k<3;k++) estimates[i][offset+k]=fit[k];
           previous=point;
         }
+        const fit=estimate(samples,first,resolution);
         turns[shaft]=displacement/360;
         latest[shaft]=trace.seconds-p[col]>.25 ? [null,null,null] :
           [fit[1],fit[2],Number.isFinite(fit[1])?fit[1]/6:null];
       }
-      motionCache={key,updated:performance.now(),points:estimates,latest,source:'host',
+      motionCache={key,updated:performance.now(),latest,source:'host',
         turns:trace.turns ?? (trace.retained===points.length ? turns : null)};
     }
     if (live && performance.now()-motionCache.updated>2500)
@@ -88,19 +81,56 @@ const ShaftChart = (() => {
     return motionCache;
   }
 
-  function range(values, key, previous) {
-    const lo = Math.min(...values), hi = Math.max(...values);
-    const live = key && previous?.key === key;
-    if (live && lo >= previous.min && hi <= previous.max) return previous;
-    const middle = (lo + hi) / 2, radius = Math.max(0.5, (hi - lo) * 0.62);
-    return {
-      key,
-      min: Math.min(middle - radius, live ? previous.min : Infinity),
-      max: Math.max(middle + radius, live ? previous.max : -Infinity)
-    };
+  // Keep the signed travel as well as the phase so a complete revolution survives sampling.
+  function shaftSeries(points, col, travel) {
+    const samples = [], axis = col / 2;
+    let min = Infinity, max = -Infinity, previous, previousEpoch, displacement = 0;
+    for (const point of points) {
+      const phase = singleTurn(point[col + 1]), epoch = point[5]?.[axis]?.[5];
+      const join = previous && point[4] === previous[4] &&
+        (previousEpoch == null || epoch == null || previousEpoch === epoch);
+      let step = 0;
+      if (join) {
+        if (col === 0) step = point[1] - previous[1];
+        else if (Number.isFinite(point[7]) && Number.isFinite(previous[7])) step = point[7] - previous[7];
+        else step = signedStep(point[3] - previous[3], 360);
+        displacement += step;
+      } else {
+        displacement = 0;
+        previousEpoch = null;
+      }
+      const value = travel ? displacement : phase;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+      if (!travel && join && (phase - step < 0 || phase - step >= 360)) {
+        min = 0;
+        max = 360;
+      }
+      samples.push({time: point[col], value, step, join: Boolean(join)});
+      previous = point;
+      if (epoch != null) previousEpoch = epoch;
+    }
+    return {samples, min, max};
   }
 
-  function draw(canvas, points, selected, key, fullTurn = false) {
+  function angleScale(series, mode) {
+    if (mode === 'full') return fullScale;
+    const bounded = mode === 'fit', pad = Math.max(.35, (series.max - series.min) * .035);
+    const lo = Math.max(bounded ? 0 : -Infinity, series.min - pad);
+    const hi = Math.min(bounded ? 360 : Infinity, series.max + pad);
+    const power = 10 ** Math.floor(Math.log10((hi - lo) / 4));
+    const steps = bounded ? [.25,.5,1,2,5,10,15,30,45,60,90] : [1,2,2.5,5,10,20].map(n => n * power);
+    for (const step of steps) {
+      const low = Math.floor(lo / step), high = Math.ceil(hi / step);
+      if (high - low > 4) continue;
+      let base = Math.max(high - 4, Math.min(low, Math.round((hi + lo) / (2 * step)) - 2));
+      if (bounded) base = Math.max(0, Math.min(360 / step - 4, base));
+      return {min: base * step, max: (base + 4) * step, step};
+    }
+    return fullScale;
+  }
+
+  function draw(canvas, points, selected, mode = 'travel') {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -113,84 +143,89 @@ const ShaftChart = (() => {
       c.fillStyle = '#516661';
       c.textAlign = 'center';
       c.fillText('No timed samples', width / 2, height / 2);
+      scales.delete(canvas);
       return;
     }
-    const old = scales.get(canvas);
-    const left = fullTurn ? fullScale : range(points.map(p => p[1]), key, old?.left);
-    const right = fullTurn ? fullScale : range(points.map(p => p[3]), key, old?.right);
-    const axisWidth = bounds => {
-      const labels = [bounds.min, bounds.max].map(v => label(v, bounds));
-      return Math.max(...labels.map(value => c.measureText(value).width)) + 10;
-    };
-    const margin = canvas.closest('.graphs')?.querySelector('.motion-plot:not([hidden])') ? 45 : 0;
-    const xLeft = Math.max(margin,axisWidth(left)), xRight = width - Math.max(margin,fullTurn ? 10 : axisWidth(right));
-    const top = 10, bottom = height - 23;
+    const travel = mode === 'travel';
+    const rotor = shaftSeries(points, 0, travel), shaft = shaftSeries(points, 2, travel);
+    const left = angleScale(rotor, mode), right = angleScale(shaft, mode);
+    const label = (axis, i) => Number((axis.min + i * axis.step).toFixed(2)).toLocaleString('en-US') + '°';
+    const rows = [0, 1, 2, 3, 4];
+    const margin = axis => Math.max(...rows.map(i => c.measureText(label(axis, i)).width)) + 8;
+    const xLeft = margin(left), xRight = width - margin(right), top = 10, bottom = height - 23;
     const times = points.flatMap(p => [p[0], p[2]]);
     const start = Math.min(...times), end = Math.max(...times);
-    scales.set(canvas, {left, right, start, end, xLeft, xRight});
-    const x = value => xLeft + (value - start) / (end - start || 1) * (xRight - xLeft);
-    const y = (value, bounds) => bottom - (value - bounds.min) / (bounds.max - bounds.min) * (bottom - top);
-    function label(value, bounds) {
-      return value.toFixed(bounds.max - bounds.min > 100 ? 0 : bounds.max - bounds.min > 5 ? 1 : 2);
+    scales.set(canvas, {start, end, xLeft, xRight});
+    const x = stamp => xLeft + (stamp - start) / (end - start || 1) * (xRight - xLeft);
+    function grid(x1, y1, x2, y2) {
+      c.strokeStyle = '#e0e6e3'; c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
     }
     c.lineWidth = 1;
-    function grid(x1, y1, x2, y2) {
-      c.strokeStyle = '#e0e6e3';
-      c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
-    }
-    for (let i = 0; i <= 4; i++) {
-      const part = i / 4, row = bottom - part * (bottom - top);
+    for (const i of rows) {
+      const row = bottom - i * (bottom - top) / 4;
       grid(xLeft, row, xRight, row);
-      c.textAlign = 'right'; c.fillStyle = fullTurn ? '#516661' : motor;
-      c.fillText(label(left.min + part * (left.max-left.min), left), xLeft - 5, row + 3);
-      if (!fullTurn) {
-        c.textAlign = 'left'; c.fillStyle = output;
-        c.fillText(label(right.min + part * (right.max-right.min), right), xRight + 5, row + 3);
-      }
+      c.textAlign = 'right'; c.fillStyle = motor;
+      c.fillText(label(left, i), xLeft - 5, row + 3);
+      c.textAlign = 'left'; c.fillStyle = output;
+      c.fillText(label(right, i), xRight + 5, row + 3);
     }
-    const divisions = width < 500 ? 3 : 6;
-    for (let i = 0; i <= divisions; i++) {
-      const time = start + (end - start) * i / divisions, col = x(time);
+    const interval = (end - start) / Math.max(2, Math.floor((xRight - xLeft) / 70));
+    const power = 10 ** Math.floor(Math.log10(interval || 1));
+    const tick = power * [1, 2, 5, 10].find(n => n * power >= interval);
+    for (let i = Math.ceil(start / tick); i <= Math.floor(end / tick); i++) {
+      const time = i * tick, col = x(time);
       grid(col, top, col, bottom);
-      c.fillStyle = '#516661';
-      c.textAlign = i === 0 ? 'left' : i === divisions ? 'right' : 'center';
-      c.fillText((Math.abs(time) < 0.005 ? 0 : time).toFixed(2), col, height - 5);
+      c.fillStyle = '#516661'; c.textAlign = 'center';
+      const text = Number(time.toPrecision(9)) + ' s', half = c.measureText(text).width / 2;
+      c.fillText(text, Math.max(half, Math.min(width - half, col)), height - 5);
     }
     const cursor = points[selected];
     if (cursor) {
       c.strokeStyle = '#738079'; c.beginPath();
       c.moveTo(x(cursor[0]), top); c.lineTo(x(cursor[0]), bottom); c.stroke();
     }
-    for (const [time, bounds, color] of [[2,right,output],[0,left,motor]]) {
+    for (const [series, axis, color] of [[rotor, left, motor], [shaft, right, output]]) {
+      const y = value => bottom - (value - axis.min) / (axis.max - axis.min) * (bottom - top);
       c.lineWidth = 2; c.strokeStyle = color; c.beginPath();
-      let prior;
-      const isolated = [];
-      let joined = false;
-      for (const point of points) {
-        const raw = point[time + 1];
-        const xx = x(point[time]), yy = y(fullTurn ? singleTurn(raw) : raw, bounds);
-        const wrap = prior && (time === 2 ? Math.abs(raw - prior[3]) > 180 :
-          fullTurn && Math.floor(raw / 360) !== Math.floor(prior[1] / 360));
-        if (!prior || prior[4] !== point[4] || wrap) {
-          if (prior && !joined) isolated.push(prior);
-          c.moveTo(xx, yy);
-          joined = false;
-        } else {
-          c.lineTo(xx, yy);
-          joined = true;
+      let previous;
+      for (const sample of series.samples) {
+        const xx = x(sample.time);
+        if (!sample.join) c.moveTo(xx, y(sample.value));
+        else {
+          if (!travel && sample.step !== 0) {
+            const distance = Math.abs(sample.step), forward = sample.step > 0;
+            const firstEdge = forward ? 360 - previous.value : previous.value;
+            const startX = x(previous.time), pixels = Math.max(1, Math.ceil(xx - startX));
+            if (distance > 360 * (pixels + 2)) {
+              // Each full pixel spans a complete turn. Bound drawing work for sparse imports.
+              for (let k = 0; k <= pixels; k++) {
+                const column = startX + k * (xx - startX) / pixels;
+                c.moveTo(column, y(0)); c.lineTo(column, y(360));
+              }
+              c.moveTo(xx, y(sample.value));
+            } else {
+              for (let offset = firstEdge; forward ? offset <= distance : offset < distance; offset += 360) {
+                const edgeX = startX + (xx - startX) * offset / distance;
+                c.lineTo(edgeX, y(forward ? 360 : 0));
+                c.moveTo(edgeX, y(forward ? 0 : 360));
+              }
+            }
+          }
+          c.lineTo(xx, y(sample.value));
         }
-        prior = point;
+        previous = sample;
       }
       c.stroke();
-      if (!joined && prior) isolated.push(prior);
-      if (cursor) isolated.push(cursor);
-      c.fillStyle = color;
-      for (const point of isolated) {
-        const raw = point[time + 1], yy = y(fullTurn ? singleTurn(raw) : raw, bounds);
-        c.beginPath();
-        c.arc(x(point[time]), yy, point === cursor ? 3 : 1.6, 0, Math.PI * 2); c.fill();
+      const marker = series.samples[selected] || (points.length === 1 && series.samples[0]);
+      if (marker) {
+        c.fillStyle = color; c.beginPath();
+        c.arc(x(marker.time), y(marker.value), 3, 0, Math.PI * 2); c.fill();
       }
     }
+    return {
+      latest: [rotor.samples.at(-1).value, shaft.samples.at(-1).value],
+      cursor: cursor && [rotor.samples[selected].value, shaft.samples[selected].value]
+    };
   }
 
   function nearest(canvas, points, offset) {
@@ -203,42 +238,5 @@ const ShaftChart = (() => {
     for (let i = 1; i < points.length; i++) if (distance(points[i]) < distance(points[best])) best = i;
     return best;
   }
-  function drawRate(canvas, reference, points, field) {
-    const axes=scales.get(reference), width=canvas.clientWidth, height=canvas.clientHeight;
-    if (!width || !height) return;
-    const ratio=window.devicePixelRatio||1;
-    canvas.width=width*ratio; canvas.height=height*ratio;
-    const c=canvas.getContext('2d');
-    c.scale(ratio,ratio); c.font='10px Consolas, monospace';
-    if (!axes || !points.some(p=>Number.isFinite(p[field]) || Number.isFinite(p[field+3]))) {
-      c.fillStyle='#516661'; c.textAlign='center'; c.fillText('Insufficient timed samples',width/2,height/2);
-      return;
-    }
-    const {xLeft,xRight,start,end}=axes, top=7, bottom=height-8;
-    const x=t=>xLeft+(t-start)/(end-start||1)*(xRight-xLeft);
-    c.lineWidth=1; c.strokeStyle='#e0e6e3'; c.beginPath();
-    for (const y of [top,(top+bottom)/2,bottom]) {c.moveTo(xLeft,y); c.lineTo(xRight,y);}
-    c.stroke();
-    for (const [time,color] of [[3,output],[0,motor]]) {
-      const col=time+field, values=points.map(p=>p[col]).filter(Number.isFinite);
-      if (!values.length) continue;
-      const max=Math.max(1,...values.map(Math.abs)), y=v=>(top+bottom)/2-v/max*(bottom-top)/2;
-      c.fillStyle=color; c.textAlign=time?'left':'right';
-      for (const value of [-max,0,max]) {
-        const label=Math.abs(value)>=1000 ? (value/1000).toFixed(1)+'k' : String(Number(value.toPrecision(2)));
-        c.fillText(label,time?xRight+4:xLeft-4,y(value)+3);
-      }
-      c.strokeStyle=color; c.lineWidth=2; c.beginPath();
-      let prior=null;
-      for (const p of points) {
-        if (!Number.isFinite(p[col])) {prior=null; continue;}
-        const epoch=time?8:7;
-        if (prior && p[6]===prior[6] && p[epoch]===prior[epoch]) c.lineTo(x(p[time]),y(p[col]));
-        else c.moveTo(x(p[time]),y(p[col]));
-        prior=p;
-      }
-      c.stroke();
-    }
-  }
-  return {draw, nearest, singleTurn, motion, drawRate, fit: canvas => scales.delete(canvas)};
+  return {draw, nearest, singleTurn, motion};
 })();

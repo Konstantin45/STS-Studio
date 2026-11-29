@@ -56,6 +56,19 @@ class OverviewTests(unittest.TestCase):
     def call(self,cmd,**args):
         return overview.execute(self.session,cmd,dict(id=3,uid=self.device['uid'],**args))
 
+    def test_display_zero_in_native_single_turn_coordinates(self):
+        self.device["output"] = 2
+        for word, expected in ((85,85),(2048,0),(2049,4095),(4096,2048),(6144,2048),
+                               (8191,1),(8192,0),(0xffff,4095)):
+            self.regs[31:33] = word.to_bytes(2, "little")
+            self.assertEqual(self.call("overview_status")["output_zero"], expected)
+        self.regs[18] = 0x80  # DS angle is already direction-corrected on the servo.
+        self.assertEqual(self.call("overview_status")["output_zero"], 4095)
+        self.regs[18] |= 0x10
+        self.assertIsNone(self.call("overview_status")["output_zero"])
+        self.regs[18], self.regs[33] = 0, 3
+        self.assertIsNone(self.call("overview_status")["output_zero"])
+
     def test_telemetry_and_runtime_change_preserve_map(self):
         self.regs[58:60]=(0x8007).to_bytes(2,'little')
         self.regs[60:62]=(0x040b).to_bytes(2,'little')

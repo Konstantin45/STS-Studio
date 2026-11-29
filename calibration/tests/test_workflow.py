@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"host"))
 import calibration_workflow as workflow
+from traces import Trace
 
 
 class Servo:
@@ -199,7 +200,7 @@ class WorkflowTests(unittest.TestCase):
         profile={"uid":servo.uid,"generation":0,"payload_hex":bytes(264).hex()}
         session=SimpleNamespace(lock=threading.RLock(),serial=servo,selected=3,scanning=[],closed=threading.Event(),
                 devices={3:dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2)},
-                trace=SimpleNamespace(append=lambda _:None))
+                trace=Trace(2048))
         args=dict(id=3,stage="returns",radius_counts=32,request_id="run-once")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
              patch("calibration_motion.time",servo), patch("device.read_registers",servo.read), \
@@ -208,6 +209,7 @@ class WorkflowTests(unittest.TestCase):
             session.calibration_run.thread.join(8)
             end=workflow.status(session)
             self.assertEqual(end["state"],"completed",end["message"])
+            self.assertEqual(session.trace.view()["output_frame"], "servo")
             self.assertEqual(end["metrics"]["returns"]["status"],"external_reference_required")
             self.assertEqual(servo.torque,0)
             self.assertEqual(servo.log.count(1),servo.log.count(5))

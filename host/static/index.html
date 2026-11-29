@@ -96,13 +96,10 @@
                 <p id="trace-name">No recording loaded</p>
               </div>
               <div class="chart-actions">
-                <div class="motion-switches" role="group" aria-label="Motion plots">
-                  <label><input type="checkbox" id="show-velocity" /> Speed</label>
-                  <label><input type="checkbox" id="show-acceleration" /> Acceleration</label>
-                </div>
                 <div class="angle-scale" role="group" aria-label="Vertical angle scale">
-                  <button type="button" id="fit-y" aria-pressed="true" title="Fit each shaft to its visible readings">Fit Y</button>
-                  <button type="button" id="full-turn" aria-pressed="false" title="Show both shafts on a common single-turn scale">0–360°</button>
+                  <button type="button" id="shaft-travel" aria-pressed="true" title="Continuous angular travel from the first reading of each visible segment">Travel</button>
+                  <button type="button" id="fit-y" aria-pressed="false" title="Fit each shaft to its visible single-turn angles">Fit Y</button>
+                  <button type="button" id="full-turn" aria-pressed="false" title="Show each shaft on a fixed single-turn scale">0–360°</button>
                 </div>
                 <button id="pause" class="outline" disabled>Pause view</button>
                 <details id="trace-files"><summary aria-label="Trace files" title="Trace files">⋯</summary>
@@ -116,15 +113,13 @@
             </div>
             <div class="graphs">
               <div class="shaft-legend">
-                <div class="trace-0"><span><b id="motor-axis">Motor · left</b><strong id="motor">—</strong></span>
+                <div class="trace-0"><span><b id="motor-axis">Motor · left</b><strong id="motor" title="Current single-turn angle">—</strong></span>
                   <small id="motor-turns"></small><div class="shaft-rates" id="motor-rates"></div></div>
-                <div class="trace-1"><span><b id="output-axis">Output · right</b><strong id="output">—</strong></span>
+                <div class="trace-1"><span><b id="output-axis">Output · right</b><strong id="output" title="Current single-turn angle">—</strong></span>
                   <small id="output-turns"></small><div class="shaft-rates" id="output-rates"></div></div>
               </div>
               <canvas id="shaft-chart" role="img" tabindex="0" aria-describedby="cursor"
-                aria-label="Motor angle on the left axis and output angle on the right, by device time. Use arrow keys to inspect samples."></canvas>
-              <div class="motion-plot" id="velocity-plot" hidden><b>Speed (°/s)</b><canvas id="velocity-chart" role="img" aria-label="Angular velocity by device time. Motor scale on left, output scale on right."></canvas></div>
-              <div class="motion-plot" id="acceleration-plot" hidden><b>Acceleration (°/s²)</b><canvas id="acceleration-chart" role="img" aria-label="Angular acceleration by device time. Motor scale on left, output scale on right."></canvas></div>
+                aria-label="Angular travel in degrees, motor on the left axis and output on the right. Use arrow keys to inspect samples."></canvas>
               <output id="cursor" class="plot-cursor" hidden></output>
             </div>
           </div>

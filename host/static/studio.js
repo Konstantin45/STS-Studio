@@ -24,7 +24,9 @@ let registerKey = '',
   tuningKey = '',
   analysisKey = '';
 let archiveScope = '', archiveData = [];
-let fullTurn = localStorage.getItem('shaft-scale') === 'full';
+const angleModes = {'shaft-travel':'travel', 'fit-y':'fit', 'full-turn':'full'};
+const storedMode = localStorage.getItem('shaft-view');
+let angleMode = Object.values(angleModes).includes(storedMode) ? storedMode : 'travel';
 function notice(message) {
   $('notification').textContent = message;
   $('notification').hidden = !message;
@@ -123,18 +125,21 @@ function render() {
   }
   $('trace-name').hidden = live;
   $('trace-name').textContent = state.name || 'No recording loaded';
-  $('motor-axis').textContent = fullTurn ? 'Motor' : 'Motor · left';
-  $('output-axis').textContent = fullTurn ? 'Output' : 'Output · right';
-  $('motor').textContent = p ? fmt(fullTurn ? ShaftChart.singleTurn(p[1]) : p[1], 2) + '°' : '—';
-  $('output').textContent = p ? fmt(p[3], 2) + '°' : '—';
+  const servoFrame = t.output_frame === 'servo';
+  $('output-axis').textContent = servoFrame ? 'Output · right' : 'Output sensor · right';
+  $('output-axis').title = servoFrame ? 'Same zero as the position dial' : 'Output encoder zero';
+  const plot = ShaftChart.draw($('shaft-chart'), points, hover, angleMode);
+  const travel = angleMode === 'travel';
+  for (const [axis, shaft] of ['motor','output'].entries()) {
+    $(shaft).textContent = plot ? (travel ? 'Δ ' : '') + fmt(plot.latest[axis], 2) + '°' : '—';
+    $(shaft).title = travel ? 'Angular travel since the beginning of the visible segment' : 'Current single-turn angle';
+  }
   $('pause').disabled = !live || !t.count;
   $('pause').textContent = paused ? 'Resume view' : 'Pause view';
   $('export').disabled = !t.count;
-  const acquisition = live ? t.capture_id : '';
-  $('fit-y').setAttribute('aria-pressed', String(!fullTurn));
-  $('full-turn').setAttribute('aria-pressed', String(fullTurn));
-  $('shaft-chart').setAttribute('aria-label', fullTurn ? 'Motor and output angles on a shared 0 to 360 degree scale by device time.' :
-    'Unwrapped motor angle on the left and raw output angle on the right by device time.');
+  for (const [id, mode] of Object.entries(angleModes)) $(id).setAttribute('aria-pressed', String(angleMode === mode));
+  const plotted = angleMode === 'travel' ? 'Angular travel' : 'Single-turn angle';
+  $('shaft-chart').setAttribute('aria-label', plotted + ' in degrees, motor on the left axis and output on the right. Use arrow keys to inspect samples.');
   const kinematics=ShaftChart.motion(t,live && !paused);
   const native=kinematics.source==='servo';
   $('motion-source').hidden=!p;
@@ -143,7 +148,9 @@ function render() {
     const turns=$(shaft+'-turns'), rates=$(shaft+'-rates');
     const origin=kinematics.turns?.origin;
     const rev=kinematics.turns?.[shaft];
-    turns.textContent=Number.isFinite(rev) ? fmt(rev,2)+' rev'+(origin==='gap'?' · since gap':origin==='window'?' · window':'') : (p?'— rev':'');
+    const turnCount=Number.isFinite(rev) ? fmt(rev,2)+' rev'+(origin==='gap'?' · since gap':origin==='window'?' · window':'') : (p?'— rev':'');
+    const phase=p && travel ? 'Angle '+fmt(ShaftChart.singleTurn(p[shaft==='motor'?1:3]),2)+'°' : '';
+    turns.textContent=[phase,turnCount].filter(Boolean).join(' · ');
     turns.title='Net revolutions since '+(origin==='encoder'?'servo startup or the last encoder reset':
       origin==='gap'?'the last uninterrupted segment began':origin==='window'?'the first visible sample':'the first capture sample');
     const [v,a,rpm]=kinematics.latest[shaft], rate=(n,unit)=> (Number.isFinite(n)?fmt(n,1):'—')+' '+unit;
@@ -151,23 +158,18 @@ function render() {
     rates.title=native?'Servo readings at the end of each filtered 20 ms measurement window.':
       'Host estimates near the center of a 0.6 s sensor-time window. Motion within one encoder count reads zero.';
   }
-  for (const name of ['velocity','acceleration']) $(name+'-plot').hidden=!$('show-'+name).checked;
-  ShaftChart.draw($('shaft-chart'), points, hover, acquisition, fullTurn);
-  for (const [name,field] of [['velocity',1],['acceleration',2]]) {
-    if (!$('show-'+name).checked) continue;
-    ShaftChart.drawRate($(name+'-chart'),$('shaft-chart'),kinematics.points,field);
-  }
-  const h = hover === null ? null : points[Math.min(hover, points.length - 1)];
-  $('cursor').hidden = !h;
-  $('cursor').textContent = h
-    ? 'Motor ' +
+  const inspected = plot?.cursor;
+  const h = points[hover];
+  $('cursor').hidden = !inspected;
+  $('cursor').textContent = inspected
+    ? (angleMode === 'travel' ? 'Travel · Motor ' : 'Motor ') +
       fmt(h[0], 4) +
       ' s · ' +
-      fmt(fullTurn ? ShaftChart.singleTurn(h[1]) : h[1], 2) +
+      fmt(inspected[0], 2) +
       '°   Output ' +
       fmt(h[2], 4) +
       ' s · ' +
-      fmt(h[3], 2) +
+      fmt(inspected[1], 2) +
       '°'
     : '';
   $('connection').textContent = live ? 'Disconnect' : 'Connect';
@@ -743,14 +745,13 @@ $('change-id').onsubmit = async (e) => {
     $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id + '. EEPROM locked.';
   }
 };
-function setShaftScale(fixed) {
-  fullTurn = fixed;
-  localStorage.setItem('shaft-scale', fixed ? 'full' : 'fit');
-  ShaftChart.fit($('shaft-chart'));
-  if (state) render();
+for (const [id, mode] of Object.entries(angleModes)) {
+  $(id).onclick = () => {
+    angleMode = mode;
+    localStorage.setItem('shaft-view', mode);
+    if (state) render();
+  };
 }
-$('fit-y').onclick = () => setShaftScale(false);
-$('full-turn').onclick = () => setShaftScale(true);
 $('pause').onclick = () => {
   paused = !paused;
   frozen = paused ? state.trace : null;
@@ -1000,7 +1001,6 @@ $('adapter-form').onsubmit = async (e) => {
   }
 };
 const shaftChart = $('shaft-chart');
-$('show-velocity').onchange=$('show-acceleration').onchange=()=>{if (state) render();};
 shaftChart.onpointermove = event => {
   if (!state) return;
   const points = (paused && frozen ? frozen : state.trace).points;

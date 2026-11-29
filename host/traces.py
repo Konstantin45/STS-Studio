@@ -18,6 +18,8 @@ class Trace:
         self.capture_id = uuid4().hex
         self.raw = deque(maxlen=limit)
         self.points = deque(maxlen=limit)
+        self.output_zeros = deque(maxlen=limit)
+        self.known_zeros = 0
         self.previous = None
         self.preview = None
         self.elapsed = self.count = self.segment = 0
@@ -25,7 +27,7 @@ class Trace:
         self.rate_states = [None, None]
         self.rate_segments = [0, 0]
 
-    def append(self, row, native_motion=None):
+    def append(self, row, native_motion=None, output_zero=None):
         now, mt, rotor, ot, angle = row
         if (
             not all(0 <= n <= MASK for n in (now, mt, ot))
@@ -36,6 +38,8 @@ class Trace:
         motor_age, output_age = (now - mt) & MASK, (now - ot) & MASK
         if max(motor_age, output_age) >= TICK_HZ:
             raise ValueError("Encoder sample is at least one second old or has a future timestamp.")
+        if output_zero is not None and (type(output_zero) is not int or not 0 <= output_zero < 4096):
+            raise ValueError("Invalid output encoder zero.")
         contiguous = self.previous is not None
         if contiguous:
             delta = (now - self.previous) & MASK
@@ -48,6 +52,7 @@ class Trace:
             output_step = (angle - old_angle + 2048) % 4096 - 2048
             motor_dt, output_dt = (mt - old_mt) & MASK, (ot - old_ot) & MASK
             contiguous = (contiguous and max(delta, motor_dt, output_dt) <= TICK_HZ // 4
+                          and output_zero == self.output_zeros[-1]
                           and (motor_dt or not motor_step) and (output_dt or not output_step)
                           and motor_step != -2**31 and output_step != -2048)
             if contiguous:
@@ -61,8 +66,9 @@ class Trace:
         self.previous = now
         self.preview = None
         self.count += 1
+        displayed = (angle - (output_zero or 0)) % 4096
         point = ((self.elapsed - motor_age) / TICK_HZ, (self.motor_origin + self.motor_counts) * 360 / 16384,
-                 (self.elapsed - output_age) / TICK_HZ, angle * 360 / 4096, self.segment)
+                 (self.elapsed - output_age) / TICK_HZ, displayed * 360 / 4096, self.segment)
         if native_motion is False:
             point += ((None, None),)
             row = (*row, False)
@@ -90,38 +96,26 @@ class Trace:
             row = (*row, native_motion)
         else:
             self.rate_states = [None, None]
+        if len(self.output_zeros) == self.output_zeros.maxlen and self.output_zeros[0] is not None:
+            self.known_zeros -= 1
+        self.known_zeros += output_zero is not None
+        self.output_zeros.append(output_zero)
         self.raw.append(row)
         self.points.append(point)
 
     def view(self, maximum=2048):
+        framed = bool(self.points) and self.known_zeros == len(self.points)
         if maximum == 0:
             points = []
-        elif len(self.points) <= maximum:
-            points = list(self.points)
         elif self.preview is not None and self.preview[0] == maximum:
             points = self.preview[1]
         else:
-            # Keep position and native rate extrema in original sample order.
             source = list(self.points)
-            last = len(source) - 1
-            indices = {0, last}
-            native = any(len(p)>5 for p in source)
-            buckets = (maximum - 2) // (12 if native else 4)
-            for i in range(buckets):
-                group = range(1 + i * (last - 1) // buckets, 1 + (i + 1) * (last - 1) // buckets)
-                for col in (1, 3):
-                    by_angle = lambda j: source[j][col]
-                    indices.add(min(group, key=by_angle))
-                    indices.add(max(group, key=by_angle))
-                if native:
-                    for axis in (0, 1):
-                        for field in (3, 4):
-                            values = [(source[j][5][axis][field], j) for j in group
-                                      if len(source[j])>5 and source[j][5][axis]
-                                      and source[j][5][axis][field] is not None]
-                            if values:
-                                indices.update((min(values)[1], max(values)[1]))
-            points = [source[i] for i in sorted(indices)[:maximum]]
+            # A partially documented capture has one consistent sensor frame.
+            # Never project old measurements using another sample's settings.
+            if not framed and self.known_zeros:
+                source = [(*p[:3], raw[4] * 360 / 4096, *p[4:]) for p, raw in zip(source, self.raw)]
+            points = self._preview(source, maximum) if len(source) > maximum else source
             self.preview = (maximum, points)
         turns = None
         if self.count:
@@ -138,15 +132,55 @@ class Trace:
             seconds=self.elapsed / TICK_HZ,
             breaks=self.segment,
             turns=turns,
+            output_frame="servo" if framed else "sensor",
             points=points,
         )
+
+    @staticmethod
+    def _preview(source, maximum):
+        # Adjacent preview samples can span multiple turns. Recover output
+        # travel before thinning, with a new origin at each acquisition gap.
+        travel = [0.0]
+        for previous, point in zip(source, source[1:]):
+            step = (point[3] - previous[3] + 180) % 360 - 180
+            travel.append(travel[-1] + step if point[4] == previous[4] else 0.0)
+        last = len(source) - 1
+        indices = {0, last}
+        native = any(len(p)>5 for p in source)
+        buckets = max(1, (maximum - 2) // (16 if native else 8)) if last > 1 else 0
+        for i in range(buckets):
+            group = range(1 + i * (last - 1) // buckets, 1 + (i + 1) * (last - 1) // buckets)
+            for col in (1, 3):
+                by_angle = lambda j: source[j][col]
+                indices.add(min(group, key=by_angle))
+                indices.add(max(group, key=by_angle))
+            by_phase = lambda j: source[j][1] % 360
+            indices.add(min(group, key=by_phase))
+            indices.add(max(group, key=by_phase))
+            indices.add(min(group, key=travel.__getitem__))
+            indices.add(max(group, key=travel.__getitem__))
+            if native:
+                for axis in (0, 1):
+                    for field in (3, 4):
+                        values = [(source[j][5][axis][field], j) for j in group
+                                  if len(source[j])>5 and source[j][5][axis]
+                                  and source[j][5][axis][field] is not None]
+                        if values:
+                            indices.update((min(values)[1], max(values)[1]))
+        ordered = sorted(indices)
+        if len(ordered) > maximum:
+            # Only possible when the caller asks for less than one bucket.
+            ordered = ([last] if maximum == 1 else
+                       [ordered[round(k*(len(ordered)-1)/(maximum-1))] for k in range(maximum)])
+        return [source[i] + (None,) * (7-len(source[i])) + (travel[i],) for i in ordered]
 
     def csv(self):
         out = io.StringIO(newline="")
         writer = csv.writer(out)
         native = any(len(row)>5 for row in self.raw)
-        writer.writerow(HEADER + MOTION_HEADER if native else HEADER)
-        for row in self.raw:
+        zero_header = ("output_zero",) if self.known_zeros else ()
+        writer.writerow(HEADER + (MOTION_HEADER if native else ()) + zero_header)
+        for row, zero in zip(self.raw, self.output_zeros):
             extra = ()
             if len(row)>5:
                 data = row[5]
@@ -156,7 +190,7 @@ class Trace:
                     extra = ("ready", data["tick"], *(data[shaft].get(key) for shaft in ("motor","output") for key in MOTION_FIELDS))
             elif native:
                 extra = (None,)*len(MOTION_HEADER)
-            writer.writerow((*row[:5], *extra))
+            writer.writerow(tuple(row[:5]) + extra + ((zero,) if zero_header else ()))
         return out.getvalue()
 
 
@@ -194,7 +228,9 @@ def load_trace(text):
                             if values[key] is not None and not math.isfinite(values[key]):
                                 raise ValueError("Non-finite motion sample")
                     motion[shaft] = values
-            trace.append(tuple(int(row[key]) for key in HEADER), native_motion=motion)
+            zero = row.get("output_zero")
+            trace.append(tuple(int(row[key]) for key in HEADER), native_motion=motion,
+                         output_zero=int(zero) if zero else None)
         except (TypeError, ValueError) as error:
             raise ValueError(f"Invalid trace data on line {line}: {error}") from error
     if not trace.count:

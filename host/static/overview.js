@@ -3,7 +3,7 @@ const Overview = (() => {
   const el=id=>document.getElementById(id);
   let current=null, device=null, scope='', lastMode='', lastLoop='', lastSetting='';
   let sending='', queuedRelease=null, queuedMove=null, moveFeedbackUntil=0, feedbackPort='';
-  let shortest=false, routeSupported=false;
+  let routePreference=null, activeRoute=null;
   const text=(id,value)=>{el(id).textContent=value;};
   const number=(id)=>Number(el(id).value);
   const modeNumber=()=>current?.mode ?? 0;
@@ -105,7 +105,7 @@ const Overview = (() => {
     const sameDevice=online && s.port===feedbackPort && selected.id===device?.id && selected.uid===device?.uid;
     if (!sameDevice) {
       cancelDialCommands();
-      shortest=false;
+      routePreference=null;
     }
     // Older running hosts briefly return an empty overview after an absolute move.
     const feedback=s.overview;
@@ -155,14 +155,18 @@ const Overview = (() => {
     torque.setAttribute('aria-pressed',torqueKnown?String(!off):'mixed');
     text('ov-torque-state',releasing?'Releasing…':arming?'Enabling…':torqueKnown?(off?'Off':'On'):'—');
     torque.title=torque.dataset.action==='release'?'Release torque':position?'Hold current position':'Enable at zero';
-    routeSupported=Boolean(s.routed_moves && (selected?.caps & 128));
+    const canRoute=position && s.routed_moves && (selected?.caps & 128) &&
+      current?.resolution===1 && !(current.config & 16);
+    const fullCircle=canRoute && current.min_position===0 && current.max_position===4095;
+    activeRoute=canRoute ? (routePreference ?? (fullCircle?'shortest':'scale')) : null;
+    const shortest=activeRoute==='shortest';
     const route=el('ov-route');
     route.hidden=!position;
-    route.disabled=!allow || !position || !routeSupported || current.resolution!==1 || Boolean(current.config & 16);
+    route.disabled=!allow || !canRoute;
     route.setAttribute('aria-pressed',String(shortest));
     text('ov-route-icon',shortest?'↻':'↔');
     text('ov-route-name',shortest?'Shortest':'Scale');
-    route.title=routeSupported?'Choose the shortest arc or follow the 0–359° scale.':
+    route.title=canRoute?'Choose the shortest arc or follow the 0–359° scale.':
       'Scale path. Shortest path requires circular routing support from Studio and the servo.';
     el('ov-go').disabled=!held || !safeMode;
     el('ov-go').hidden=position;
@@ -275,7 +279,7 @@ const Overview = (() => {
   };
   el('ov-route').onclick=()=>{
     if (el('ov-route').disabled) return;
-    shortest=!shortest;
+    routePreference=activeRoute==='shortest'?'scale':'shortest';
     if (state) window.render();
   };
   el('ov-motion').onsubmit=e=>{
@@ -283,8 +287,7 @@ const Overview = (() => {
     if (el('ov-go').disabled || !el('ov-motion').reportValidity()) return;
     if (modeNumber()===0) {
       const args={position:Math.round(number('ov-target')*4096/360),speed:rawSpeed(),keep_view:true};
-      if (routeSupported && current.resolution===1 && !(current.config & 16)) args.route=shortest?'shortest':'scale';
-      else if (shortest) { notice('Shortest path is unavailable for this device configuration.'); return; }
+      if (activeRoute) args.route=activeRoute;
       command('move',args);
     }
     else command('drive_set',{mode:modeNumber(),value:number('ov-target'),speed:rawSpeed(),request_id:crypto.randomUUID()});
