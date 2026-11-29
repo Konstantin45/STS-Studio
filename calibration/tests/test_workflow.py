@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"host"))
 import calibration_workflow as workflow
@@ -84,6 +84,49 @@ class Servo:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_drive_accounts_for_delayed_ack_and_device_clock_wrap(self):
+        from calibration_motion import Motion
+        from unittest.mock import Mock
+        motion=Mock()
+        motion.seq,motion.token=0,5
+        status=bytearray(32)
+        now=0xfffff000
+        # 52 ms elapsed since the edge, leaving 8 ms on the servo.
+        struct.pack_into("<II",status,12,now,(now+48_000)&0xffffffff)
+        motion._command.return_value=status
+        with patch("calibration_motion.time.monotonic",side_effect=[10.,10.052,10.053]):
+            self.assertEqual(Motion.excitation(motion,48,[1],"late"),[])
+        motion.sample.assert_not_called()
+
+    def test_only_owned_pulse_deadline_allows_one_fresh_attempt(self):
+        from calibration_motion import Motion, PulseExpired
+        import contextlib
+        servo=Servo()
+        shared=SimpleNamespace(serial=servo,selected=3,closed=threading.Event(),lock=threading.RLock())
+        run=workflow.Run(shared,{},3,servo.uid,"drive","bare",32)
+        motion=Motion(run,io.StringIO())
+        motion.token,motion.seq=1234,7
+        for token,seq,result,state,reason,can_retry in (
+                (1234,6,4,4,2,True),(1234,7,0,4,2,True),(1234,5,4,4,2,False),
+                (1234,6,4,4,3,False),(1234,6,4,4,5,False),(888,6,4,4,2,False)):
+            reply=struct.pack("<3sBIHBB",b"SM\x01",result,token,seq,state,reason)+bytes(20)
+            with patch("device.send_write"),patch("device.read_registers",return_value=reply):
+                with self.assertRaises(ValueError) as caught:
+                    motion._command(b"",3)
+                self.assertEqual(isinstance(caught.exception,PulseExpired),can_retry)
+        guard=MagicMock()
+        guard.excitation.side_effect=[PulseExpired(),["fresh"]]
+        with patch.object(run,"recenter") as recenter,patch.object(run,"arm",side_effect=lambda:contextlib.nullcontext(guard)):
+            self.assertEqual(run.drive_level(48,[1,-1],"level",0),["fresh"])
+            self.assertEqual(recenter.call_count,2)
+            self.assertEqual([c.args[2] for c in guard.excitation.call_args_list],["level-attempt-1","level-attempt-2"])
+            guard.excitation.side_effect=PulseExpired()
+            with self.assertRaisesRegex(PulseExpired,"twice"):run.drive_level(48,[1],"level",0)
+            self.assertEqual(recenter.call_count,4)
+            guard.excitation.side_effect=ValueError("travel")
+            with self.assertRaisesRegex(ValueError,"travel"):run.drive_level(48,[1],"level",0)
+            self.assertEqual(recenter.call_count,5)
+
     def test_rejected_arm_does_not_stop_another_owner(self):
         servo=Servo()
         servo.state,servo.token=1,1234
