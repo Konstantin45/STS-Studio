@@ -44,7 +44,7 @@ test('Actual turns displays calibrated signed position independently of the rela
   const {el, state, render} = consoleFixture();
   el('ov-turns').value = '30';
   state.trace = {turns:{origin:'encoder',output:0}};
-  for (const [turns, label] of [[.25,'+0.25'],[-1/4096,'-0.0002'],[1,'+1.00'],[null,'—']]) {
+  for (const [turns, label] of [[.25,'+0.3'],[-.25,'-0.3'],[-1/4096,'0.0'],[1,'+1.0'],[null,'—']]) {
     state.actual_output_turns = turns;
     render();
     assert.equal(el('ov-actual-turns').textContent, label);

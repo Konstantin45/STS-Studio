@@ -213,7 +213,7 @@ const Overview = (() => {
     turns.disabled=!allow || !supportsTurns;
     const measured=fresh ? s.actual_output_turns : null;
     text('ov-actual-turns', Number.isFinite(measured) ? measured.toLocaleString('en-US',
-      {minimumFractionDigits:2, maximumFractionDigits:4, signDisplay:'exceptZero'}) : '—');
+      {minimumFractionDigits:1, maximumFractionDigits:1, signDisplay:'exceptZero'}) : '—');
     const directional=extraTurns()!==0;
     activeRoute=canRoute ? (routePreference ?? (fullCircle?'shortest':'scale')) : null;
     const shortest=activeRoute==='shortest';
