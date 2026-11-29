@@ -16,6 +16,7 @@ from calibration_motion import CSV_FIELDS, Cancelled, Motion, PulseExpired
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability, rotor_map
+from calibration.analysis import rotor_pass
 import joint_reference
 
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
@@ -216,21 +217,8 @@ class Run:
         passes=[]
         for index,speed in enumerate((24,32,40,24)):
             self.progress("rotor",index,4,f"Rotor disturbance recording {index+1} of 4")
-            rows=[]
-            for leg in self.sweep(speed,bool(index%2),f"rotor-{index+1}"):
-                target=leg[-1]["native"]
-                for a,b in zip(leg,leg[1:]):
-                    elapsed=(b["motor_tick"]-a["motor_tick"])&0xffffffff
-                    if not 0<elapsed<=60000 or abs(a["native"]-target)<=3:
-                        continue
-                    rotor_delta=(b["rotor"]-a["rotor"]+2**31)%2**32-2**31
-                    velocity=rotor_delta*6_000_000/(elapsed*4*345)
-                    if (target-a["native"])*velocity<=0 or not .4*speed<=abs(velocity)<=1.7*speed:
-                        continue
-                    if max(abs(a["applied_pwm"]),abs(b["applied_pwm"]))>=self.cap:
-                        continue
-                    rows.append(dict(motor_raw=b["motor_raw"],direction=1 if velocity>0 else -1,effort=-b["applied_pwm"]))
-            passes.append(rows)
+            legs=self.sweep(speed,bool(index%2),f"rotor-{index+1}")
+            passes.append(rotor_pass(legs,speed,self.cap))
         active=np.frombuffer(old[8:264],dtype=np.int8).reshape((128,2))*float(old[6] if old[1] else 0)/100
         try:
             folds=[rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
@@ -239,6 +227,9 @@ class Run:
             return
         _save(self.directory/"rotor-validation.json",folds)
         self.metrics["rotor"]=dict(folds=[{k:v for k,v in f.items() if k!="knots"} for f in folds])
+        if not all(f["direction_consistent"] for f in folds):
+            self.metrics["profile_decision"]="Active profile retained. The bare-servo recordings did not confirm the direction of friction."
+            return
         if not all(f["improves_both"] and f["all_validation_bins_repeated"] for f in folds):
             self.metrics["profile_decision"]="Active profile retained after directional cross-validation"
             return

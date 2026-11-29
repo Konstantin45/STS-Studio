@@ -159,12 +159,35 @@ def output_map(train_rows, validation_rows, *, active_knots=None, **geometry):
                 scores=scores, improves_both=all(s["candidate_deg"] < s["active_deg"] for s in scores.values()))
 
 
+def rotor_pass(legs, speed, pwm_ceiling):
+    """Extract steady samples from a board-1 DS2 sweep in the qualified 0x0c coordinate frame."""
+    rows = []
+    for leg in legs:
+        target = int(leg[-1]["native"])
+        for a, b in zip(leg, leg[1:]):
+            elapsed = (int(b["motor_tick"])-int(a["motor_tick"])) & 0xffffffff
+            to_target = target-int(a["native"])
+            if not 0 < elapsed <= 60_000 or abs(to_target) <= 3:
+                continue
+            rotor_delta = (int(b["rotor"])-int(a["rotor"])+2**31) % 2**32-2**31
+            velocity = rotor_delta*6_000_000/(elapsed*4*345)
+            if to_target*velocity <= 0 or not .4*speed <= abs(velocity) <= 1.7*speed:
+                continue
+            duty = int(b["applied_pwm"])
+            if max(abs(int(a["applied_pwm"])), abs(duty)) >= pwm_ceiling:
+                continue
+            # DS2 records CH2CV minus CH0CV after the native command polarity conversion.
+            rows.append(dict(motor_raw=int(b["motor_raw"]), direction=1 if velocity > 0 else -1, effort=duty))
+    return rows
+
+
 def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=16384):
     """Compare total applied directional effort in fresh, steady-state phase bins."""
     if not math.isfinite(motor_cpr) or motor_cpr < 16:
         raise ValueError("Invalid motor resolution")
     def prepare(rows):
-        values = np.asarray([[r["motor_raw"], r["effort"], r["direction"]] for r in rows], dtype=float)
+        values = np.asarray([[r["motor_raw"], r["applied_pwm"] if "applied_pwm" in r else r["effort"],
+                              r["direction"]] for r in rows], dtype=float)
         if values.ndim != 2 or values.shape[1] != 3 or not np.all(np.isfinite(values)):
             raise ValueError("Invalid rotor map data")
         phase, _, direction = values.T
@@ -174,11 +197,15 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
         cover = {s:np.bincount(bins[direction == s], minlength=16) for s in (-1,1)}
         if any(not counts.any() for counts in cover.values()):
             raise ValueError("No coverage in one motor direction")
-        return values, min(int(v.min()) for v in cover.values())
+        # Equal weight per observed phase separates direction-dependent friction from cogging.
+        differences = [np.median(values[(bins==i)&(direction==1),1])-np.median(values[(bins==i)&(direction==-1),1])
+                       for i in range(16) if min(cover[1][i], cover[-1][i]) >= 3]
+        signed_friction = float(np.median(differences)/2) if differences else None
+        return values, min(int(v.min()) for v in cover.values()), signed_friction
     train_passes = list(train_passes)
     if not train_passes or any(p is validation_pass for p in train_passes):
         raise ValueError("Use an independent motor validation pass")
-    training, train_min = prepare([r for series in train_passes for r in series])
+    training, train_min, train_friction = prepare([r for series in train_passes for r in series])
     if train_min < 3:
         raise ValueError("Both directions need training coverage of every motor phase bin")
     phase, effort, _ = training.T
@@ -186,7 +213,7 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
     knots = np.rint(np.column_stack((model.cogging[::4], model.reducedFriction[::4])))
     if not np.all(np.isfinite(knots)) or np.max(np.abs(knots)) > 127:
         raise ValueError("Candidate exceeds the signed rotor-map representation")
-    held_out, validation_min = prepare(validation_pass)
+    held_out, validation_min, held_friction = prepare(validation_pass)
     phase, effort, direction = held_out.T
     def err(k):
         pred = _cycle(k[:,0], phase/motor_cpr) + direction * _cycle(k[:,1], phase/motor_cpr)
@@ -196,6 +223,9 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
         raise ValueError("Invalid active rotor map")
     old, new = err(active), err(knots)
     return dict(knots=knots.astype(int).tolist(), active_pwm_rmse=old, candidate_pwm_rmse=new,
+                effort_convention="positive_motor_direction",
+                signed_friction_pwm=dict(training=train_friction, validation=held_friction),
+                direction_consistent=held_friction is not None and min(train_friction, held_friction)>=0,
                 min_validation_samples_per_directional_bin=validation_min,
                 improves_both=all(new[s] < old[s] for s in (-1,1)),
                 all_validation_bins_repeated=validation_min>=3)

@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from calibration import repeatability, rotor_map, shaft_report, optical_map
 from calibration._servoproject import MotorFitRejected, SystemIdentificationObject
+from calibration.analysis import rotor_pass
 from calibration.joint import gravity_fit, velocity_fit, reference_profile
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -66,9 +67,25 @@ class CalibrationTests(unittest.TestCase):
         tr, va = sweep(0), sweep(32)
         result=rotor_map([tr],va)
         self.assertTrue(result["improves_both"])
+        self.assertTrue(result["direction_consistent"])
         self.assertEqual(len(result["knots"]),128)
+        inverted=[[dict(motor_raw=r["motor_raw"],applied_pwm=-r["effort"],direction=r["direction"])
+                   for r in group] for group in (tr,va)]
+        opposite=rotor_map([inverted[0]],inverted[1])
+        self.assertFalse(opposite["direction_consistent"])
+        self.assertAlmostEqual(opposite["signed_friction_pwm"]["validation"],-8)
         with self.assertRaisesRegex(ValueError,"coverage"):
             rotor_map([tr],va[:256])
+
+    def test_ds2_sweeps_preserve_signed_timer_effort_in_both_directions(self):
+        legs=[]
+        for side in (1,-1):
+            leg=[dict(motor_tick=t,rotor=delta*side,motor_raw=512,native=100+offset*side,applied_pwm=23*side)
+                 for t,delta,offset in ((10000,0,0),(16000,44,0),(22000,88,10))]
+            legs.append([{k:str(v) for k,v in r.items()} for r in leg])
+        rows=rotor_pass(legs,32,120)
+        self.assertEqual([(r["direction"],r["effort"]) for r in rows],[(1,23),(1,23),(-1,-23),(-1,-23)])
+        self.assertEqual(rotor_pass(legs,32,23),[])
 
     def test_optical_requires_simultaneous_ab(self):
         with self.assertRaisesRegex(ValueError,"optical channels"):

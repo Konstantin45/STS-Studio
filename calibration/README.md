@@ -15,6 +15,12 @@ Geometry defaults to a 6 MHz device clock, signed motor/output ratio +345, 16384
 
 See [control decisions and qualification](../docs/control-and-calibration.md) and [upstream attribution](ATTRIBUTION.md).
 
+### Rotor effort polarity
+
+On board 1 with native phase register `0x0c`, positive DS2 `applied_pwm` drives the motor in its positive encoder direction. DS2 records the timer output after the driver inverts the internal PID command. Supply this value directly to the rotor fit. The offline importer accepts either `applied_pwm` or a previously converted `effort` column on steady samples with `motor_raw` and measured `direction`. The bundled rotor passes already store mechanical effort converted from the internal PID command. To replay a raw Studio sweep, pass its four time-ordered legs, commanded speed and recorded PWM ceiling to `calibration.analysis.rotor_pass`.
+
+Studio labels new fold reports with `effort_convention: positive_motor_direction`. Earlier Studio live rotor fits inverted DS2 effort. Recompute those fits from the original samples before evaluating a candidate. Keep the recorded physical A/B outcome with the profile actually tested. In bare-servo runs the signed friction diagnostic is half the difference between positive- and negative-direction median effort at matched motor phases. Studio retains the active profile on inconsistent friction direction or an adverse holdout and requires a new physical A/B comparison before committing a qualified candidate.
+
 ## Installed-joint records
 
 Use Joint setup to capture two known physical angles and the low/high usable positions with the joint supported and its motor released. Studio uses the two references to confirm the sign and scale of a directly coupled joint. It applies inward clearance to the native limits and saves the resulting mount profile locally by servo UID. Capturing a pose changes no servo setting. Installed-joint return tests also check that the saved limits and native angle frame still match.
