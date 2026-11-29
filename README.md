@@ -1,6 +1,6 @@
 # STS Studio
 
-STS Studio is a Linux and Windows calibration and control application for **modified Feetech STS3215 servos with an added encoder on the motor shaft, before the gearbox**. The goal is to approach the same output angle more consistently from either direction. When the drive reverses, the motor can turn through gear play before the output shaft moves. Measuring both shafts lets the controller regulate that motor motion and keep correcting the move until the output reaches its target.
+STS Studio is a Linux and Windows calibration and control application for **modified Feetech STS3215 servos with an added encoder on the motor shaft, before the gearbox**. The goal is to return to the same output angle more consistently from either direction. When the drive reverses, the motor can turn through gear play before the output shaft moves. The extra encoder lets the servo regulate motor speed during that interval. The original output encoder then shows how much farther the joint needs to move.
 
 The tested **Dual feedback** profile runs two nested control loops inside the servo:
 
