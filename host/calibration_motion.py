@@ -3,8 +3,10 @@ import csv
 import secrets
 import struct
 import time
+import zlib
 
 import device
+import profile_transactions as profiles
 
 
 class Cancelled(Exception):
@@ -38,6 +40,70 @@ class Motion:
             self.check()
             return device.read_registers(self.port,self.node,address,length)
 
+    def wait_after_staging(self, tx):
+        """Prove both acquisitions resumed after flash programming, before any ARM."""
+        deadline=time.monotonic()+2
+        first=None
+        previous=None
+        frames=0
+        diagnostic="waiting for encoder data"
+        while time.monotonic()<deadline:
+            self.check()
+            try:
+                regs=self.read(0,66)
+                dual=self.read(0xa0,32)
+                raw=self.read(0xa1,70)
+            except TimeoutError as exc:
+                diagnostic=str(exc)
+                first=previous=None
+                self.run.stop.wait(.015)
+                continue
+            if regs[40] or regs[55]!=1 or regs[33]!=0 or regs[18]!=12 or regs[65]&~2:
+                raise ValueError(f"Changed servo state after staging: torque {regs[40]}, lock {regs[55]}, "
+                                 f"mode {regs[33]}, config {regs[18]}, alarm {regs[65]}")
+            if dual[:3]!=b"DF\1" or dual[9]:
+                raise ValueError(f"Invalid Dual feedback status or latched fault after staging (fault {dual[9]})")
+            row,errors=device.decode_snapshot(raw)
+            now,mt,_,ot,_=row
+            mc,oc=struct.unpack_from("<I",raw,12)[0],struct.unpack_from("<I",raw,28)[0]
+            ages=((now-mt)&device.MASK,(now-ot)&device.MASK)
+            counters=(errors["motor_errors"],errors["output_errors"])
+            diagnostic=(f"warm {dual[10]}/16, alarm {regs[65]}, sensor ages {ages} ticks, "
+                        f"sample sequences {(mc,oc)}, cumulative errors {counters}")
+            frame=(now,mt,ot,mc,oc)
+            if max(ages)>=12_000 or dual[10]<16 or regs[65]:
+                first=previous=None
+            elif previous is None or previous[1]!=counters:
+                first=now
+                frames=1
+                previous=(frame,counters)
+            elif all(0<((v-u)&device.MASK)<0x80000000 for u,v in zip(previous[0],frame)):
+                previous=(frame,counters)
+                frames+=1
+                if frames>=3 and ((now-first)&device.MASK)>=device.TICK_HZ//8:
+                    # A verified A4 transaction must still belong to the same boot,
+                    # committed profile and unit after the acquisition window.
+                    with self.session.lock:
+                        self.check()
+                        uid,_=profiles._identity(self.port,self.node)
+                        status=profiles._status(self.port,self.node)
+                    expected=zlib.crc32(bytes.fromhex(self.run.active["payload_hex"]))
+                    if (uid.hex()!=self.run.uid or status["stage_tx"]!=tx or status["flags"]&11!=3 or
+                            status["generation"]!=self.run.active["generation"] or status["crc32"]!=expected):
+                        raise ValueError("Servo identity, active profile or verified staging transaction changed before comparison")
+                    self.check()
+                    if time.monotonic()>=deadline:
+                        break
+                    self.run.metrics["post_flash_encoders"]=dict(motor_errors=counters[0],output_errors=counters[1],
+                        warm=dual[10],frames=frames,stable_ticks=(now-first)&device.MASK,motor_age=ages[0],output_age=ages[1])
+                    self.run.ready_profile_tx=tx
+                    return
+            elif any(((v-u)&device.MASK)>=0x80000000 for u,v in zip(previous[0],frame)):
+                raise ValueError(f"Servo acquisition clock or sequence restarted after staging: {diagnostic}")
+            self.run.stop.wait(.015)
+        self.check()
+        raise ValueError(f"Encoders did not recover after profile staging within two seconds: {diagnostic}")
+
     def _command(self, packet, expected_state):
         with self.session.lock:
             self.check()
@@ -49,12 +115,19 @@ class Motion:
                 and ((result == 4 and seq == self.seq - 1) or (result == 0 and seq == self.seq))):
             raise PulseExpired("The servo released the motor at the PWM pulse deadline.")
         if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state:
+            if magic==b"SM\x01" and expected_state==1 and result==6:
+                raise ValueError(f"Servo rejected ARM as UNHEALTHY (6), state {state}, previous stop reason {reason}. "
+                                 "Inspect fresh encoder samples, alarms and pending native motion.")
             raise ValueError(f"Servo rejected calibration command (result {result}, state {state}, reason {reason})")
         self.last_renewal=time.monotonic()
         return status
 
     def __enter__(self):
         self.check()
+        tx=getattr(self.run,"tx",None)
+        if tx is not None and tx!=getattr(self.run,"ready_profile_tx",None):
+            self.wait_after_staging(tx)
+            self.check()
         if self.read(40,1) != b"\0":
             raise ValueError("Servo torque must be released before an experiment")
         # An ARM acknowledgement can be lost after the servo accepts it.

@@ -84,6 +84,30 @@ class Servo:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_rejected_motor_fit_preserves_acquisition_and_finishes_independent_stages(self):
+        session=SimpleNamespace(lock=threading.RLock(),closed=threading.Event())
+        fault=workflow.MotorFitRejected([dict(pwm=40,pole=-.12,interval_s=.008)])
+        for stage in ("drive","sequence"):
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as root:
+                run=workflow.Run(session,{},1,Servo.uid,stage,"bare",32)
+                run.directory=Path(root)/run.id
+                with patch.object(run,"preflight"),patch.object(run,"recenter"), \
+                     patch.object(run,"drive_level",return_value=[]) as record, \
+                     patch("calibration_workflow.motor_model",side_effect=fault),patch.object(run,"finish") as readback, \
+                     patch.object(run,"rotor") as rotor,patch.object(run,"return_report") as returns:
+                    run.worker()
+                self.assertEqual(record.call_count,60)
+                readback.assert_called_once()
+                self.assertEqual(rotor.call_count,int(stage=="sequence"))
+                self.assertEqual(returns.call_count,int(stage=="sequence"))
+                report=json.loads((run.directory/"motor-model.json").read_text())
+                self.assertEqual(report["status"],"rejected")
+                self.assertEqual(report["invalid_poles"][0]["pwm"],40)
+                self.assertEqual(run.view["metrics"]["motor_model"],report)
+                self.assertIn("Motor model rejected",run.view["message"])
+                self.assertEqual(run.view["state"],"completed" if stage=="sequence" else "rejected")
+                self.assertIsNone(run.candidate)
+
     def test_drive_accounts_for_delayed_ack_and_device_clock_wrap(self):
         from calibration_motion import Motion
         from unittest.mock import Mock

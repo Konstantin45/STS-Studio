@@ -3,13 +3,29 @@ import math
 import unittest
 from pathlib import Path
 import csv
+from unittest.mock import patch
+import numpy as np
 from calibration import repeatability, rotor_map, shaft_report, optical_map
+from calibration._servoproject import MotorFitRejected, SystemIdentificationObject
 from calibration.joint import gravity_fit, velocity_fit, reference_profile
 
 ROOT=Path(__file__).resolve().parents[2]
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_first_order_fit_reports_all_invalid_discrete_poles(self):
+        t=np.arange(100)*.004
+        pwm=np.where((np.arange(100)//12)%2,40,-40)
+        series=np.column_stack((t,np.sin(t),pwm,t))
+        def regression(level,pole):
+            return [level],[np.array([[pole],[.1]])]
+        observations=[regression(40,-.12),regression(24,0),regression(50,.8)]
+        with patch("calibration._servoproject.calcParamsAndPwmLists",side_effect=observations):
+            with self.assertRaises(MotorFitRejected) as caught:
+                SystemIdentificationObject(series,additionalData=[series.copy(),series.copy()])
+        self.assertEqual([(p["pwm"],p["pole"]) for p in caught.exception.invalid_poles],[(24,0),(40,-.12)])
+        self.assertAlmostEqual(caught.exception.invalid_poles[0]["interval_s"],.008)
+
     def test_returns_require_an_external_error_bound(self):
         rows = [dict(pair=i, approach=s, goal_deg=0, angle_deg=angle, source="feedback")
                 for i in range(3) for s,angle in (("below",359.99),("above",0.01))]

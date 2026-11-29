@@ -455,7 +455,8 @@ function render() {
     $('run-metrics'),
     Object.entries(cal.metrics || {}).map(([k, v]) => [
       k.replaceAll('_', ' '),
-      typeof v === 'object' ? JSON.stringify(v) : v
+      k === 'motor_model' && v?.status === 'rejected' ? 'Rejected. ' + v.reason :
+        typeof v === 'object' ? JSON.stringify(v) : v
     ])
   );
   $('flash-start').disabled = !allow || (capable && (!report || savedGeneration !== report.generation));

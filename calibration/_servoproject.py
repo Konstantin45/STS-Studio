@@ -815,6 +815,15 @@ def calcParamsAndPwmLists(pwmData, velData, dStep, calcPhiAndY, *, nrOfPwmAmpsTo
 
     return (pwmList, paramsList)
 
+class MotorFitRejected(ValueError):
+    """The observed poles cannot represent the requested real first-order model."""
+    def __init__(self, invalid_poles):
+        self.invalid_poles = invalid_poles
+        details = ", ".join(f"PWM {x['pwm']:g} (a={x['pole']:.4g})" if x['pole'] is not None
+                            else f"PWM {x['pwm']:g} (non-finite a)" for x in invalid_poles)
+        super().__init__(f"The first-order motor model requires a finite positive discrete pole at every fitted level. {details}.")
+
+
 class SystemIdentificationObject:
     # pylint: disable=too-many-instance-attributes
     def __init__(self, data, *, additionalData=None, ad=None, bd=None, friction=None, pwmOffset=None, dt=None,
@@ -880,12 +889,10 @@ class SystemIdentificationObject:
             aList = [d[0, 0] for d in paramsList[::-1]]
             bList = [d[1, 0] for d in paramsList[::-1]]
 
-            bContList = [discToContB(a, b, dt) for a, b in zip(aList, bList)]
-            aContList = [discToContA(a, dt) for a in aList]
-
-            return (pwmList, aContList, bContList, aList, bList)
+            return pwmList, aList, bList, dt
 
         tempListForSorting = []
+        invalid_poles = []
         self.dtError = []
 
         dataLists = []
@@ -901,10 +908,17 @@ class SystemIdentificationObject:
             self.dtError += list(dtError)
             self.pwmChangeDelay = findPwmChangeDelay(d[:, 2])
 
-            pwmList, aList, bList, self.aDiscList, self.bDiscList = extractParametersVsPwm(
+            pwmList, self.aDiscList, self.bDiscList, step_dt = extractParametersVsPwm(
                     self.dt, dStep, self.pwmData, self.velData)
+            for pwm, pole, gain in zip(pwmList, self.aDiscList, self.bDiscList):
+                if not math.isfinite(pole) or pole <= 0:
+                    invalid_poles.append(dict(pwm=float(pwm), pole=float(pole) if math.isfinite(pole) else None,
+                                              interval_s=float(step_dt)))
+                else:
+                    tempListForSorting.append((pwm, discToContA(pole, step_dt), discToContB(pole, gain, step_dt)))
 
-            tempListForSorting += list(zip(pwmList, aList, bList))
+        if invalid_poles:
+            raise MotorFitRejected(sorted(invalid_poles, key=lambda x: x['pwm']))
 
         tempListForSorting.sort(key = lambda d: d[0])
         pwmList = [d[0] for d in tempListForSorting]
