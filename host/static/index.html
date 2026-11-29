@@ -212,7 +212,8 @@
               <h2 id="guided-title">Prepare the servo</h2>
               <p id="guided-target"></p>
               <p id="guided-instructions">Secure the servo housing. Remove the lever, payload and any clamp from the output shaft. Leave the shaft free to rotate through 360° and keep your hands clear.</p>
-              <p>Ready releases holding torque. Studio checks both encoders at rest and during small reversals before measuring motor response, comparing rotor maps and testing returns.</p>
+              <p>Ready releases holding torque. Studio checks both encoders, measures the motor response and compares the proposed settings on matched returns.</p>
+              <label id="guided-full-turn-label" hidden><span><input id="guided-full-turn" type="checkbox" /> Measure output encoder correction across the full turn</span></label>
               <details class="time-limit"><summary>Time limit (optional)</summary>
                 <label>Stop after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
                 <p>At the limit, Studio stops and saves the recording.</p>
@@ -229,6 +230,7 @@
             <div id="guided-live" hidden>
               <div class="guided-run-head"><strong id="guided-phase"></strong><span id="guided-time"></span></div>
               <ol id="guided-steps" class="guide-steps" aria-label="Calibration stages"></ol>
+              <p id="guided-live-models" hidden></p>
               <div id="guided-live-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
             </div>
             <details id="advanced-tests">
@@ -283,6 +285,7 @@
                 <h3 id="guided-outcome"></h3>
                 <p id="guided-decision"></p>
                 <p id="guided-profile"></p>
+                <p id="guided-result-models" hidden></p>
                 <div id="guided-result-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
                 <details><summary>Stage results</summary><ol id="guided-final-steps" class="guide-steps" aria-label="Stage results"></ol></details>
               </section>
@@ -404,7 +407,8 @@
               <select id="archive-format">
                 <option value="original">Original profile</option>
                 <option value="1">Schema 1 · discard precision settings</option>
-                <option value="2">Schema 2 · keep both precision features off when upgrading</option>
+                <option value="2">Schema 2 · discard output and drive model tables</option>
+                <option value="3">Schema 3 · calibrated model tables</option>
               </select>
             </label>
             <dl id="profile-details" hidden></dl>
@@ -467,6 +471,12 @@
                   <label>Reverse gain (PWM per output count/s)<input id="tune-ff-negative" type="number" min="0" max="2" step="0.015625" value="0" required /></label>
                   <label>Feedforward limit (PWM)<input id="tune-ff-limit" type="number" min="0" max="60" value="0" required /></label>
                 </div>
+                <label id="precision-output" hidden>Calibrated output-angle correction<select id="tune-output-model">
+                  <option value="0">Off</option><option value="1">Enabled</option>
+                </select></label>
+                <label id="precision-drive" hidden>Calibrated motor drive model<select id="tune-drive-model">
+                  <option value="0">Off</option><option value="1">Enabled</option>
+                </select></label>
                 <dl id="precision-status"></dl>
               </fieldset>
               <button class="primary" id="controller-save">Save controller profile</button>

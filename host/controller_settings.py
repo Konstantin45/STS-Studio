@@ -1,5 +1,5 @@
 """Inspect controller selection, runtime overrides and stored settings without actuating the servo."""
-from device import read_registers
+from device import profile_support, read_registers
 from profile_transactions import _read, _precision
 
 
@@ -45,8 +45,8 @@ def read(session, node):
                 fresh = True
         if profile:
             result["saved"] = dict(generation=profile["generation"], **profile["parameters"])
-    if identity[23] & 64 and identity[36] == 2:
-        result["precision_mask"] = identity[37] & 3
+    if identity[23] & 64:
+        result["precision_mask"] = profile_support(identity)["precision_mask"]
         if result["precision_mask"]:
             if fresh and profile.get("precision_error"):
                 result["precision_error"] = profile["precision_error"]

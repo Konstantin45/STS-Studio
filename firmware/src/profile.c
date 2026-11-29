@@ -78,20 +78,40 @@ int route_command(const uint8_t *p, unsigned len)
     route.speed = speed;
     return result ? -1 : (int)len;
 }
-static unsigned page_size(const uint8_t *p) { return p[7]=='2' ? PROFILE_BYTES+8 : PROFILE_BYTES; }
+static unsigned page_size(const uint8_t *p)
+{
+    return p[7]=='3' ? MODEL_BYTES : p[7]=='2' ? PRECISION_BYTES : PROFILE_BYTES;
+}
 static int coefficients_ok(const uint8_t *p,unsigned size)
 {
     if(p[1]>1 || !p[2] || p[2]>64 || !p[3] || p[3]>64 || p[4]>120 ||
        !p[5] || p[5]>100 || p[6]>100)return 0;
     if(size==PROFILE_BYTES)return p[0]==1 && !p[7];
     const uint8_t *q=p+PROFILE_BYTES;
-    return p[0]==2 && p[7]<=3 && q[0]<=8 && q[1]<=8 && q[2]<=128 && q[3]<=128 &&
-           q[4]<=60 && q[5]<=1 && !(q[6]|q[7]) && (!(p[7]&1) || (q[0] && q[1]));
+    if (q[0]>8 || q[1]>8 || q[2]>128 || q[3]>128 || q[4]>60 || q[5]>1 ||
+        q[6] || q[7] || ((p[7]&MOTOR_POSITION) && !(q[0] && q[1]))) return 0;
+    if (size==PRECISION_BYTES) return p[0]==2 && p[7]<=3;
+    if (p[0]!=3 || p[7]>15 || p[423] || ((p[7] & (DIRECTIONAL_FF|DRIVE_MODEL)) ==
+                                            (DIRECTIONAL_FF|DRIVE_MODEL))) return 0;
+    if (p[7]&OUTPUT_MAP) {
+        const int8_t *knots=(const int8_t *)p+PRECISION_BYTES;
+        for (unsigned i=0;i<128;i++)
+            if (knots[(i+1)&127]-knots[i]>=128) return 0;
+    }
+    if (!(p[7]&DRIVE_MODEL)) return 1;
+    int span=p[417]-p[422];
+    unsigned speed=u16(p+420);
+    if (span<=0 || p[417]>250 || !speed || speed>4095 || (unsigned)u16(p+418)*speed>(1u<<18) ||
+        p[400] || p[416]) return 0;
+    const int8_t *residual=(const int8_t *)p+400;
+    for (unsigned i=1;i<=16;i++)
+        if (span+16*(residual[i]-residual[i-1])<0) return 0;
+    return 1;
 }
 static int body_ok(const uint8_t *p)
 {
     unsigned size=page_size(p);
-    return !memcmp(p+4,"STP",3) && (p[7]=='1'||p[7]=='2') && same_unit(p+8) && u32(p+24) &&
+    return !memcmp(p+4,"STP",3) && p[7]>='1' && p[7]<='3' && same_unit(p+8) && u32(p+24) &&
            u32(p+32)==crc32(p+4,28) && u32(p+28)==crc32(p+BODY,size) && coefficients_ok(p+BODY,size);
 }
 static int committed(int i)
@@ -108,7 +128,7 @@ void profile_end_trial(void)
     if(!trial)return;
     dual_load_profile(payload());dual_settings(prior_settings,1);trial=0;
 }
-void profile_poll(uint32_t now)
+void __attribute__((noinline)) profile_poll(uint32_t now)
 {
     if(trial && !motion_exclusive() && (int32_t)(now-arm_by)>=0)profile_end_trial();
 }
@@ -169,8 +189,10 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         out[20]=1;out[21]=1;out[22]=2;out[23]=127 | 128;
         put32(out+24,generation());put32(out+28,6000000);
         out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
-        out[36]=2;out[37]=3;
-        out[38]=15; /* Kinematics, turns/phase and AS5600 diagnostic trial. */
+        /* Studio 0.2.4 accepts v2 profiles only with the original format tag.
+         * Expose the newer writer separately until a v3 profile is active. */
+        out[36]=size==MODEL_BYTES?3:2;out[37]=15;
+        out[38]=31; /* Kinematics, turns/phase, AS5600 trial, model profile v3. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());
@@ -193,8 +215,9 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         memcpy(out,&route,len);
     }else if(address==0xaa)return kinematics_read(out,len);
     else if(address==0xab)return encoder_as_read(out,len);
-    else if(address>=0xb0 && address<=0xb8){
+    else if(address>=0xb0){
         unsigned offset=(address-0xb0)*PROFILE_CHUNK;
+        if (offset>=size) return -1;
         unsigned expected=size-offset;
         if(len!=(expected>PROFILE_CHUNK?PROFILE_CHUNK:expected))return -1;
         memcpy(out,payload()+offset,len);
@@ -209,13 +232,15 @@ static unsigned execute(const uint8_t *p,unsigned len)
     if(last_op==BEGIN){
         if(len!=27)return BAD_COMMAND;
         unsigned size=u16(p+21);
-        if(size!=PROFILE_BYTES && size!=PROFILE_BYTES+8)return BAD_COMMAND;
+        if(size!=PROFILE_BYTES && size!=PRECISION_BYTES && size!=MODEL_BYTES)return BAD_COMMAND;
         if(!same_unit(p+5))return WRONG_UNIT;
         if(u32(p+17)!=generation() || last_request==active_tx())return STALE;
         if(stage>=0) return last_request==transaction && size==page_size(page(stage)) && u32(p+23)==u32(page(stage)+28)?OK:BUSY;
         int dest=active==0?1:0;
         uint8_t header[32];
-        memcpy(header,size==PROFILE_BYTES?"STP1":"STP2",4);read_uid(header+4);put32(header+16,generation()+1);
+        memcpy(header,"STP",3);
+        header[3]=size==MODEL_BYTES?'3':size==PRECISION_BYTES?'2':'1';
+        read_uid(header+4);put32(header+16,generation()+1);
         put32(header+20,last_request);put32(header+24,u32(p+23));put32(header+28,crc32(header,28));
         previous_valid=0;
         if(!erase(dest) || !program(dest,4,header,sizeof header))return FLASH_ERROR;

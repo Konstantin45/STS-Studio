@@ -9,6 +9,8 @@ from device import profile_support, read_registers, send_write
 COMMANDS = ("profile_read", "profile_apply", "profile_rollback")
 SIZE = 264
 EXTENDED_SIZE = SIZE + 8
+MODEL_SIZE = 424
+SIZES = {1: SIZE, 2: EXTENDED_SIZE, 3: MODEL_SIZE}
 CHUNK = 32
 
 
@@ -28,14 +30,14 @@ def _identity(port, node):
             not caps[23] & 2 or caps[34] < CHUNK):
         raise ValueError("This servo does not advertise the supported writable profile.")
     support = profile_support(caps)
-    if support["profile_bytes"] != SIZE and not (
-            support["max_profile_schema"] == 2 and support["profile_bytes"] == EXTENDED_SIZE):
+    if support["profile_bytes"] not in [size for schema, size in SIZES.items()
+                                        if schema <= support["max_profile_schema"]]:
         raise ValueError("Unsupported active profile size.")
     return caps[4:16], support
 
 
 def validate(payload):
-    if ((len(payload), payload[:1]) not in ((SIZE, b'\x01'), (EXTENDED_SIZE, b'\x02')) or
+    if (not payload or SIZES.get(payload[0]) != len(payload) or
             payload[1] > 1 or not 1 <= payload[2] <= 64 or not 1 <= payload[3] <= 64 or
             payload[4] > 120 or not 1 <= payload[5] <= 100 or payload[6] > 100):
         raise ValueError("Profile format or controller coefficients are outside the supported ranges.")
@@ -45,30 +47,66 @@ def validate(payload):
             raise ValueError("Reserved flags must be zero in profile schema 1.")
     else:
         limit, rate, positive, negative, clamp = payload[264:269]
-        if (flags & ~3 or limit > 8 or rate > 8 or max(positive, negative) > 128 or
-                clamp > 60 or payload[269] > 1 or any(payload[270:]) or (flags & 1 and not (limit and rate))):
+        allowed = 3 if payload[0] == 2 else 15
+        if (flags & ~allowed or limit > 8 or rate > 8 or max(positive, negative) > 128 or
+                clamp > 60 or payload[269] > 1 or any(payload[270:272]) or (flags & 1 and not (limit and rate))):
             raise ValueError("Extended profile flags or coefficients are outside the supported ranges.")
+        if payload[0] == 3:
+            validate_models(payload)
+
+
+def validate_models(payload):
+    if payload[423]:
+        raise ValueError("Reserved model profile byte must be zero.")
+    if payload[7] & 4:
+        knots = struct.unpack_from('<128b', payload, 272)
+        if any(right-left >= 128 for left,right in zip(knots,knots[1:]+knots[:1])):
+            raise ValueError("The corrected output angle must increase across every table segment.")
+    if not payload[7] & 8:
+        return
+    if payload[7] & 2:
+        raise ValueError("Select one drive feedforward model.")
+    residuals = struct.unpack_from('<17b', payload, 400)
+    maximum = payload[417]
+    emf, speed = struct.unpack_from('<HH', payload, 418)
+    minimum = payload[422]
+    if (not minimum < maximum <= 250 or not 1 <= speed <= 4095 or emf * speed > 2**18 or
+            residuals[0] or residuals[-1]):
+        raise ValueError("Drive model range or endpoint is invalid.")
+    mapped = [i * (maximum - minimum) + 16 * residual for i, residual in enumerate(residuals)]
+    if any(right < left for left, right in zip(mapped, mapped[1:])):
+        raise ValueError("Drive model must be monotonic.")
 
 
 def convert(payload, schema):
     validate(payload)
-    if type(schema) is not int or schema not in (1, 2):
-        raise ValueError("Choose profile schema 1 or 2.")
+    if type(schema) is not int or schema not in SIZES:
+        raise ValueError("Choose a supported profile schema.")
     if schema == payload[0]:
         return payload
-    if schema == 2:
-        return b'\x02' + payload[1:] + bytes(8)
-    return b'\x01' + payload[1:7] + b'\x00' + payload[8:SIZE]
+    converted = bytearray(SIZES[schema])
+    common = min(len(converted), len(payload))
+    converted[:common] = payload[:common]
+    converted[0] = schema
+    converted[7] &= {1: 0, 2: 3, 3: 15}[schema]
+    return bytes(converted)
 
 
 def _parameters(payload):
     params = dict(mode=payload[1], position_gain=payload[2], velocity_kp=payload[3],
                   velocity_ki=payload[4], pwm_limit=payload[5]*10, map_percent=payload[6])
-    if len(payload) == EXTENDED_SIZE:
+    if len(payload) >= EXTENDED_SIZE:
         params.update(motor_position=bool(payload[7] & 1), velocity_feedforward=bool(payload[7] & 2),
                       bias_limit_counts=payload[264], bias_rate_counts_s=payload[265],
                       feedforward_positive_gain=payload[266]/64, feedforward_negative_gain=payload[267]/64,
                       feedforward_limit_pwm=payload[268], as5600_hyst1=bool(payload[269]))
+    if len(payload) == MODEL_SIZE:
+        params.update(output_correction=bool(payload[7] & 4), drive_compensation=bool(payload[7] & 8),
+                      output_knots_q4=list(struct.unpack_from('<128b', payload, 272)),
+                      drive_pwm_residuals=list(struct.unpack_from('<17b', payload, 400)),
+                      drive_pwm_min=payload[422], drive_pwm_max=payload[417],
+                      drive_emf_q20=int.from_bytes(payload[418:420], 'little'),
+                      drive_speed_limit=int.from_bytes(payload[420:422], 'little'))
     return params
 
 
@@ -167,8 +205,8 @@ def execute(session, command, args):
             raise ValueError("Restored profile did not pass readback.")
         return restored
     raw = args.get("payload_hex")
-    if not isinstance(raw, str) or len(raw) not in (SIZE*2, EXTENDED_SIZE*2):
-        raise ValueError("Provide the complete 264- or 272-byte profile as hex.")
+    if not isinstance(raw, str) or len(raw) not in [size * 2 for size in SIZES.values()]:
+        raise ValueError("Provide a complete supported profile as hex.")
     payload = bytes.fromhex(raw)
     if len(payload) * 2 != len(raw):
         raise ValueError("Profile hex must contain two hex digits per byte.")
@@ -189,7 +227,7 @@ def stage_candidate(port,node,uid_hex,expected_generation,payload):
     uid, support = _identity(port, node)
     if payload[0] > support["max_profile_schema"] or payload[7] & ~support["precision_mask"]:
         raise ValueError("This device does not advertise this profile schema or selected feature.")
-    if len(payload) == EXTENDED_SIZE and payload[269] and not support["as5600_diagnostics"]:
+    if len(payload) >= EXTENDED_SIZE and payload[269] and not support["as5600_diagnostics"]:
         raise ValueError("This device does not advertise an AS5600 hysteresis preference.")
     if (uid.hex() != uid_hex or
             _status(port,node)["generation"] != expected_generation or read_registers(port,node,40,1) != b'\x00'):

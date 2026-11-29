@@ -3,6 +3,7 @@ import base64
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -94,6 +95,42 @@ class MaintenanceAdapter:
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_image_profile_compatibility_before_loader_entry(self):
+        ledger=Path(__file__).resolve().parents[1]/'firmware'/'released-identities.json'
+        releases={row['version']:row for row in json.loads(ledger.read_text(encoding='utf8'))}
+        def check(version,payload,wrong_digest=None):
+            row=releases[version]
+            servo_update._check_target_profile(row['build_id'],wrong_digest or row['artifacts']['sts3215-f6p6.enc'],
+                                              {'payload_hex':payload.hex()})
+        base=bytes([1,1,6,24,5,12,0,0])+bytes(256)
+        v2=profiles.convert(base,2)
+        v3=bytearray(profiles.convert(v2,3))
+        v3[7]=4
+        with self.assertRaisesRegex(ValueError,'schema 2'):
+            check('0.2.4',v3)
+        with self.assertRaisesRegex(ValueError,'schema 1'):
+            check('0.1.2',v2)
+        with self.assertRaisesRegex(ValueError,'same firmware release'):
+            check('0.3.0',v3,'0'*64)
+        with self.assertRaisesRegex(ValueError,'hysteresis'):
+            check('0.2.2',v2[:269]+b'\1'+v2[270:])
+        check('0.3.0',v3)
+        check('0.2.4',profiles.convert(v3,2))
+        check('0.1.2',profiles.convert(v3,1))
+        # A matching user-supplied digest and build ID alone cannot establish
+        # that an unregistered target will read a committed model profile.
+        image=bytes(16)
+        archive=dict(payload_hex=v3.hex(),generation=4,crc32=55)
+        identity=dict(model='9.3',board=1,flash_kib=32,ram_kib=4,caps=2)
+        session=SimpleNamespace(selected=1,serial=object(),devices={1:identity},scanning=False)
+        args=dict(id=1,physically_isolated=True,board='STS3215-GD32F130F6',image_base64=base64.b64encode(image),
+                  sha256=hashlib.sha256(image).hexdigest(),build_id='0'*32,archived_generation=4,archived_crc32=55)
+        with patch.object(servo_update,'probe',return_value=identity),patch.object(servo_update,'read_registers',
+                side_effect=lambda port,node,addr,count:bytes(count)),patch.object(profiles,'execute',return_value=archive),patch.object(servo_update,'transfer') as transfer:
+            with self.assertRaisesRegex(ValueError,'unknown'):
+                servo_update.execute(session,args)
+            transfer.assert_not_called()
+
     def test_loader_echo_nak_and_reboot_after_missing_ack(self):
         image = bytes(range(64))*6
         for echo in (True, False):
@@ -182,6 +219,11 @@ class MaintenanceTests(unittest.TestCase):
         with patch.object(profiles,'read_registers',read),patch.object(profiles,'send_write',write):
             initial=profiles.execute(session,'profile_read',dict(id=1))
             edited=bytearray.fromhex(initial['payload_hex'])
+            if initial['output_correction'] and initial['drive_compensation']:
+                edited=bytearray(profiles.convert(edited,3))
+                edited[7]=12
+                edited[272]=2
+                struct.pack_into('<17bBHHBB',edited,400,*([0]*8+[1]+[0]*8),60,2,80,20,0)
             edited[2]=20
             args=dict(id=1,uid=initial['uid'],expected_generation=initial['generation'],payload_hex=edited.hex())
             installed=profiles.execute(session,'profile_apply',args)

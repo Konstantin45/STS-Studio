@@ -19,6 +19,8 @@ from calibration_motion import CSV_FIELDS, Cancelled, Motion, PulseExpired
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability, rotor_map
 from calibration.analysis import rotor_pass
+from calibration.controller import GAIN_NAMES, controller_gains
+from calibration.drive import pulse_evidence
 import joint_reference
 import encoder_health
 import as5600_trial
@@ -105,6 +107,9 @@ def execute(session, command, args):
     stage=args.get("stage","sequence")
     fixture=args.get("fixture","bare")
     radius=args.get("radius_counts",32)
+    if ("low_duty_capture" in args and
+            (stage not in ("drive","sequence") or args["low_duty_capture"] not in ("extended","standard"))):
+        raise ValueError("Choose standard or extended low-duty recording for motor identification")
     if stage not in STAGES or fixture not in ("bare","mounted","fixed_output") or type(radius) is not int:
         raise ValueError("Select a supported stage, fixture and travel radius")
     if fixture=="fixed_output" or stage=="fixed_output":
@@ -134,7 +139,7 @@ class Run:
         base=Path(os.environ.get("STS_STUDIO_HOME") or os.environ.get("LOCALAPPDATA") or Path.home()/".local"/"share")
         self.directory=base/"sts-studio"/"calibrations"/uid/f"id-{node}"/self.id
         self.stop=threading.Event()
-        self.guide=Guide(args.get("max_minutes")) if args.get("guided") else None
+        self.guide=Guide(args.get("max_minutes"),args.get("full_turn_output",False)) if args.get("guided") else None
         self.start_port=getattr(session,"serial",None)
         self.thread=threading.Thread(target=self.worker,daemon=True)
         self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
@@ -142,6 +147,11 @@ class Run:
         self.stream=None
         self.tx=None
         self.candidate=None
+        self.staged_payload=None
+        self.expected_profile=None
+        self.drive_model=None
+        self.drive_total=60
+        self.drive_periods=None
         self.metrics={}
         self.plot_points=deque(maxlen=480)
         self.plot_label=None
@@ -239,65 +249,130 @@ class Run:
             if abs(guard.origin-self.center)>2:
                 guard.move(self.center,32,"recenter")
 
-    def drive_level(self, level, signs, label, step):
+    def drive_level(self, level, signs, label, step, dwell_ms=28):
         for attempt in (1, 2):
             self.recenter()
             try:
                 with self.arm() as guard:
-                    return guard.excitation(level,signs,f"{label}-attempt-{attempt}")
+                    return guard.excitation(level,signs,f"{label}-attempt-{attempt}",dwell_ms=dwell_ms)
             except PulseExpired:
                 # The guard has confirmed torque-off. Restart this level as a separate recording.
                 self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
                 if attempt == 2:
                     raise PulseExpired(f"PWM {level} expired twice. Motor released. Check the host connection before retrying.")
-                self.progress("drive",step,60,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording")
+                self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording")
 
     def drive(self):
         levels=[60-i-round(11*(i/29)**.5) for i in range(30)]
         repeats=[{},{}]
+        extended=self.args.get("low_duty_capture","extended")=="extended"
+        self.drive_total=2*sum(2 if extended and level<=41 else 1 for level in levels)
+        step=0
         for rep in range(2):
             for i,level in enumerate(levels):
-                self.progress("drive",len(levels)*rep+i,60,f"Motor identification, repeat {rep+1}, PWM {level}")
                 rng=random.Random(3215+rep*len(levels)+i)
+                label=f"drive-{rep+1}-{level}"
+                if extended and level<=41:
+                    blocks=[]
+                    first=rng.choice((-1,1))
+                    for block in range(2):
+                        self.progress("drive",step,self.drive_total,f"Motor identification, repeat {rep+1}, PWM {level}, block {block+1}/2")
+                        signs=[first*(-1)**(index+block) for index in range(12)]
+                        blocks.append(self.drive_level(level,signs,f"{label}-block-{block+1}",step,84))
+                        step+=1
+                    repeats[rep][level]=blocks
+                    continue
+                self.progress("drive",step,self.drive_total,f"Motor identification, repeat {rep+1}, PWM {level}")
                 signs=[]
                 for _ in range(12):
                     sign=rng.choice((-1,1))
                     signs.extend((sign,-sign))
-                repeats[rep][level]=self.drive_level(level,signs,f"drive-{rep+1}-{level}",len(levels)*rep+i)
+                repeats[rep][level]=self.drive_level(level,signs,label,step)
+                step+=1
         self.recenter()
-        self.progress("drive",60,60,"Fitting and validating the time-stamped motor model")
+        self.progress("drive",step,self.drive_total,"Fitting and validating the time-stamped motor model")
+        self.drive_periods=self.sample_periods()
+        acquisition=dict(mode="extended" if extended else "standard", motor_period_s=self.drive_periods[0],
+                         output_period_s=self.drive_periods[1], blocks=pulse_evidence(repeats))
+        _save(self.directory/"motor-acquisition.json",acquisition)
         try:
             result=motor_model(*repeats)
-        except MotorFitRejected as exc:
-            report=dict(status="rejected", reason=str(exc), invalid_poles=exc.invalid_poles,
-                        recorded_levels=len(levels), repeats=len(repeats))
+        except ValueError as exc:
+            report=dict(status="rejected", reason=str(exc), invalid_poles=getattr(exc,"invalid_poles",[]),
+                        recorded_levels=len(levels), repeats=len(repeats),acquisition="motor-acquisition.json")
             _save(self.directory/"motor-model.json",report)
             self.metrics["motor_model"]=report
             with self.session.lock:
                 self.view["metrics"]=self.metrics.copy()
             return
+        result["acquisition"]="motor-acquisition.json"
         _save(self.directory/"motor-model.json",result)
+        self.drive_model=result
         self.metrics["motor_model"]=dict(status="fitted",stable=result["stable_on_levels"],levels=len(result["validation"]),
                  improved=sum(r["model_rmse"]<r["sign_mean_rmse"] for r in result["validation"]),
-                 series=result["validation"],examples=result["examples"])
+                 series=result["validation"],examples=result["examples"],validation_bands=result["validation_bands"])
+        if self.stage=="drive":
+            tuning=self.tune_candidate(bytes.fromhex(self.active["payload_hex"]))
+            if tuning["state"]=="proposed":
+                tuning["state"]="calculated"
+                tuning["reason"]="The measured gains are available for validation in the calibration sequence."
+            self.metrics["controller_tuning"]=tuning
+            _save(self.directory/"controller-tuning.json",tuning)
+
+    def tune_candidate(self, payload):
+        import calibration_models
+        motor_dt,output_dt=self.drive_periods or self.sample_periods()
+        return controller_gains(self.drive_model,payload,motor_period_s=motor_dt,output_period_s=output_dt,
+                                slope_factors=calibration_models.slope_factors(payload),
+                                velocity_slope_bound=calibration_models.velocity_slope_bound(payload))
 
     def sweep(self, speed, reverse, label, amplitude=None):
         a=self.amplitude if amplitude is None else amplitude
         a=-a if reverse else a
         legs=[]
         with self.arm() as guard:
+            expected=self.expected_profile
+            if expected is not None:
+                status=guard.read(0xa0,40)
+                if status[:3]!=b"DF\1" or status[4:9]!=expected[1:6] or status[36]!=expected[6]:
+                    raise ValueError("Live gains or rotor strength differ from the profile selected for this return.")
+                if expected[0]>=2:
+                    precision=guard.read(0xa8,24)
+                    if precision[:3]!=b"MP\1" or precision[4]!=expected[7]:
+                        raise ValueError("Live controller features differ from the profile selected for this return.")
             for i,delta in enumerate((a,0,-a,0)):
                 legs.append(guard.move(self.center+delta,speed,f"{label}-{i+1}"))
         return legs
 
-    def rotor(self):
+    def sample_periods(self):
+        """Servo acquisition times and counters span all samples between two host reads."""
+        def read():
+            with self.session.lock:
+                raw=device.read_registers(self.session.serial,self.node,0xa1,70)
+            row,errors=device.decode_snapshot(raw)
+            return (row[1],int.from_bytes(raw[12:16],"little"),
+                    row[3],int.from_bytes(raw[28:32],"little"),errors)
+
+        first=read()
+        self.stop.wait(.125)
+        self.check()
+        last=read()
+        periods=[]
+        for clock,count in ((0,1),(2,3)):
+            ticks=(last[clock]-first[clock]) & device.MASK
+            samples=(last[count]-first[count]) & device.MASK
+            valid=(first[4]==last[4] and device.TICK_HZ*.1 <= ticks <= device.TICK_HZ and
+                   64<=samples<=3000)
+            periods.append(ticks/device.TICK_HZ/samples if valid else None)
+        return periods
+
+    def rotor_candidate(self, old):
         import numpy as np
-        old=bytearray.fromhex(self.active["payload_hex"])
         if not old[1] and old[7]:
             self.metrics["profile_decision"]=(
                 "Active profile retained. Switching to dual feedback would activate stored precision features."
             )
-            return
+            return old
         passes=[]
         for index,speed in enumerate((24,32,40,24)):
             # Keep both sweeps of each condition together when holding it out.
@@ -314,15 +389,15 @@ class Run:
             folds=[rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
         except ValueError as exc:
             self.metrics["profile_decision"]=f"Active profile retained. Rotor fit unavailable: {exc}"
-            return
+            return old
         _save(self.directory/"rotor-validation.json",folds)
         self.metrics["rotor"]=dict(folds=[{k:v for k,v in f.items() if k!="knots"} for f in folds])
         if not all(f["direction_consistent"] for f in folds):
             self.metrics["profile_decision"]="Active profile retained. The bare-servo recordings did not confirm the direction of friction."
-            return
+            return old
         if not all(f["improves_both"] and f["all_validation_bins_repeated"] for f in folds):
             self.metrics["profile_decision"]="Active profile retained after directional cross-validation"
-            return
+            return old
         # Use three complete training passes for the deployed candidate. The
         # fourth pass independently evaluated these exact quantized knots.
         candidate=bytearray(old)
@@ -330,7 +405,41 @@ class Run:
         candidate[6]=100
         knots=np.asarray(folds[-1]["knots"],dtype=np.int8).reshape((128,2))
         candidate[8:264]=knots.tobytes()
-        self.compare_candidate(bytes(candidate))
+        return bytes(candidate)
+
+    def rotor(self):
+        original=bytes.fromhex(self.active["payload_hex"])
+        candidate=self.rotor_candidate(original)
+        if self.stage=="sequence":
+            import calibration_models
+            if self.drive_model is not None:
+                drive=calibration_models.drive_candidate(self,self.drive_model,candidate)
+                tuning=self.tune_candidate(drive)
+                if drive!=candidate and not tuning.get("worst_discrete_pole",math.inf)<1:
+                    self.metrics["drive_compensation"].update(state="retained",
+                        reason="The new drive correction failed closed-loop model qualification.")
+                    tuning=self.tune_candidate(candidate)
+                else:
+                    candidate=drive
+                self.metrics["controller_tuning"]=tuning
+                _save(self.directory/"controller-tuning.json",tuning)
+                if tuning["state"]=="proposed":
+                    changed=bytearray(candidate)
+                    changed[2:5]=bytes(tuning["candidate_gains"][name] for name in GAIN_NAMES)
+                    candidate=bytes(changed)
+            else:
+                self.metrics["controller_tuning"]=dict(state="retained",reason="No qualified motor model.",
+                    baseline_gains=dict(zip(GAIN_NAMES,original[2:5])),candidate_gains=None)
+            if self.args.get("full_turn_output") is True:
+                candidate=calibration_models.output_candidate(self,candidate)
+        if candidate!=original:
+            rotor_reason=self.metrics.pop("profile_decision",None)
+            if rotor_reason:
+                self.metrics["rotor_decision"]=rotor_reason
+            self.compare_candidate(candidate)
+            tuning=self.metrics.get("controller_tuning",{})
+            if tuning.get("state")=="proposed" and self.candidate is None:
+                tuning.update(state="retained",reason=self.metrics["profile_decision"])
 
     def returns(self, label, reverse=False):
         a=min(12,self.amplitude)
@@ -367,6 +476,8 @@ class Run:
             if as5600_trial.qualified(self):
                 as5600_trial.verify_profile_conf(self,preview)
             try:
+                if self.staged_payload is not None:
+                    self.expected_profile=self.staged_payload if preview else bytes.fromhex(self.active["payload_hex"])
                 result=self.returns(recording,reverse)
             except ReturnSampleGap as exc:
                 self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=str(exc)))
@@ -375,6 +486,8 @@ class Run:
             else:
                 self.metrics.setdefault("accepted_return_recordings",{})[label]=recording
                 return result
+            finally:
+                self.expected_profile=None
 
     def return_report(self):
         pairs=[]
@@ -397,6 +510,7 @@ class Run:
                                                    payload_hex=candidate.hex()))
         with self.session.lock:
             self.tx=profiles.stage_candidate(*args,self.uid,self.active["generation"],candidate)
+            self.staged_payload=candidate
         self.metrics["candidate_crc_test"]="staged for physical comparison"
         runs={"active":[],"candidate":[]}
         for i,name in enumerate(("active","candidate","candidate","active")):
@@ -434,6 +548,7 @@ class Run:
             if any(saved[k]!=self.active[k] for k in ("uid","generation","payload_hex")):
                 raise ValueError("Committed profile changed during the experiment")
             hysteresis=as5600_trial.qualified(self)
+            matched_candidate=self.candidate
             if hysteresis and self.candidate is None:
                 # The filter passed on the original controller. Discard a rotor
                 # table rejected independently before staging the filter alone.
@@ -450,6 +565,22 @@ class Run:
                 saved=profiles.commit_candidate(port,self.node,self.tx,self.uid,self.active["generation"],self.candidate)
                 self.tx=None
                 self.metrics["profile_decision"]=f"Committed and verified generation {saved['generation']}"
+            tuning=self.metrics.get("controller_tuning",{})
+            if tuning.get("state")=="proposed":
+                stored=dict(zip(GAIN_NAMES,bytes.fromhex(saved["payload_hex"])[2:5]))
+                if stored==tuning["candidate_gains"]:
+                    tuning.update(state="verified",reason="Matched returns passed and the saved gains were verified.",
+                                  stored_gains=stored,generation=saved["generation"])
+                else:
+                    tuning.update(state="retained",reason="The previous gains were retained.",stored_gains=stored)
+            if tuning:
+                _save(self.directory/"controller-tuning.json",tuning)
+            for key in ("output_correction","drive_compensation"):
+                report=self.metrics.get(key,{})
+                if report.get("state")=="candidate":
+                    accepted=matched_candidate is not None and matched_candidate.hex()==saved["payload_hex"]
+                    report.update(state="verified" if accepted else "retained",generation=saved["generation"],
+                                  reason=self.metrics.get("profile_decision","The existing profile was retained."))
             if hysteresis:
                 report=self.metrics["as5600"]
                 report.update(state="unverified",reason="Servo profile saved. Awaiting AS5600 CONF readback.")

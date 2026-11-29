@@ -86,13 +86,13 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
     pwm_apply_output(timer_ctrl_arr,effort,servo_regs_arr[SR_TORQUE_ENABLE],0);
 }
 
-void dual_output_sample(uint32_t now)
+void __attribute__((noinline)) dual_output_sample(uint32_t now)
 {
     output_at=now;
     have_output=1;
 }
 
-void dual_watch(uint32_t now)
+void __attribute__((noinline)) dual_watch(uint32_t now)
 {
     if (now-motor_at>MAX_GAP) warm=0;
     if (now-output_at>MAX_GAP) have_output=0;
@@ -131,9 +131,9 @@ void dual_load_profile(const uint8_t *profile)
     memcpy(config,profile+1,sizeof config);
     boot_percent=map_percent=profile[6];
     rotor_map=(const int8_t *)(profile+8);
-    features=profile[0]==2 ? profile[7] : 0;
+    features=profile[0]>=2 ? profile[7] : 0;
     options=profile+PROFILE_BYTES;
-    as_profile_hyst=profile[0]==2 && options[5];
+    as_profile_hyst=profile[0]>=2 && options[5];
     reset_loop();
 }
 void dual_settings(uint8_t bytes[6],int restore)
@@ -154,6 +154,43 @@ static int rotor_effort(uint16_t angle, int direction)
     return (scaled+(scaled<0 ? -6400 : 6400))/12800;
 }
 
+/* Phase refers to the physical AS5600 register. The extended controls require
+ * the board's 0x0c frame. Raw registers and acquisition history stay physical. */
+static int output_error16(void)
+{
+    if (!(features & OUTPUT_MAP)) return 0;
+    const int8_t *knots=(const int8_t *)options+8;
+    unsigned phase=encoder_as_raw, i=phase>>5;
+    int left=knots[i], right=knots[(i+1)&127];
+    return left*4+(right-left)*(int)(phase&31)/8;  /* Q2 knots to Q4 counts */
+}
+
+/* Invert the identified velocity-dependent current model followed by the
+ * measured PWM curve. The correction fades to identity at its tested bounds.
+ * Validation limits |k*v| to 1/4, including under a direction reversal. */
+static int model_effort(int effort,int velocity)
+{
+    if (!(features & DRIVE_MODEL)) return effort;
+    const uint8_t *model=options+(400-PROFILE_BYTES);
+    int sign=effort<0?-1:1, u=sign*effort;
+    int lo=model[22], hi=model[17], span=hi-lo;
+    int max_v=model[20]+256*model[21], abs_v=velocity<0?-velocity:velocity;
+    if (u<=lo || u>=hi || abs_v>=max_v) return effort;
+    int k=model[18]+256*model[19], r=k*velocity*sign;
+    int from_edge=u-lo < hi-u ? u-lo : hi-u;
+    int fade_u=limit(from_edge*2048/span,256);
+    int fade_v=limit((max_v-abs_v)*2048/max_v,256);
+    int adjustment=(u*r)/((1<<20)-r);
+    int x=u+adjustment*fade_u*fade_v/65536;
+    int position=(x-lo)*16;
+    if (position>0 && position<16*span) {
+        const int8_t *residual=(const int8_t *)model;
+        int i=position/span, fraction=position%span;
+        x+=residual[i]+(residual[i+1]-residual[i])*fraction/span;
+    }
+    return sign*x;
+}
+
 int dual_position_output(int32_t actual, int32_t goal)
 {
     if (servo_regs_arr[SR_OPERATING_MODE]!=0 || servo_regs_arr[SR_TORQUE_ENABLE]!=1 ||
@@ -171,6 +208,7 @@ int dual_position_output(int32_t actual, int32_t goal)
             limit(planned,4095*15)*600/(int)elapsed : 0;
     }
     int error=limit(goal-actual,8191);
+    int correction=output_error16(), corrected_error=error*16+correction;
     if (features&1) {
         if (regulating) {
             int change=actual-output_anchor;
@@ -178,14 +216,14 @@ int dual_position_output(int32_t actual, int32_t goal)
             rotor_gap-=change*TICKS_PER_OUTPUT_COUNT;
             /* The output loop acts on a one-second time scale. A 32 ms filter limits
              * bias-rate transients. Freeze the bias when the effort is saturated. */
-            if (saturated || !error || *(int32_t *)(pid_state_arr+12)!=0) {
+            if (saturated || !corrected_error || *(int32_t *)(pid_state_arr+12)!=0) {
                 bias_rate256=0;
             } else {
-                int requested=limit(error,options[1])*256;
+                int requested=limit(corrected_error,16*options[1])*16;
                 bias_rate256+=(requested-bias_rate256)*(int32_t)elapsed/(CLOCK_HZ/32);
                 bias_time=limit(bias_time+bias_rate256*(int32_t)elapsed/256,options[0]*CLOCK_HZ);
             }
-        }
+        } else rotor_gap=-correction*TICKS_PER_OUTPUT_COUNT/16;
         reference_error=error;
         output_anchor=actual;
         regulating=1;
@@ -193,7 +231,7 @@ int dual_position_output(int32_t actual, int32_t goal)
     }
     if (!regulating || elapsed>MAX_GAP) elapsed=0;
     regulating=1;
-    return velocity_effort(error*16,elapsed);
+    return velocity_effort(corrected_error,elapsed);
 }
 
 static int effort_cap(void)
@@ -241,19 +279,19 @@ static int velocity_effort(int error16,uint32_t elapsed)
         feedforward=polarity*rotor_effort(encoder_motor_angle(),direction);
     }
     map_pwm=(int8_t)-feedforward;
-    proportional+=feedforward;
     if(features&2) {
         int speed_request=limit(reference_speed,4095);
         int gain=speed_request<0 ? options[3] : options[2];
         velocity_feedforward=limit(speed_request*gain/64,options[4]);
         proportional+=velocity_feedforward;
     }
-    int u=proportional+integral256/256;
+    /* Rotor compensation was measured in physical PWM, after linearization. */
+    int u=model_effort(proportional+integral256/256,v/16)+feedforward;
     if ((u<cap || speed_error<0) && (u>-cap || speed_error>0)) {
         int32_t di=scaled_divide((int64_t)speed_error*config[3]*elapsed,375000);
         integral256=limit(integral256+di,cap*256);
     }
-    int effort=proportional+integral256/256;
+    int effort=model_effort(proportional+integral256/256,v/16)+feedforward;
     saturated=effort>=cap || effort<=-cap;
     candidate=-limit(effort,cap);
     return candidate;

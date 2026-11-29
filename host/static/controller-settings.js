@@ -67,7 +67,8 @@ const ControllerSettings = (() => {
     if (type==='precision' && r) {
       const p=r.precision;
       if (r.precision_error) rows.push(['Precision status readback',r.precision_error]);
-      for (const [bit,label,key] of [[1,'Motor position and output bias','motor_position'],[2,'Velocity feedforward','velocity_feedforward']]) {
+      for (const [bit,label,key] of [[1,'Motor position and output bias','motor_position'],[2,'Velocity feedforward','velocity_feedforward'],
+        [4,'Output-angle correction','output_correction'],[8,'Motor drive model','drive_compensation']]) {
         const val=!(supported&bit) ? 'Unavailable on this firmware' : !p ? 'Status unavailable' :
           p.active_flags&bit ? 'Regulating' : p.configured_flags&bit ? 'Enabled · inactive' : 'Off';
         rows.push([label,val]);

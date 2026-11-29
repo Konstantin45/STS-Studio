@@ -13,6 +13,11 @@ MODULES = main uart_protocol pid_motor eeprom vtables util encoder i2c led adc m
 MODULES += kinematics as5600
 OBJECTS = $(addprefix $(OBJ)/,$(addsuffix .o,$(MODULES))) $(OBJ)/startup_gd32f130.o
 
+# Optimize Studio modules together. Preserve the native, separately compiled
+# register drivers and startup ABI. These modules use fixed-width wire layouts.
+STUDIO_MODULES = dual_feedback encoder_bus profile cal_motion kinematics as5600 servo_regs
+$(addprefix $(OBJ)/,$(addsuffix .o,$(STUDIO_MODULES))): CFLAGS += -flto -fno-strict-aliasing -fno-ipa-sra -fno-ipa-cp -fno-inline-functions-called-once
+
 .PHONY: all
 all: $(TARGET).bin
 

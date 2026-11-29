@@ -2,7 +2,9 @@
 import base64
 import binascii
 import hashlib
+import json
 import time
+from pathlib import Path
 
 from device import probe, read_registers
 
@@ -17,6 +19,35 @@ class MissingFinalAck(OSError):
 def _persistent(port, node):
     return {start+i: value for start, size in ((4, 36), (78, 9))
             for i, value in enumerate(read_registers(port, node, start, size))}
+
+
+def _check_target_profile(build_id, digest, archive):
+    ledger = Path(__file__).resolve().parents[1] / "firmware" / "released-identities.json"
+    releases = json.loads(ledger.read_text(encoding="utf8"))
+    target = None
+    for entry in releases:
+        encoded = entry["artifacts"]["sts3215-f6p6.enc"]
+        if entry["build_id"] == build_id or encoded == digest:
+            if entry["build_id"] != build_id or encoded != digest:
+                raise ValueError("Use the encoded .enc image and build ID from the same firmware release.")
+            target = entry
+            break
+    if not archive:
+        return
+    payload = bytes.fromhex(archive["payload_hex"])
+    schema = payload[0]
+    if target is None:
+        if schema == 3:
+            raise ValueError("Target support for the active schema 3 is unknown. Choose a registered build "
+                             "or save the profile and explicitly convert it to a compatible schema first.")
+        return
+    maximum = target["max_profile_schema"]
+    if schema > maximum:
+        raise ValueError(f"Firmware {target['version']} supports profiles through schema {maximum}. "
+                         f"Save the active schema {schema} profile, then restore it as schema {maximum}.")
+    if schema >= 2 and payload[269] and not target.get("as5600_hyst1"):
+        raise ValueError("This firmware cannot load the active AS5600 hysteresis preference. "
+                         "Save the profile and disable that preference before installation.")
 
 
 def frames(image):
@@ -120,6 +151,7 @@ def execute(session, args):
         archive = profile(session, "profile_read", {"id": node})
         if args.get("archived_generation") != archive["generation"] or args.get("archived_crc32") != archive["crc32"]:
             raise ValueError("Save the active profile before replacing the servo firmware.")
+    _check_target_profile(build_id, digest, archive)
     confirmed_final = True
     try:
         blocks = transfer(session.serial, node, image, getattr(session, "update_progress", None))
@@ -154,6 +186,8 @@ def execute(session, args):
     if archive and new.get("caps", 0) & 2:
         after = profile(session, "profile_read", {"id":node})
         profile_ok = archive["payload_hex"] == after["payload_hex"]
+    if archive and not profile_ok:
+        raise ValueError("Firmware installed. Active calibration did not match the pre-update archive.")
     return dict(id=node, acknowledged_blocks=blocks, transmitted_sha256=digest, build_id=build_id, device=new,
                 final_acknowledged=confirmed_final, persistent_bytes_verified=len(after_settings),
                 torque_released=True, previous_profile_preserved=profile_ok)

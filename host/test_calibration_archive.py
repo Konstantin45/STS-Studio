@@ -125,6 +125,22 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(pwm['series'][1]['y'],[40])
         self.assertIn('earlier effort sign',fold['note'])
 
+    def test_extended_drive_archive_keeps_blocks_and_excludes_aborted_attempt(self):
+        fields = ['stage','tick','motor_tick','rotor','pwm_tick','pwm_seq','applied_pwm']
+        with (self.path/'samples.csv').open('w', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(fields)
+            for rep,block,attempt in [(1,1,1),(1,1,2),(1,2,1),(2,1,1),(2,2,1)]:
+                label = f'drive-{rep}-41-block-{block}-attempt-{attempt}'
+                writer.writerows(([label,0,0,0,0,1,41],[label,94,94,100,94,2,-41]))
+        self.put('motor-acquisition.json',dict(blocks=[
+            dict(level=41,plateaus=[dict(pwm=41,ms=94),dict(pwm=-41,ms=96)])]))
+        report = read_run(self.root,list_runs(self.root)[0])
+        curves = report['plots'][0]['series']
+        self.assertEqual(len(curves),4)
+        self.assertEqual(curves[0]['name'],'Repeat 1 · block 1 · attempt 2')
+        self.assertEqual(report['summary']['median_pwm_plateau'],'95.0 ms (2 measured intervals)')
+
     def test_fixed_output_partial_run_keeps_individual_pairs_and_output_span(self):
         fixed = dict(ratio=345, baseline_motor_span_counts=3, baseline_output_span_counts=1,
                      levels=[dict(pwm=10, pairs_motor_counts=[-16384, 8192], output_span_counts=1),
@@ -187,6 +203,17 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual([p["title"] for p in read_run(self.root,record,30)["plots"]],["Holdout motor speed error"])
         self.put("motor-model.json",dict(model,status="rejected"))
         self.assertEqual(read_run(self.root,record,40)["plots"],[])
+
+    def test_offline_reanalysis_preserves_recorded_outcome_and_exposes_new_predictions(self):
+        self.put("motor-model.json",dict(status="rejected", reason="Invalid pole"))
+        self.put("motor-model-replay.json",dict(model=dict(validation=[
+            dict(level=41,model_rmse=40.7,sign_mean_rmse=35.4)]),
+            controller_tuning=dict(reason="Retained on the independent pass.")))
+        report = read_run(self.root,list_runs(self.root)[0],41)
+        self.assertEqual(report["archive"]["outcome"],"failed")
+        self.assertEqual(report["summary"]["original_fit"],"Rejected")
+        self.assertIn("Offline replay",report["summary"]["analysis_source"])
+        self.assertEqual(report["plots"][0]["series"][0]["y"],[40.7])
 
     def test_state_defers_old_plots_and_opens_new_result_even_without_observing_start(self):
         session=studio.Session()

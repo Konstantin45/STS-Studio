@@ -231,19 +231,24 @@ class Motion:
             raise ValueError("Output failed to settle within two counts")
         return rows
 
-    def excitation(self, level, signs, label):
+    def excitation(self, level, signs, label, *, dwell_ms=28):
+        if dwell_ms not in (28,84) or (dwell_ms == 84 and (level > 41 or len(signs) > 12)):
+            raise ValueError("Extended motor identification requires low PWM and a bounded pulse block")
         rows=[]
         for sign in signs:
             duty=sign*level
-            self.seq+=1
-            sent=time.monotonic()
-            status=self._command(struct.pack("<BIHhH",3,self.token,self.seq,duty,60),3)
-            now,deadline=struct.unpack_from("<II",status,12)
-            remaining=((deadline-now)&0xffffffff)/device.TICK_HZ
-            # A delayed acknowledgement consumes the pulse budget too.
-            until=min(sent+.028, time.monotonic()+remaining-.030)
-            while time.monotonic()<until:
-                rows.append(self.sample(label,"",duty))
+            # Renew the same signed effort. Only a physical PWM change advances the
+            # encoder bank's edge sequence. Each command keeps its 60 ms device lease.
+            for _ in range(dwell_ms // 28):
+                self.seq+=1
+                sent=time.monotonic()
+                status=self._command(struct.pack("<BIHhH",3,self.token,self.seq,duty,60),3)
+                now,deadline=struct.unpack_from("<II",status,12)
+                remaining=((deadline-now)&0xffffffff)/device.TICK_HZ
+                # A delayed acknowledgement consumes the pulse budget too.
+                until=min(sent+.028, time.monotonic()+remaining-.030)
+                while time.monotonic()<until:
+                    rows.append(self.sample(label,"",duty))
         return rows
 
 

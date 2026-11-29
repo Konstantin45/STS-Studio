@@ -2,7 +2,8 @@
 #pragma once
 #include <stdint.h>
 
-enum { PROFILE_BYTES = 264, PROFILE_CHUNK = 32 };
+enum { PROFILE_BYTES = 264, PRECISION_BYTES = 272, MODEL_BYTES = 424, PROFILE_CHUNK = 32 };
+enum { MOTOR_POSITION = 1, DIRECTIONAL_FF = 2, OUTPUT_MAP = 4, DRIVE_MODEL = 8 };
 void profile_boot(void);
 int profile_read(uint8_t address, uint8_t *out, unsigned length);
 int profile_command(const uint8_t *data, unsigned length);

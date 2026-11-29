@@ -119,7 +119,7 @@ def _cycle(knots, phase):
     return np.interp(phase % 1 * len(knots), np.arange(len(knots)+1), np.r_[knots, knots[0]])
 
 
-def output_map(train_rows, validation_rows, *, active_knots=None, **geometry):
+def output_map(train_rows, validation_rows, *, active_knots=None, device_table=False, **geometry):
     """Quantize a candidate in native output counts, then test against the active map."""
     if train_rows is validation_rows:
         raise ValueError("Supply independent fit and validation captures")
@@ -130,13 +130,49 @@ def output_map(train_rows, validation_rows, *, active_knots=None, **geometry):
             select = labels == side
             if not np.any(select) or np.ptp(out[select]) < 359:
                 raise ValueError("Both directions require a complete output revolution")
+            if device_table:
+                direction = 1 if side == "ascending" else -1
+                output_travel = direction * (out[select][-1] - out[select][0])
+                motor_travel = direction * (motor[select][-1] - motor[select][0])
+                if output_travel < 359 or abs(motor_travel-output_travel) > 5:
+                    raise ValueError("Both encoders must confirm the commanded revolution and gear ratio")
         return t, out, motor, labels
-    t, out, motor, _ = samples(train_rows)
+    t, out, motor, training_labels = samples(train_rows)
     cpr = geometry.get("output_cpr", 4096)
     scale = cpr / 360.0
-    training = np.column_stack((t, out*scale, (out-out[0]-(motor-motor[0]))*scale))
-    model = OutputEncoderCalibrationGenerator(training, True, cpr)
-    proposed = np.rint(model.meanList[:-1] * cpr / 4096)
+    training_error = (out-out[0]-(motor-motor[0]))*scale
+    if device_table:
+        if cpr != 4096:
+            raise ValueError("The device table requires a 4096-count output encoder")
+        # The magnetic sensor has one code per count and explicit travel labels.
+        # Weight each code once and both directions equally so dwell and gear
+        # preload cannot masquerade as a phase-dependent angle correction.
+        raw = np.rint(out*scale).astype(int) % 4096
+        bins = ((raw+16)//32) % 128
+        sides = []
+        for side in ("ascending", "descending"):
+            medians = []
+            for i in range(128):
+                select = (training_labels == side) & (bins == i)
+                codes, errors = raw[select], training_error[select]
+                unique = np.unique(codes)
+                offsets = (unique - i*32 + 16) % 4096 - 16
+                if len(unique) < 8 or min(offsets) > -4 or max(offsets) < 4:
+                    raise ValueError("Both directions must traverse each output knot on the training pass")
+                medians.append(np.median([np.median(errors[codes == code]) for code in unique]))
+            sides.append(medians)
+        midpoints = np.mean(sides,axis=0)
+        candidate = np.rint(4 * (midpoints - np.mean(midpoints)))
+        if min(candidate) < -128 or max(candidate) > 127:
+            raise ValueError("Output correction exceeds the device quarter-count table")
+        proposed = candidate / 4
+        measured_knots = len(proposed)
+    else:
+        training = np.column_stack((t, out*scale, training_error))
+        model = OutputEncoderCalibrationGenerator(training, True, cpr)
+        curve = np.asarray(model.meanList[:-1]) * cpr / 4096
+        proposed = np.rint(curve)
+        measured_knots = int(model.measuredBinCount)
     active = np.zeros(1) if active_knots is None else np.asarray(active_knots, dtype=float)
     if active.ndim != 1 or not len(active) or not np.all(np.isfinite(active)):
         raise ValueError("Invalid active output map")
@@ -144,18 +180,36 @@ def output_map(train_rows, validation_rows, *, active_knots=None, **geometry):
     phase = (out % 360.0) / 360.0
     residual = (out-out[0]-(motor-motor[0]))*scale
     bins = np.floor(phase * 128).astype(int)
+    if device_table:
+        raw = np.rint(out*scale).astype(int) % 4096
+        for side in ("ascending","descending"):
+            for i in range(128):
+                if len(np.unique(raw[(bins == i) & (labels == side)])) < 8:
+                    raise ValueError("Held-out motion must cover all output sectors in both directions")
     def score(knots, side):
-        errors = residual-_cycle(knots, phase)
+        if device_table and len(knots) == 128:
+            # Match the signed division in the GD32 Q4 position loop exactly.
+            q2 = np.rint(knots*4).astype(int)
+            left = q2[raw//32]
+            right = q2[(raw//32+1)%128]
+            correction = (left*4 + np.trunc((right-left)*(raw%32)/8))/16
+        else:
+            correction = _cycle(knots, phase)
+        errors = residual-correction
         medians = []
         for i in range(128):
-            part = errors[(bins == i) & (labels == side)]
+            selection = (bins == i) & (labels == side)
+            part = errors[selection]
             if len(part) < 3:
                 raise ValueError("Missing independent directional bin coverage")
+            if device_table:
+                codes = raw[selection]
+                part = [np.median(part[codes == code]) for code in np.unique(codes)]
             medians.append(np.median(part))
         return float(np.sqrt(np.mean((medians-np.mean(medians))**2))/scale)
     scores = {side:dict(active_deg=score(active, side), candidate_deg=score(proposed, side))
               for side in ("ascending", "descending")}
-    return dict(knots_counts=proposed.astype(int).tolist(), measured_knots=int(model.measuredBinCount),
+    return dict(knots_counts=(proposed if device_table else proposed.astype(int)).tolist(), measured_knots=measured_knots,
                 scores=scores, improves_both=all(s["candidate_deg"] < s["active_deg"] for s in scores.values()))
 
 

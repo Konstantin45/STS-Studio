@@ -750,7 +750,7 @@ def calcParamsAndPwmLists(pwmData, velData, dStep, calcPhiAndY, *, nrOfPwmAmpsTo
         pwmSlice = pwmData[max(i - dStep - 1, 0):i + dStep]
         constPwm = all(pwmSlice[0] == d for d in pwmSlice[1:])
         constPwm = constPwm and not math.isnan(pwmSlice[0])
-        if constPwm and not skipSampleIf(d):
+        if constPwm and all(math.isfinite(value) for value in d) and not skipSampleIf(d):
             if abs(lastPwm) != abs(d[2]):
                 index += 1
                 tempPwmList.append(abs(d[2]))
@@ -826,7 +826,7 @@ class MotorFitRejected(ValueError):
 
 class SystemIdentificationObject:
     # pylint: disable=too-many-instance-attributes
-    def __init__(self, data, *, additionalData=None, ad=None, bd=None, friction=None, pwmOffset=None, dt=None,
+    def __init__(self, data, *, additionalData=None, recordingGroups=None, ad=None, bd=None, friction=None, pwmOffset=None, dt=None,
                 shouldAbort=lambda:False, updateProgress=lambda v:None):
         # pylint: disable=too-many-locals, too-many-statements, too-many-arguments
 
@@ -899,17 +899,33 @@ class SystemIdentificationObject:
         if len(additionalData) != 0:
             dataLists += additionalData[1:] + [additionalData[0]]
         dataLists += [data]
-        for d in dataLists:
-            if len(d) == 0:
+        groups = recordingGroups if recordingGroups is not None else [[d] for d in dataLists]
+        for group in groups:
+            if not group or len(group[0]) == 0:
                 continue
 
-            self.dt, dStep, dtError, self.pwmData, self.velData = extractDataVectors(d)
-
-            self.dtError += list(dtError)
-            self.pwmChangeDelay = findPwmChangeDelay(d[:, 2])
+            # Every recentered block has an independent position/time origin. Differentiate
+            # before combining regression observations; no window may span a block boundary.
+            pwm_blocks, velocity_blocks = [], []
+            for d in group:
+                self.dt, dStep, dtError, block_pwm, block_velocity = extractDataVectors(d)
+                self.dtError.extend(dtError)
+                if pwm_blocks:
+                    pwm_blocks.append(np.full(2*dStep+3, np.nan))
+                    velocity_blocks.append(np.full(2*dStep+3, np.nan))
+                pwm_blocks.append(block_pwm)
+                velocity_blocks.append(block_velocity)
+            self.pwmData, self.velData = np.concatenate(pwm_blocks), np.concatenate(velocity_blocks)
+            self.pwmChangeDelay = findPwmChangeDelay(group[0][:, 2])
 
             pwmList, self.aDiscList, self.bDiscList, step_dt = extractParametersVsPwm(
                     self.dt, dStep, self.pwmData, self.velData)
+            if recordingGroups is not None:
+                observed = set(np.abs(self.pwmData[np.isfinite(self.pwmData)])) - {0}
+                missing = sorted(observed.difference(pwmList))
+                if missing:
+                    raise ValueError("Insufficient independent excitation for the regression at PWM " +
+                                     ", ".join(str(int(level)) for level in missing))
             for pwm, pole, gain in zip(pwmList, self.aDiscList, self.bDiscList):
                 if not math.isfinite(pole) or pole <= 0:
                     invalid_poles.append(dict(pwm=float(pwm), pole=float(pole) if math.isfinite(pole) else None,
@@ -1027,6 +1043,7 @@ class SystemIdentificationObject:
 
         self.pwmList = pwmList
         self.aList = aList
+        self.bList = bList
         self.pwmCompList = [u * b / self.servoModelParameters[1] + self.servoModelParameters[2]
                             for u, b in zip(pwmList, bList)]
 

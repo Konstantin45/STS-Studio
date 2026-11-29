@@ -67,6 +67,33 @@ test('a replacement servo with the same address invalidates the confirmation', a
   assert.equal(calls.length,0);
 });
 
+test('full-turn correction requires a capable servo and a fresh checkbox selection', async () => {
+  const {device,el,calls,submit,complete} = fixture();
+  el('guided-open').onclick();
+  assert.equal(el('guided-full-turn').disabled,true);
+  el('guided-cancel').onclick();
+  device.output_correction=true;
+  el('guided-open').onclick();
+  assert.equal(el('guided-full-turn').checked,false);
+  el('guided-full-turn').checked=true;
+  const started=submit();
+  assert.equal(calls[0].args.full_turn_output,true);
+  complete();
+  await started;
+  el('guided-open').onclick();
+  assert.equal(el('guided-full-turn').checked,false);
+});
+
+test('results distinguish a proposed set of gains from verified settings on the servo', () => {
+  const {guide,el}=fixture();
+  const controller_tuning={state:'retained',reason:'Held-out motion did not improve.',
+    baseline_gains:{position_gain:6,velocity_kp:24,velocity_ki:5},
+    candidate_gains:{position_gain:5,velocity_kp:25,velocity_ki:6}};
+  guide.renderResult({guided:true,controller_tuning,archive:{outcome:'completed'}},{},null);
+  assert.match(el('guided-result-models').textContent,/retained.*6 \/ 24 \/ 5.*5 \/ 25 \/ 6/);
+  assert.match(el('guided-result-models').textContent,/Held-out motion/);
+});
+
 test('run shows estimated time and stop; partial results keep the recorded failure and map readback', () => {
   const {el,guide,render} = fixture();
   render({guided:true,elapsed_s:61,remaining_s:125,steps:[{label:'Motor response',state:'running'}]},true);

@@ -1,0 +1,169 @@
+"""Model-profile compatibility and calibration acceptance on the host."""
+import csv
+import math
+import struct
+import tempfile
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import as5600_trial
+import calibration_models as models
+import profile_transactions as profiles
+from test_profile_schemas import extended, legacy, read_banks
+
+
+def model_profile():
+    p = bytearray(profiles.convert(extended(),3))
+    p[7] = 13
+    p[272:400] = struct.pack('<128b',*[round(8*math.sin(i*math.tau/128)) for i in range(128)])
+    residuals = [0,0,1,1,1,2,2,2,3,2,2,2,1,1,1,0,0]
+    struct.pack_into('<17bBHHBB',p,400,*residuals,60,2,80,20,0)
+    return bytes(p)
+
+
+class ProfileModelsTests(unittest.TestCase):
+    def test_migration_readback_sensor_preference_and_downgrade(self):
+        p = model_profile()
+        for old in (legacy(),extended()):
+            expanded = profiles.convert(old,3)
+            self.assertEqual(len(expanded),424)
+            self.assertEqual(profiles.convert(expanded,old[0]),old)
+        restored = profiles.convert(p,2)
+        self.assertEqual(restored[7],1)
+        self.assertEqual(restored[264:],p[264:272])
+        self.assertEqual(as5600_trial.with_preference(p),p[:269]+b'\1'+p[270:])
+        for payload in (legacy(),extended(),p):
+            with patch.object(profiles, 'read_registers', side_effect=read_banks(payload,schema=3,mask=15,encoder_support=8)):
+                report=profiles._read(object(),1)
+                self.assertEqual(report['payload_hex'],payload.hex())
+                self.assertEqual(report['max_profile_schema'],3)
+                self.assertTrue(report['output_correction'] and report['drive_compensation'])
+                if payload==p:
+                    self.assertEqual(report['parameters']['drive_pwm_min'],20)
+                    self.assertEqual(report['parameters']['output_knots_q4'][32],8)
+        with patch.object(profiles, 'read_registers', side_effect=read_banks(
+                extended(),schema=2,mask=15,encoder_support=24)):
+            self.assertTrue(profiles._read(object(),1)['drive_compensation'])
+
+    def test_incompatible_profile_or_scale_rejected_before_erasing(self):
+        p=model_profile()
+        for version,mask in ((2,3),(3,7),(3,11)):
+            with patch.object(profiles,'read_registers',side_effect=read_banks(legacy(),schema=version,mask=mask)),patch.object(profiles,'send_write') as write:
+                with self.assertRaisesRegex(ValueError,'advertise'):
+                    profiles.stage_candidate(object(),1,bytes(range(12)).hex(),5,p)
+                write.assert_not_called()
+        for index,value in ((7,15),(400,1),(406,127),(417,20),(418,255),(420,0),(423,3)):
+            raw=bytearray(p)
+            raw[index]=value
+            if index==418: raw[419]=255
+            with self.subTest(index=index),self.assertRaises(ValueError):
+                profiles.validate(raw)
+        raw=bytearray(p)
+        raw[399],raw[272]=128,127
+        with self.assertRaisesRegex(ValueError,'increase'):
+            profiles.validate(raw)
+
+    def test_drive_fit_requires_independent_tests_and_nonredundant_features(self):
+        active=bytearray(profiles.convert(legacy(),2))
+        levels=list(range(20,61,4))
+        fit=dict(continuous_a=12.,continuous_b=6.,emf=.001,stable_on_levels=True,improves_every_level=True,
+                 curve=[levels,levels],qualified_pwm=[20,60],
+                 validation=[dict(level=l,samples=80,model_rmse=.1,sign_mean_rmse=2) for l in levels],
+                 examples=[dict(observed=([-50,50]*50),applied_pwm=([-60,60]*50))])
+        linearizer=SimpleNamespace(getY=lambda duty:duty+.012*(duty-20)**2)
+        with patch.object(models.SystemIdentificationObject,'getPwmLinearizer',return_value=linearizer):
+            candidate=models._drive_profile(fit,active)
+            self.assertEqual(candidate[0],3)
+            self.assertEqual(candidate[7],8)
+            self.assertEqual(candidate[422],20)
+            self.assertEqual(struct.unpack_from('<H',candidate,420)[0],50)
+            lo,hi=models.slope_factors(candidate)
+            self.assertLess(lo,1)
+            self.assertGreater(lo,0)
+            self.assertGreater(hi,1)
+            self.assertGreater(models.velocity_slope_bound(candidate),0.)
+            without_emf=bytearray(candidate)
+            without_emf[418:420]=b'\0\0'
+            self.assertEqual(models.velocity_slope_bound(without_emf),0.)
+            with self.assertRaisesRegex(ValueError,'independent'):
+                models._drive_profile(dict(fit,improves_every_level=False),active)
+            active[7]=2
+            with self.assertRaisesRegex(ValueError,'already selected'):
+                models._drive_profile(fit,active)
+        self.assertEqual(models.slope_factors(legacy()),(1.,1.))
+        self.assertEqual(models.velocity_slope_bound(legacy()),0.)
+
+    def test_waypoints_remain_guarded_and_output_needs_confirmed_clearance(self):
+        plan=list(models._waypoints(4091,4))
+        self.assertEqual((plan[0][0],plan[-1][1]),(4091,4))
+        self.assertTrue(all(0<=max(0,b-16)<a<=4095 and a-b<=224 for a,b in plan))
+        p=legacy()
+        run=SimpleNamespace(active={'payload_hex':p.hex(),'generation':1}, session=SimpleNamespace(
+            devices={1:{'output_correction':True}},lock=nullcontext(),serial=object()),node=1,uid=bytes(12).hex(),
+            guide=object(),fixture='bare',args={},metrics={},check=Mock())
+        with patch.object(models,'_collect_revolutions') as collect:
+            self.assertEqual(models.output_candidate(run,p),p)
+            run.args.update(full_turn_output=True,ready=True)
+            with patch.object(profiles,'_identity',return_value=(bytes(12),{})),patch.object(
+                    profiles,'_status',return_value={'generation':1}),patch.object(models.device,'read_registers',return_value=b'\0\0\x88\x09'):
+                self.assertEqual(models.output_candidate(run,p),p)
+            run.fixture='mounted'
+            with self.assertRaisesRegex(ValueError,'bare-shaft'):
+                models.output_candidate(run,p)
+            collect.assert_not_called()
+
+    def test_every_motion_segment_releases_and_interruption_restores_small_range(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run=SimpleNamespace(center=2161,lo=2129,hi=2193,directory=Path(folder),check=Mock(),progress=Mock())
+            guard=Mock()
+            run.arm=lambda:nullcontext(guard)
+            def move(goal,speed,label):
+                self.assertLessEqual(run.hi-run.lo,256)
+                self.assertLessEqual(run.lo,goal)
+                self.assertLessEqual(goal,run.hi)
+                self.assertEqual(speed,80)
+                return [dict(tick=100,motor_tick=98,rotor=122,output_tick=95,output_raw=goal)]
+            guard.move.side_effect=move
+            train,test=models._collect_revolutions(run)
+            self.assertEqual({r['leg'] for r in train},{'ascending','descending'})
+            self.assertEqual({r['repeat'] for r in test},{1})
+            with (run.directory/'output-map-records.csv').open() as file:
+                self.assertEqual(len(list(csv.DictReader(file))),len(train)+len(test))
+            (run.directory/'output-map-records.csv').unlink()
+            guard.move.side_effect=TimeoutError('expired')
+            with self.assertRaisesRegex(TimeoutError,'expired'):
+                models._collect_revolutions(run)
+            self.assertEqual((run.lo,run.hi),(2129,2193))
+
+    def test_output_model_matches_raw_phase_sign_and_quarter_count_quantization(self):
+        def capture(repeat):
+            rows=[]
+            for side,angles in ((1,[0]*240),(1,range(4096)),(-1,range(4095,-1,-1))):
+                for angle in angles:
+                    t=(len(rows)+1)*30000+repeat
+                    signal=4*math.sin(angle*math.tau/4096)+3*side+.04*math.cos(angle*.1+repeat)
+                    rows.append(dict(tick=t,motor_tick=t,output_tick=t,output_raw=angle,
+                                     rotor=round(1380*(angle-signal)),leg='ascending' if side>0 else 'descending'))
+            return rows
+        p=legacy()
+        run=SimpleNamespace(active={'payload_hex':p.hex(),'generation':1}, session=SimpleNamespace(
+            devices={1:{'output_correction':True}},lock=nullcontext(),serial=object()),node=1,uid=bytes(12).hex(),
+            guide=object(),fixture='bare',args={'full_turn_output':True,'ready':True},metrics={},check=Mock())
+        with patch.object(profiles,'_identity',return_value=(bytes(12),{})),patch.object(
+                profiles,'_status',return_value={'generation':1}),patch.object(models.device,'read_registers',
+                return_value=b'\0\0\xff\x0f'), patch.object(models,'_collect_revolutions',
+                return_value=(capture(1),capture(2))):
+            candidate=models.output_candidate(run,p)
+        self.assertEqual(candidate[0],3)
+        self.assertEqual(candidate[7],4)
+        self.assertEqual(candidate[8:264],p[8:264])
+        self.assertAlmostEqual(candidate[272+32]/4,4,delta=.25)
+        self.assertEqual(run.metrics['output_correction']['state'],'candidate')
+        for score in run.metrics['output_correction']['scores'].values():
+            self.assertLess(score['candidate_deg'],score['active_deg']/5)
+        missing=[s for s in capture(1) if s['leg'] != 'ascending' or not 484 <= s['output_raw'] <= 540]
+        with self.assertRaisesRegex(ValueError,'each output knot'):
+            models.output_map(missing,capture(2),device_table=True)

@@ -36,7 +36,7 @@ def read_banks(payload, flags=127, schema=2, mask=3, encoder_support=0):
             return b'SP\x01' + struct.pack('<BIIIIHBBII', 0, 5, zlib.crc32(payload), 0, 0, 0, 4, 0, 0, 4)
         if address == 0xa8:
             return b'MP\x01\x00' + struct.pack('<BBBbiiiI', 3, 1, 1, -10, -1380, -4, -3, 101)
-        if 0xb0 <= address <= 0xb8:
+        if 0xb0 <= address <= 0xbd:
             start = (address - 0xb0) * 32
             chunk = payload[start:start+32]
             if length != len(chunk):
@@ -135,8 +135,7 @@ class ProfileSchemaTests(unittest.TestCase):
                 fold = dict(knots=fitted.tolist(), improves_both=True, all_validation_bins_repeated=True,
                             direction_consistent=True)
                 with patch.object(flow, 'rotor_map', return_value=fold) as fit:
-                    flow.Run.rotor(run)
-                sent = run.compare_candidate.call_args.args[0]
+                    sent = flow.Run.rotor_candidate(run, initial)
                 self.assertEqual(sent, initial[:8]+fitted.tobytes()+initial[264:])
                 self.assertEqual(fit.call_args.kwargs['active_knots'].shape, (128, 2))
                 self.assertEqual(run.sweep.call_count, 8)
@@ -145,7 +144,7 @@ class ProfileSchemaTests(unittest.TestCase):
         armed = bytearray(extended())
         armed[1] = 0
         run = SimpleNamespace(active={'payload_hex': armed.hex()}, metrics={}, sweep=Mock(), compare_candidate=Mock())
-        flow.Run.rotor(run)
+        self.assertEqual(flow.Run.rotor_candidate(run, bytes(armed)), bytes(armed))
         run.sweep.assert_not_called()
         run.compare_candidate.assert_not_called()
         self.assertIn('retained', run.metrics['profile_decision'])
@@ -153,7 +152,8 @@ class ProfileSchemaTests(unittest.TestCase):
     def test_return_sample_gap_rearms_same_profile_and_archives_both_attempts(self):
         import calibration_workflow as flow
         run = SimpleNamespace(check=Mock(), session=SimpleNamespace(serial=object(), lock=threading.Lock()),
-                              tx=42, node=1, metrics={}, returns=Mock(side_effect=[flow.ReturnSampleGap('58 ms'), 'ok']))
+                              tx=42, node=1, staged_payload=None, metrics={},
+                              returns=Mock(side_effect=[flow.ReturnSampleGap('58 ms'), 'ok']))
         with patch.object(profiles, 'preview_candidate') as preview:
             self.assertEqual(flow.Run.recorded_returns(run, 'pair', True, True), 'ok')
             self.assertEqual(preview.call_count, 2)

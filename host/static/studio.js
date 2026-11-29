@@ -243,7 +243,9 @@ function render() {
     $('archive-format-option').hidden = !candidate;
     const archiveSchema = candidate && Number.parseInt(candidate.payload_hex.slice(0, 2), 16);
     const targetSchema = $('archive-format').value === 'original' ? archiveSchema : Number($('archive-format').value);
-    $('archive-format').querySelector('[value="2"]').disabled = report?.max_profile_schema !== 2;
+    for (const schema of [2, 3]) {
+      $('archive-format').querySelector('[value="' + schema + '"]').disabled = !(report?.max_profile_schema >= schema);
+    }
     $('profile-apply').disabled = active || maintenance || !(report && candidate && candidate.uid === d?.uid) ||
       targetSchema > report?.max_profile_schema;
     $('profile-rollback').disabled = active || maintenance || !(
@@ -252,7 +254,7 @@ function render() {
       report.previous_generation !== 0
     );
     $('profile-pending').textContent = candidate && targetSchema > report?.max_profile_schema
-      ? 'This firmware supports schema 1. Choose that format to restore the base settings and rotor map.'
+      ? 'Choose a profile format supported by this firmware. Maximum schema: ' + report.max_profile_schema + '.'
       : candidate
       ? 'Opened generation ' + candidate.generation + ' · ' + candidate.uid
       : '';
@@ -270,6 +272,10 @@ function render() {
   $('precision-box').disabled = !precisionMask;
   $('precision-position').hidden = !(precisionMask & 1);
   $('precision-velocity').hidden = !(precisionMask & 2);
+  $('precision-output').hidden = !(precisionMask & 4);
+  $('precision-drive').hidden = !(precisionMask & 8);
+  $('tune-output-model').disabled = report?.schema !== 3 || !report.parameters.output_knots_q4?.some(n => n !== 0);
+  $('tune-drive-model').disabled = report?.schema !== 3 || !(report.parameters.drive_pwm_max > report.parameters.drive_pwm_min);
   const nextTuning = report ? report.uid + ':' + report.generation : '';
   if (nextTuning !== tuningKey) {
     tuningKey = nextTuning;
@@ -288,7 +294,9 @@ function render() {
         ff: Number(p.velocity_feedforward || 0),
         'ff-positive': p.feedforward_positive_gain || 0,
         'ff-negative': p.feedforward_negative_gain || 0,
-        'ff-limit': p.feedforward_limit_pwm || 0
+        'ff-limit': p.feedforward_limit_pwm || 0,
+        'output-model': Number(p.output_correction || 0),
+        'drive-model': Number(p.drive_compensation || 0)
       }))
         $('tune-' + key).value = value;
     }
@@ -793,7 +801,7 @@ $('profile-file').onchange = async (e) => {
     if (f.size > 20000) throw Error('Choose a Studio profile archive.');
     const data = JSON.parse(await f.text());
     if (!report) await readProfile();
-    if (data.uid !== report.uid || !/^(?:01[0-9a-f]{526}|02[0-9a-f]{542})$/i.test(data.payload_hex) ||
+    if (data.uid !== report.uid || !/^(?:01[0-9a-f]{526}|02[0-9a-f]{542}|03[0-9a-f]{846})$/i.test(data.payload_hex) ||
         !Number.isInteger(data.crc32))
       throw Error('The profile does not match this device or payload format.');
     candidate = data;
@@ -843,11 +851,15 @@ $('tune-form').onsubmit = async (e) => {
   ].map((k, i) => Number($('tune-' + k).value) / (i === 3 ? 10 : 1));
   if (ControllerSettings.section() === 'precision' && report.precision_mask) {
     const val = (key) => Number($('tune-' + key).value);
-    const flags = (val('bias') | (val('ff') << 1)) & report.precision_mask;
+    let flags = val('bias') | (val('ff') << 1);
+    if (bytes[0] === 3) flags |= (val('output-model') << 2) | (val('drive-model') << 3);
+    flags &= report.precision_mask;
     const tail = [val('bias-limit'), val('bias-rate'), val('ff-positive') * 64, val('ff-negative') * 64, val('ff-limit')];
-    if (bytes[0] === 2 || flags || tail.some((n) => n !== 0)) {
-      if (bytes[0] === 1) bytes.push(...Array(8).fill(0));
-      bytes[0] = 2;
+    if (bytes[0] >= 2 || flags || tail.some((n) => n !== 0)) {
+      if (bytes[0] === 1) {
+        bytes.push(...Array(8).fill(0));
+        bytes[0] = 2;
+      }
       bytes[7] = flags;
       bytes.splice(264, 5, ...tail);
     }

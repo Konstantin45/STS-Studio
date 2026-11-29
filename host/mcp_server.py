@@ -36,7 +36,7 @@ SPECS = {
     "profile_apply": (
         "Apply a complete profile and verify readback. An explicit target_schema of 1 strips schema 2 precision settings.",
         {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "payload_hex": STRING,
-         "target_schema": {"type": "integer", "enum": [1, 2]}, "archive_crc32": INTEGER},
+         "target_schema": {"type": "integer", "enum": [1, 2, 3]}, "archive_crc32": INTEGER},
         ["id", "uid", "expected_generation", "payload_hex"],
     ),
     "profile_rollback": (
@@ -87,6 +87,8 @@ SPECS = {
             "id": INTEGER,
             "uid": STRING,
             "guided": {"type":"boolean"},
+            "full_turn_output": {"type":"boolean","description":"Measure output correction across the full single-turn range on a bare servo with confirmed clearance."},
+            "low_duty_capture": {"type":"string","enum":["standard","extended"],"description":"Advanced motor identification. Extended records longer constant low-duty plateaus."},
             "ready": {"type":"boolean","description":"The operator has confirmed the guided preparation for this physical servo."},
             "max_minutes": {"type":"integer","minimum":1,"maximum":60,
                             "description":"Optional guided time limit. A partial run cannot qualify a new profile."},

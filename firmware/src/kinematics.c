@@ -24,7 +24,7 @@ static struct axis axes[2];
 enum { CLOCK_HZ=6000000, WINDOW=CLOCK_HZ/50, MOTOR_GAP=9000, OUTPUT_GAP=24000 };
 enum { LOST_BOOT_ORIGIN=1, GAP_PENDING=2 };
 
-void kinematics_watch_output(uint32_t now)
+void __attribute__((noinline)) kinematics_watch_output(uint32_t now)
 {
     struct axis *a=&axes[1];
     if (a->r.valid && !(a->flags&GAP_PENDING) && now-a->r.tick>OUTPUT_GAP)

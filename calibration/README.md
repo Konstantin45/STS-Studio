@@ -15,6 +15,14 @@ Geometry defaults to a 6 MHz device clock, signed motor/output ratio +345, 16384
 
 See [control decisions and qualification](../docs/control-and-calibration.md) and [upstream attribution](ATTRIBUTION.md).
 
+### Motor identification and automatic gains
+
+The bare-shaft sequence captures two independent passes over 30 signed PWM amplitudes. At levels 20–41 the default extended capture uses two independently recentered blocks per pass, each with twelve alternating directions. Each nominal 84 ms plateau uses three short renewals of the existing 60 ms servo deadline. The archive lists complete observed device-edge durations and both encoder sampling periods in `motor-acquisition.json`. The training and comparison dictionaries can also contain a list of separate recording blocks at each amplitude. The estimator differentiates each block independently and pools valid regression observations.
+
+The host fits the [ServoProject motor model](https://github.com/adamb314/ServoProject/blob/7a80c914be54e71f6d608ed3854188e269883d7c/Python/ServoProjectModules/CalibrationAnalyzers/SystemIdentification.py) on the first pass. On the second pass Studio predicts the velocity through each reversal from applied PWM, dry friction and elapsed device time. Both predicted and measured speed use the same central difference in output counts/s. Studio compares the predictions with the first pass's mean speed for each duty and direction, split into low, middle and high PWM bands. The run records separate physical and modeled traces.
+
+For qualified Dual feedback models, Studio places the discrete velocity PI poles, quantizes the coefficients in firmware units, and computes the outer position gain at one sixth of the requested speed bandwidth. It bounds changes from the installed gains and checks the sampled position, velocity, integral and motor velocity filter at the observed control cadence over the measured drive slopes. This small-signal model covers the tested duty and speed interval. The measured full controller still has to pass paired physical returns from both directions with the incumbent and the candidate. A successful commit records the gain values read back from the selected servo. Rejected fits and comparisons leave their evidence in the run archive.
+
 ### Rotor effort polarity
 
 On board 1 with native phase register `0x0c`, positive DS2 `applied_pwm` drives the motor in its positive encoder direction. DS2 records the timer output after the driver inverts the internal PID command. Supply this value directly to the rotor fit. The offline importer accepts either `applied_pwm` or a previously converted `effort` column on steady samples with `motor_raw` and measured `direction`. The bundled rotor passes already store mechanical effort converted from the internal PID command. To replay a raw Studio sweep, pass its four time-ordered legs, commanded speed and recorded PWM ceiling to `calibration.analysis.rotor_pass`.

@@ -170,6 +170,27 @@ const CalibrationGuide = (() => {
     }
   }
 
+  function drawModels(id, metrics) {
+    const lines = [];
+    const gains = metrics.controller_tuning;
+    if (gains) {
+      const format = g => [g.position_gain, g.velocity_kp, g.velocity_ki].join(' / ');
+      const values = gains.baseline_gains && gains.candidate_gains
+        ? ' · position P / speed P / speed I: ' + format(gains.baseline_gains) + ' → ' + format(gains.candidate_gains)
+        : '';
+      lines.push('Controller tuning · ' + gains.state + values + '. ' + (gains.reason || ''));
+    }
+    for (const [key, label] of [['drive_compensation','Motor drive model'], ['output_correction','Output correction']]) {
+      if (metrics[key]) lines.push(label + ' · ' + metrics[key].state + '. ' + (metrics[key].reason || ''));
+    }
+    for (const [direction, score] of Object.entries(metrics.output_correction?.scores || {})) {
+      if (Number.isFinite(score.active_deg) && Number.isFinite(score.candidate_deg))
+        lines.push(direction + ' · held-out RMS error ' + score.active_deg.toFixed(4) + '° → ' + score.candidate_deg.toFixed(4) + '°');
+    }
+    text(id, lines.join('\n'));
+    el(id).hidden = !lines.length;
+  }
+
   function render(session, device, cal, active, supported) {
     const current = identity(session, device);
     available = Boolean(current && supported && !active && !session.scanning && session.view === 'calibration');
@@ -183,7 +204,8 @@ const CalibrationGuide = (() => {
     el('guided-live').hidden = !guided;
     if (guided) {
       const steps = cal.steps || [];
-      text('guided-phase', steps.find(s => s.state === 'running')?.label || 'Automatic calibration');
+      text('guided-phase', cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
+        steps.find(s => s.state === 'running')?.label || 'Automatic calibration');
       const timing = [];
       if (Number.isFinite(cal.elapsed_s)) timing.push(duration(cal.elapsed_s) + ' elapsed');
       if (Number.isFinite(cal.remaining_s)) timing.push('~' + duration(cal.remaining_s) + ' left');
@@ -191,6 +213,7 @@ const CalibrationGuide = (() => {
       text('guided-time', timing.join(' · '));
       drawSteps('guided-steps', steps, false);
       drawEncoders('guided-live-encoders', cal.encoder_health, cal.as5600);
+      drawModels('guided-live-models', cal.metrics || cal);
     }
   }
 
@@ -210,6 +233,7 @@ const CalibrationGuide = (() => {
     const decision = result.profile_decision || result.metrics?.profile_decision || '';
     text('guided-decision', [message, decision && !message.includes(decision) ? decision : '']
       .filter(Boolean).join(' · '));
+    drawModels('guided-result-models', result.metrics || result);
     const readback = result.device_readback || result.metrics?.device_readback;
     const facts = [];
     if (readback) {
@@ -239,6 +263,9 @@ const CalibrationGuide = (() => {
       preparation = {id:device.id, uid:device.uid, key, request:crypto.randomUUID()};
       text('guided-target', 'Servo ID ' + device.id + ' · MT6701 motor encoder · AS5600 output encoder');
       el('guided-form').reset();
+      el('guided-full-turn-label').hidden = !device.output_correction;
+      el('guided-full-turn').disabled = !device.output_correction;
+      el('guided-full-turn').checked = false;
       el('guided-limit').closest('details').open = false;
       el('guided-ready').disabled = false;
       showError('');
@@ -255,6 +282,7 @@ const CalibrationGuide = (() => {
       if (!limit.reportValidity()) return;
       const {id, uid, request} = preparation;
       const args = {id, uid, guided:true, ready:true, request_id:request};
+      if (device.output_correction && el('guided-full-turn').checked) args.full_turn_output = true;
       if (limit.value !== '') args.max_minutes = Number(limit.value);
       submitting = true;
       el('guided-ready').disabled = el('guided-cancel').disabled = true;

@@ -45,7 +45,7 @@ For individual experiments, open the advanced tests and select the fixture, stag
 
 For a lever secured to the housing in both directions, choose **Output clamped in both directions** in Calibration. The **Fixed-output pulse test** captures both encoders with the drive released, then applies opposing 50 ms pulses at 1–4% PWM with a two-count output travel guard. Results show the rotor travel for each pair, scaled by the gear ratio, and the observed span of the clamped output encoder. This diagnostic preserves the active profile.
 
-During motor identification, each PWM pulse expires after 60 ms on the servo. If a delayed command or acknowledgement causes that deadline to expire, Studio confirms torque release and repeats that PWM level once as a fresh recording. A second expiry ends the run. The CSV labels distinguish the attempts, and only the completed attempt enters the motor model.
+Motor identification records two independent passes over the same PWM levels. At 4.1% duty and below, Studio alternates directions in pairs of 12-pulse blocks and targets 84 ms of constant drive per pulse. It renews the same signed command while the servo enforces a 60 ms timeout on every command. Above that range the target is 28 ms per pulse. Results show the measured interval from the servo clock. If a command expires, Studio confirms torque release and repeats that block once as a fresh recording. A second expiry ends the run. The model uses only the completed attempt and treats each block separately. The second pass tests the prediction against the measured motor speed.
 
 Rotor calibration records two sweeps per test condition. Both sweeps stay together during independent validation. A gap longer than 30 ms invalidates a return waveform. Studio can repeat that pair up to twice with the same direction order and profile. The archive retains the discarded recordings and identifies the complete pair used for scoring.
 
@@ -62,6 +62,8 @@ During commissioning, **Calibration** shows device-timed output position, target
 Devices that advertise the extended profile can use an additional motor-position loop with slow output bias, velocity feedforward, or both. Open **Calibration → Setup → Controller settings** to inspect the current controller, its stored gains and runtime status. The selected panel reads supported features automatically, including output tracking error, saturation and motor updates when the firmware reports them. Verify the encoder signs and gearbox ratio on each modified servo before commissioning motor-position control.
 
 Schema 1 stores 264 bytes. Schema 2 stores 272 bytes, including the same 256-byte rotor map. Opening a schema 1 archive keeps both precision features off. When restoring a schema 2 archive to older firmware, select **Schema 1 · discard precision settings** to retain the base settings and map. The host checks the archived CRC32 before conversion and verifies the installed bytes afterward. Automatic rotor-map fitting preserves the precision flags and coefficients of the active profile.
+
+Schema 3 on firmware 0.3.0 stores 424 bytes. It adds a periodic AS5600 output correction and a measured drive correction for PWM and speed. Each has a separate enable setting. The optional full-turn measurement in the wizard requires a bare shaft with its entire rotation clear. The default run stays inside the local calibration arc. Proposed gain or map changes go through the same matched return trials before Studio commits and reads the profile back.
 
 ## Use from an MCP client
 

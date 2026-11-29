@@ -284,11 +284,19 @@ class WorkflowTests(unittest.TestCase):
                 run=workflow.Run(session,{},1,Servo.uid,stage,"bare",32)
                 run.directory=Path(root)/run.id
                 with patch.object(run,"preflight"),patch.object(run,"recenter"), \
-                     patch.object(run,"drive_level",return_value=[]) as record, \
+                     patch.object(run,"drive_level",return_value=[]) as record,patch.object(run,"sample_periods",return_value=(.0005,.001)), \
                      patch("calibration_workflow.motor_model",side_effect=fault),patch.object(run,"finish") as readback, \
                      patch.object(run,"rotor") as rotor,patch.object(run,"return_report") as returns:
                     run.worker()
-                self.assertEqual(record.call_count,60)
+                self.assertEqual(record.call_count,run.drive_total)
+                self.assertEqual(record.call_count,96)
+                long_blocks=[call for call in record.call_args_list if len(call.args)>4]
+                self.assertEqual(len(long_blocks),72)
+                for call in long_blocks:
+                    level,signs,_,_,duration=call.args
+                    self.assertLessEqual(level,41)
+                    self.assertEqual((duration,len(signs),sum(signs)),(84,12,0))
+                    self.assertTrue(all(a==-b for a,b in zip(signs,signs[1:])))
                 readback.assert_called_once()
                 self.assertEqual(rotor.call_count,int(stage=="sequence"))
                 self.assertEqual(returns.call_count,int(stage=="sequence"))
@@ -414,6 +422,35 @@ class WorkflowTests(unittest.TestCase):
         for args in (dict(stage="rotor",fixture="mounted"),dict(stage="returns",fixture="mounted")):
             with self.assertRaisesRegex(ValueError,"supported load"):
                 workflow.execute(session,"calibrate",dict(args,id=3,request_id="preflight"))
+
+    def test_gain_candidate_holds_caps_and_requires_live_gain_and_feature_readback(self):
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,closed=threading.Event(),lock=threading.RLock())
+        run=workflow.Run(session,{},3,servo.uid,"sequence","bare",32)
+        profile=bytes([2,1,6,24,5,12,100,1])+bytes(264)
+        run.active=dict(uid=servo.uid,generation=11,payload_hex=profile.hex())
+        run.drive_model={"qualified_pwm":[20,60]}
+        tuned=dict(state="proposed",candidate_gains=dict(position_gain=8,velocity_kp=18,velocity_ki=7),
+                   worst_discrete_pole=.996)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run,"rotor_candidate",return_value=profile), \
+             patch("calibration_models.drive_candidate",return_value=profile),patch.object(run,"tune_candidate",return_value=tuned), \
+             patch.object(run,"compare_candidate",side_effect=lambda p:setattr(run,"candidate",p)):
+            run.directory=Path(tmp)
+            run.rotor()
+        self.assertEqual(run.candidate,profile[:2]+bytes([8,18,7])+profile[5:])
+        run.center,run.amplitude=1000,12
+        run.expected_profile=run.candidate
+        guard=MagicMock()
+        guard.read.return_value=b"DF\1\0"+profile[1:6]+bytes(27)+bytes([100])+bytes(3)
+        with patch.object(run,"arm") as arm:
+            arm.return_value.__enter__.return_value=guard
+            with self.assertRaisesRegex(ValueError,"Live gains"):
+                run.sweep(32,False,"candidate")
+            guard.move.assert_not_called()
+            guard.read.side_effect=[b"DF\1\0"+run.candidate[1:6]+bytes(27)+bytes([100])+bytes(3),b"MP\1\0"+bytes(20)]
+            with self.assertRaisesRegex(ValueError,"Live controller features"):
+                run.sweep(32,False,"candidate")
+            guard.move.assert_not_called()
 
     def test_candidate_is_committed_only_after_every_planned_stage(self):
         original=b"\1"+bytes(263)

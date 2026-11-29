@@ -98,9 +98,12 @@ def send_write(port, node, address, payload):
 
 def profile_support(description):
     size = int.from_bytes(description[32:34], "little")
-    extended = bool(description[23] & 64) and description[36] == 2
-    return dict(profile_bytes=size, max_profile_schema=2 if extended else 1,
-                precision_mask=description[37] & 3 if extended else 0,
+    schema = description[36] if description[23] & 64 and description[36] in (2, 3) else 1
+    if schema == 2 and description[38] & 16:
+        schema = 3
+    mask = description[37] & {1: 0, 2: 3, 3: 15}[schema]
+    return dict(profile_bytes=size, max_profile_schema=schema, precision_mask=mask,
+                output_correction=bool(mask & 4), drive_compensation=bool(mask & 8),
                 as5600_diagnostics=bool(description[38] & 8))
 
 

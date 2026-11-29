@@ -42,14 +42,15 @@ def _signed_delta(new, old):
 def drive_plots(groups, experiment, model, level):
     pulses = {}
     for label, rows in groups.items():
-        match = re.fullmatch(r"drive-(\d+)-(\d+)(?:-attempt-(\d+))?", label)
+        match = re.fullmatch(r"drive-(\d+)-(\d+)(?:-block-(\d+))?(?:-attempt-(\d+))?", label)
         if match:
-            rep, duty, attempt = (int(i or 1) for i in match.groups())
-            key = rep, duty
+            rep, duty, block, attempt = match.groups()
+            key = int(rep), int(duty), int(block or 0)
+            attempt = int(attempt or 1)
             if key not in pulses or attempt > pulses[key][0]:
                 pulses[key] = attempt, rows
     validation = model.get("validation") if model.get("status") != "rejected" else None
-    levels = sorted({duty for rep, duty in pulses} | {v["level"] for v in validation or []})
+    levels = sorted({duty for rep, duty, block in pulses} | {v["level"] for v in validation or []})
     if not levels:
         return [], {}, []
     if level is None:
@@ -59,7 +60,7 @@ def drive_plots(groups, experiment, model, level):
     if type(level) is not int or level not in levels:
         raise ValueError("Choose a recorded PWM level.")
     effort, speed = [], []
-    for (rep, duty), (attempt, rows) in sorted(pulses.items()):
+    for (rep, duty, block), (attempt, rows) in sorted(pulses.items()):
         if duty != level:
             continue
         hz, cpr = experiment["clock_hz"], experiment["motor_cpr"]
@@ -90,7 +91,7 @@ def drive_plots(groups, experiment, model, level):
             previous = row
         et.append(secs(rows[-1]["tick"]))
         ey.append(ey[-1])
-        name = f"Repeat {rep} · attempt {attempt}"
+        name = f"Repeat {rep}" + (f" · block {block}" if block else "") + f" · attempt {attempt}"
         effort.append(series(name, et, ey))
         speed.append(series(name, st, sy))
     summary = dict(recorded_pwm_levels=len(levels), selected_pwm=level)
@@ -109,12 +110,15 @@ def drive_plots(groups, experiment, model, level):
                           series("Directional mean RMSE", x, [r["sign_mean_rmse"] for r in validation])))
         examples = model.get("examples", [])
         if examples:
-            summary["recorded_fit_waveforms_pwm"] = ", ".join(str(e["level"]) for e in examples)
-        example = next((e for e in examples if e["level"] == level), None)
-        if example:
-            plots.append(plot(f"Held-out speed · PWM {level}", "device time (s)", "output counts/s",
-                              series("Measured", example["time_s"], example["observed"]),
-                              series("Model", example["time_s"], example["predicted"])))
+            summary["recorded_fit_waveforms_pwm"] = ", ".join(str(n) for n in dict.fromkeys(e["level"] for e in examples))
+        matched = [e for e in examples if e["level"] == level]
+        if matched:
+            curves = []
+            for example in matched:
+                suffix = f" · block {example['block']}" if len(matched) > 1 else ""
+                curves.extend((series("Measured"+suffix, example["time_s"], example["observed"]),
+                               series("Model"+suffix, example["time_s"], example["predicted"])))
+            plots.append(plot(f"Held-out speed · PWM {level}", "device time (s)", "output counts/s", *curves))
     return levels, summary, plots
 
 
@@ -160,6 +164,25 @@ def rotor_profile_plots(record, archives, final_generation):
         chart=plot(title, "motor phase (deg)", "scaled PWM", *curves)
         chart["note"]="Archived profile knots. The controller combines periodic and signed friction terms before rounding."
         plots.append(chart)
+    output, drive = [], []
+    for label, generation, payload in profiles:
+        if payload[0] != 3:
+            continue
+        name = label + (f" · g{generation}" if generation is not None else "")
+        output_knots = struct.unpack_from("128b",payload,272)
+        drive_knots = struct.unpack_from("17b",payload,400)
+        if payload[7] & 4 or any(output_knots):
+            state = "on" if payload[7] & 4 else "off"
+            output.append(series(f"{name} · {state}", phases, [n/4 for n in (*output_knots,output_knots[0])]))
+        low, high = payload[422], payload[417]
+        if high > low:
+            state = "on" if payload[7] & 8 else "off"
+            drive.append(series(f"{name} · {state}", [(low+i*(high-low)/16)/10 for i in range(17)],
+                                [n/10 for n in drive_knots]))
+    if output:
+        plots.append(plot("Stored output encoder correction", "output angle (deg)", "AS5600 counts", *output))
+    if drive:
+        plots.append(plot("Stored inverse drive correction", "requested PWM (%)", "PWM correction (%)", *drive))
     return plots, errors
 
 
@@ -313,9 +336,26 @@ def read_run(root, record, level=None, segment=None):
                 rows=list(grouped)
                 parts.append((label,rows))
                 groups[label].extend(rows)
-    levels, drive, motor_plots = drive_plots(groups, experiment, load("motor-model.json") or
-                                             load("motor-model-replay.json"), level)
+    recorded_model = load("motor-model.json")
+    replay = load("motor-model-replay.json")
+    # Keep the physical run outcome; show a subsequent offline estimate as such.
+    model = replay.get("model", replay) or recorded_model
+    if replay:
+        summary["analysis_source"] = "Offline replay of the recorded motor response"
+        if recorded_model.get("status") == "rejected":
+            summary["original_fit"] = "Rejected"
+        tuning = replay.get("controller_tuning", {})
+        if tuning.get("reason"):
+            summary["replayed_controller_tuning"] = tuning["reason"]
+    levels, drive, motor_plots = drive_plots(groups, experiment, model, level)
     summary.update(drive)
+    acquisition = load("motor-acquisition.json")
+    if acquisition and levels:
+        measured = [p["ms"] for block in acquisition.get("blocks", [])
+                    if block["level"] == drive["selected_pwm"]
+                    for p in block["plateaus"] if abs(p["pwm"]) == block["level"]]
+        if measured:
+            summary["median_pwm_plateau"] = f"{median(measured):.1f} ms ({len(measured)} measured intervals)"
     plots.extend(motor_plots)
     segments=[]
     shaft_segments = 0
@@ -438,7 +478,7 @@ def read_run(root, record, level=None, segment=None):
         report.update(guided=True, steps=result.get("steps", []),
                       device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
                       profile_decision=metrics.get("profile_decision", ""))
-        for key in ("encoder_health", "as5600"):
+        for key in ("encoder_health", "as5600", "controller_tuning", "drive_compensation", "output_correction"):
             if key in metrics:
                 report[key] = metrics[key]
     return report

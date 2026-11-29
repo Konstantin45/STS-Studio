@@ -178,7 +178,7 @@ def qualified(run):
 
 
 def with_preference(payload):
-    combined = bytearray(profiles.convert(payload,2))
+    combined = bytearray(profiles.convert(payload,max(2, payload[0])))
     combined[269] = 1
     return bytes(combined)
 

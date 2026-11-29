@@ -187,3 +187,6 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
   .panel-picker { max-width:100%; }
   #register-table th, #register-table td { padding-inline: 4px; }
 }
+#guided-live-models, #guided-result-models {
+  white-space: pre-line;
+}

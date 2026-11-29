@@ -38,6 +38,23 @@ Motor-position mode requires positive bounds at 264 and 265. Velocity feedforwar
 
 On 0.2.0, descriptor 0xA2 byte 23 gains bit 6. Bytes 32–33 report the **currently committed** size. Byte 36 reports maximum profile schema 2 and byte 37 the supported flags (3). BEGIN accepts 264 or 272, and VERIFY checks the exact length and CRC. A read at 0xB8 returns the last eight or sixteen bytes according to the selected length. During a trial, the committed bytes and generation still refer to the durable profile.
 
+### Identified drive and output encoder models
+
+Firmware 0.3.0 accepts a 424-byte schema 3 in the same two calibration pages. Profile flags 4 and 8 independently enable output correction and the identified drive model. The device rejects combining flag 8 with directional velocity feedforward. Both models use the precision controller's board-1 coordinate frame and native protections. Staging, preview, commit and rollback use the ordinary addressed profile commands. The first 272 bytes follow schema 2 with the new version and flags. Multi-byte values below are little-endian.
+
+| Byte offset | Encoding | Meaning |
+| --- | --- | --- |
+| 272–399 | 128 signed bytes | Periodic output error at raw AS5600 codes 0, 32, …, 4064, in quarter counts. Linear interpolation wraps at 4096. The controller subtracts this error from its measured angle with four fractional bits. Native telemetry and protected travel checks keep their original coordinate. The corrected angle must increase across every knot interval. |
+| 400–416 | 17 signed bytes | Inverse PWM curve residual in native PWM units. Knots are evenly spaced between the minimum and maximum qualified linear effort. Actual duty equals linear effort plus the interpolated residual with the effort sign restored. Endpoints are zero and the resulting duty curve must be nondecreasing. |
+| 417, 422 | Unsigned bytes | Maximum and minimum qualified linear effort (0–250 native PWM units with minimum below maximum). |
+| 418–419 | Unsigned 16-bit | Identified EMF coefficient divided by the input gain, scaled by 2²⁰, in seconds per output count. |
+| 420–421 | Unsigned 16-bit | Maximum qualified output speed (1–4095 counts/s). Its product with the unscaled EMF coefficient must be at most 0.25. |
+| 423 | Unsigned byte | Reserved, zero. |
+
+The controller first compensates the speed-dependent loss using measured speed and the requested effort sign. It inverts the factor `1 − (EMF / input gain) × speed × sign(effort)`. The additive correction ramps from zero over the first and last eighths of the fitted effort window and back to zero in the final eighth of the speed range. The inverse PWM curve then acts on the adjusted magnitude. Outside the qualified effort and speed window the original linear effort is used. Measured rotor compensation enters afterwards in physical PWM units. The final drive still obeys the native PWM and current limits, including integrator anti-windup. This model estimates the drive response from measured motion; current telemetry continues to report the independent ADC.
+
+Schema-3 support is advertised by bit 4 in descriptor byte 38, with supported profile flags in byte 37. Byte 36 remains 2 while schema 1 or 2 is active so earlier Studio versions can still open those profiles. Byte 36 becomes 3 with an active schema 3. Before downgrading the application, select a compatible profile and verify it by readback.
+
 Register 0xA8 READ 24 returns `MP 01 00`, configured flags, regulating flags, saturation status and signed velocity-feedforward effort (one byte each). The four little-endian words are signed motor-minus-output displacement in MT6701 counts, signed bias in sixteenths of an output count, signed output tracking error in native counts, and the unsigned motor-control update counter. Diagnosing a 0.05° return requires an independent output measurement. The native AS5600 reports approximately 0.088° per count.
 
 ## V1 wire format
@@ -59,7 +76,7 @@ Commands use native immediate unicast WRITE. Readbacks use native unicast READ. 
 | 0xA9 | Position routes. WRITE 21 bytes for Scale (0) or Shortest (1), packed as route u8, nonzero request token u32, 12-byte UID, target u16 in 0–4095 and speed u16 in 1–4095. Relative turns (2) appends a signed turn count i16 for a total of 23 bytes. READ 16 bytes for `RT 01`, result u8, token u32, accepted continuous native goal i32, requested target u16 and speed u16. With relative-turn support, READ 20 bytes to include the signed continuous output position sampled at acceptance. |
 | 0xAA | READ 72 when bit 0 at byte 38 of 0xA2 is set. Returns both shafts' signed displacement, RPM, angular speed and acceleration. With bit 2, READ 76 also returns the output phase for reconstructing the boot-referenced position. See Shaft kinematics below. |
 | 0xAB | AS5600 diagnostics. READ 32 starts or refreshes sampling for one second. WRITE 13 controls the temporary HYST trial. |
-| 0xB0–0xB8 | READ the committed profile, including default values at generation zero. Addresses 0xB0–0xB7 return 32 bytes each. 0xB8 returns eight. |
+| 0xB0–0xBD | READ the committed profile, including default values at generation zero. Each address returns 32 bytes, or the exact remaining size on the last chunk. Use descriptor bytes 32–33 to determine the active length. |
 
 AS5600 diagnostics sample CONF, magnetic STATUS, AGC, MAGNITUDE and processed ANGLE between scheduled encoder transactions. The native position controller continues using RAW ANGLE. Use the 32-byte little-endian layout `<2sBBIIIIHHHBBHBB` for tag `AS`, version 1, flags, device ticks, RAW ticks, ANGLE ticks, metadata ticks, RAW, ANGLE, CONF, STATUS, AGC, MAGNITUDE, original HYST and one reserved byte. Each device tick is 1/6 microsecond. The metadata tick marks acquisition of MAGNITUDE after CONF, STATUS and AGC. Flag values are 1 for a complete scan, 2 for a live trial request, 4 for pending restoration and 8 for a known original HYST (0-3). Check freshness and actual CONF readback at each transition.
 
@@ -71,7 +88,7 @@ The 264-byte magnetic profile starts with eight u8 values in order: schema=1, co
 
 | Profile opcode | Fields after the opcode u8 |
 | --- | --- |
-| 1 BEGIN | Nonzero token u32, UID[12], expected active generation u32, byte count u16=264, payload CRC32 u32. Use IEEE CRC32 as in Python `zlib.crc32`. |
+| 1 BEGIN | Nonzero token u32, UID[12], expected active generation u32, supported profile byte count u16, payload CRC32 u32. Use IEEE CRC32 as in Python `zlib.crc32`. |
 | 2 CHUNK | Token u32, offset u16, data of even length 2–32. Append in ascending offset order. Identical already-written chunks may be resent. |
 | 3 VERIFY | Token u32. Validates completeness, schema, unit and CRC on the staged page. |
 | 4 COMMIT | Token u32. Requires VERIFY, writes the marker last, selects the verified profile and resets the controller integrator. Query the active generation, transaction token, CRC and bytes. |

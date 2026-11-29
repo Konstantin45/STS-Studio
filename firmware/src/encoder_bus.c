@@ -82,7 +82,8 @@ static enum phase phase;
 static uint8_t reg, high, low;
 volatile uint32_t encoder_output_error;
 extern void i2c_service_output(uint8_t *state);
-static uint16_t paired_output,as_raw;
+static uint16_t paired_output;
+uint16_t encoder_as_raw;
 static uint32_t started, total_motor, last_diagnostic;
 static uint16_t previous_motor;
 int encoder_health(uint32_t now,uint16_t *raw,uint32_t *m,uint32_t *o,uint32_t *oldest)
@@ -99,7 +100,7 @@ extern uint8_t servo_regs_arr[];
 
 int encoder_as_read(uint8_t *out,unsigned len)
 {
-    return as_read(out,len,stock.latest,as_raw);
+    return as_read(out,len,stock.latest,encoder_as_raw);
 }
 int encoder_as_complete(uint8_t reg,uint16_t value)
 {
@@ -118,7 +119,7 @@ void encoder_bus_output_sample(uint16_t output_counts)
     __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
     successful(&stock,clock_now());
     paired_output=output_counts;
-    as_raw=encoder_output_reversed ? 4095-output_counts : output_counts;
+    encoder_as_raw=encoder_output_reversed ? 4095-output_counts : output_counts;
     __asm volatile ("msr primask,%0"::"r"(mask):"memory");
     kinematics_sample(1,stock.latest,output_counts);
     dual_output_sample(stock.latest);

@@ -36,7 +36,8 @@ def call(name, *args):
         m.reg_write(reg,num)
     m.reg_write(UC_ARM_REG_SP,0x20001000)
     m.reg_write(UC_ARM_REG_LR,0x08006ff1)
-    m.emu_start(symbols[name] | 1,0x08006ff0,count=30000)
+    # Boot can verify CRCs for two complete 424-byte calibration profiles.
+    m.emu_start(symbols[name] | 1,0x08006ff0,count=80000)
     assert m.reg_read(UC_ARM_REG_PC)==0x08006ff0, name
     return m.reg_read(UC_ARM_REG_R0)
 
@@ -390,7 +391,7 @@ fill(501,advanced)
 assert request(3,501)[3]==0 and request(4,501)[3]==0
 call('profile_boot')
 caps=bank(0xa2,40)
-assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:38]==b'\x02\x03'
+assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,15,31))
 assert bank(0xb8,16)==advanced[-16:] and bank(0xa8,24)[:6]==b'MP\x01\x00\x03\x00'
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 
@@ -524,13 +525,8 @@ for token,flags in ((503,1),(504,2)):
 ready(tick)
 word(symbols['started'],tick)
 m.mem_write(symbols['previous_motor'],struct.pack('<H',16383))
-m.mem_write(symbols['phase'],b'\x08')
-m.mem_write(symbols['reg'],b'\x04')
-# The motion module also has file-local bounds named "high" and "low".
-for line in subprocess.check_output(["arm-none-eabi-nm","-S",str(elf)],text=True).splitlines():
-    fields=line.split()
-    if len(fields)==4 and fields[3] in ('high','low') and int(fields[1],16)==1:
-        m.mem_write(int(fields[0],16),b'\0')
+m.mem_write(symbols['phase'],b'\x07')  # first byte ready
+m.mem_write(symbols['reg'],b'\x03')
 m.mem_write(symbols['stock_pending'],b'\0')
 word(i2c,0);word(i2c+20,0);word(i2c+24,0)
 observed=[]
@@ -539,7 +535,8 @@ def on_motor(uc,address,size,data):
                      uc.reg_read(UC_ARM_REG_R1)))
 hook=m.hook_add(UC_HOOK_CODE,on_motor,begin=symbols['dual_motor_sample'],end=symbols['dual_motor_sample'])
 m.ctl_flush_tb()
-call('encoder_bus_tick')
+event(0x40,0); event(0)
+transaction(4,0)
 m.hook_del(hook)
 assert observed==[(0,1)],observed
 # An older host can still open a v1 active profile on this application version.
@@ -1178,3 +1175,92 @@ assert len(ordered)>=7 and max(b-a for a,b in zip(ordered,ordered[1:]))<=16*6000
 _,_,mc,me,_,mg,sc,se,_,sg=timing()
 assert (mc,me,sc,se,sg)==(240,0,120,0,6000) and mg<6000
 print('Compiled loaded-schedule case passed fresh AS5600 scans with zero ordinary slack windows, 1 kHz RAW, 2 kHz motor and sub-1 ms motor gaps.')
+
+# Exercise model coefficients through the same addressed flash transaction as
+# real hardware, then enter the native precision controller at both shaft seams.
+m.mem_write(0x08006800,b'\xff'*2048)
+reset_as_board(False)
+m.mem_write(sr+5,b'\1')
+m.mem_write(sr+40,b'\0')
+models=bytearray(424)
+models[:272]=advanced
+models[0]=3
+models[7]=1|4|8
+models[6]=0
+models[272:400]=struct.pack('128b',*([8]+[0]*126+[-8]))
+models[400:417]=bytes(min(i,16-i) for i in range(17))
+models[417]=176
+struct.pack_into('<HH',models,418,250,800)
+models[422]=16
+def prepare_model(tx,image):
+    generation=int.from_bytes(bank(0xa3,32)[4:8],'little')
+    assert start_profile(tx,generation,image)[3]==0
+    fill(tx,image)
+    return request(3,tx)[3]
+for offset,value in [(7,15),(400,1),(416,1),(417,16),(423,1),(405,255-40)]:
+    changed=bytearray(models);changed[offset]=value
+    assert prepare_model(1100+offset,changed)==7
+    assert request(5,1100+offset)[3]==0
+changed=bytearray(models);changed[399:400]=b'\x80'
+assert prepare_model(1555,changed)==7 and request(5,1555)[3]==0  # nonmonotone seam
+changed=bytearray(models);struct.pack_into('<H',changed,418,400)
+assert prepare_model(1556,changed)==7 and request(5,1556)[3]==0
+# Generate a durable old-format predecessor so rollback also exercises migration.
+assert start_profile(1560,0,factory)[3]==0
+fill(1560,factory)
+assert request(3,1560)[3]==0 and request(4,1560)[3]==0
+assert prepare_model(1561,models)==0 and request(7,1561)[3]==0
+assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,15,31))
+call('motion_stop')
+assert bank(0xa8,24)[4]==0  # preview unwinds even before commit
+assert request(4,1561)[3]==0
+reset_as_board(False)
+m.mem_write(sr+5,b'\1')
+caps=bank(0xa2,40)
+assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,15,31))
+assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==models
+assert call('reg_read',0xbe,scratch,1)==0xffffffff
+def expect_model(u,v):
+    from math import trunc
+    sign=-1 if u<0 else 1
+    mag=abs(u)
+    if not 16<mag<176 or abs(v)>=800: return u
+    r=250*v*sign
+    fade_u=min(256,min(mag-16,176-mag)*2048//160)
+    fade_v=min(256,(800-abs(v))*2048//800)
+    x=mag+trunc(trunc(mag*r/((1<<20)-r))*fade_u*fade_v/65536)
+    pos=(x-16)*16
+    if 0<pos<16*160:
+        i,f=divmod(pos,160)
+        x+=models[400+i]+trunc((models[401+i]-models[400+i])*f/160)
+    return sign*x
+for v in (-801,-800,-713,-256,0,256,713,800,801):
+    for u in range(-182,183,7):
+        assert pwm32(call('model_effort',u&0xffffffff,v&0xffffffff))==expect_model(u,v)
+# With the motor stopped, AS5600 phases 0, 16, 32 have errors +2,+1,0
+# counts. Physical PWM follows the corrected position even at the same goal.
+for raw,offset in [(0,2),(16,1),(32,0),(4064,-2),(4080,0),(4095,1.875)]:
+    m.mem_write(sr+40,b'\0')
+    m.mem_write(symbols['encoder_as_raw'],struct.pack('<H',raw))
+    setup_precision(500)
+    assert precision()[3]==-int(offset*1380), (raw,precision())
+    acquisition()
+    assert (applied()<0 if offset>0 else applied()>0 if offset<0 else applied()==0)
+# A command for eight actual native counts generates 72 linear PWM and then
+# the requested inverse PWM curve. Independent native current/effort caps win.
+m.mem_write(sr+40,b'\0');m.mem_write(symbols['encoder_as_raw'],struct.pack('<H',32))
+setup_precision(500)
+call('dual_output_sample',tick);call('dual_position_output',500,508);acquisition()
+assert applied()==-expect_model(72,0)
+m.mem_write(sr+48,struct.pack('<H',17))
+acquisition()
+assert applied()==-17 and precision()[1]
+m.mem_write(sr+28,struct.pack('<H',10));m.mem_write(symbols['adc_on_phase_peak'],struct.pack('<H',30))
+acquisition()
+assert applied()==0
+m.mem_write(sr+28,bytes(2));m.mem_write(symbols['adc_on_phase_peak'],bytes(2))
+m.mem_write(sr+40,b'\0')
+assert request(6,1562,uid+struct.pack('<I',2))[3]==0
+assert bank(0xa2,40)[32:34]==struct.pack('<H',264) and bank(0xa8,24)[4]==0
+assert bytes(m.mem_read(0x08007000,4096))==factory_region
+print('Compiled schema 3 passed bounded output and drive maps, native PWM/current limits, profile preview, reboot, rollback and untouched legacy flash.')
