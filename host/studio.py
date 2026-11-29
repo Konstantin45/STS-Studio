@@ -334,6 +334,26 @@ class Session:
             if command == "controller_status":
                 import controller_settings
                 return controller_settings.read(self, args.get("id"))
+            if command == "encoder_status":
+                node = integer(args.get("id"), 0, 253, "ID")
+                selected = self.devices.get(node, {})
+                if (self.serial is None or self.scanning or node != self.selected
+                        or selected.get("timed") != 2):
+                    raise ValueError("Select a servo with timestamped dual-encoder feedback.")
+                from as5600_trial import PACKET, decode, fresh
+                diagnostic = None
+                if selected.get("as5600_diagnostics"):
+                    deadline = time.monotonic() + .25
+                    while True:
+                        diagnostic = decode(device.read_registers(self.serial, node, 0xAB, PACKET.size))
+                        if fresh(diagnostic) or time.monotonic() >= deadline:
+                            break
+                        time.sleep(.004)
+                    diagnostic["fresh"] = bool(fresh(diagnostic))
+                raw = device.read_registers(self.serial, node, 0xA1, 70)
+                (now, motor_tick, rotor, output_tick, angle), errors = device.decode_snapshot(raw)
+                return dict(id=node, uid=selected.get("uid"), tick=now, motor_tick=motor_tick, motor_unwrapped=rotor,
+                            output_tick=output_tick, output_raw=angle, as5600=diagnostic, **errors)
             relative_turns = command == "move_routed" and args.get("route") == "turns"
             if relative_turns or (command == "drive_set" and args.get("mode") == 3):
                 key = args.get("request_id")

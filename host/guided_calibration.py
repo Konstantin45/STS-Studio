@@ -4,7 +4,9 @@ import time
 
 # Approximate wall times from the 1 Mbps bench, including the optional map comparison.
 STEPS = (
-    ("preflight", "Check servo and sensors", 2),
+    ("preflight", "Verify servo and travel limits", 2),
+    ("encoders", "Check both shaft encoders", 7),
+    ("output_filter", "Compare output sensor hysteresis", 24),
     ("drive", "Measure motor response", 72),
     ("rotor", "Build and compare rotor map", 82),
     ("returns", "Check bidirectional returns", 20),
@@ -62,7 +64,16 @@ class Guide:
     def end_step(self, key, metrics):
         state = "completed"
         if key == "preflight":
-            detail = "Both encoder clocks advanced. Servo travel limits checked."
+            detail = "Servo identity, travel limits and torque release verified."
+        elif key == "encoders":
+            detail = metrics["encoder_health"]["reason"]
+            if metrics["encoder_health"]["state"] in ("warning","inconclusive"):
+                state = metrics["encoder_health"]["state"]
+        elif key == "output_filter":
+            result = metrics["as5600"]
+            detail = result["reason"]
+            if result["state"] in ("skipped","retained","inconclusive"):
+                state = result["state"]
         elif key == "drive":
             fit = metrics["motor_model"]
             if fit["status"] == "rejected":

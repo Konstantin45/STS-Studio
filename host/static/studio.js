@@ -465,7 +465,13 @@ function renderLive(cal, active) {
     plots.unshift({title:'Shaft displacement', x_unit:'s', y_unit:'°',
       series:travel.map(s => ({...s, y:s.y.map(value => value === null ? null : value*toDegrees)}))});
   }
-  renderPlots($('live-plots'), plots, [live.run_id,live.stage,live.label,live.revision].join(':'));
+  const registerWindow = cal.as5600_live;
+  if (registerWindow?.id === live.label) {
+    const chart = CalibrationGuide.registerPlot(registerWindow, live.clock_hz);
+    if (chart) plots.unshift(chart);
+  }
+  const registerTick = registerWindow?.points?.at(-1)?.[2];
+  renderPlots($('live-plots'), plots, [live.run_id,live.stage,live.label,live.revision,registerTick].join(':'));
 }
 function renderAnalysis(a) {
   $('analysis-status').classList.toggle('visually-hidden', Boolean(a.archive && !a.error && a.state === 'completed'));
@@ -531,6 +537,7 @@ function renderPlots(container, plots, revision) {
       for (const [n, s] of (plot.series || []).entries()) {
         const label = document.createElement('span');
         let colorIndex = n % 4;
+        if (s.name.startsWith('HYST 1 ·')) colorIndex = s.name.endsWith('RAW ANGLE') ? 2 : 3;
         if (s.name === 'Output' || s.name === 'Output encoder') colorIndex = 1;
         else if (s.name.startsWith('Motor /')) colorIndex = 0;
         else if (s.name === 'Target') colorIndex = 2;

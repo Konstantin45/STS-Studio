@@ -204,7 +204,7 @@
             <button role="tab" id="cal-tab-results" aria-controls="cal-results-view" aria-selected="false" tabindex="-1">Results</button>
             <button role="tab" id="cal-tab-setup" aria-controls="cal-setup-view" aria-selected="false" tabindex="-1">Setup</button>
           </div>
-            <button type="button" class="primary" id="guided-open" disabled>Calibrate</button>
+            <button type="button" class="primary" id="guided-open" disabled>Start Calibration Wizard</button>
             <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
           </div>
           <dialog id="guided-dialog" aria-labelledby="guided-title" aria-describedby="guided-instructions">
@@ -212,7 +212,7 @@
               <h2 id="guided-title">Prepare the servo</h2>
               <p id="guided-target"></p>
               <p id="guided-instructions">Secure the servo housing. Remove the lever, payload and any clamp from the output shaft. Leave the shaft free to rotate through 360° and keep your hands clear.</p>
-              <p>Ready releases holding torque and starts motion. Studio measures motor response, compares rotor maps and checks returns from both directions.</p>
+              <p>Ready releases holding torque. Studio checks both encoders at rest and during small reversals before measuring motor response, comparing rotor maps and testing returns.</p>
               <details class="time-limit"><summary>Time limit (optional)</summary>
                 <label>Stop after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
                 <p>At the limit, Studio stops and saves the recording.</p>
@@ -229,6 +229,7 @@
             <div id="guided-live" hidden>
               <div class="guided-run-head"><strong id="guided-phase"></strong><span id="guided-time"></span></div>
               <ol id="guided-steps" class="guide-steps" aria-label="Calibration stages"></ol>
+              <div id="guided-live-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
             </div>
             <details id="advanced-tests">
               <summary>Advanced tests</summary>
@@ -282,13 +283,14 @@
                 <h3 id="guided-outcome"></h3>
                 <p id="guided-decision"></p>
                 <p id="guided-profile"></p>
+                <div id="guided-result-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
                 <details><summary>Stage results</summary><ol id="guided-final-steps" class="guide-steps" aria-label="Stage results"></ol></details>
               </section>
               <div class="archive-tools">
                 <form id="archive-form">
               <label>Recorded run<select id="archive-run"><option value="">Loading history…</option></select></label>
               <label id="archive-duty-label" hidden>Drive response PWM<select id="archive-duty"></select></label>
-              <label id="archive-segment-label" hidden>Shaft motion segment<select id="archive-segment"></select></label>
+              <label id="archive-segment-label" hidden>Recorded segment<select id="archive-segment"></select></label>
               <button id="archive-show" type="submit" hidden>Open recording</button>
             </form>
                 <label id="analysis-choice-label" hidden>Graph<select id="analysis-plot-choice"></select></label>

@@ -96,3 +96,54 @@ test('interrupted runs distinguish a held servo and missing release readback', (
   guide.renderResult(result,{},'physical-unit');
   assert.equal(el('guided-profile').textContent,'torque unverified');
 });
+
+test('each encoder keeps its own evidence and action when register comparison is unavailable', () => {
+  const {el,guide,render} = fixture();
+  const encoder_health = {sensors:{
+    output:{state:'ok', stationary_span_counts:1, errors_delta:0, reason:'Observed both directions.'},
+    motor:{state:'inconclusive', reason:'Too few samples.', action:'Repeat the check.'}
+  }, moves:[{output_counts:-4,motor_counts:null},{output_counts:4,motor_counts:null}]};
+  const as5600 = {state:'skipped', reason:'Register reads unavailable on this firmware.'};
+  const cal = {guided:true,encoder_health,as5600};
+  render(cal,true);
+  guide.renderResult({...cal,archive:{run_id:'run',outcome:'completed'}},{},'physical-unit');
+  for (const id of ['guided-live-encoders', 'guided-result-encoders']) {
+    const [output, motor, check] = el(id).children;
+    assert.match(output.children[0].textContent,/AS5600.*Output.*OK/);
+    assert.match(output.children[1].textContent,/span 1 count.*-4 \/ \+4 counts.*0 read errors/);
+    assert.match(motor.children[0].textContent,/MT6701.*Motor.*Inconclusive/);
+    assert.match(motor.children.at(-1).textContent,/Repeat/);
+    assert.equal(check.children.length,2);
+    assert.match(check.children[0].textContent,/Skipped/);
+  }
+  guide.renderResult({guided:true,archive:{run_id:'old',outcome:'completed'}},{},'physical-unit');
+  assert.equal(el('guided-result-encoders').hidden,true);
+});
+
+test('live register traces use their individual timestamps and signed change across zero', () => {
+  const {guide} = fixture();
+  const chart = guide.registerPlot({points:[[4294967292,4095,4294967294,51], [3,0,5,50]]}, 1000);
+  const [raw,angle] = JSON.parse(JSON.stringify(chart.series));
+  assert.deepEqual(raw,{name:'RAW ANGLE',x:[0,.007],y:[0,1]});
+  assert.deepEqual(angle,{name:'ANGLE',x:[.002,.009],y:[0,-1]});
+  assert.equal(guide.registerPlot({},1000),null);
+});
+
+test('register report shows measured magnet flags, verified configuration and paired evidence', () => {
+  const {guide,el} = fixture();
+  const diag = {state:'retained', reason:'Reversal response worsened.', status:0x30, agc:0, magnitude:0,
+    baseline_conf:0, trial_conf:4, active_conf:0, runs:[
+      {kind:'rest',repeat:1,mode:'baseline',raw_rms_counts:.5,angle_rms_counts:0,usable:true},
+      {kind:'rest',repeat:1,mode:'trial',raw_rms_counts:.2,angle_rms_counts:.1,usable:true},
+      {kind:'reverse',repeat:1,direction:-1,mode:'trial',response_ms:5.1,angle_response_ms:10,usable:false}
+    ]};
+  guide.renderResult({guided:true,archive:{run_id:'run',outcome:'completed'},as5600:diag},{},'unit');
+  const [detail] = el('guided-result-encoders').children;
+  assert.match(detail.children[2].textContent,/field too weak.*AGC 0.*magnitude 0/);
+  assert.match(detail.children[3].textContent,/Original 0x0000.*Trial 0x0004.*Readback 0x0000/);
+  const [, , rest,reverse] = detail.children[4].children;
+  assert.equal(rest.children[1].textContent,'0.50 / 0.00');
+  assert.equal(rest.children[2].textContent,'0.20 / 0.10');
+  assert.equal(reverse.children[1].textContent,'—');
+  assert.equal(reverse.children[2].textContent,'5.1 / 10.0 · partial');
+});

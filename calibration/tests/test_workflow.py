@@ -144,7 +144,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(end["state"],"completed",end["message"])
             self.assertFalse(held[0])
             self.assertEqual(end["metrics"]["device_readback"],dict(torque=0,lock=1,alarm=0,generation=11,map_percent=100))
-            self.assertEqual([s["state"] for s in end["steps"]],["completed","completed","retained","completed","completed"])
+            self.assertEqual([s["state"] for s in end["steps"]],["completed","completed","skipped","completed","retained","completed","completed"])
+            self.assertEqual(end["metrics"]["encoder_health"]["state"],"ok")
+            self.assertEqual(end["metrics"]["as5600"]["state"],"skipped")
             self.assertEqual((end["remaining_s"],end["progress"]),(0,1.0))
             saved=json.loads((Path(end["directory"])/"result.json").read_text())
             self.assertEqual(saved["steps"],end["steps"])
@@ -156,17 +158,17 @@ class WorkflowTests(unittest.TestCase):
         args=dict(guided=True,ready=True,max_minutes=1)
         run=workflow.Run(session,args,3,servo.uid,"sequence","bare",32)
         profile={"uid":servo.uid,"generation":4,"payload_hex":(b"\1"+bytes(263)).hex()}
-        def drive():
+        def drive(unused):
             run.guide.deadline=0
             workflow.Motion(run,io.StringIO())._command(b"never",3)
         with tempfile.TemporaryDirectory() as tmp,patch("profile_transactions._read",return_value=profile), \
              patch("device.read_registers",servo.read),patch("device.send_write") as write, \
-             patch.object(run,"drive",drive),patch("profile_transactions.commit_candidate") as commit:
+             patch("encoder_health.measure",side_effect=drive),patch("profile_transactions.commit_candidate") as commit:
             run.directory=Path(tmp)/run.id
             run.worker()
             self.assertEqual(run.view["state"],"stopped",run.view["message"])
             self.assertIn("Time limit",run.view["message"])
-            self.assertEqual([s["state"] for s in run.view["steps"]],["completed","stopped","skipped","skipped","skipped"])
+            self.assertEqual([s["state"] for s in run.view["steps"]],["completed","stopped",*(["skipped"]*5)])
             self.assertEqual(run.metrics["device_readback"]["generation"],4)
             write.assert_not_called()
             commit.assert_not_called()

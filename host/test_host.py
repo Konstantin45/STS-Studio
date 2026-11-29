@@ -97,6 +97,32 @@ class FakeWire:
 
 
 class Tests(unittest.TestCase):
+    def test_encoder_status_is_passive_and_works_on_both_firmware_generations(self):
+        from as5600_trial import PACKET
+        session, wire = studio.Session(), FakeWire()
+        try:
+            with session.lock:
+                session.serial, session.selected = wire, 17
+                session.devices[17] = device.probe(wire, 17)
+                info = session.run("encoder_status", {"id": 17})
+                self.assertIsNone(info["as5600"])
+                self.assertEqual(info["motor_unwrapped"], -16)
+                self.assertNotIn(0xAB, [p[5] for p in wire.sent])
+                read = device.read_registers
+                def measured(port, node, address, size):
+                    if address == 0xAB:
+                        return PACKET.pack(b"AS", 1, 9, 20000, 19750, 19700, 19800,
+                                           1500, 1501, 0x0200, 0x20, 100, 2380, 0, 0)
+                    return read(port, node, address, size)
+                session.devices[17]["as5600_diagnostics"] = True
+                with patch.object(device, "read_registers", side_effect=measured):
+                    info = session.run("encoder_status", {"id": 17})
+                self.assertTrue(info["as5600"]["fresh"])
+                self.assertEqual(info["as5600"]["status"], 0x20)
+                self.assertTrue(all(p[4] == 2 for p in wire.sent))
+        finally:
+            session.close()
+
     def test_commissioning_commands_reachable_from_mcp(self):
         import calibration_replay
         import calibration_workflow

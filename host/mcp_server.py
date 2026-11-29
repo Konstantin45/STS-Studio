@@ -46,6 +46,7 @@ SPECS = {
     ),
     "registers": ("Read the native STS registers of the selected servo.", {"id": INTEGER}, ["id"]),
     "controller_status": ("Inspect runtime controller selection, torque, native gains, supported features and saved profile without changing device settings.", {"id": INTEGER}, ["id"]),
+    "encoder_status": ("Read both timestamped encoders and available AS5600 field, angle and configuration registers without moving the shafts.", {"id": INTEGER}, ["id"]),
     "overview_status": ("Read operating mode, torque enable and live electrical and mechanical feedback.", {"id":INTEGER}, ["id"]),
     "operating_mode_set": ("Change native operating mode on a released supported servo. Verify readback and EEPROM lock.",
                            {"id":INTEGER,"uid":STRING,"expected":INTEGER,"value":INTEGER}, ["id","uid","expected","value"]),

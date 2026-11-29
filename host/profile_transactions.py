@@ -46,7 +46,7 @@ def validate(payload):
     else:
         limit, rate, positive, negative, clamp = payload[264:269]
         if (flags & ~3 or limit > 8 or rate > 8 or max(positive, negative) > 128 or
-                clamp > 60 or any(payload[269:]) or (flags & 1 and not (limit and rate))):
+                clamp > 60 or payload[269] > 1 or any(payload[270:]) or (flags & 1 and not (limit and rate))):
             raise ValueError("Extended profile flags or coefficients are outside the supported ranges.")
 
 
@@ -68,7 +68,7 @@ def _parameters(payload):
         params.update(motor_position=bool(payload[7] & 1), velocity_feedforward=bool(payload[7] & 2),
                       bias_limit_counts=payload[264], bias_rate_counts_s=payload[265],
                       feedforward_positive_gain=payload[266]/64, feedforward_negative_gain=payload[267]/64,
-                      feedforward_limit_pwm=payload[268])
+                      feedforward_limit_pwm=payload[268], as5600_hyst1=bool(payload[269]))
     return params
 
 
@@ -189,6 +189,8 @@ def stage_candidate(port,node,uid_hex,expected_generation,payload):
     uid, support = _identity(port, node)
     if payload[0] > support["max_profile_schema"] or payload[7] & ~support["precision_mask"]:
         raise ValueError("This device does not advertise this profile schema or selected feature.")
+    if len(payload) == EXTENDED_SIZE and payload[269] and not support["as5600_diagnostics"]:
+        raise ValueError("This device does not advertise an AS5600 hysteresis preference.")
     if (uid.hex() != uid_hex or
             _status(port,node)["generation"] != expected_generation or read_registers(port,node,40,1) != b'\x00'):
         raise ValueError("Profile staging requires the selected unit, current generation and released torque.")

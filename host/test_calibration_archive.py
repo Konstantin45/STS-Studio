@@ -40,6 +40,49 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(report['guided'])
         self.assertEqual((report['steps'], report['device_readback'], report['elapsed_s']), (steps, verified, 151))
 
+    def test_matched_sensor_windows_preserve_separate_clocks_zero_seam_and_gaps(self):
+        modes = ('baseline', 'trial')
+        runs = [dict(id=f'{mode}-{phase}', mode=mode, kind=phase, direction=direction, repeat=1)
+                for mode in modes for phase, direction in [('rest', 0), ('reverse', -1)]]
+        diagnostic = dict(state='restored', reason='Original verified', runs=runs)
+        self.result.update(guided=True, stage='sequence', metrics={'as5600': diagnostic})
+        self.put('result.json', self.result)
+        with (self.path/'as5600-samples.csv').open('w', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['segment', 'tick', 'angle_tick', 'raw', 'angle'])
+            for run in runs:
+                for i, dt in enumerate([0, 10, 20, 110]):
+                    tick = (2**32 - 6 + dt) % 2**32
+                    writer.writerow([run['id'], tick, (tick+2) % 2**32, (4095+i) % 4096, 100+i])
+        record = list_runs(self.root)[0]
+        report = read_run(self.root, record, segment=1)
+        self.assertEqual(report['as5600'], diagnostic)
+        self.assertEqual([item['samples'] for item in report['segments']], [8, 8])
+        self.assertIn('Negative', report['segments'][1]['label'])
+        original_raw, original_angle, trial_raw, trial_angle = report['plots'][0]['series']
+        self.assertEqual(original_raw['x'], [0, .01, .02, None, .11])
+        self.assertEqual(original_angle['x'], [.002, .012, .022, None, .112])
+        self.assertEqual([curve['y'] for curve in (original_raw, original_angle, trial_raw, trial_angle)],
+                         [[0, 1, 2, None, 3]] * 4)
+
+    def test_legacy_health_evidence_survives_skipped_sensor_registers(self):
+        health = {'sensors': {'output': {'state': 'ok'}, 'motor': {'state': 'warning'}}}
+        skipped = {'state': 'skipped', 'reason': 'Register reads unavailable'}
+        self.result.update(guided=True, stage='sequence', metrics={'encoder_health': health, 'as5600': skipped})
+        self.put('result.json', self.result)
+        report = read_run(self.root, list_runs(self.root)[0])
+        self.assertEqual((report['encoder_health'], report['as5600'], report['plots']), (health, skipped, []))
+
+    def test_interrupted_register_window_reopens_before_analysis_was_written(self):
+        self.result.update(guided=True, stage='sequence', metrics={'as5600': {'state':'interrupted','runs':[]}})
+        self.put('result.json', self.result)
+        (self.path/'as5600-samples.csv').write_text(
+            'segment,tick,raw,angle_tick,angle\nas5600-trial-2-rest,60,200,62,10\n', encoding='utf8')
+        report = read_run(self.root, list_runs(self.root)[0])
+        self.assertEqual(report['segments'], [dict(id=0,label='AS5600 · At rest · 2',samples=1)])
+        self.assertEqual([s['name'] for s in report['plots'][0]['series']], ['HYST 1 · RAW ANGLE','HYST 1 · ANGLE'])
+        self.assertEqual(report['as5600']['runs'], [])
+
     def test_rejected_archive_survives_address_change_and_keeps_measured_speed(self):
         self.put('motor-model-replay.json', dict(status='rejected', reason='Negative pole', invalid_poles=[{'pwm':40}]))
         with (self.path/'samples.csv').open('w',newline='') as stream:

@@ -19,6 +19,14 @@ const StudioLayout = (() => {
   };
 
   function stageLabel(value) {
+    const healthStages = {rest:'At rest', low:'Move below center', high:'Move above center', return:'Return below center', center:'Recenter'};
+    const health = /^encoder-health-(rest|low|high|return|center)$/.exec(value);
+    if (health) return 'Encoder check · ' + healthStages[health[1]];
+    const filter = /^as5600-(baseline|trial)-(\d+)-(rest|approach|positive|negative|center)$/.exec(value);
+    if (filter) {
+      const phase = {rest:'At rest', approach:'Approach', positive:'Positive move', negative:'Negative move', center:'Recenter'};
+      return 'AS5600 · ' + (filter[1] === 'baseline' ? 'Original' : 'HYST 1') + ' · ' + phase[filter[3]] + ' ' + filter[2];
+    }
     const names={sequence:'Calibration sequence',drive:'Motor response',rotor:'Rotor compensation',returns:'Bidirectional returns',recenter:'Return to center',fixed_output:'Fixed-output pulse test','released-baseline':'Released baseline'};
     const pulse=/^fixed-(\d+)-pair-(\d+)-try-(\d+)-pwm-(-?\d+)-seat-(\d+)$/.exec(value);
     if(pulse)return 'PWM '+(Number(pulse[4])/10)+'% · pair '+pulse[2]+' · seat '+pulse[5]+(pulse[3]==='1'?'':' · attempt '+pulse[3]);
@@ -161,7 +169,7 @@ const StudioLayout = (() => {
     const pick=byId(live?'live-plot-choice':'analysis-plot-choice');
     const titles=JSON.stringify(plots.map(p=>p.title));
     if(pick.dataset.structure!==titles) {
-      const oldTitle=pick.dataset.structure ? pick.selectedOptions[0]?.textContent : null;
+      const oldTitle=pick.dataset.structure && (!live || pick.selectedIndex > 0) ? pick.selectedOptions[0]?.textContent : null;
       pick.replaceChildren(...plots.map((p,i)=>new Option(p.title,String(i))));
       const found=plots.findIndex(p=>p.title===oldTitle);
       if(plots.length)pick.selectedIndex=Math.max(0,found);

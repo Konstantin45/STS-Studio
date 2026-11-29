@@ -100,7 +100,8 @@ def profile_support(description):
     size = int.from_bytes(description[32:34], "little")
     extended = bool(description[23] & 64) and description[36] == 2
     return dict(profile_bytes=size, max_profile_schema=2 if extended else 1,
-                precision_mask=description[37] & 3 if extended else 0)
+                precision_mask=description[37] & 3 if extended else 0,
+                as5600_diagnostics=bool(description[38] & 8))
 
 
 def supports_relative_turns(description):

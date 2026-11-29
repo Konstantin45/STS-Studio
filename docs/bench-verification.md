@@ -69,3 +69,19 @@ The operator secured the output lever to the base in both directions. With the s
 | 4% | 1092.75 | 0.0696° | 0.0603–0.0725° |
 
 The conversion uses 16,384 counts per motor revolution and a 345:1 gear ratio. The AS5600 reported the same two adjacent raw codes (2825 and 2826) during the released baselines and throughout the pulses. The rotor span grew with duty across the tested range. Friction, gear clearance and elastic deflection can all affect this measurement. It does not isolate backlash or measure lever-tip repeatability. Final readback confirmed torque released, no alarms, 37 °C and the original profile generation and checksum.
+
+
+## Output encoder hysteresis on the bench
+
+On this unit, firmware 0.2.3 read AS5600 CONF as 0x0000. The sensor reported magnet detected with both field warnings clear. AGC was 128 and magnitude ranged from 1938 to 1942 in this position. With the lever supported and torque released, four two-second windows compared the original setting, one-count hysteresis twice, and the restored original setting. Only the AS5600 hysteresis bits changed. The MT6701 stayed at the same count and neither acquisition error counter increased.
+
+| Window | Raw angle 2247 | Raw angle 2248 | Processed angle 2247 | Processed angle 2248 |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 232 | 1 | 232 | 1 |
+| One count, first window | 233 | 1 | 6 | 228 |
+| One count, second window | 231 | 1 | 14 | 218 |
+| Original restored | 220 | 2 | 220 | 2 |
+
+These are observations received by the host. Device acquisition counts advanced at approximately 2 kHz for the motor and 1 kHz for the output throughout the stationary windows. The most frequent processed angle shifted by one count with hysteresis enabled. The RAW signal used for control continued to alternate between the same adjacent counts. This run supplied no basis for changing the saved hysteresis preference.
+
+A nearby probe found a more frequently toggling boundary one output count above the initial target. In 0.2.3, the processed-angle and magnetic-diagnostic timestamps stopped advancing during guarded moves, even while the two control encoders continued updating. Studio classified the comparison as inconclusive and restored the original sensor configuration. A separate timing trace reproduced the stall in three consecutive guarded holds or moves.

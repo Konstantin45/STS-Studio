@@ -19,11 +19,12 @@ def extended():
     return bytes([2, 1, 6, 12, 5, 12, 100, 3]) + bytes(range(256)) + bytes([6, 2, 16, 64, 30, 0, 0, 0])
 
 
-def read_banks(payload, flags=127, schema=2, mask=3):
+def read_banks(payload, flags=127, schema=2, mask=3, encoder_support=0):
     uid = bytes(range(12))
     descriptor = bytearray(40)
     descriptor[:4], descriptor[4:16], descriptor[23] = b'SC\x01\0', uid, flags
     struct.pack_into('<HBBBB', descriptor, 32, len(payload), 32, 1, schema, mask)
+    descriptor[38] = encoder_support
     def read(port, node, address, length):
         if node != 1:
             raise AssertionError(node)
@@ -84,7 +85,7 @@ class ProfileSchemaTests(unittest.TestCase):
             writes.assert_not_called()
 
     def test_extended_ranges_and_mask_before_any_write(self):
-        for index, value in [(7, 4), (264, 0), (264, 9), (265, 9), (266, 129), (267, 129), (268, 61), (271, 1)]:
+        for index, value in [(7, 4), (264, 0), (264, 9), (265, 9), (266, 129), (267, 129), (268, 61), (269, 2), (270, 1), (271, 1)]:
             bad = bytearray(extended())
             bad[index] = value
             with self.subTest(index=index, value=value), self.assertRaisesRegex(ValueError, 'ranges'):
@@ -94,6 +95,17 @@ class ProfileSchemaTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'advertise'):
                 profiles.stage_candidate(object(), 1, bytes(range(12)).hex(), 5, extended())
             writes.assert_not_called()
+
+    def test_sensor_preference_requires_advertised_support_before_erasing_slot(self):
+        payload = bytearray(extended())
+        payload[269] = 1
+        with patch.object(profiles, 'read_registers', side_effect=read_banks(extended())), patch.object(
+                profiles, 'send_write') as writes:
+            with self.assertRaisesRegex(ValueError, 'hysteresis'):
+                profiles.stage_candidate(object(), 1, bytes(range(12)).hex(), 5, payload)
+            writes.assert_not_called()
+        with patch.object(profiles, 'read_registers', side_effect=read_banks(payload, encoder_support=8)):
+            self.assertTrue(profiles._read(object(), 1)['parameters']['as5600_hyst1'])
 
     def test_staging_uses_target_payload_size_with_legacy_slot_active(self):
         for payload in (legacy(), extended()):

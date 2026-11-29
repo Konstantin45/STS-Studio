@@ -222,6 +222,79 @@ def fixed_output_plots(metrics):
     return [span, output]
 
 
+def as5600_windows(directory, diagnostic):
+    path = directory / "as5600-samples.csv"
+    if not path.is_file():
+        return []
+    samples = defaultdict(list)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            samples[row["segment"]].append(row)
+    windows = defaultdict(list)
+    measured = {run["id"]:run for run in diagnostic.get("runs", [])}
+    for segment, rows in samples.items():
+        run = measured.get(segment)
+        if run is None:
+            # A stop can flush the observations before the per-window analysis.
+            match = re.fullmatch(r"as5600-(baseline|trial)-(\d+)-(rest|positive|negative)", segment)
+            if not match:
+                continue
+            mode, repeat, phase = match.groups()
+            run = dict(mode=mode, kind="rest" if phase == "rest" else "reverse",
+                       repeat=int(repeat), direction={"rest":0, "positive":1, "negative":-1}[phase])
+        key = (run["kind"], run["direction"], run["repeat"])
+        windows[key].append((run, rows))
+    return list(windows.items())
+
+
+def as5600_window_label(key):
+    kind, direction, repeat = key
+    if kind == "rest":
+        phase = "At rest"
+    else:
+        phase = "Positive move" if direction > 0 else "Negative move"
+    return f"AS5600 · {phase} · {repeat}"
+
+
+def as5600_window_plot(windows, hz):
+    curves = []
+    for run, rows in sorted(windows, key=lambda entry: entry[0]["mode"]):
+        label = "Original" if run["mode"] == "baseline" else "HYST 1"
+        start = int(rows[0]["tick"])
+        for key, field, stamp in (("raw", "RAW ANGLE", "tick"), ("angle", "ANGLE", "angle_tick")):
+            x, y = [], []
+            origin = previous = None
+            ticks = [int(row[stamp]) for row in rows if row.get(stamp) not in ("", None)]
+            intervals = [_signed_delta(b, a) for a, b in zip(ticks, ticks[1:])]
+            positive = [interval for interval in intervals if interval > 0]
+            max_gap = max(hz * .03, 3 * median(positive)) if positive else hz * .03
+            for row in rows:
+                if row.get(key) in ("", None) or row.get(stamp) in ("", None):
+                    x.append(None)
+                    y.append(None)
+                    continue
+                tick = int(row[stamp])
+                if previous is not None:
+                    dt = _signed_delta(tick, previous)
+                    if dt == 0:
+                        continue
+                    if dt < 0 or dt > max_gap:
+                        x.append(None)
+                        y.append(None)
+                value = int(row[key])
+                if origin is None:
+                    origin = value
+                x.append(_signed_delta(tick, start) / hz)
+                y.append((value - origin + 2048) % 4096 - 2048)
+                previous = tick
+            if origin is not None:
+                curves.append(dict(name=f"{label} · {field}", x=x, y=y))
+    chart = plot("AS5600 register displacement", "s", "AS5600 counts", *curves)
+    chart["note"] = ("Each trace starts at its own first register reading. "
+                     "One output count is 0.08789°. Mechanical accuracy requires an external reference.")
+    return chart
+
+
 def read_run(root, record, level=None, segment=None):
     directory = root / record["uid"] / f"id-{record['id']}" / record["run_id"]
     def load(name):
@@ -245,8 +318,15 @@ def read_run(root, record, level=None, segment=None):
     summary.update(drive)
     plots.extend(motor_plots)
     segments=[]
+    shaft_segments = 0
     if parts and all(key in parts[0][1][0] for key in ("goal","native","output_tick","output_raw","motor_tick","rotor")):
         segments=[dict(id=i,label=label,samples=len(rows)) for i,(label,rows) in enumerate(parts)]
+        shaft_segments = len(segments)
+    diagnostic = metrics.get("as5600", {})
+    windows = as5600_windows(directory, diagnostic) if diagnostic else []
+    for i, (key, runs) in enumerate(windows, shaft_segments):
+        segments.append(dict(id=i, label=as5600_window_label(key), samples=sum(len(rows) for _, rows in runs)))
+    if segments:
         if segment is None:
             if record["stage"]=="returns":
                 preferred=accepted_returns.get("returns-1","returns-1")+"-2"
@@ -255,9 +335,22 @@ def read_run(root, record, level=None, segment=None):
             else:
                 preferred="rotor-1-1"
             segment=next((i for i,(label,_) in enumerate(parts) if label==preferred or label.startswith(preferred+"-")),0)
-        if type(segment) is not int or not 0<=segment<len(parts):
+        if type(segment) is not int or not 0<=segment<len(segments):
             raise ValueError("Choose a recorded motion segment.")
-        plots.insert(0,shaft_plot(parts[segment][1],experiment))
+        if segment < shaft_segments:
+            label, rows = parts[segment]
+            shaft = shaft_plot(rows, experiment)
+            plots.insert(0, shaft)
+            if label.startswith("encoder-health-"):
+                output, motor = shaft["series"][:2]
+                for sensor, curve, cpr in (("AS5600", output, experiment["output_cpr"]),
+                                           ("MT6701", motor, experiment["motor_cpr"] * experiment["gear_ratio"])):
+                    displacement = [round(v * cpr / 360) if v is not None else None for v in curve["y"]]
+                    chart = plot(f"{sensor} shaft displacement", "s", "counts",
+                                 dict(name=sensor, x=curve["x"], y=displacement))
+                    plots.append(chart)
+        else:
+            plots.insert(0,as5600_window_plot(windows[segment - shaft_segments][1], experiment["clock_hz"]))
     fixed = metrics.get("fixed_output")
     if fixed:
         summary.update(baseline_motor_span=f'{fixed["baseline_motor_span_counts"]:g} MT6701 counts',
@@ -345,4 +438,7 @@ def read_run(root, record, level=None, segment=None):
         report.update(guided=True, steps=result.get("steps", []),
                       device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
                       profile_decision=metrics.get("profile_decision", ""))
+        for key in ("encoder_health", "as5600"):
+            if key in metrics:
+                report[key] = metrics[key]
     return report

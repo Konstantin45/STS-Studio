@@ -20,6 +20,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability, rotor_map
 from calibration.analysis import rotor_pass
 import joint_reference
+import encoder_health
+import as5600_trial
 from guided_calibration import Guide, validate_request, working_arc
 
 COMMANDS=("calibrate","calibration_status","calibration_stop",*joint_reference.COMMANDS)
@@ -183,6 +185,7 @@ class Run:
                 raise ValueError("The selected servo identity changed")
             _save(self.directory/"active-before.json",self.active)
             regs=device.read_registers(self.session.serial,self.node,0,71)
+            self.sensor_polarity = -1 if regs[18]&128 else 1
             if regs[33] or regs[65] or regs[55]!=1 or regs[18]!=12:
                 raise ValueError("Expected native position mode, locked settings, compatible direction and no alarm")
             if regs[40] and (not self.guide or regs[40]!=1):
@@ -221,7 +224,6 @@ class Run:
                 guard=device.read_registers(self.session.serial,self.node,0xa5,32)
                 if guard[:3]!=b"SM\1" or guard[10] not in (0,4):
                     raise ValueError("Another timed motion owns this servo. Wait for its release")
-                self.check_sensors()
                 self.check()
                 if regs[40]:
                     # Ready authorizes releasing the confirmed bare, stationary axis.
@@ -231,26 +233,6 @@ class Run:
         _save(self.directory/"experiment.json",dict(id=self.node,uid=self.uid,stage=self.stage,fixture=self.fixture,
               low=self.lo,center=self.center,high=self.hi,pwm_ceiling=self.cap,
               clock_hz=6000000,motor_cpr=16384,output_cpr=4096,gear_ratio=345))
-
-    def check_sensors(self):
-        previous=None
-        until=time.monotonic()+.25
-        while time.monotonic()<until:
-            self.check()
-            raw=device.read_registers(self.session.serial,self.node,0xa1,70)
-            sample,errors=device.decode_snapshot(raw)
-            now,mt,_,ot,_=sample
-            if raw[:4]!=b"DS\2\0" or max((now-t)&device.MASK for t in (mt,ot))>60000:
-                raise ValueError("Stale shaft measurement during preparation")
-            if previous:
-                if previous[2]!=errors:
-                    raise ValueError("Shaft sensor errors increased during preparation")
-                if all(0<((new-old)&device.MASK)<2**31 for new,old in zip((mt,ot),previous[:2])):
-                    return
-            else:
-                previous=mt,ot,errors
-            self.stop.wait(.01)
-        raise ValueError("Both shaft acquisition clocks must advance before starting")
 
     def recenter(self):
         with self.arm() as guard:
@@ -382,6 +364,8 @@ class Run:
             if preview:
                 with self.session.lock:
                     profiles.preview_candidate(self.session.serial,self.node,self.tx)
+            if as5600_trial.qualified(self):
+                as5600_trial.verify_profile_conf(self,preview)
             try:
                 result=self.returns(recording,reverse)
             except ReturnSampleGap as exc:
@@ -402,6 +386,8 @@ class Run:
         self.metrics["returns"]=repeatability(pairs)
 
     def compare_candidate(self, candidate):
+        if as5600_trial.qualified(self):
+            candidate=as5600_trial.with_preference(candidate)
         if candidate.hex()==self.active["payload_hex"]:
             self.metrics["profile_decision"]="Candidate already active"
             return
@@ -447,11 +433,32 @@ class Run:
             saved=profiles._read(port,self.node)
             if any(saved[k]!=self.active[k] for k in ("uid","generation","payload_hex")):
                 raise ValueError("Committed profile changed during the experiment")
+            hysteresis=as5600_trial.qualified(self)
+            if hysteresis and self.candidate is None:
+                # The filter passed on the original controller. Discard a rotor
+                # table rejected independently before staging the filter alone.
+                if self.tx is not None:
+                    profiles.discard_candidate(port,self.node,self.tx,self.uid)
+                    self.tx=None
+                self.check()
+                self.candidate=as5600_trial.with_preference(bytes.fromhex(saved["payload_hex"]))
+                self.tx=profiles.stage_candidate(port,self.node,self.uid,saved["generation"],self.candidate)
+                _save(self.directory/"candidate.json",dict(uid=self.uid,base_generation=saved["generation"],
+                                                           payload_hex=self.candidate.hex()))
             if self.candidate is not None:
                 self.check()
                 saved=profiles.commit_candidate(port,self.node,self.tx,self.uid,self.active["generation"],self.candidate)
                 self.tx=None
                 self.metrics["profile_decision"]=f"Committed and verified generation {saved['generation']}"
+            if hysteresis:
+                report=self.metrics["as5600"]
+                report.update(state="unverified",reason="Servo profile saved. Awaiting AS5600 CONF readback.")
+                report.pop("active_conf",None)
+                as5600_trial.publish(self,"as5600",report)
+                readback=as5600_trial.verify_profile_conf(self,True)
+                report.update(state="applied",reason="1 LSB hysteresis passed the repeated tests and was verified from the servo profile and AS5600 CONF.",
+                              active_conf=readback["conf"],generation=saved["generation"])
+                as5600_trial.publish(self,"as5600",report)
             self.session.profile=saved
             self.metrics["device_readback"]=dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"],
                                                 map_percent=bytes.fromhex(saved["payload_hex"])[6])
@@ -499,6 +506,9 @@ class Run:
             with (self.directory/"samples.csv").open("x",newline="",encoding="utf8") as stream:
                 self.stream=stream
                 csv.writer(stream).writerow(CSV_FIELDS)
+                if self.guide:
+                    self.perform("encoders",lambda: encoder_health.measure(self))
+                    self.perform("output_filter",lambda: as5600_trial.measure(self))
                 if self.stage=="fixed_output":
                     from fixed_output import measure
                     measure(self)

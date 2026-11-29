@@ -118,6 +118,13 @@ class Motion:
             raise PulseExpired("The servo released the motor at the PWM pulse deadline.")
         if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state:
             if magic==b"SM\x01" and expected_state==1 and result==6:
+                dual = self.read(0xA0, 40)
+                if dual[:3] == b"DF\x01" and dual[9]:
+                    raise ValueError(
+                        f"Motion blocked by controller fault {dual[9]}. "
+                        f"Native alarm at the trip was 0x{dual[3]:02x}. "
+                        "Check the drive and supply before restarting calibration."
+                    )
                 raise ValueError(f"Servo rejected ARM as UNHEALTHY (6), state {state}, previous stop reason {reason}. "
                                  "Inspect fresh encoder samples, alarms and pending native motion.")
             raise ValueError(f"Servo rejected calibration command (result {result}, state {state}, reason {reason})")
@@ -169,10 +176,13 @@ class Motion:
 
     def sample(self, label, goal, duty):
         raw=self.read(0xa1,70)
+        return self.record(raw,label,goal,duty)
+
+    def record(self, raw, label, goal, duty, passive=False):
         row,errors=device.decode_snapshot(raw)
-        if raw[:4]!=b"DS\2\0" or any((row[0]-t)&0xffffffff > 60_000 for t in (row[1],row[3])):
+        if raw[:4]!=b"DS\2\0" or (not passive and any((row[0]-t)&0xffffffff > 60_000 for t in (row[1],row[3]))):
             raise ValueError("Stale device-time shaft measurement")
-        if self.errors is not None and errors!=self.errors:
+        if not passive and self.errors is not None and errors!=self.errors:
             raise ValueError("Encoder acquisition errors increased")
         self.errors=errors
         edge,pwm_seq,pwm=struct.unpack_from("<IIh",raw,60)
@@ -190,10 +200,13 @@ class Motion:
             self.run.plot_sample(label,row,native,goal,pwm)
         return rec
 
-    def move(self, goal, speed, label):
+    def move(self, goal, speed, label, observe=None):
         if not self.run.lo<=goal<=self.run.hi:
             raise ValueError("Target outside approved calibration travel")
-        initial=self.sample(label,goal,0)["native"]
+        initial_row=self.sample(label,goal,0)
+        if observe is not None:
+            observe(initial_row)
+        initial=initial_row["native"]
         self.seq+=1
         self._command(struct.pack("<BIHhH",2,self.token,self.seq,goal-self.origin,speed),2)
         deadline=time.monotonic()+abs(goal-initial)/speed+1.0
@@ -202,7 +215,10 @@ class Motion:
             if time.monotonic()-self.last_renewal>=.080:
                 self.seq+=1
                 self._command(struct.pack("<BIH",4,self.token,self.seq),2)
-            rows.append(self.sample(label,goal,0))
+            row=self.sample(label,goal,0)
+            rows.append(row)
+            if observe is not None:
+                observe(row)
         status=self.read(0xa5,32)
         if status[10]!=2 or status[11] or not rows:
             raise ValueError("Servo stopped before the end of the move")
