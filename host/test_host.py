@@ -267,6 +267,62 @@ class Tests(unittest.TestCase):
         trace.append((tick,tick,raw,tick,1900))
         self.assertEqual(trace.view()['turns'],dict(motor=0,output=0,origin='gap'))
 
+    def test_captured_output_zero_controls_frame_and_survives_csv_replay(self):
+        trace = Trace(3)
+        for tick, angle, zero in ((1,1177,None),(2,1177,85),(3,84,85)):
+            trace.append((tick,tick,0,tick,angle),output_zero=zero)
+        mixed = trace.view()
+        self.assertEqual(mixed["output_frame"], "sensor")
+        self.assertEqual(mixed["points"][1][3], 1177*360/4096)
+        self.assertEqual(load_trace(trace.csv()).view()["points"], mixed["points"])
+        trace.append((4,4,0,4,85),output_zero=85)
+        view = trace.view()
+        self.assertEqual(view["output_frame"], "servo")
+        self.assertEqual([p[3] for p in view["points"]], [1092*360/4096,4095*360/4096,0])
+        restored = load_trace(trace.csv()).view()
+        self.assertEqual(restored["output_frame"], "servo")
+        self.assertEqual([p[3] for p in restored["points"]], [p[3] for p in view["points"]])
+        self.assertIn("1177,85", trace.csv())
+        changed = trace.segment
+        trace.append((5,5,0,5,85),output_zero=19)
+        self.assertEqual(trace.segment, changed+1)
+        self.assertEqual(trace.view()["points"][-1][3], 66*360/4096)
+        with self.assertRaisesRegex(ValueError, "output encoder zero"):
+            load_trace("tick_6MHz,motor_tick,motor_unwrapped,output_tick,output_raw,output_zero\n0,0,0,0,0,4096")
+
+    def test_preview_keeps_wrap_and_output_zero_extrema(self):
+        trace = Trace(100)
+        for tick in range(100):
+            phase = 16383 if tick == 45 else 1 if tick == 46 else 5000
+            raw = 84 if tick == 60 else 85 if tick == 61 else 900
+            trace.append((tick,tick,tick*16384+phase,tick,raw),output_zero=85)
+        points = trace.view(8)["points"]
+        self.assertEqual({p[1]%360 for p in points}, {phase*360/16384 for phase in (1,5000,16383)})
+        self.assertEqual({p[3] for p in points}, {n*360/4096 for n in (0,815,4095)})
+
+    def test_preview_output_travel_uses_every_acquisition_and_resets_at_gaps(self):
+        trace = Trace(100)
+        # Seven turns forward then seven back to the same phase. A sparse
+        # phase-only preview cannot recover the direction or number of turns.
+        moves = [*range(29), *range(27,-1,-1)]
+        for i, quarter_turns in enumerate(moves):
+            raw = (500 + 1024*quarter_turns) % 4096
+            trace.append((i,i,i,i,raw),output_zero=85)
+        for i in range(5):
+            tick = 2_000_000 + i
+            trace.append((tick,tick,i,tick,(1800-i*1024)%4096),output_zero=85)
+        preview = trace.view(10)["points"]
+        self.assertEqual(len(preview), len({p[0] for p in preview}))
+        self.assertLessEqual(len(preview), 10)
+        for p in preview:
+            tick = round(p[0]*6_000_000)
+            expected = moves[tick]*90 if p[4] == 0 else -(tick-2_000_000)*90
+            self.assertEqual(p[7], expected)
+            self.assertEqual(p[5:7], (None, None))
+        self.assertEqual(max(p[7] for p in preview), 7*360)
+        self.assertEqual(preview[-1][7], -360)
+        self.assertEqual([p[7] for p in load_trace(trace.csv()).view(10)["points"]], [p[7] for p in preview])
+
     def test_servo_kinematics_clock_validity_and_csv_replay(self):
         trace = Trace(5)
         trace.append((MASK-1,MASK-2,100,MASK-2,200))

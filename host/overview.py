@@ -11,6 +11,20 @@ def signed(word, sign):
     return -(word & (sign-1)) if word & sign else word & (sign-1)
 
 
+def output_zero(word):
+    """Decode STS register 31 exactly as the GD32 position_delinearize routine."""
+    value = word if word < 0x8000 else word - 0x10000
+    if value < 2048:
+        return value % 4096
+    if value < 4096:
+        return (2048 - value) % 4096
+    if value < 6144:
+        return value - 2048
+    if value < 8192:
+        return (4096 - value) % 4096
+    return 0
+
+
 def read(port, dev):
     node=dev["id"]
     board=bool(dev.get("uid") and dev.get("board")==1)
@@ -31,6 +45,10 @@ def read(port, dev):
                 current=None if board and byte(18)&32 else signed(word(69),0x8000),
                 current_peak=word(73) if board and not byte(18)&32 else None,
                 load=signed(word(60),0x400),voltage=byte(62)/10,temperature=byte(63),loop=None)
+    # The DS output sample already includes the configured encoder direction.
+    # In normal position mode its physical zero is the only change of frame.
+    result["output_zero"] = (output_zero(word(31)) if board and dev.get("output") == 2 and byte(33) == 0 and
+                             not byte(18) & 0x10 else None)
     if dev.get("caps",0)&4:
         dual=read_registers(port,node,0xa0,40,allow_alarm_status=True)
         if len(dual)!=40 or dual[:3]!=b"DF\x01" or dual[4]>1:

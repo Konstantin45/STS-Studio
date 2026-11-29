@@ -152,13 +152,16 @@ class Session:
                         except TimeoutError:
                             continue
                     elif self.selected is not None and self.failures < 3:
-                        row, self.details = device.sample(self.serial, self.devices[self.selected])
+                        dev = self.devices[self.selected]
+                        identity_changed = (self.overview.get("id") != dev["id"] or
+                                            self.overview.get("uid") not in (None, dev.get("uid")))
+                        if dev.get("model") == "9.3" and (identity_changed or
+                                self.view == "monitor" and time.monotonic() >= self.next_overview):
+                            self.refresh_overview()
+                        row, self.details = device.sample(self.serial, dev)
                         if row is not None:
                             motion = self.details.get("kinematics", False if "kinematics_error" in self.details else None)
-                            self.trace.append(row, native_motion=motion)
-                        dev=self.devices[self.selected]
-                        if self.view=="monitor" and dev.get("model")=="9.3" and time.monotonic()>=self.next_overview:
-                            self.refresh_overview()
+                            self.trace.append(row, native_motion=motion, output_zero=self.overview.get("output_zero"))
                         self.failures = 0
                         self.error = ""
                 except (OSError, ValueError) as exc:
@@ -351,6 +354,8 @@ class Session:
                     self.registers = None
                     self.refresh_overview()
                 else:
+                    if command == "register_set":
+                        self.overview = {}  # Re-read the coordinate frame before the next sample.
                     self.registers = controls.execute(self, "registers", {"id": args["id"]})
                 self.revision += 1
                 return result
@@ -392,6 +397,7 @@ class Session:
                 self.registers = None
                 self.joint = None
                 self.selected, self.trace, self.details = None, Trace(2048), {}
+                self.overview = {}
                 self.error, self.failures = "", 0
             elif command == "select":
                 node = integer(args.get("id"), 0, 253, "ID")

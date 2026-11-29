@@ -1,0 +1,124 @@
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const path = require('node:path');
+const {test} = require('node:test');
+const vm = require('node:vm');
+
+const source = readFileSync(path.join(__dirname, '../static/shaft-chart.js'), 'utf8');
+const chart = vm.runInNewContext(source + '\nShaftChart', {
+  document: {documentElement: {}}, window: {devicePixelRatio: 1},
+  getComputedStyle: () => ({getPropertyValue: name => name})
+});
+
+function plot(points, mode, selected = null) {
+  const labels = [], fills = [], dots = [], paths = {};
+  let current = [];
+  const ctx = {
+    scale() {}, save() {}, restore() {}, rect() {}, clip() {}, clearRect() {},
+    measureText: text => ({width: String(text).length * 6}),
+    fillText(text, x, y) { labels.push({text: String(text), color: this.fillStyle, x, y}); },
+    fillRect: (...rect) => fills.push(rect),
+    beginPath() { current = []; },
+    moveTo(x,y) { current.push({type: 'move', x, y}); },
+    lineTo(x,y) { current.push({type: 'line', x, y}); },
+    stroke() { (paths[this.strokeStyle] ??= []).push(...current); },
+    arc(x,y) { dots.push({x,y}); }, fill() {}
+  };
+  const canvas = {clientWidth: 750, clientHeight: 250, closest: () => null, getContext: () => ctx};
+  chart.draw(canvas, points, selected, mode);
+  return {labels, fills, dots, motor: paths['--motor'], output: paths['--output']};
+}
+
+const point = (index, motor, output, segment = 0) => [index / 10, motor, index / 10, output, segment];
+const types = path => path.map(vertex => vertex.type);
+function axis(labels, shaft) {
+  return labels.filter(label => label.color === '--' + shaft && label.text.endsWith('°'))
+    .map(({text, x, y}) => ({value: parseFloat(text.replaceAll(',', '').replace('−','-')), x, y}));
+}
+function near(actual, expected, tolerance = 1e-7) {
+  assert.ok(Math.abs(actual - expected) <= tolerance, 'expected ' + actual + ' to equal ' + expected);
+}
+
+test('travel starts at zero and preserves signed motion against separate degree axes', () => {
+  const points = [point(0,350,358), point(1,1073,2), point(2,170,355)];
+  const {motor, output, labels, fills, dots} = plot(points);
+  for (const [shaft, path, expected] of [['motor',motor,[0,723,-180]], ['output',output,[0,4,-3]]]) {
+    assert.deepEqual(types(path), ['move','line','line']);
+    const ticks = axis(labels, shaft);
+    assert.ok(ticks.length >= 2, shaft + ' axis is missing');
+    const [a,b] = ticks;
+    const pixelsPerDegree = (b.y-a.y) / (b.value-a.value);
+    assert.ok(pixelsPerDegree < 0);
+    const zero = ticks.find(tick => tick.value === 0);
+    assert.ok(zero && Math.abs(path[0].y-zero.y) <= 6, shaft + ' does not start at zero');
+    for (let i=0; i<path.length; i++) near((path[i].y-path[0].y)/pixelsPerDegree, expected[i]);
+  }
+  assert.ok(axis(labels,'motor')[0].x < axis(labels,'output')[0].x);
+  assert.ok(labels.some(tick => tick.text.endsWith(' s')));
+  assert.equal(fills.length, 0);
+  assert.equal(dots.length, 0);
+});
+
+test('fit shows absolute phase and independently fits each shaft within a turn', () => {
+  const points = [point(0,-240,305),point(1,-239,335)];
+  const {motor, output, labels} = plot(points, 'fit');
+  const motorTicks = axis(labels, 'motor'), outputTicks = axis(labels, 'output');
+  assert.ok(motorTicks.length >= 2 && outputTicks.length >= 2);
+  for (const ticks of [motorTicks, outputTicks]) {
+    assert.ok(ticks.every(tick => tick.value >= 0 && tick.value <= 360));
+  }
+  assert.ok(Math.max(...motorTicks.map(t => t.value)) < Math.min(...outputTicks.map(t => t.value)));
+  for (const [ticks, path, phase] of [[motorTicks,motor,120],[outputTicks,output,305]]) {
+    const [a,b] = ticks;
+    const pixelY = a.y + (phase-a.value)*(b.y-a.y)/(b.value-a.value);
+    assert.ok(Math.abs(path[0].y-pixelY) <= 6, 'wrapped sample must agree with its axis');
+  }
+});
+
+test('full phase splits forward and reverse zero crossings at the same interpolated timestamp', () => {
+  const {motor, output, fills, dots, labels} = plot(
+    [point(0,358,358),point(1,362,2),point(2,358,358)], 'full');
+  assert.deepEqual(motor, output);
+  assert.deepEqual(types(motor), ['move','line','move','line','line','move','line']);
+  near(motor[1].x, (motor[0].x+motor[3].x)/2);
+  near(motor[1].x, motor[2].x);
+  near(motor[4].x, motor[5].x);
+  near(motor[1].y, motor[5].y);
+  assert.ok(motor[1].y < motor[2].y);
+  const degrees = labels.filter(t => t.text.endsWith('°')).map(t => parseFloat(t.text));
+  assert.equal(Math.min(...degrees), 0);
+  assert.equal(Math.max(...degrees), 360);
+  assert.equal(fills.length, 0);
+  assert.equal(dots.length, 0);
+});
+
+test('multi-turn phase uses measured travel for all forward and reverse seam crossings', () => {
+  const points = [point(0,30,100),point(1,810,105),point(2,30,100)];
+  for (const mode of ['fit','full']) {
+    const {motor, fills, dots} = plot(points, mode);
+    const seams = [];
+    for (let i=1; i<motor.length; i++) {
+      if (motor[i].type !== 'move') continue;
+      near(motor[i-1].x, motor[i].x);
+      seams.push([motor[i].x, Math.sign(motor[i].y-motor[i-1].y)]);
+    }
+    assert.deepEqual(seams.map(([,direction]) => direction), [1,1,-1,-1]);
+    const halfWidth = (motor.at(-1).x-motor[0].x)/2;
+    const expected = [(360-30)/780,(720-30)/780,1+(810-720)/780,1+(810-360)/780];
+    for (let i=0; i<expected.length; i++) near((seams[i][0]-motor[0].x)/halfWidth,expected[i]);
+    assert.equal(fills.length, 0);
+    assert.equal(dots.length, 0);
+  }
+});
+
+test('captures break the line and only the cursor or a singleton carries point marks', () => {
+  const points = [point(0,10,90),point(1,20,92),point(2,80,95,1),point(3,70,94,1)];
+  for (const mode of ['travel','fit','full']) {
+    const {motor,output,dots} = plot(points, mode);
+    assert.deepEqual(types(motor), ['move','line','move','line']);
+    assert.deepEqual(types(output), types(motor));
+    assert.equal(dots.length, 0);
+    assert.equal(plot(points,mode,1).dots.length, 2);
+    assert.equal(plot(points.slice(0,1),mode).dots.length, 2);
+  }
+});

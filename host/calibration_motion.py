@@ -183,7 +183,7 @@ class Motion:
                  applied_pwm=pwm,native=native)
         self.writer.writerow([label,goal,duty,*rec.values()])
         with self.session.lock:
-            self.session.trace.append(row)
+            self.session.trace.append(row, output_zero=(self.raw_origin-self.origin) % 4096)
             self.session.details=errors
             self.run.plot_sample(label,row,native,goal,pwm)
         return rec
