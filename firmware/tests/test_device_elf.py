@@ -543,6 +543,7 @@ assert active_bytes()==candidate
 print('ARM passed v1/v2 migration, independent switches, both feedforward signs, motor-phase and output wraps, zero-error hold, rigid-ramp bias freeze, current/PWM caps and stale/changed-frame shutdown.')
 
 # Run an ordinary addressed WRITE through the same side-effect callback as the UART.
+native_initial_ram=bytes(m.mem_read(0x20000000,4096))
 pid=symbols['pid_state_arr']
 pc=symbols['pwm_ctrl_arr']
 native_motor=symbols['motor_ctrl_arr']
@@ -583,4 +584,8 @@ m.mem_write(pc+4,struct.pack('<hh',-7,-11));m.mem_write(pc+20,struct.pack('<h',-
 call('pid_output_apply',pc)
 assert struct.unpack('<HHH',m.mem_read(sr+56,6))==(0x8005,0x8007,0x40b)
 assert struct.unpack('<HH',m.mem_read(sr+67,4))==(401,0x8012)
+native_write(40,bytes(1));native_tick()
+assert bank(40,1)==bytes(1)
+# The maintenance integration continues with the released servo and its active profile.
+m.mem_write(0x20000000,native_initial_ram)
 print('Compiled UART passed zero-command arming, cancellation on a back-to-back write, signed speed and atomic relative step/limit.')

@@ -2,6 +2,8 @@
 const ShaftChart = (() => {
   const motor = '#08796a', output = '#ae4a1e';
   const scales = new WeakMap();
+  const fullScale = {min: 0, max: 360};
+  const singleTurn = degrees => ((degrees % 360) + 360) % 360;
 
   function range(values, key, previous) {
     const lo = Math.min(...values), hi = Math.max(...values);
@@ -15,7 +17,7 @@ const ShaftChart = (() => {
     };
   }
 
-  function draw(canvas, points, selected, key) {
+  function draw(canvas, points, selected, key, fullTurn = false) {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -31,13 +33,13 @@ const ShaftChart = (() => {
       return;
     }
     const old = scales.get(canvas);
-    const left = range(points.map(p => p[1]), key, old?.left);
-    const right = range(points.map(p => p[3]), key, old?.right);
+    const left = fullTurn ? fullScale : range(points.map(p => p[1]), key, old?.left);
+    const right = fullTurn ? fullScale : range(points.map(p => p[3]), key, old?.right);
     const axisWidth = bounds => {
       const labels = [bounds.min, bounds.max].map(v => label(v, bounds));
       return Math.max(...labels.map(value => c.measureText(value).width)) + 10;
     };
-    const xLeft = axisWidth(left), xRight = width - axisWidth(right);
+    const xLeft = axisWidth(left), xRight = width - (fullTurn ? 10 : axisWidth(right));
     const top = 10, bottom = height - 23;
     const times = points.flatMap(p => [p[0], p[2]]);
     const start = Math.min(...times), end = Math.max(...times);
@@ -55,10 +57,12 @@ const ShaftChart = (() => {
     for (let i = 0; i <= 4; i++) {
       const part = i / 4, row = bottom - part * (bottom - top);
       grid(xLeft, row, xRight, row);
-      c.textAlign = 'right'; c.fillStyle = motor;
+      c.textAlign = 'right'; c.fillStyle = fullTurn ? '#516661' : motor;
       c.fillText(label(left.min + part * (left.max-left.min), left), xLeft - 5, row + 3);
-      c.textAlign = 'left'; c.fillStyle = output;
-      c.fillText(label(right.min + part * (right.max-right.min), right), xRight + 5, row + 3);
+      if (!fullTurn) {
+        c.textAlign = 'left'; c.fillStyle = output;
+        c.fillText(label(right.min + part * (right.max-right.min), right), xRight + 5, row + 3);
+      }
     }
     const divisions = width < 500 ? 3 : 6;
     for (let i = 0; i <= divisions; i++) {
@@ -76,18 +80,31 @@ const ShaftChart = (() => {
     for (const [time, bounds, color, dash] of [[2,right,output,[]],[0,left,motor,[4,4]]]) {
       c.lineWidth = 1.8; c.strokeStyle = color; c.setLineDash(dash); c.beginPath();
       let prior;
+      const isolated = [];
+      let joined = false;
       for (const point of points) {
-        const xx = x(point[time]), yy = y(point[time+1], bounds);
-        const wrap = time === 2 && prior && Math.abs(point[3] - prior[3]) > 180;
-        if (!prior || prior[4] !== point[4] || wrap) c.moveTo(xx, yy);
-        else c.lineTo(xx, yy);
+        const raw = point[time + 1];
+        const xx = x(point[time]), yy = y(fullTurn ? singleTurn(raw) : raw, bounds);
+        const wrap = prior && (time === 2 ? Math.abs(raw - prior[3]) > 180 :
+          fullTurn && Math.floor(raw / 360) !== Math.floor(prior[1] / 360));
+        if (!prior || prior[4] !== point[4] || wrap) {
+          if (prior && !joined) isolated.push(prior);
+          c.moveTo(xx, yy);
+          joined = false;
+        } else {
+          c.lineTo(xx, yy);
+          joined = true;
+        }
         prior = point;
       }
       c.stroke();
-      if (cursor || points.length === 1) {
-        const point = cursor || points[0];
-        c.fillStyle = color; c.beginPath();
-        c.arc(x(point[time]), y(point[time+1], bounds), 3, 0, Math.PI * 2); c.fill();
+      if (!joined && prior) isolated.push(prior);
+      if (cursor) isolated.push(cursor);
+      c.fillStyle = color;
+      for (const point of isolated) {
+        const raw = point[time + 1], yy = y(fullTurn ? singleTurn(raw) : raw, bounds);
+        c.beginPath();
+        c.arc(x(point[time]), yy, point === cursor ? 3 : 1.6, 0, Math.PI * 2); c.fill();
       }
     }
   }
@@ -102,5 +119,5 @@ const ShaftChart = (() => {
     for (let i = 1; i < points.length; i++) if (distance(points[i]) < distance(points[best])) best = i;
     return best;
   }
-  return {draw, nearest, fit: canvas => scales.delete(canvas)};
+  return {draw, nearest, singleTurn, fit: canvas => scales.delete(canvas)};
 })();
