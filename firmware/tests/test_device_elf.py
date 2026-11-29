@@ -367,6 +367,7 @@ assert motion(5,903)[3]==0 and not m.mem_read(sr+40,1)[0]
 print('Compiled ARM passed bounded native motion, signed duty, sequence replay, travel stop, IRQ deadline across wrap, stale sensors and released restoration.')
 
 # Run an ordinary addressed WRITE through the same side-effect callback as the UART.
+native_initial_ram=bytes(m.mem_read(0x20000000,4096))
 pid=symbols['pid_state_arr']
 pc=symbols['pwm_ctrl_arr']
 native_motor=symbols['motor_ctrl_arr']
@@ -407,4 +408,8 @@ m.mem_write(pc+4,struct.pack('<hh',-7,-11));m.mem_write(pc+20,struct.pack('<h',-
 call('pid_output_apply',pc)
 assert struct.unpack('<HHH',m.mem_read(sr+56,6))==(0x8005,0x8007,0x40b)
 assert struct.unpack('<HH',m.mem_read(sr+67,4))==(401,0x8012)
+native_write(40,bytes(1));native_tick()
+assert bank(40,1)==bytes(1)
+# The maintenance integration continues with the released servo and its active profile.
+m.mem_write(0x20000000,native_initial_ram)
 print('Compiled UART passed zero-command arming, cancellation on a back-to-back write, signed speed and atomic relative step/limit.')
