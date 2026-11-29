@@ -1,5 +1,6 @@
 """Exercise Studio's real return worker against a clocked, addressed fake. No serial port."""
 import json
+import io
 import os
 from pathlib import Path
 import struct
@@ -83,6 +84,19 @@ class Servo:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_rejected_arm_does_not_stop_another_owner(self):
+        servo=Servo()
+        servo.state,servo.token=1,1234
+        shared=SimpleNamespace(serial=servo,selected=3,closed=threading.Event(),lock=threading.RLock())
+        run=SimpleNamespace(session=shared,node=3,uid=servo.uid,lo=990,hi=1010,cap=32,stop=threading.Event())
+        with patch("device.send_write") as write, patch("device.read_registers",servo.read):
+            motion=workflow.Motion(run,io.StringIO())
+            motion.token=5678
+            with self.assertRaisesRegex(ValueError,"rejected"):
+                with motion: self.fail("Foreign ARM accepted")
+            self.assertEqual(write.call_count,1)
+            self.assertFalse(motion.armed)
+
     def test_reference_capture_saves_uid_bound_mount_on_host(self):
         uid=Servo.uid
         regs=bytearray(71)

@@ -283,17 +283,24 @@ function render() {
   );
   const maintenance = maint.state === 'running';
   const motion = Boolean(d && d.caps & 16);
+  const trials = Boolean(d && d.caps & 32);
+  const mounted = $('fixture').value === 'mounted';
+  for (const option of $('stage').options) {
+    option.disabled = (mounted && option.value !== 'returns') ||
+      (Boolean(d) && !trials && ['sequence', 'rotor'].includes(option.value));
+  }
   fields($('cal-detail'), [
     ['Timed capture', d && d.timed ? 'Available' : d ? 'Unavailable' : 'Awaiting device'],
     ['Persistent calibration', capable ? 'Supported' : 'Unavailable'],
-    ['Device-timed motion', motion ? 'Supported' : d ? 'Unavailable' : 'Awaiting device']
+    ['Device-timed motion', motion ? 'Supported' : d ? 'Unavailable' : 'Awaiting device'],
+    ['Temporary profile trials', trials ? 'Supported' : d ? 'Unavailable' : 'Awaiting device']
   ]);
   if ($('profile-actions')) {
     $('profile-box').hidden = !capable;
     $('profile-details').hidden = !report;
     $('profile-save').disabled = !report;
-    $('profile-apply').disabled = !(report && candidate && candidate.uid === d?.uid);
-    $('profile-rollback').disabled = !(
+    $('profile-apply').disabled = active || maintenance || !(report && candidate && candidate.uid === d?.uid);
+    $('profile-rollback').disabled = active || maintenance || !(
       report &&
       report.previous_generation != null &&
       report.previous_generation !== 0
@@ -396,7 +403,9 @@ function render() {
       cal.state !== 'unavailable' &&
       !maintenance
   );
-  $('calibrate').disabled = !canCal || active;
+  const stageAvailable = !$('stage').selectedOptions[0]?.disabled;
+  $('calibrate').disabled = !canCal || !stageAvailable || active || Boolean(state.scanning);
+  $('stage').disabled = $('fixture').disabled = $('radius').disabled = active || maintenance;
   $('stop-run').disabled = !active;
   const progress = Math.max(
     0,
@@ -405,9 +414,10 @@ function render() {
   $('cal-progress').value = progress;
   $('cal-progress').hidden = !cal.run_id;
   $('run-state').textContent =
-    [cal.phase, cal.message].filter(Boolean).join(' · ') ||
+    [cal.run_id ? 'ID ' + cal.id : null, cal.phase, cal.message].filter(Boolean).join(' · ') ||
     (!canCal
       ? 'Requires firmware with device-timed calibration commands.'
+      : !stageAvailable ? 'Choose a stage supported by this servo and fixture.'
       : 'Ready to start from the current position.');
   fields(
     $('run-metrics'),
