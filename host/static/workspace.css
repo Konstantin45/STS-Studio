@@ -98,10 +98,6 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 .chart-actions, .shaft-legend { display: flex; align-items: center; gap: 6px; }
 .shaft-legend { justify-content: space-between; font-size: 12px; margin-bottom: 5px; }
 .shaft-legend strong { margin-left: 6px; font-size: 17px; font-variant-numeric: tabular-nums; }
-.shaft-legend small, .shaft-rates { font-size: 11px; font-variant-numeric: tabular-nums; }
-.shaft-legend small { margin-left:4px; }
-.shaft-rates { margin-top:2px; }
-#motion-source {font-size:11px; font-weight:500; letter-spacing:0; color:var(--muted);}
 .shaft-legend > :last-child { text-align:right; }
 #monitor .card-head:has(.chart-actions), .chart-actions { flex-wrap:wrap; }
 .chart-actions button { white-space:nowrap; }

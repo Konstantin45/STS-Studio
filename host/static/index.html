@@ -52,32 +52,37 @@
                   <span class="ov-handle" aria-hidden="true"></span>
                   <span class="ov-center"><small>Target</small><strong id="ov-angle-value">—</strong><small id="ov-angle-actual">Actual —</small></span>
                 </div>
+                <div class="ov-turn-reading" title="Net output revolutions since the encoder started tracking">
+                  <span id="ov-actual-turns-label">Actual turns</span><strong id="ov-actual-turns" aria-labelledby="ov-actual-turns-label">—</strong>
+                </div>
                 <label class="ov-fader-label">
                   <input id="ov-fader" type="range" min="1" max="359" step="1" value="6" disabled aria-label="Speed for next move" title="Speed for the next move" aria-orientation="vertical" />
                 </label>
                 <label id="ov-target-field"><span id="ov-target-label">Target (°)</span><input id="ov-target" form="ov-motion" type="number" min="0" max="359" step="1" value="0" required /></label>
+                <label id="ov-turns-field"><span>Turns</span><input id="ov-turns" form="ov-motion" type="number" min="-2047" max="2047" step="1" value="0" required disabled title="Extra output turns per Enter. Positive and negative values choose the direction to the final angle." /></label>
                 <label id="ov-speed-field"><span id="ov-speed-label">Speed (°/s)</span><input id="ov-speed" form="ov-motion" type="number" min="1" max="359" step="1" value="6" required /></label>
               </div>
               <div class="ov-fields">
-            <div class="overview-commands">
-              <form id="ov-motion">
-                <button type="button" id="ov-torque" class="outline" aria-label="Torque" aria-pressed="mixed" disabled><span class="switch-track" aria-hidden="true"></span>Torque <strong id="ov-torque-state">—</strong></button>
-                <button type="button" id="ov-route" class="outline" aria-label="Shortest path" aria-pressed="false" disabled><span id="ov-route-icon" aria-hidden="true">↔</span><span id="ov-route-name">Scale</span></button>
-                <button id="ov-go" class="primary" hidden>Set drive</button>
-              </form>
-              <form id="ov-mode-form">
-                <label>Operating mode<select id="ov-mode">
-                  <option value="0">Position</option><option value="1">Speed</option><option value="2">PWM</option>
-                  <option value="3">Multi-turn</option><option value="4">Current</option>
-                </select></label><button class="outline" id="ov-mode-apply">Set mode</button>
-              </form>
-            </div>
-            <div class="overview-settings">
-              <form id="ov-loop-form"><label>Position loop (RAM)<select id="ov-loop"><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label><button class="outline" id="ov-loop-apply">Switch loop</button></form>
-              <form id="ov-setting-form"><label>Drive setting<select id="ov-setting"><option value="48">Drive limit (%)</option><option value="41">Acceleration (STS)</option></select></label>
-                <label><span class="sr-only">Setting value</span><input id="ov-setting-value" type="number" min="0" max="100" step=".1" required /></label><button class="outline" id="ov-setting-apply">Apply</button></form>
-              <span id="ov-hint"></span>
-            </div>
+                <div class="overview-commands">
+                  <form id="ov-motion">
+                    <button type="button" id="ov-route" class="outline" aria-label="Shortest path" aria-pressed="false" disabled><span id="ov-route-icon" aria-hidden="true">↔</span><span id="ov-route-name">Scale</span></button>
+                    <button id="ov-go" class="primary" hidden>Set drive</button>
+                  </form>
+                  <label>Operating mode<select id="ov-mode" disabled>
+                    <option value="0">Position</option><option value="1">Speed</option><option value="2">PWM</option>
+                    <option value="3">Multi-turn</option><option value="4">Current</option>
+                  </select></label>
+                  <div class="ov-drive-actions" role="group" aria-label="Motor drive">
+                    <button type="button" id="ov-enable" class="outline" disabled>Enable</button>
+                    <button type="button" id="ov-stop" class="outline" title="Stop and release torque" disabled>Stop</button>
+                  </div>
+                </div>
+                <div class="overview-settings">
+                  <label>Position loop (RAM)<select id="ov-loop" disabled><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label>
+                  <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option value="41">Acceleration (STS)</option></select></label>
+                    <label><span class="sr-only">Setting value</span><input id="ov-setting-value" type="number" min="0" max="100" step=".1" required disabled /></label></form>
+                  <span id="ov-hint"></span>
+                </div>
               </div>
             </div>
             <div class="overview-telemetry">
@@ -92,13 +97,12 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h3>Shaft angles <small id="motion-source" hidden></small></h3>
+                <h3>Shaft angles</h3>
                 <p id="trace-name">No recording loaded</p>
               </div>
               <div class="chart-actions">
                 <div class="angle-scale" role="group" aria-label="Vertical angle scale">
-                  <button type="button" id="shaft-travel" aria-pressed="true" title="Continuous angular travel from the first reading of each visible segment">Travel</button>
-                  <button type="button" id="fit-y" aria-pressed="false" title="Fit each shaft to its visible single-turn angles">Fit Y</button>
+                  <button type="button" id="fit-y" aria-pressed="true" title="Fit each shaft to its visible single-turn angles">Fit Y</button>
                   <button type="button" id="full-turn" aria-pressed="false" title="Show each shaft on a fixed single-turn scale">0–360°</button>
                 </div>
                 <button id="pause" class="outline" disabled>Pause view</button>
@@ -113,13 +117,11 @@
             </div>
             <div class="graphs">
               <div class="shaft-legend">
-                <div class="trace-0"><span><b id="motor-axis">Motor · left</b><strong id="motor" title="Current single-turn angle">—</strong></span>
-                  <small id="motor-turns"></small><div class="shaft-rates" id="motor-rates"></div></div>
-                <div class="trace-1"><span><b id="output-axis">Output · right</b><strong id="output" title="Current single-turn angle">—</strong></span>
-                  <small id="output-turns"></small><div class="shaft-rates" id="output-rates"></div></div>
+                <div class="trace-0"><span><b>Motor</b><strong id="motor" title="Current single-turn angle">—</strong></span></div>
+                <div class="trace-1"><span><b id="output-axis">Output</b><strong id="output" title="Current single-turn angle">—</strong></span></div>
               </div>
               <canvas id="shaft-chart" role="img" tabindex="0" aria-describedby="cursor"
-                aria-label="Angular travel in degrees, motor on the left axis and output on the right. Use arrow keys to inspect samples."></canvas>
+                aria-label="Motor and output angles in degrees, with separate vertical scales. Use arrow keys to inspect samples."></canvas>
               <output id="cursor" class="plot-cursor" hidden></output>
             </div>
           </div>

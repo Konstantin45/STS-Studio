@@ -233,6 +233,23 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_trace("bad\n1")
 
+    def test_chart_window_applies_before_thinning_and_leaves_full_export_available(self):
+        trace = Trace(1000)
+        for i in range(401):
+            tick = i * 600000
+            raw = 2000 if i < 100 else 101 if i == 123 else 100
+            trace.append((tick, tick, 0, tick, raw), output_zero=None if i < 100 else 100)
+        recent = trace.view(32, last_seconds=30)
+        self.assertEqual(recent["seconds"], 40)
+        self.assertEqual(recent["points"][0][0], 10)
+        self.assertEqual(recent["points"][-1][0], 40)
+        self.assertEqual(recent["output_frame"], "servo")
+        self.assertEqual({p[3] for p in recent["points"]}, {0, 360 / 4096})
+        self.assertEqual(trace.view(32, last_seconds=30), recent)
+        self.assertEqual(trace.view(32)["points"][0][0], 0)
+        self.assertEqual(trace.view(32)["output_frame"], "sensor")
+        self.assertEqual(len(trace.csv().splitlines()), 402)
+
     def test_single_sample_spikes_remain_in_a_sliding_monitor_window(self):
         trace = Trace(2048)
         for tick in range(2048 + 12):

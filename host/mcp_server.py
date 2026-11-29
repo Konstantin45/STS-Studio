@@ -70,9 +70,13 @@ SPECS = {
         ["id", "position", "speed"],
     ),
     "move_routed": (
-        "Move one held servo to a single-turn target. Scale follows the numbered scale. Shortest can cross zero on supported full-turn servos.",
+        "Move one held position servo. Scale follows the numbered scale. Shortest takes the shorter arc. "
+        "Turns adds the signed number of full output revolutions from the current position, then reaches the target "
+        "in the same direction. For turns, supply a unique request UUID per intended move and reuse it on retries.",
         {"id": INTEGER, "uid": STRING, "position": INTEGER, "speed": INTEGER,
-         "route": {"type": "string", "enum": ["scale", "shortest"]}},
+         "route": {"type": "string", "enum": ["scale", "shortest", "turns"]},
+         "turns": {"type": "integer", "minimum": -2047, "maximum": 2047, "not": {"const": 0}},
+         "request_id": {"type": "string", "format": "uuid"}},
         ["id", "position", "speed", "route"],
     ),
     "release": ("Release torque and read back the torque register.", {"id": INTEGER}, ["id"]),

@@ -3,7 +3,7 @@
 import secrets
 import struct
 
-from device import probe, read_registers, require_free_id, send_write
+from device import probe, read_registers, require_free_id, send_write, supports_relative_turns
 
 # (name, size, permitted interval). Raw bytes remain available for undocumented fields.
 FIELDS = {
@@ -70,24 +70,36 @@ def checked(port, node, address, value, length):
         raise OSError(f"Register {address} readback differed.")
 
 
-def routed_move(port, node, uid, goal, speed, route):
+def routed_move(port, node, uid, goal, speed, route, turns=0):
     token = secrets.randbelow(0xffffffff) + 1
-    payload = struct.pack("<BI12sHH", int(route == "shortest"), token, uid, goal, speed)
+    kind = {"scale": 0, "shortest": 1, "turns": 2}[route]
+    payload = struct.pack("<BI12sHH", kind, token, uid, goal, speed)
+    if turns:
+        payload += struct.pack("<h", turns)
+    size = 20 if turns else 16
     try:
         send_write(port, node, 0xA9, payload)
-        status = read_registers(port, node, 0xA9, 16)
-        if len(status) != 16:
+        status = read_registers(port, node, 0xA9, size)
+        if len(status) != size:
             raise OSError("Incomplete routed move readback.")
-        magic, result, echoed, unwrapped, target, velocity = struct.unpack("<3sBIiHH", status)
+        magic, result, echoed, unwrapped, target, velocity = struct.unpack_from("<3sBIiHH", status)
         if magic != b"RT\x01" or echoed != token:
             raise OSError("Could not confirm this routed move.")
         if result == 0:
             if (target, velocity) != (goal, speed) or (unwrapped - goal) % 4096:
                 raise OSError("Routed target readback differed.")
+            response = dict(id=node, torque=1, target=goal, speed=speed, route=route, unwrapped_target=unwrapped)
+            if turns:
+                anchor, = struct.unpack_from("<i", status, 16)
+                direction = 1 if turns > 0 else -1
+                tail = direction * ((direction * (goal - anchor)) % 4096)
+                if unwrapped != anchor + turns * 4096 + tail:
+                    raise OSError("Relative turn count or direction readback differed.")
+                response.update(turns=turns, start_position=anchor)
             native = read_registers(port, node, 42, 6)
-            if native[:2] != payload[-4:-2] or native[4:] != payload[-2:]:
+            if native[:2] != payload[17:19] or native[4:] != payload[19:21]:
                 raise OSError("Native goal or speed readback differed after the routed move.")
-            return dict(id=node, torque=1, target=goal, speed=speed, route=route, unwrapped_target=unwrapped)
+            return response
     except (OSError, ValueError):
         # A lost acknowledgement makes movement uncertain. Never replay the route.
         checked(port, node, 40, 0, 1)
@@ -173,11 +185,18 @@ def execute(session, command, args):
         if read_registers(port,node,40,1,allow_alarm_status=True)!=b'\x00':
             raise OSError("Torque release did not verify.")
         return dict(id=node, torque=0)
+    route = args.get("route")
+    turns = args.get("turns", 0)
     if command == "move_routed":
-        if args.get("route") not in ("scale", "shortest"):
-            raise ValueError("Choose the scale or shortest route.")
+        if route not in ("scale", "shortest", "turns"):
+            raise ValueError("Choose the scale, shortest or turns route.")
     elif "route" in args:
         raise ValueError("Use move_routed to select the target route.")
+    if route == "turns":
+        if type(turns) is not int or not turns or abs(turns) > 2047:
+            raise ValueError("Turns must be a nonzero integer between -2047 and 2047.")
+    elif "turns" in args:
+        raise ValueError("Use the turns route for a relative turn command.")
     if command in ("hold", "move", "move_routed"):
         raw = read_registers(port, node, 0, 67)
     else:
@@ -253,12 +272,16 @@ def execute(session, command, args):
     speed = args.get("speed")
     if type(goal) is not int or not low <= goal <= high or type(speed) is not int or not 1 <= speed <= 4095:
         raise ValueError("Check target counts against the servo limits and speed against 1–4095.")
-    route = args.get("route")
     routed = bool(identity and identity[23] & 0x80)
+    if route == "turns":
+        if not supports_relative_turns(identity):
+            raise ValueError("This firmware does not advertise relative turn control.")
+        if (low, high) != (0, 4095) or raw[30] != 1 or raw[18] & 16:
+            raise ValueError("Relative turns require full 0–4095 limits and single-turn position feedback.")
     if route == "shortest" and not routed:
         raise ValueError("This firmware does not advertise shortest-route position control.")
     if route and routed:
-        return routed_move(port, node, identity[4:16], goal, speed, route)
+        return routed_move(port, node, identity[4:16], goal, speed, route, turns)
     try:
         checked(port, node, 46, speed, 2)
         checked(port, node, 42, goal, 2)

@@ -84,6 +84,7 @@ class Session:
         self.last_charted_run = None
         self.joint = None
         self.maintenance = {"state": "idle"}
+        self.relative_requests = set()
         self.updater = None
         if DEMO.is_file():
             self.recording("demo", DEMO.name, DEMO.read_text(encoding="utf8"))
@@ -240,6 +241,7 @@ class Session:
                 return dict(
                     source=self.source,
                     routed_moves=True,
+                    relative_turn_moves=True,
                     name=self.name,
                     view=self.view,
                     port=self.port_name,
@@ -257,7 +259,8 @@ class Session:
                     maintenance=self.maintenance,
                     analysis=analysis,
                     calibration=run,
-                    trace=self.trace.view(0) if live and args.get("compact") else self.trace.view(),
+                    trace=self.trace.view(0 if live and args.get("compact") else 2048,
+                                          last_seconds=30 if args.get("chart_window") else None),
                 )
             if command == "ports":
                 return {"ports": device.ports()}
@@ -311,18 +314,21 @@ class Session:
             if command == "controller_status":
                 import controller_settings
                 return controller_settings.read(self, args.get("id"))
+            relative_turns = command == "move_routed" and args.get("route") == "turns"
+            if relative_turns or (command == "drive_set" and args.get("mode") == 3):
+                key = args.get("request_id")
+                if not isinstance(key, str) or not 8 <= len(key) <= 128:
+                    raise ValueError("Give each relative move a unique request ID.")
+                if relative_turns:
+                    try:
+                        key = uuid.UUID(key)
+                    except ValueError:
+                        raise ValueError("Give each turns command a unique request UUID.") from None
+                if key in self.relative_requests:
+                    raise ValueError("This relative move was already requested. Read its state before issuing another.")
+                # A failed reply can follow an accepted physical move. Consume the ID before writing.
+                self.relative_requests.add(key)
             if command in ("overview_status","operating_mode_set","control_loop_set","drive_arm","drive_set"):
-                if command=="drive_set" and args.get("mode")==3:
-                    key=args.get("request_id")
-                    if not isinstance(key,str) or not 8<=len(key)<=128:
-                        raise ValueError("Give each relative move a unique request ID.")
-                    previous=getattr(self,"relative_requests",{})
-                    if key in previous:
-                        raise ValueError("This relative move was already requested. Read its state before issuing another.")
-                    previous[key]=True
-                    if len(previous)>1024:
-                        del previous[next(iter(previous))]
-                    self.relative_requests=previous
                 try:
                     result = overview.execute(self, command, args)
                 except (OSError, ValueError) as exc:

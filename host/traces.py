@@ -103,20 +103,27 @@ class Trace:
         self.raw.append(row)
         self.points.append(point)
 
-    def view(self, maximum=2048):
+    def view(self, maximum=2048, last_seconds=None):
         framed = bool(self.points) and self.known_zeros == len(self.points)
+        key = (maximum, last_seconds)
         if maximum == 0:
             points = []
-        elif self.preview is not None and self.preview[0] == maximum:
-            points = self.preview[1]
+        elif self.preview is not None and self.preview[0] == key:
+            _, points, framed = self.preview
         else:
-            source = list(self.points)
-            # A partially documented capture has one consistent sensor frame.
-            # Never project old measurements using another sample's settings.
+            cutoff = self.elapsed / TICK_HZ - last_seconds if last_seconds is not None else -math.inf
             if not framed and self.known_zeros:
-                source = [(*p[:3], raw[4] * 360 / 4096, *p[4:]) for p, raw in zip(source, self.raw)]
+                # Choose one coordinate frame using only the visible samples.
+                rows = [(p, raw, zero) for p, raw, zero in zip(self.points, self.raw, self.output_zeros)
+                        if max(p[0], p[2]) >= cutoff]
+                framed = bool(rows) and all(zero is not None for _, _, zero in rows)
+                source = [p if framed else (*p[:3], raw[4] * 360 / 4096, *p[4:]) for p, raw, _ in rows]
+            elif last_seconds is None:
+                source = list(self.points)
+            else:
+                source = [p for p in self.points if max(p[0], p[2]) >= cutoff]
             points = self._preview(source, maximum) if len(source) > maximum else source
-            self.preview = (maximum, points)
+            self.preview = (key, points, framed)
         turns = None
         if self.count:
             if len(self.points[-1]) > 5:

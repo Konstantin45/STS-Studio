@@ -103,6 +103,10 @@ def profile_support(description):
                 precision_mask=description[37] & 3 if extended else 0)
 
 
+def supports_relative_turns(description):
+    return bool(description and description[23] & 128 and description[38] & 2)
+
+
 def probe(port, node):
     model = read_registers(port, node, 3, 3)
     if model[-1] != node:
@@ -113,7 +117,7 @@ def probe(port, node):
             description = read_registers(port, node, 0xA2, 40)
         except (TimeoutError, ValueError):
             description = b""
-        if description[:4] == b"SC\x01\0" and description[35] == node:
+        if len(description) == 40 and description[:4] == b"SC\x01\0" and description[35] == node:
             flash, ram = struct.unpack_from("<HH", description, 16)
             board, motor, output, flags = description[20:24]
             generation, clock = struct.unpack_from("<II", description, 24)
@@ -126,6 +130,7 @@ def probe(port, node):
                 output=output,
                 caps=flags,
                 kinematics=bool(description[38] & 1),
+                relative_turns=supports_relative_turns(description),
                 generation=generation,
                 clock=clock,
                 chunk=description[34],

@@ -9,15 +9,20 @@
 .overview-telemetry strong { display:block; margin-top:2px; color:var(--ink); font:600 14px/1.3 Consolas,monospace; }
 .ov-position-work { display:flex; flex-wrap:wrap; align-items:center; padding:4px 10px; gap:8px 14px; }
 .ov-fields { flex:1 1 400px; min-width:0; }
-#ov-dials { display:grid; grid-template-columns:auto auto; align-items:center; justify-items:center; gap:3px 12px; padding:2px 4px; }
+#ov-dials { display:grid; grid-template-columns:auto auto auto; align-items:center; justify-items:center; gap:3px 8px; padding:2px 4px; }
 #ov-angle { grid-area:1 / 1; }
-.ov-fader-label { grid-area:1 / 2; }
+.ov-turn-reading { grid-area:1 / 2; display:grid; justify-items:center; gap:2px; font-size:11px; color:var(--muted); }
+#ov-actual-turns { font:600 18px/1.2 Consolas,monospace; color:var(--output); }
+.ov-fader-label { grid-area:1 / 3; }
 #ov-target-field { grid-area:2 / 1; }
-#ov-speed-field { grid-area:2 / 2; }
-#ov-dials label:has(input[type=number]) { justify-items:center; }
+#ov-turns-field { grid-area:2 / 2; }
+#ov-speed-field { grid-area:2 / 3; }
+#ov-dials label:has(input[type=number]) { align-self:start; justify-items:center; }
 #ov-dials input[type=number] { text-align:center; }
 #ov-dials .ov-fader-label[hidden],#ov-dials [hidden] { display:none; }
 #ov-dials.numeric-only { grid-template-rows:0 auto; gap:0 9px; }
+#ov-dials.numeric-only .ov-turn-reading { display:none; }
+#ov-dials.numeric-only #ov-speed-field { grid-column:2; }
 .ov-dial {
   --draft-angle:0deg; --actual-angle:0deg;
   width:112px; aspect-ratio:1; position:relative; border-radius:50%;
@@ -41,16 +46,17 @@
 .overview-commands,.overview-settings { padding:5px 3px; }
 .overview-settings { padding-top:0; align-items:center; }
 .overview-commands form,.overview-settings form { gap:4px 7px; }
+.ov-drive-actions { display:flex; gap:5px; margin-inline-start:auto; }
+#ov-enable,#ov-stop { font-weight:650; min-width:58px; }
+#ov-enable:enabled { background:var(--accent); border-color:var(--accent); color:white; }
+#ov-enable[data-held=true] { opacity:1; color:var(--accent); background:#e8f3ee; }
+#ov-stop:enabled { background:#a32925; border-color:#a32925; color:white; }
+#ov-stop::before { content:''; display:inline-block; width:7px; height:7px; background:currentColor; margin-right:5px; }
 #overview-console label { display:grid; gap:2px; color:var(--muted); font-size:11px; }
 #overview-console input,#overview-console select,#overview-console button { font-size:12px; min-height:27px; padding:3px 7px; }
 #overview-console input[type=number] { width:78px; }
-#ov-torque, #ov-route { display:inline-flex; align-items:center; gap:5px; }
+#ov-route { display:inline-flex; align-items:center; gap:5px; }
 #ov-route[hidden] { display:none; }
-#ov-torque .switch-track { width:24px; height:14px; border-radius:8px; background:#778582; position:relative; }
-#ov-torque .switch-track::after { content:''; position:absolute; top:2px; left:2px; width:10px; height:10px; background:white; border-radius:50%; }
-#ov-torque[aria-pressed=true] .switch-track { background:var(--accent); }
-#ov-torque[aria-pressed=true] .switch-track::after { left:12px; }
-#ov-torque[aria-pressed=mixed] .switch-track::after { left:7px; }
 #ov-route-icon { font-size:16px; line-height:1; }
 #trace-files { position:relative; margin:0; }
 #trace-files summary { list-style:none; cursor:pointer; color:var(--muted); padding:1px 6px; font-size:19px; line-height:1.1; }

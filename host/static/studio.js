@@ -24,9 +24,9 @@ let registerKey = '',
   tuningKey = '',
   analysisKey = '';
 let archiveScope = '', archiveData = [];
-const angleModes = {'shaft-travel':'travel', 'fit-y':'fit', 'full-turn':'full'};
+const angleModes = {'fit-y':'fit', 'full-turn':'full'};
 const storedMode = localStorage.getItem('shaft-view');
-let angleMode = Object.values(angleModes).includes(storedMode) ? storedMode : 'travel';
+let angleMode = Object.values(angleModes).includes(storedMode) ? storedMode : 'fit';
 function notice(message) {
   $('notification').textContent = message;
   $('notification').hidden = !message;
@@ -44,7 +44,9 @@ async function api(command, args = {}) {
 async function refresh() {
   const previous = state?.analysis;
   const known = previous && !previous.deferred ? [previous.run_id,previous.state] : null;
-  const next = await api('state', {compact:true, known_analysis:known});
+  const next = await api('state', {compact:true, known_analysis:known, chart_window:true});
+  // Running hosts from before chart windows still return the full preview.
+  next.trace.points = ShaftChart.recentPoints(next.trace.points, next.trace.seconds);
   // An already running host can still report the former register view.
   if (next.view === 'control') next.view = 'devices';
   if (next.analysis?.deferred && known && next.analysis.run_id===known[0] && next.analysis.state===known[1])
@@ -99,8 +101,7 @@ function render() {
   if (state.view && $(state.view).hidden) showTab(state.view);
   const live = state.source === 'live',
     t = paused && frozen ? frozen : state.trace,
-    points = t.points,
-    p = points.at(-1);
+    points = t.points;
   const names = {
     demo: 'Recorded demo',
     file: 'Imported recording',
@@ -126,51 +127,21 @@ function render() {
   $('trace-name').hidden = live;
   $('trace-name').textContent = state.name || 'No recording loaded';
   const servoFrame = t.output_frame === 'servo';
-  $('output-axis').textContent = servoFrame ? 'Output · right' : 'Output sensor · right';
+  $('output-axis').textContent = servoFrame ? 'Output' : 'Output sensor';
   $('output-axis').title = servoFrame ? 'Same zero as the position dial' : 'Output encoder zero';
-  const plot = ShaftChart.draw($('shaft-chart'), points, hover, angleMode);
-  const travel = angleMode === 'travel';
+  const plot = ShaftChart.draw($('shaft-chart'), points, hover, angleMode, t.seconds);
   for (const [axis, shaft] of ['motor','output'].entries()) {
-    $(shaft).textContent = plot ? (travel ? 'Δ ' : '') + fmt(plot.latest[axis], 2) + '°' : '—';
-    $(shaft).title = travel ? 'Angular travel since the beginning of the visible segment' : 'Current single-turn angle';
+    $(shaft).textContent = Number.isFinite(plot?.latest[axis]) ? fmt(plot.latest[axis], 2) + '°' : '—';
   }
   $('pause').disabled = !live || !t.count;
   $('pause').textContent = paused ? 'Resume view' : 'Pause view';
   $('export').disabled = !t.count;
   for (const [id, mode] of Object.entries(angleModes)) $(id).setAttribute('aria-pressed', String(angleMode === mode));
-  const plotted = angleMode === 'travel' ? 'Angular travel' : 'Single-turn angle';
-  $('shaft-chart').setAttribute('aria-label', plotted + ' in degrees, motor on the left axis and output on the right. Use arrow keys to inspect samples.');
-  const kinematics=ShaftChart.motion(t,live && !paused);
-  const native=kinematics.source==='servo';
-  $('motion-source').hidden=!p;
-  $('motion-source').textContent=(native?'Servo motion':'Host estimates')+(kinematics.stale?' · Waiting':'');
-  for (const shaft of ['motor','output']) {
-    const turns=$(shaft+'-turns'), rates=$(shaft+'-rates');
-    const origin=kinematics.turns?.origin;
-    const rev=kinematics.turns?.[shaft];
-    const turnCount=Number.isFinite(rev) ? fmt(rev,2)+' rev'+(origin==='gap'?' · since gap':origin==='window'?' · window':'') : (p?'— rev':'');
-    const phase=p && travel ? 'Angle '+fmt(ShaftChart.singleTurn(p[shaft==='motor'?1:3]),2)+'°' : '';
-    turns.textContent=[phase,turnCount].filter(Boolean).join(' · ');
-    turns.title='Net revolutions since '+(origin==='encoder'?'servo startup or the last encoder reset':
-      origin==='gap'?'the last uninterrupted segment began':origin==='window'?'the first visible sample':'the first capture sample');
-    const [v,a,rpm]=kinematics.latest[shaft], rate=(n,unit)=> (Number.isFinite(n)?fmt(n,1):'—')+' '+unit;
-    rates.textContent=[rate(rpm,'rpm'),rate(v,'°/s'),rate(a,'°/s²')].join(' · ');
-    rates.title=native?'Servo readings at the end of each filtered 20 ms measurement window.':
-      'Host estimates near the center of a 0.6 s sensor-time window. Motion within one encoder count reads zero.';
-  }
   const inspected = plot?.cursor;
-  const h = points[hover];
   $('cursor').hidden = !inspected;
   $('cursor').textContent = inspected
-    ? (angleMode === 'travel' ? 'Travel · Motor ' : 'Motor ') +
-      fmt(h[0], 4) +
-      ' s · ' +
-      fmt(inspected[0], 2) +
-      '°   Output ' +
-      fmt(h[2], 4) +
-      ' s · ' +
-      fmt(inspected[1], 2) +
-      '°'
+    ? inspected.map((sample, i) => sample && (i === 0 ? 'Motor ' : 'Output ') +
+        fmt(sample.age, 4) + ' s · ' + fmt(sample.angle, 2) + '°').filter(Boolean).join('   ')
     : '';
   $('connection').textContent = live ? 'Disconnect' : 'Connect';
   $('port').required = !live;
