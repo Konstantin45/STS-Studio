@@ -130,6 +130,7 @@ def probe(port, node):
                 output=output,
                 caps=flags,
                 kinematics=bool(description[38] & 1),
+                kinematics_phase=bool(description[38] & 4),
                 relative_turns=supports_relative_turns(description),
                 generation=generation,
                 clock=clock,
@@ -162,7 +163,7 @@ def decode_snapshot(raw):
 
 
 def decode_kinematics(raw):
-    if len(raw) != 72 or raw[:4] != b"SK\1\0":
+    if len(raw) not in (72, 76) or raw[:4] != b"SK\1\0":
         raise ValueError("Unrecognized shaft kinematics format.")
     now, = struct.unpack_from("<I", raw, 4)
     result = dict(source="servo", clock_hz=TICK_HZ, tick=now)
@@ -175,6 +176,11 @@ def decode_kinematics(raw):
                             counts=counts if valid & 1 else None, turns=counts/cpr if valid & 1 else None,
                             speed_deg_s=speed/16 if valid & 2 else None, rpm=rpm/16 if valid & 2 else None,
                             acceleration_deg_s2=accel/16 if valid & 4 else None)
+    if len(raw) == 76:
+        phase, reserved = struct.unpack_from("<HH", raw, 72)
+        if reserved or (phase != 0xffff and phase >= 4096):
+            raise ValueError("Invalid paired output phase.")
+        result["output"]["phase"] = phase if phase != 0xffff else None
     return result
 
 
@@ -186,7 +192,12 @@ def sample(port, device):
             details["applied_pwm"]=struct.unpack_from("<h",raw,68)[0]
         if device.get("kinematics"):
             try:
-                details["kinematics"]=decode_kinematics(read_registers(port, device["id"], 0xaa, 72, allow_alarm_status=True))
+                size = 76 if device.get("kinematics_phase") else 72
+                motion = decode_kinematics(read_registers(port, device["id"], 0xaa, size, allow_alarm_status=True))
+                if size == 72 and motion["output"]["tick"] == row[3]:
+                    # Both formats stamp the same physical AS5600 conversion.
+                    motion["output"]["phase"] = row[4]
+                details["kinematics"] = motion
             except (OSError, ValueError) as error:
                 details["kinematics_error"]=str(error)
         return row, details

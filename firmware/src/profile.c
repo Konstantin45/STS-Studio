@@ -154,7 +154,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         out[20]=1;out[21]=1;out[22]=2;out[23]=63 | 128;
         put32(out+24,generation());put32(out+28,6000000);
         out[32]=PROFILE_BYTES&255;out[33]=PROFILE_BYTES>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
-        out[38]=3; /* Bit 0: native kinematics. Bit 1: signed relative-turn route. */
+        out[38]=7; /* Kinematics, signed relative turns and boot-referenced output phase. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());

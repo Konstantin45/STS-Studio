@@ -22,7 +22,8 @@ function consoleFixture() {
   const feedback = {id: 1, updated: Date.now()/1000, mode: 0, mode_options: [0,1,2,3,4],
     torque: 0, lock: 1, alarm: 0, pending: 0, loop: 0, current: 1, limit: 685, acceleration: 35,
     resolution: 1, config: 4, min_position: 0, max_position: 4095, position: 300,
-    goal_position: 300, goal_speed: 72, voltage: 12};
+    goal_position: 300, goal_speed: 72, voltage: 12, speed_divisor:50, max_profile_speed:3250,
+    current_limit:500, max_acceleration:50, default_acceleration:50};
   const state = {source: 'live', view: 'monitor', port: 'test', overview: feedback,
     routed_moves: true, relative_turn_moves: true};
   const calls = [];
@@ -33,11 +34,48 @@ function consoleFixture() {
   };
   const window = {render: () => render(), addEventListener() {}};
   const overview = vm.runInNewContext(source + '\nOverview', {document: {getElementById: el, addEventListener() {}},
-    window, state, api, refresh: () => render(), notice() {}, performance, crypto: {randomUUID: () => 'test'}});
+    window, state, api, fmt: (v,d=2)=>v.toFixed(d), refresh: () => render(), notice() {}, performance, crypto: {randomUUID: () => 'test'}});
   render = () => overview.render(state, device, false, false);
   render();
-  return {el, feedback, calls, render, complete: async () => { unblock(); await new Promise(setImmediate); }};
+  return {el, feedback, state, device, calls, render, complete: async () => { unblock(); await new Promise(setImmediate); }};
 }
+
+test('Actual turns displays calibrated signed position independently of the relative command', () => {
+  const {el, state, render} = consoleFixture();
+  el('ov-turns').value = '30';
+  state.trace = {turns:{origin:'encoder',output:0}};
+  for (const [turns, label] of [[.25,'+0.25'],[-1/4096,'-0.0002'],[1,'+1.00'],[null,'—']]) {
+    state.actual_output_turns = turns;
+    render();
+    assert.equal(el('ov-actual-turns').textContent, label);
+    assert.equal(el('ov-turns').value, '30');
+  }
+});
+
+test('telemetry uses phase current, signed drive duty and measured output speed', () => {
+  const {el, feedback, state, device, render} = consoleFixture();
+  device.board=1;
+  device.kinematics=true;
+  Object.assign(feedback,{current:20,current_peak:2010,mode:4});
+  state.details={applied_pwm:-321,kinematics:{output:{speed_deg_s:12.75}}};
+  render();
+  assert.equal(el('ov-current').textContent,'≈130 mA');
+  assert.equal(el('ov-output').textContent,'-32.1%');
+  assert.equal(el('ov-speed-feedback').textContent,'12.8 °/s');
+  feedback.current=null;
+  state.details.kinematics.output.speed_deg_s=null;
+  render();
+  assert.equal(el('ov-current').textContent,'—');
+  assert.equal(el('ov-speed-feedback').textContent,'—');
+  Object.assign(device,{board:undefined,kinematics:false});
+  Object.assign(feedback,{current:-3,speed:100,load:95,mode:0});
+  state.details={};
+  render();
+  assert.equal(el('ov-current').textContent,'-19.5 mA');
+  assert.equal(el('ov-output').textContent,'9.5%');
+  assert.equal(el('ov-speed-feedback').textContent,'8.8 °/s');
+  assert.equal(el('ov-hint').hidden,true);
+});
 
 test('Stop supersedes queued turns and remains available while enabling or moving', async () => {
   const {el, feedback, calls, render, complete} = consoleFixture();
@@ -98,6 +136,75 @@ test('automatic settings use one write and preserve the observed register during
   await complete();
   el('ov-setting').value = '41';
   el('ov-setting').onchange();
-  assert.equal(Number(input.value), 35);
+  assert.equal(Number(input.value), 307.6);
+  assert.equal(Number(input.max), 439.5);
+  assert.match(input.title,/439.5 °\/s²/);
   assert.equal(calls.length, 3);
+  input.value = '87.9';
+  input.oninput();
+  input.onchange();
+  assert.equal(calls[3].args.value, 10);
+  assert.equal(calls[3].args.expected, 35);
+  await complete();
+  input.value = '0';
+  input.oninput();
+  input.onchange();
+  assert.equal(calls[4].args.value, 0);
+  await complete();
+});
+
+test('speed, PWM, step and current entries reach the native API in the right units', async () => {
+  const {el,feedback,calls,render,complete} = consoleFixture();
+  feedback.torque=1;
+  const target=el('ov-target'), submit=()=>el('ov-motion').onsubmit({preventDefault() {}});
+  for (const [mode,input,expected,unit] of [
+    [1,-90,-1000,'Speed (°/s)'], [2,-63.4,-634,'Drive command (%)'],
+    [3,-45,-256,'Relative angle (°)'],[4,-10,-50,'Current command (%)']
+  ]) {
+    feedback.mode=mode;
+    if (mode===3) feedback.resolution=2;
+    render();
+    assert.equal(el('ov-target-label').textContent,unit);
+    target.value=String(input);
+    submit();
+    assert.equal(calls.at(-1).name,'drive_set');
+    assert.equal(calls.at(-1).args.value,expected);
+    await complete();
+  }
+  feedback.mode=1;
+  feedback.config=0;
+  render();
+  target.value='-90';
+  submit();
+  assert.equal(calls.at(-1).args.value,-20);
+  await complete();
+  feedback.speed_divisor=1;
+  render();
+  assert.equal(el('ov-target-label').textContent,'Speed (register units)');
+  target.value='-90';
+  submit();
+  assert.equal(calls.at(-1).args.value,-90);
+  await complete();
+});
+
+test('position speed preserves its existing register until edited and honors configured limits', async () => {
+  const {el,feedback,calls,render,complete}=consoleFixture();
+  const speed=el('ov-speed');
+  assert.equal(speed.value,'6');
+  assert.equal(Number(speed.max),286);
+  el('ov-enable').onclick();
+  assert.equal(calls.at(-1).args.speed,72);
+  await complete();
+  feedback.torque=1; feedback.loop=1;
+  render();
+  speed.value='90'; speed.oninput();
+  el('ov-motion').onsubmit({preventDefault() {}});
+  assert.equal(calls.at(-1).args.speed,1024);
+  await complete();
+  feedback.config=0;
+  render();
+  speed.value='90'; speed.oninput();
+  el('ov-motion').onsubmit({preventDefault() {}});
+  assert.equal(calls.at(-1).args.speed,20);
+  await complete();
 });

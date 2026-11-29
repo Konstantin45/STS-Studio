@@ -52,7 +52,7 @@
                   <span class="ov-handle" aria-hidden="true"></span>
                   <span class="ov-center"><small>Target</small><strong id="ov-angle-value">—</strong><small id="ov-angle-actual">Actual —</small></span>
                 </div>
-                <div class="ov-turn-reading" title="Net output revolutions since the encoder started tracking">
+                <div class="ov-turn-reading" title="Starts at the calibrated power-up angle. A dash means the reference or continuous encoder feedback is unavailable.">
                   <span id="ov-actual-turns-label">Actual turns</span><strong id="ov-actual-turns" aria-labelledby="ov-actual-turns-label">—</strong>
                 </div>
                 <label class="ov-fader-label">
@@ -79,18 +79,18 @@
                 </div>
                 <div class="overview-settings">
                   <label>Position loop (RAM)<select id="ov-loop" disabled><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label>
-                  <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option value="41">Acceleration (STS)</option></select></label>
+                  <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option value="41">Acceleration (°/s²)</option></select></label>
                     <label><span class="sr-only">Setting value</span><input id="ov-setting-value" type="number" min="0" max="100" step=".1" required disabled /></label></form>
                   <span id="ov-hint"></span>
                 </div>
               </div>
             </div>
             <div class="overview-telemetry">
-              <div title="Current-sense register 69. On the modified board this is a baseline-relative ADC reading.">Motor current <strong id="ov-current">—</strong></div>
+              <div title="Motor phase current reported by register 69">Motor current <strong id="ov-current">—</strong></div>
               <div>Supply <strong id="ov-voltage">—</strong></div>
               <div>Temperature <strong id="ov-temp">—</strong></div>
               <div>Drive output <strong id="ov-output">—</strong></div>
-              <div>Speed feedback <strong id="ov-speed-feedback">—</strong></div>
+              <div>Output speed <strong id="ov-speed-feedback">—</strong></div>
               <div>Drive limit <strong id="ov-limit-value">—</strong></div>
             </div>
           </div>

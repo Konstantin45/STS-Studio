@@ -64,7 +64,8 @@ class FakeWire:
             struct.pack_into("<HH", payload, 16, 32, 4)
             payload[20:24] = bytes([1, 1, 2, 15])
             struct.pack_into("<IIHBB", payload, 24, 2, 6_000_000, 264, 32, node)
-            payload[38] = int(hasattr(self, "kinematics"))
+            if hasattr(self, "kinematics"):
+                payload[38] = 5 if len(self.kinematics) == 76 else 1
         elif addr == 0xaa and hasattr(self, "kinematics"):
             payload = self.kinematics
         elif addr == 0xA1:
@@ -173,6 +174,53 @@ class Tests(unittest.TestCase):
         self.assertTrue(all(p[2] == 17 and p[4] == 2 and sum(p[2:]) & 255 == 255 for p in port.sent))
         device.send_write(port, 17, 0xA4, b"\x05")
         self.assertEqual(port.sent[-1], bytes.fromhex("ffff110403a4053e"))
+
+    def test_output_turns_include_the_starting_angle_in_the_calibrated_frame(self):
+        port = FakeWire()
+        def bank(counts, tick=20700, epoch=1, phase=None):
+            axis = struct.pack("<IIqiiiHBB", tick, tick, counts, 0, 0, 0, epoch, 1, 0)
+            prefix = b"SK\1\0" + struct.pack("<I", 21000) + axis * 2
+            return prefix if phase is None else prefix + struct.pack("<HH", phase, 0)
+
+        startup_raw, zero = 1109, 85
+        port.kinematics = bank(0, phase=startup_raw)
+        dev = device.probe(port, 17)
+        self.assertTrue(dev["kinematics_phase"])
+        session = studio.Session()
+        self.addCleanup(session.close)
+        session.source, session.selected = "live", 17
+        session.overview = {"id":17, "output_zero":zero}
+        session.output_sample = (session.trace.capture_id, 17, studio.time.monotonic())
+        def actual(payload):
+            port.kinematics = payload
+            _, session.details = device.sample(port, dev)
+            return session.actual_output_turns()
+
+        for counts in (0, 3071, 3072, 3073, -1023, -1024, -1025, -30*4096, 30*4096):
+            phase = (startup_raw + counts) % 4096
+            self.assertEqual(actual(bank(counts, phase=phase)), (1024 + counts)/4096)
+            self.assertEqual(port.sent[-1][6], 76)
+            self.assertEqual(session.details["kinematics"]["output"]["turns"], counts/4096)
+        session.overview["output_zero"] = startup_raw
+        self.assertEqual(session.actual_output_turns(), 30)
+        session.overview["output_zero"] = None
+        self.assertIsNone(session.actual_output_turns())
+        session.overview["output_zero"] = zero
+        self.assertIsNone(actual(bank(0, phase=startup_raw, epoch=2)))
+        self.assertIsNone(actual(bank(0, phase=65535, tick=19850)))
+        self.assertIsNone(actual(bank(0, phase=4096)))
+        self.assertIn("kinematics_error", session.details)
+
+        # Older wire format has no atomic phase; both ticks must identify the same conversion.
+        dev["kinematics_phase"] = False
+        self.assertIsNone(actual(bank(0)))
+        self.assertEqual(actual(bank(0, tick=19850)), (1500-zero)/4096)
+        self.assertEqual(port.sent[-1][6], 72)
+        session.selected = 18
+        self.assertIsNone(session.actual_output_turns())
+        session.selected = 17
+        session.output_sample = (session.trace.capture_id, 17, studio.time.monotonic()-5)
+        self.assertIsNone(session.actual_output_turns())
 
     def test_device_kinematics_are_addressed_and_independently_valid(self):
         port = FakeWire()

@@ -9,7 +9,7 @@ import studio
 
 class OverviewTests(unittest.TestCase):
     def setUp(self):
-        self.regs=bytearray(80)
+        self.regs=bytearray(87)
         self.node=3
         self.regs[3:6]=bytes((9,3,self.node))
         self.regs[55]=1
@@ -70,6 +70,7 @@ class OverviewTests(unittest.TestCase):
         self.assertIsNone(self.call("overview_status")["output_zero"])
 
     def test_telemetry_and_runtime_change_preserve_map(self):
+        self.regs[82:87] = bytes([50, 1, 65, 50, 2])
         self.regs[58:60]=(0x8007).to_bytes(2,'little')
         self.regs[60:62]=(0x040b).to_bytes(2,'little')
         self.regs[62:64]=bytes([73,31])
@@ -78,6 +79,8 @@ class OverviewTests(unittest.TestCase):
         r=self.call('overview_status')
         self.assertEqual((r['speed'],r['load'],r['voltage'],r['temperature'],r['current']),(-7,-11,7.3,31,-18))
         self.assertEqual(r['current_peak'],312)
+        self.assertEqual((r['speed_divisor'], r['max_profile_speed'], r['max_acceleration'],
+                          r['default_acceleration']), (50, 3250, 50, 100))
         self.assertFalse(self.writes)
         self.assertEqual(self.call('control_loop_set',expected=0,value=1)['loop'],1)
         self.assertEqual(self.writes,[(0xa0,b'D\1\1\6\x0c\5\x0cK')])

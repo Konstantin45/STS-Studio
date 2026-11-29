@@ -10,12 +10,41 @@ const Overview = (() => {
   const modeNumber=()=>current?.mode ?? 0;
   const settingAddress=()=>number('ov-setting');
   const degreesPerCount=360/4096;
+  const accelerationUnit=100*degreesPerCount;
+  let originalSpeed=null;
+  const speedDivisor=()=>current?.speed_divisor ?? 50;
+  const rawVelocityFactor=()=>current?.config&4 ? 1 : speedDivisor();
   function speedScale() {
-    if (modeNumber()!==0) return 1;
-    if (!current || current.config&4) return degreesPerCount;
-    return current.loop===1?50*degreesPerCount:1;
+    const factor=rawVelocityFactor();
+    const dual=modeNumber()===0 && current?.loop===1;
+    return degreesPerCount*(dual && !(current.config&4)?Math.min(50,factor):factor);
   }
-  const rawSpeed=()=>Math.round(number('ov-speed')/speedScale());
+  function maxRawSpeed() {
+    const limit=modeNumber()===1?32767:4095;
+    const profile=current?.max_profile_speed;
+    const top=profile==null ? limit : Math.min(limit,Math.floor(profile/rawVelocityFactor()));
+    return modeNumber()===0 && current?.loop===1 ? Math.min(top,Math.ceil(4095/(current.config&4?1:50))) : top;
+  }
+  const rawSpeed=()=>originalSpeed ?? Math.max(1, Math.min(maxRawSpeed(),Math.round(number('ov-speed')/speedScale())));
+  function speedTargetUnit() {
+    // Native speed PID compares integer output counts per encoder window.
+    const windowTicks=Math.floor(1000/speedDivisor());
+    return windowTicks>=1 && windowTicks<=127 ? degreesPerCount*1000/windowTicks : null;
+  }
+  const speedStride=()=>current?.config&4 ? speedDivisor() : 1;
+  const currentRange=()=>Math.min(1023,current?.current_limit || 0);
+  const signedRound=(n)=>Math.sign(n)*Math.round(Math.abs(n));
+  function nativeSetpoint(value) {
+    switch (modeNumber()) {
+      case 1: {
+        const unit=speedTargetUnit();
+        return unit==null ? value : signedRound(value/unit)*speedStride();
+      }
+      case 2: return signedRound(value*10);
+      case 3: return signedRound(value/(current.resolution*degreesPerCount));
+      case 4: return signedRound(value*currentRange()/100);
+    }
+  }
   const dial=el('ov-angle'), fader=el('ov-fader'), target=el('ov-target'), turns=el('ov-turns'), speed=el('ov-speed');
   const settingInput=el('ov-setting-value');
   const extraTurns=()=>turns.disabled ? 0 : Number(turns.value);
@@ -52,7 +81,7 @@ const Overview = (() => {
     fader.min=speed.min;
     fader.max=speed.max;
     if (speed.value && speed.validity.valid) fader.value=speed.value;
-    fader.setAttribute('aria-valuetext',fader.value+(speedScale()===1?' native speed units':' degrees per second'));
+    fader.setAttribute('aria-valuetext',fader.value+' degrees per second');
   }
   function draftAngle(value) {
     target.value=String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(value))));
@@ -101,8 +130,9 @@ const Overview = (() => {
   function displaySpeed(value) {
     return String(Math.max(Number(speed.min),Math.min(Number(speed.max),Math.round(value))));
   }
-  fader.oninput=()=>{if(!fader.disabled){speed.value=fader.value;paintDraft();}};
-  target.oninput=speed.oninput=paintDraft;
+  fader.oninput=()=>{if(!fader.disabled){originalSpeed=null;speed.value=fader.value;paintDraft();}};
+  speed.oninput=()=>{originalSpeed=null;paintDraft();};
+  target.oninput=paintDraft;
   turns.oninput=()=>{ if (state) window.render(); };
   for (const input of [target, turns, speed]) {
     input.addEventListener('keydown', event=>{
@@ -141,17 +171,27 @@ const Overview = (() => {
       [current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · ') : '';
     text('ov-status',status);
     el('ov-status').hidden=!status;
-    const currentSense=mode===4?current?.current_peak:current?.current;
-    text('ov-current',fresh && currentSense!=null?currentSense+(mode===4?' peak ADC':supported?' ADC':' counts'):'—');
-    el('ov-current').parentElement.title=mode===4?'ON-phase current peak, register 73. Used by the current controller.':
-      'Current-sense register 69. On the modified board this is a baseline-relative ADC reading.';
+    const milliamps=fresh && Number.isFinite(current.current) ? current.current*6.5 : null;
+    const nominal=selected?.board===1;
+    text('ov-current',milliamps==null?'—':(nominal?'≈':'')+milliamps.toLocaleString('en-US')+' mA');
+    el('ov-current').parentElement.title=nominal?
+      'Estimated motor phase current. Register 69 uses the Feetech nominal scale of 6.5 mA per step after zeroing.':
+      'Motor phase current from register 69 at 6.5 mA per step.';
     text('ov-voltage',fresh?current.voltage.toFixed(1)+' V':'—');
     text('ov-temp',fresh?current.temperature+' °C':'—');
     const duty=s.details?.applied_pwm;
-    text('ov-output',fresh?(Number.isFinite(duty)?duty+' PWM':current.load+' load units'):'—');
-    text('ov-speed-feedback',fresh?current.speed+' STS':'—');
+    const drive=Number.isFinite(duty)?duty:current?.load;
+    text('ov-output',fresh && Number.isFinite(drive)?fmt(drive/10,1)+'%':'—');
+    el('ov-output').parentElement.title=Number.isFinite(duty)?'Signed PWM duty at the motor driver.':'Signed drive output from register 60.';
+    const registerSpeedUnit=nominal?speedTargetUnit():50*degreesPerCount;
+    const outputRate=selected?.kinematics?s.details?.kinematics?.output?.speed_deg_s:
+      registerSpeedUnit!=null && Number.isFinite(current?.speed)?current.speed*registerSpeedUnit/(current.config&4?50:1):null;
+    text('ov-speed-feedback',fresh && Number.isFinite(outputRate)?fmt(outputRate,1)+' °/s':'—');
     text('ov-limit-value',fresh?(current.limit/10).toFixed(1)+'%':'—');
-    const safeMode=position || supported && mode>=1 && mode<=4;
+    const singleTurn=position && (!supported || current.resolution===1 && !(current.config&16));
+    const usableSpeed=maxRawSpeed()>0;
+    const safeMode=singleTurn && usableSpeed || supported && mode>=1 && mode<=4 &&
+      (mode!==3 || usableSpeed) && (mode!==4 || current.current_limit>0);
     const enable=el('ov-enable'), stop=el('ov-stop');
     const torqueKnown=Boolean(fresh && [0,1].includes(current.torque));
     const off=torqueKnown && current.torque===0;
@@ -171,8 +211,9 @@ const Overview = (() => {
     el('ov-turns-field').hidden=!position;
     if (!sameDevice || !position || (fresh && !supportsTurns)) turns.value='0';
     turns.disabled=!allow || !supportsTurns;
-    const measured=fresh && s.trace?.turns?.origin==='encoder' ? s.trace.turns.output : null;
-    text('ov-actual-turns', Number.isFinite(measured) ? fmt(measured,2) : '—');
+    const measured=fresh ? s.actual_output_turns : null;
+    text('ov-actual-turns', Number.isFinite(measured) ? measured.toLocaleString('en-US',
+      {minimumFractionDigits:2, maximumFractionDigits:4, signDisplay:'exceptZero'}) : '—');
     const directional=extraTurns()!==0;
     activeRoute=canRoute ? (routePreference ?? (fullCircle?'shortest':'scale')) : null;
     const shortest=activeRoute==='shortest';
@@ -187,23 +228,37 @@ const Overview = (() => {
     el('ov-go').disabled=!held || !safeMode;
     el('ov-go').hidden=position;
     if (!position) text('ov-go',step?'Move by step':'Set drive');
-    const unit= ['Target (°)','Signed speed (STS)','Signed PWM','Relative step (counts)','Signed current (ADC)'][mode] || 'Setpoint';
+    const velocityUnit=speedTargetUnit();
+    const unit= ['Target (°)',velocityUnit==null?'Speed (register units)':'Speed (°/s)',
+      'Drive command (%)','Relative angle (°)','Current command (%)'][mode] || 'Setpoint';
     text('ov-target-label',unit);
+    target.title=['Output shaft angle','Signed output-shaft speed, rounded to the nearest encoder-window increment.',
+      'Signed PWM command. 100% is a request of 1000 controller units.',
+      'Signed output angle relative to the previous settled target.',
+      'Signed percentage of the permitted peak sensor command. 100% requests '+currentRange()+' ADC counts.'][mode] || '';
+    if (mode===1 && velocityUnit!=null) target.title='Signed output speed in steps of '+velocityUnit.toFixed(2)+' °/s.';
     el('ov-speed-field').hidden=!(position || step);
     const scale=speedScale();
-    text('ov-speed-label',scale===1?'Speed limit (STS)':'Speed (°/s)');
-    target.disabled=!allow; speed.disabled=!allow || !(position||step);
+    text('ov-speed-label','Speed (°/s)');
+    target.disabled=!allow || !safeMode; speed.disabled=!allow || !safeMode || !(position||step);
     if (fresh) {
-      const bound=[0,32767,Math.min(1000,current.limit),32766,Math.min(1023,current.current_limit)][mode] || 0;
+      const stepDegrees=current.resolution*degreesPerCount;
+      const velocityBound=velocityUnit==null ? maxRawSpeed() : Math.floor(maxRawSpeed()/speedStride())*velocityUnit;
+      const bound=[0,Math.floor(velocityBound),Math.min(1000,current.limit)/10,
+        Math.floor(32766*stepDegrees*100)/100,currentRange()?100:0][mode] || 0;
+      target.step=[1,1,.1,.01,.01][mode] ?? 1;
       target.min=position?Math.ceil(current.min_position*degreesPerCount):-bound;
       target.max=position?Math.floor(current.max_position*degreesPerCount):bound;
-      speed.min=Math.max(1,Math.ceil(scale));
-      speed.max=scale===1?4095:Math.floor(4095*degreesPerCount);
-      if (scope!==stamp+'/'+scale) {
+      speed.min=Math.max(1,Math.round(scale));
+      speed.max=Math.round(maxRawSpeed()*scale);
+      if (position && current.loop===1) speed.max=Math.min(Number(speed.max),Math.round(4095*degreesPerCount));
+      const nextScope=[stamp,scale,maxRawSpeed(),stepDegrees,current.current_limit].join('/');
+      if (scope!==nextScope) {
         clearGesture();
-        scope=stamp+'/'+scale;
+        scope=nextScope;
         target.value=position?String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(current.position*degreesPerCount)))):'0';
-        speed.value=displaySpeed(scale*(Math.abs(current.goal_speed)||64));
+        originalSpeed=Math.max(1,Math.min(maxRawSpeed(),Math.abs(current.goal_speed)||64));
+        speed.value=displaySpeed(scale*originalSpeed);
       }
     }
     if (!online) scope='';
@@ -214,33 +269,39 @@ const Overview = (() => {
       target.disabled=true;
       el('ov-go').disabled=true;
     }
-    const dialEnabled=allow && position && Number(target.max)>Number(target.min);
+    const dialEnabled=allow && singleTurn && usableSpeed && Number(target.max)>Number(target.min);
     dial.setAttribute('aria-disabled',String(!dialEnabled));
     dial.tabIndex=dialEnabled?0:-1;
     dial.setAttribute('aria-valuemin',target.min||'0');
     dial.setAttribute('aria-valuemax',target.max||'359');
     dial.style.setProperty('--actual-angle',fresh&&position?current.position*360/4096+'deg':'0deg');
-    fader.disabled=!allow || !position;
+    fader.disabled=!allow || !singleTurn || !usableSpeed;
     paintDraft();
     if (sending!=='operating_mode_set') el('ov-mode').value=current?.mode ?? '';
     if (sending!=='control_loop_set') el('ov-loop').value=current?.loop ?? '';
     el('ov-mode').disabled=!(released && supported);
     el('ov-loop').disabled=!(released && supported && position && current.loop!=null && !current.loop_fault);
     const address=settingAddress();
-    const nextScope=stamp+'/'+address;
+    const accelerationMax=Math.min(254,current?.max_acceleration || 254);
+    const nextScope=stamp+'/'+address+'/'+accelerationMax;
     if (settingScope!==nextScope || !sameDevice) {
       settingScope=nextScope;
       settingEdited=false;
-      settingInput.max=address===48?100:254;
-      settingInput.step=address===48?.1:1;
+      settingInput.max=address===48?100:Number((accelerationMax*accelerationUnit).toFixed(1));
+      settingInput.step=.1;
     }
     if (!settingEdited && sending!=='register_set') {
       settingExpected=fresh?(address===48?current.limit:current.acceleration):null;
-      settingInput.value=settingExpected==null?'':settingExpected/(address===48?10:1);
+      settingInput.value=settingExpected==null?'':address===48?settingExpected/10:Number((settingExpected*accelerationUnit).toFixed(1));
     }
+    settingInput.title=address===48?'Maximum drive command as a percentage of full scale.':
+      'Nominal position and speed ramp, rounded to 8.79 °/s² steps. Zero uses the servo default'+
+      (current?.default_acceleration==null?'.':current.default_acceleration?' ('+
+        (current.default_acceleration*accelerationUnit).toFixed(1)+' °/s²).':' (no ramp).');
     el('ov-setting').disabled=settingInput.disabled=!released;
-    text('ov-hint',!fresh?'':position?(current.torque===0?'':'Device goal '+(current.goal_position*360/4096).toFixed(2)+'°'):
-      step?'Remaining '+current.position+' counts':mode===4?'Peak-current ADC goal persists until Stop.':'Setpoint persists until Stop.');
+    text('ov-hint',!fresh || position?'':
+      step?'Remaining '+(current.position*current.resolution*degreesPerCount).toFixed(2)+'°':'Setpoint persists until Stop.');
+    el('ov-hint').hidden=!fresh || position;
   }
   async function command(name,args) {
     if (!device) return;
@@ -305,7 +366,7 @@ const Overview = (() => {
   function commitSetting() {
     if (!settingEdited || settingInput.disabled || sending || settingExpected==null || !settingInput.reportValidity()) return;
     const address=settingAddress();
-    const value=Math.round(settingInput.valueAsNumber*(address===48?10:1));
+    const value=Math.round(address===48?settingInput.valueAsNumber*10:settingInput.valueAsNumber/accelerationUnit);
     settingEdited=false;
     if (value!==settingExpected) command('register_set',{address,expected:settingExpected,value,keep_view:true});
     if (state) window.render();
@@ -340,7 +401,7 @@ const Overview = (() => {
       } else if (activeRoute) args.route=activeRoute;
       command('move',args);
     }
-    else command('drive_set',{mode:modeNumber(),value:number('ov-target'),speed:rawSpeed(),request_id:crypto.randomUUID()});
+    else command('drive_set',{mode:modeNumber(),value:nativeSetpoint(number('ov-target')),speed:rawSpeed(),request_id:crypto.randomUUID()});
   };
   return {render};
 })();

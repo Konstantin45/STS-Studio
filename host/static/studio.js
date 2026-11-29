@@ -140,8 +140,9 @@ function render() {
   const inspected = plot?.cursor;
   $('cursor').hidden = !inspected;
   $('cursor').textContent = inspected
-    ? inspected.map((sample, i) => sample && (i === 0 ? 'Motor ' : 'Output ') +
-        fmt(sample.age, 4) + ' s · ' + fmt(sample.angle, 2) + '°').filter(Boolean).join('   ')
+    ? fmt(inspected.find(Boolean).age, 3) + ' s · ' + inspected.map((sample, i) =>
+        sample && (i === 0 ? 'Motor ' : 'Output ') + fmt(sample.angle, 2) + '° (' + sample.count + ' counts)'
+      ).filter(Boolean).join(' · ')
     : '';
   $('connection').textContent = live ? 'Disconnect' : 'Connect';
   $('port').required = !live;

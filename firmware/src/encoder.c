@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Polarity actually used to produce the latest accepted output sample. */
+uint8_t encoder_output_reversed;
+
 /* Global state arrays (defined in main.c) */
 extern uint8_t encoder_ctrl_arr[]; extern uint8_t * volatile encoder_ctrl;
 extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
@@ -239,7 +242,8 @@ uint32_t __attribute__((noinline)) encoder_read_complete(uint8_t *ctrl)
     /* Apply direction reversal if config bit 7 is set */
     {
         volatile uint8_t *sr = servo_regs;
-        if ((sr[SR_CONFIG] & 0x80) != 0) {
+        encoder_output_reversed=sr[SR_CONFIG] & 0x80;
+        if (encoder_output_reversed) {
             val = ENCODER_MAX_VAL - val;
         }
     }

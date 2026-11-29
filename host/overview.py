@@ -28,7 +28,7 @@ def output_zero(word):
 def read(port, dev):
     node=dev["id"]
     board=bool(dev.get("uid") and dev.get("board")==1)
-    size=72 if board else 68
+    size=84 if board else 68
     raw=read_registers(port,node,3,size,allow_alarm_status=True)
     if len(raw)!=size or raw[:3]!=bytes([9,3,node]):
         raise ValueError("Overview requires a responding STS3215 model 9.3.")
@@ -45,6 +45,9 @@ def read(port, dev):
                 current=None if board and byte(18)&32 else signed(word(69),0x8000),
                 current_peak=word(73) if board and not byte(18)&32 else None,
                 load=signed(word(60),0x400),voltage=byte(62)/10,temperature=byte(63),loop=None)
+    if board:
+        result.update(speed_divisor=max(1, byte(82)), max_profile_speed=50*byte(84),
+                      max_acceleration=byte(85), default_acceleration=byte(85)*byte(86))
     # The DS output sample already includes the configured encoder direction.
     # In normal position mode its physical zero is the only change of frame.
     result["output_zero"] = (output_zero(word(31)) if board and dev.get("output") == 2 and byte(33) == 0 and

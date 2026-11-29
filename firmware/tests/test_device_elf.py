@@ -6,7 +6,7 @@ import sys
 import zlib
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_PRIMASK
 
 
 build = Path(sys.argv[1])
@@ -233,7 +233,7 @@ m.mem_write(sr+40,b'\0');m.mem_write(sr+5,b'\1')
 call('profile_boot')
 caps=bank(0xa2,40)
 assert caps[:4]==b'SC\1\0' and caps[4:16]==uid
-assert caps[38]&3==3
+assert caps[38]&7==7
 assert struct.unpack_from('<HH',caps,16)==(32,4) and caps[20:24]==bytes((1,1,2,63 | 128))
 identity=bank(0xa6,32)
 manifest=json.loads((build/'manifest.json').read_text())
@@ -646,6 +646,69 @@ feed(0,later+3000,(16200+205*40+8192)%16384)  # exactly half a turn is ambiguous
 motor,output=shaft_bank(later+3000)
 assert all(row[2]==0 and row[6:8]==(2,1) for row in (motor,output))
 print('Compiled shaft telemetry passed independent angles, signed turns, RPM, speed and acceleration, timer wrap, zero crossing, warmup, staleness and continuity resets.')
+
+# Boot-referenced winding and phase must describe the same acquisition, even
+# when a UART read is dispatched from an interrupt midway through estimation.
+axes=symbols['axes']
+def boot_phase(t):
+    output=shaft_bank(t)[1]
+    classic=bank(0xaa,72)
+    extended=bank(0xaa,76)
+    assert extended[:72]==classic and extended[74:]==bytes(2)
+    return int.from_bytes(extended[72:74],'little'),output
+def fresh_axes():
+    m.mem_write(axes,bytes(80))
+    m.mem_write(symbols['encoder_output_reversed'],bytes(1))
+def check_publish(machine, access, address, size, value, data):
+    assert machine.reg_read(UC_ARM_REG_PRIMASK)&1, (hex(address),size)
+fresh_axes()
+assert boot_phase(start)[0]==65535
+publication=m.hook_add(UC_HOOK_MEM_WRITE,check_publish,begin=axes,end=axes+79)
+t=start
+# Raw 775 at boot, native zero 800. The initial dial is 4071, in turn 0.
+# Simulate a host joining after two seam crossings in both directions.
+for displacement in (0,50,2020,4030,4100,5900,4100,2500,520,-1180,-3075,-5050,-7020,-8080):
+    raw=(775+displacement)%4096
+    feed(1,t,raw)
+    reported,reading=boot_phase(t)
+    assert reported==raw and reading[2]==displacement and reading[6]==1
+    dial_start=(reported-reading[2]-800)%4096
+    assert dial_start==4071
+    total=dial_start+reading[2]
+    assert total%4096==(raw-800)%4096 and total//4096==(4071+displacement)//4096
+    t+=6000
+m.hook_del(publication)
+# A stale read becomes unavailable. A full timer wrap without a sample must
+# not make the old phase fresh again; the foreground latches this gap.
+late=t+24001
+assert boot_phase(late)[0]==65535
+call('kinematics_watch_output',late&0xffffffff)
+assert boot_phase(t-6000+(1<<32))[0]==65535
+feed(1,t-3000+(1<<32),raw)
+phase,reading=boot_phase(t-3000+(1<<32))
+assert phase==65535 and reading[2]==0 and reading[6:8]==(2,1)
+# Even the legacy 16-bit epoch returning to 1 cannot restore boot continuity.
+m.mem_write(axes+40+28,struct.pack('<H',65535))
+feed(1,t+30000,raw)
+phase,reading=boot_phase(t+30000)
+assert phase==65535 and reading[6:8]==(1,1)
+# Sampling polarity is a property of the actual raw reading. The decoder
+# publishes it with the angle so a changed direction ends the boot reference.
+fresh_axes()
+m.mem_write(sr+18,b'\0')
+def sensor_sample(t,config,raw):
+    m.mem_write(sr+18,bytes([config]))
+    m.mem_write(symbols['encoder_i2c_arr'],bytes([6,raw>>8,raw&255]))
+    assert call('encoder_read_complete',enc)==1
+    angle=current_word(enc+20)
+    feed(1,t,angle)
+    return boot_phase(t)
+assert sensor_sample(111000,0x80,3000)[0]==1095
+phase,reading=sensor_sample(117000,0x80,3005)
+assert phase==1090 and reading[2]==-5
+phase,reading=sensor_sample(123000,0x00,3005)
+assert phase==65535 and reading[6:8]==(2,1)
+print('Compiled 76-byte SK snapshot passed late reads, signed dial-zero crossings, reversed sensing, IRQ-safe publication, stale and lost origins, and epoch wrap while preserving the 72-byte bank.')
 
 # Model ADC completion at the real TIMER0 software trigger. All multiplexing,
 # conversion, filtering and thermal alarm decisions execute on the compiled ARM.

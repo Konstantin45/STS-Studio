@@ -149,7 +149,11 @@ const ShaftChart = (() => {
     }
     return {
       latest: [rotor.samples.at(-1)?.value, shaft.samples.at(-1)?.value],
-      cursor: cursor && selectedSamples.map(sample => sample && {age: sample.time - end, angle: sample.value})
+      cursor: cursor && selectedSamples.map((sample, i) => {
+        if (!sample) return null;
+        const countsPerTurn = i === 0 ? 16384 : 4096;
+        return {age:sample.time-end, angle:sample.value, count:Math.round(sample.value*countsPerTurn/360) % countsPerTurn};
+      })
     };
   }
 

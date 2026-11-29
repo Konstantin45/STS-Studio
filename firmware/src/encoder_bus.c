@@ -119,6 +119,7 @@ static void abandon(uint32_t now)
 int encoder_bus_tick(void)
 {
     uint32_t now = clock_now();
+    kinematics_watch_output(now);
     motion_poll(now);
     profile_poll(now);
     dual_watch(now);

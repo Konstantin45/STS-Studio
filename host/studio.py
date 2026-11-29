@@ -71,6 +71,7 @@ class Session:
         self.scanning = []
         self.error = ""
         self.details = {}
+        self.output_sample = None
         self.source, self.name = "empty", ""
         self.trace = Trace(2048)
         self.revision = 0
@@ -163,6 +164,7 @@ class Session:
                         if row is not None:
                             motion = self.details.get("kinematics", False if "kinematics_error" in self.details else None)
                             self.trace.append(row, native_motion=motion, output_zero=self.overview.get("output_zero"))
+                        self.output_sample = (self.trace.capture_id, self.selected, time.monotonic())
                         self.failures = 0
                         self.error = ""
                 except (OSError, ValueError) as exc:
@@ -175,6 +177,23 @@ class Session:
         except (ValueError, OSError) as exc:
             self.overview = {"id": self.selected, "error": str(exc)}
         self.next_overview = time.monotonic() + .65
+
+    def actual_output_turns(self):
+        if self.source != "live" or self.error or not self.output_sample:
+            return None
+        capture, node, sampled_at = self.output_sample
+        if (capture != self.trace.capture_id or node != self.selected or node != self.overview.get("id")
+                or time.monotonic() - sampled_at >= 2):
+            return None
+        axis = self.details.get("kinematics", {}).get("output", {})
+        zero = self.overview.get("output_zero")
+        phase, counts = axis.get("phase"), axis.get("counts")
+        if zero is None or phase is None or counts is None or axis["epoch"] != 1:
+            return None
+        # The servo counts displacement from its first sample. Recover its
+        # calibrated startup angle from a phase measured at exactly this count.
+        startup = (phase - counts - zero) % 4096
+        return (startup + counts) / 4096
 
     def update_progress(self, sent, total):
         with self.lock:
@@ -241,6 +260,7 @@ class Session:
                 return dict(
                     source=self.source,
                     routed_moves=True,
+                    actual_output_turns=self.actual_output_turns(),
                     relative_turn_moves=True,
                     name=self.name,
                     view=self.view,

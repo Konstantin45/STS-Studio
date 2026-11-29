@@ -65,6 +65,17 @@ test('old samples do not affect fitted ranges, cursor values or paths at a windo
   near(plot(visible, 'full', 1, 100).readout.cursor[1].age, -.1);
 });
 
+test('the cursor reports each shaft in its own single-turn encoder counts', () => {
+  const rows = [point(0, -360/16384, 1000*360/4096), point(1,0,1001*360/4096)];
+  for (const mode of ['fit','full']) {
+    const first = plot(rows,mode,0).readout.cursor, last = plot(rows,mode,1).readout.cursor;
+    assert.equal(first[0].count,16383);
+    assert.equal(last[0].count,0);
+    assert.equal(last[1].count-first[1].count,1);
+    assert.equal(last[1].count,1001);
+  }
+});
+
 test('fit shows absolute phase and independently fits each shaft within a turn', () => {
   const points = [point(0,-240,305),point(1,-239,335)];
   const {motor, output, labels} = plot(points, 'fit');
