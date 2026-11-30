@@ -1,0 +1,121 @@
+import collections
+import csv
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import commissioning
+from controller_evidence import assess, terminal_effort
+from drive_range import RangeRejected
+
+
+def trace(duty,position=100):
+    rows=[]
+    seq=7
+    edge=0xffff0000
+    for i,u in enumerate(duty):
+        tick=(0xffff0000+i*24000)&0xffffffff
+        if not rows or u!=rows[-1]["applied_pwm"]:
+            seq+=1
+            edge=tick
+        rows.append(dict(tick=tick,native=position,pwm_seq=seq,pwm_tick=edge,applied_pwm=u))
+    return rows
+
+
+def health(state):
+    return dict(state=state,reason="Measured "+state)
+
+
+class ControllerEvidenceTests(unittest.TestCase):
+    def test_bench_aac736_separates_baseline_hunting_from_candidate_settling(self):
+        from calibration_workflow import matched_rejection
+        from calibration.controller import controller_gains
+        folder=Path(os.environ.get("LOCALAPPDATA","."))/"sts-studio/calibrations/564a574c30343107484b3735/id-1/aac73677910b42ee97afc83bcf7883da"
+        if not (folder/"samples.csv").is_file():
+            self.skipTest("Recorded bare-shaft controller comparison is unavailable on this machine.")
+        def archived(name):
+            return json.loads((folder/(name+".json")).read_bytes())
+        recordings=collections.defaultdict(list)
+        with (folder/"samples.csv").open(newline="") as stream:
+            for row in csv.DictReader(stream):
+                if row["stage"].startswith("compare-controller-"):
+                    recordings[row["stage"]].append({k:int(row[k]) for k in ("tick","pwm_seq","pwm_tick","native","goal","applied_pwm")})
+        runs=archived("controller-comparison")["comparisons"]
+        for i,profile in enumerate(("active","candidate","candidate","active")):
+            repeat=1 if i>=2 else 0
+            for n,side in enumerate(("below","above") if repeat else ("above","below")):
+                effort={}
+                for j,leg in enumerate(("departure","return")):
+                    rows=recordings[f"compare-controller-{i+1}-{profile}-{n*2+j+1}"]
+                    effort[leg]=terminal_effort(rows,120,rows[-1]["goal"])
+                runs[profile][repeat][side]["terminal_effort"]=effort
+        run=SimpleNamespace(metrics={},center=1638)
+        self.assertIn("28.0 ms quiet",matched_rejection(run,runs,"controller"))
+        status=run.metrics["controller_health"]
+        self.assertEqual((status["active"]["state"],len(status["active"]["issues"])),("hunting",5))
+        self.assertEqual((status["candidate"]["state"],status["candidate"]["issues"]),("unsettled",[]))
+        params=archived("controller-tuning")
+        model=controller_gains(archived("motor-model"),bytes.fromhex(archived("active-before")["payload_hex"]),
+                               motor_period_s=params["motor_period_s"],output_period_s=params["output_period_s"])
+        self.assertEqual(tuple(model["alternate"]["gains"].values()),(9,5,7))
+        self.assertLess(model["alternate"]["worst_discrete_pole"],1)
+
+    def test_cap_at_start_one_kick_load_and_early_decaying_ring_are_not_terminal_hunting(self):
+        for duty in ([120,-120]*20+[7]*50,[12]*35+[120,-120]+[12]*35,
+                     [120,-120]*13+[7]*25,[120]*51):
+            self.assertEqual(terminal_effort(trace(duty),120,100)["state"],"clear")
+        self.assertEqual(terminal_effort(trace([120]*51,position=96),120,100)["state"],"limited")
+        self.assertEqual(terminal_effort(trace([120,-90]*26),120,100)["state"],"hunting")
+        self.assertEqual(terminal_effort(trace([90,-85]*26),120,100)["state"],"hunting")
+        self.assertEqual(terminal_effort(trace([4,-5]*26),120,100)["state"],"clear")
+
+    def test_stale_ambiguous_or_short_record_never_counts_as_a_controller_outcome(self):
+        short=trace([7]*30)
+        wrong=trace([120,-90]*26)
+        wrong[-1]["pwm_seq"]=wrong[-2]["pwm_seq"]
+        for rows in (short,wrong):
+            with self.assertRaises(ValueError): terminal_effort(rows,120,100)
+        self.assertEqual(assess([{},{}])["state"],"unavailable")
+
+    def test_fallback_requires_measured_bad_control_and_compares_one_independent_candidate(self):
+        base=bytes((2,1,6,24,5,12,100,1))+bytes(264)
+        names=("position_gain","velocity_kp","velocity_ki")
+        for bad,second in (("hunting","accepted"),("hunting","rejected"),("hunting","transport"),
+                           ("limited","never"),("unavailable","never")):
+            with self.subTest(bad=bad,second=second),tempfile.TemporaryDirectory() as folder:
+                gains=dict(zip(names,(9,1,7)))
+                tuning=dict(state="proposed",baseline_gains=dict(zip(names,base[2:5])),candidate_gains=gains,
+                            reason="trained",worst_discrete_pole=.98,baseline_worst_discrete_pole=.99,
+                            alternate=dict(gains=dict(zip(names,(9,5,7))),worst_discrete_pole=.985))
+                run=SimpleNamespace(directory=Path(folder),active=dict(payload_hex=base.hex(),generation=2),
+                                    fixture="bare",metrics={},drive_model={},tune_candidate=lambda *_:tuning)
+                trials=[]
+                def checkpoint(run,key,payload):
+                    self.assertEqual(key,"controller")
+                    self.assertEqual(payload[:2]+payload[5:],base[:2]+base[5:])
+                    self.assertEqual(run.active['payload_hex'],base.hex())
+                    trials.append(tuple(payload[2:5]))
+                    if len(trials)==2 and second=="transport":
+                        raise OSError("readback unavailable")
+                    accepted=len(trials)==2 and second=="accepted"
+                    run.metrics.update(controller_health=dict(active=health(bad),candidate=health("clear")),
+                                       commissioning=dict(controller=dict(reason="Missed the target.")))
+                    if accepted:
+                        run.active["payload_hex"]=payload.hex()
+                    return accepted
+                with patch("commissioning.checkpoint",side_effect=checkpoint),patch(
+                        "calibration_models.drive_candidate",return_value=base):
+                    if second=="accepted":
+                        commissioning.qualify_controller(run)
+                    elif second=="transport":
+                        with self.assertRaises(OSError): commissioning.qualify_controller(run)
+                    else:
+                        with self.assertRaisesRegex(RangeRejected,"before rotor"): commissioning.qualify_controller(run)
+                self.assertEqual(trials,[(9,1,7)]+([] if second=="never" else [(9,5,7)]))
+                self.assertEqual(bytes.fromhex(run.active["payload_hex"])[2:5],
+                                 bytes((9,5,7)) if second=="accepted" else base[2:5])
+                self.assertFalse(getattr(run,"controller_fallback",False))

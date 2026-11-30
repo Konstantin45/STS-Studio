@@ -11,7 +11,9 @@ from output_returns import compare_positions, feedback_goal, local_regression, s
 
 
 def samples(error, effort=35):
-    return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort,settled=True,quiet_ms=180.)
+    window=dict(samples=20,at_limit=0,reversals=0,minimum=effort,maximum=effort)
+    return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort,settled=True,quiet_ms=180.,
+                      terminal_effort={leg:dict(state="clear",limit_pwm=120,windows=[window,window]) for leg in ("departure","return")})
             for side in ("below","above")}
 
 
@@ -118,6 +120,7 @@ class OrderedCommissioningTests(unittest.TestCase):
                         r.active["payload_hex"]=target.hex()
                     else:
                         r.metrics["commissioning"]={"controller":{"reason":"settled error increased"}}
+                        r.metrics["controller_health"]={name:dict(state="clear") for name in ("active","candidate")}
                     return qualified
                 with patch("commissioning.checkpoint",side_effect=decide), \
                      patch("calibration_models.drive_candidate",return_value=old):
@@ -153,6 +156,7 @@ class OrderedCommissioningTests(unittest.TestCase):
                         run.rotor_candidate.return_value=trial
                         return True
                     run.metrics["commissioning"]={"controller":{"reason":"Tracking error increased."}}
+                    run.metrics["controller_health"]={name:dict(state="clear") for name in ("active","candidate")}
                     return False
                 with patch("commissioning.checkpoint",side_effect=compare) as checkpoint,patch(
                         "calibration_models.drive_candidate",side_effect=lambda _,model,payload:payload):

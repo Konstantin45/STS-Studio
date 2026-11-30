@@ -65,6 +65,7 @@ def require_dual_support(run):
 
 def qualify_controller(run):
     from calibration_workflow import _save
+    from controller_evidence import assess
 
     # The sensor trial has its own physical reversals. Settle its decision before
     # controller comparisons so that both matched profiles use the same sensor setup.
@@ -107,15 +108,68 @@ def qualify_controller(run):
     controller = bytearray(drive)
     if tuning["state"] == "proposed":
         controller[2:5] = bytes(tuning["candidate_gains"][k] for k in GAIN_NAMES)
-    if bytes(controller) != original and not checkpoint(run, "controller", bytes(controller)):
-        if first_dual:
-            raise RangeRejected("Native control was retained after the matched returns. Rotor calibration needs a verified motor-position controller. "+run.metrics["commissioning"]["controller"]["reason"])
-        baseline = run.tune_candidate(measurement_profile.upstream(original,controller=True)) if measured_drive else tuning
-        if not baseline.get("baseline_worst_discrete_pole", math.inf) < 1:
-            raise ValueError("Controller comparison stopped before rotor calibration. " +
-                             run.metrics["commissioning"]["controller"]["reason"])
-        run.metrics["commissioning"]["controller"].update(using_baseline=True,
-            baseline_worst_discrete_pole=baseline["baseline_worst_discrete_pole"])
+    if bytes(controller)==original:
+        # A model selecting the installed bytes still needs physical evidence.
+        run.comparison_stage="controller"
+        try:
+            identical=measurement_profile.compare_controllers(run,original)
+        finally:
+            run.comparison_stage=""
+        health={name:assess(pairs) for name,pairs in identical.items()}
+        run.metrics["controller_health"]=health
+        _save(run.directory/"controller-standing.json",dict(base=original.hex(),generation=run.active["generation"],
+              comparisons=identical))
+        if all(entry["state"]=="clear" for entry in health.values()):
+            return
+        initial=next(entry for entry in health.values() if entry["state"]!="clear")
+        if any(entry["state"] in ("limited","unavailable") for entry in health.values()):
+            initial=next(entry for entry in health.values() if entry["state"] in ("limited","unavailable"))
+    else:
+        if checkpoint(run,"controller",bytes(controller)):
+            return
+        initial=run.metrics["controller_health"]["active"]
+        candidate_health=run.metrics["controller_health"]["candidate"]
+        reason=run.metrics["commissioning"]["controller"]["reason"]
+        if candidate_health["state"]=="unavailable" or initial["state"] in ("unavailable","limited"):
+            raise RangeRejected("Controller comparison stopped before rotor calibration. "+reason)
+        if initial["state"]=="clear":
+            if first_dual:
+                raise RangeRejected("Native control was retained. Rotor calibration needs verified motor position control. "+reason)
+            baseline=run.tune_candidate(measurement_profile.upstream(original,controller=True)) if measured_drive else tuning
+            pole=baseline.get("baseline_worst_discrete_pole",math.inf)
+            if not pole<1:
+                raise RangeRejected("Controller comparison stopped before rotor calibration. "+reason)
+            run.metrics["commissioning"]["controller"].update(using_baseline=True,baseline_worst_discrete_pole=pole)
+            return
+        if candidate_health["state"]=="limited":
+            raise RangeRejected("Controller comparison stopped before rotor calibration. "+reason)
+
+    # Another independent ABBA is only warranted for a complete, unhealthy
+    # incumbent on a bare shaft. Faults, bad frames and failed guards raise earlier.
+    alternate=tuning.get("alternate",{})
+    if (run.fixture!="bare" or initial["state"] not in ("hunting","unsettled") or
+            not 0<alternate.get("worst_discrete_pole",math.inf)<1):
+        raise RangeRejected("Controller comparison stopped before rotor calibration. "+initial["reason"])
+    previous={"tuning":dict(tuning),"health":run.metrics["controller_health"],
+              "comparison":run.metrics.get("comparison",{}),"reason":run.metrics.get("profile_decision","")}
+    _save(run.directory/"controller-first-trial.json",previous)
+    run.metrics["controller_first_trial"]=dict(health=previous["health"],reason=previous["reason"],
+                                               proposed_gains=list(controller[2:5]))
+    controller[2:5]=bytes(alternate["gains"][k] for k in GAIN_NAMES)
+    if measured_drive:
+        run.metrics["drive_compensation"]["state"]="candidate"
+    tuning.update(state="proposed",candidate_gains=alternate["gains"],worst_discrete_pole=alternate["worst_discrete_pole"],
+                  reason="The installed controller failed the physical comparison. Test one model-qualified alternative.")
+    tuning.pop("stored_gains",None)
+    _save(run.directory/"controller-tuning.json",tuning)
+    run.controller_fallback=True
+    try:
+        accepted=checkpoint(run,"controller",bytes(controller))
+    finally:
+        run.controller_fallback=False
+    if not accepted:
+        raise RangeRejected("Controller comparison stopped before rotor calibration. Installed controller: "+
+                            initial["reason"]+" Alternative: "+run.metrics["commissioning"]["controller"]["reason"])
 
 
 def qualify_rotor(run):

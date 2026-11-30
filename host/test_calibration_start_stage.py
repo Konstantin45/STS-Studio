@@ -97,6 +97,12 @@ class SelectedStageTests(unittest.TestCase):
         self.assertTrue(run.drive_model["qualified_for_control"])
         run.metrics["controller_tuning"]=dict(state="retained",reason="Active gains qualified.",
             baseline_worst_discrete_pole=.98,baseline_gains=dict(position_gain=6,velocity_kp=24,velocity_ki=5))
+        window=dict(samples=20,at_limit=0,reversals=0,minimum=4,maximum=5)
+        result=dict(settled=True,quiet_ms=180.,terminal_effort={
+            leg:dict(state="clear",limit_pwm=120,windows=[window,window]) for leg in ("departure","return")})
+        pairs=[dict(above=result,below=result) for _ in range(2)]
+        flow._save(run.directory/"controller-standing.json",dict(base=PROFILE["payload_hex"],generation=PROFILE["generation"],
+                   comparisons=dict(active=pairs,candidate=pairs)))
 
     def qualify_rotor(self,run):
         self.calls.append("rotor")
@@ -200,6 +206,13 @@ class SelectedStageTests(unittest.TestCase):
         end=self.finish_run(self.launch(start_stage="rotor",request_id="old-foundation"))
         self.assertEqual(end["state"],"rejected")
         self.assertIn("measured again",end["message"])
+        self.assertEqual(self.calls,["preflight","interrupted_readback"])
+
+    def test_archived_model_poles_without_physical_controller_evidence_do_not_unlock_rotor(self):
+        folder=self.complete_baseline()
+        (folder/"controller-standing.json").unlink()
+        end=self.finish_run(self.launch(start_stage="rotor",request_id="unchecked-controller"))
+        self.assertEqual(end["state"],"rejected")
         self.assertEqual(self.calls,["preflight","interrupted_readback"])
 
     def test_native_fingerprint_covers_overload_and_current_gains_but_excludes_the_live_goal(self):

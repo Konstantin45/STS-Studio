@@ -114,6 +114,17 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
                   qualified_speed_counts_s=speed_limit)
     if not math.isfinite(worst) or worst >= 1:
         return retain("The quantized closed loop is unstable in the measured duty range.")
+    # Prepare one alternative before physical comparisons: partially restore the
+    # installed velocity damping, keeping position gain, integral and PWM limits fixed.
+    # If the first proposal already uses the installed P, test lower velocity P.
+    old_p,trial_p=original[1],candidate[1]
+    intermediate=round(math.sqrt(old_p*trial_p)) if old_p!=trial_p else trial_p//2
+    alternate=(candidate[0],max(1,intermediate),candidate[2])
+    if alternate not in (original,candidate):
+        alternate_pole=worst_pole(alternate)
+        if math.isfinite(alternate_pole) and alternate_pole<1:
+            report["alternate"]=dict(gains=dict(zip(GAIN_NAMES,alternate)),worst_discrete_pole=alternate_pole,
+                                     varied_gain="velocity_kp")
     if candidate == original:
         return retain("The measured model selects the installed quantized gains.")
     report.update(state="proposed", reason="Model-derived gains require matched physical returns.",

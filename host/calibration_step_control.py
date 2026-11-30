@@ -116,6 +116,7 @@ def _profile_chain(folder,metrics,before,after):
 
 
 def _controller_proven(run,folder,metrics):
+    from controller_evidence import assess
     tuning=metrics.get("controller_tuning",{})
     checkpoint=metrics.get("commissioning",{}).get("controller",{})
     accepted=checkpoint.get("accepted") is True
@@ -126,10 +127,17 @@ def _controller_proven(run,folder,metrics):
     if (type(pole) not in (int,float) or not 0<=pole<1 or
             [gains.get(k) for k in GAIN_NAMES]!=list(bytes.fromhex(payload)[2:5])):
         return False
-    if not checkpoint:
-        return tuning.get("state")=="retained" and tuning.get("candidate_gains") is None
     try:
+        if not checkpoint:
+            standing=_read_record(folder,"controller-standing.json")
+            basis=_read_record(folder,"sensor-profile.json" if (folder/"sensor-profile.json").is_file() else "active-before.json")
+            return (tuning.get("state")=="retained" and tuning.get("candidate_gains") is None
+                    and standing["base"]==basis["payload_hex"] and standing["generation"]==basis["generation"]
+                    and bytes.fromhex(standing["base"])[1:6]==bytes.fromhex(payload)[1:6]
+                    and all(assess(standing["comparisons"][name])["state"]=="clear" for name in ("active","candidate")))
         physical=_read_record(folder,"controller-comparison.json")
+        if assess(physical["comparisons"]["candidate" if accepted else "active"])["state"]!="clear":
+            return False
         if accepted:
             stored=bytes.fromhex(physical['stored'])
             return (tuning.get('state')=='verified' and stored[1:6]==bytes.fromhex(payload)[1:6]

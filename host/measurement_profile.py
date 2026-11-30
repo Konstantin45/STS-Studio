@@ -162,7 +162,12 @@ def compare_controllers(run,candidate):
                 for i,_ in group:
                     run.progress('compare',i,4,f'Matched returns with {name} controller')
                     label=f'compare-controller-{i+1}-{name}'
-                    results[name].append(run.recorded_returns(label,i>=2,False))
+                    recording=label if not getattr(run,"controller_fallback",False) else f'{label}-fallback'
+                    results[name].append(run.recorded_returns(recording,i>=2,False))
+                    if recording!=label:
+                        # Archive readers use this mapping to locate the final, independently acquired ABBA.
+                        aliases=run.metrics["accepted_return_recordings"]
+                        aliases[label]=aliases[recording]
     finally:
         run.cap=previous_cap
     return results
