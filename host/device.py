@@ -171,6 +171,7 @@ def probe(port, node):
                 kinematics=bool(description[38] & 1),
                 kinematics_phase=bool(description[38] & 4),
                 relative_turns=supports_relative_turns(description),
+                planner_snapshot=bool(description[38]&128),
                 generation=generation,
                 clock=clock,
                 chunk=description[34],
@@ -178,21 +179,24 @@ def probe(port, node):
             )
             if board == 1:
                 device["chip"] = "GD32F130F6 · board profile"
-        for version, length in ((2, 70), (1, 60)):
+        formats=((3,72),(2,70),(1,60)) if device.get("planner_snapshot") else ((2,70),(1,60))
+        for version, length in formats:
             try:
                 decode_snapshot(read_registers(port, node, 0xA1, length))
             except (TimeoutError, ValueError):
                 continue
-            device["timed"] = version
+            device["timed"] = min(version,2)  # Existing DS2 capabilities remain available.
+            device["planner_snapshot"] = version==3
             break
     return device
 
 
-def read_calibration_snapshot(port, node):
+def read_calibration_snapshot(port, node, *, planner=False):
     """Keep a torn motor phase from entering a calibration on an older GD32."""
     for _ in range(2):
-        raw = read_registers(port, node, 0xA1, 70)
-        if len(raw) != 70 or raw[:4] != b"DS\2\0":
+        length,header=(72,b"DS\3\0") if planner else (70,b"DS\2\0")
+        raw = read_registers(port, node, 0xA1, length)
+        if len(raw) != length or raw[:4] != header:
             raise ValueError("Unrecognized calibration snapshot.")
         turns, phase = struct.unpack_from("<IH", raw, 44)
         if turns % 16384 == phase:
@@ -201,7 +205,7 @@ def read_calibration_snapshot(port, node):
 
 
 def decode_snapshot(raw):
-    if (len(raw), raw[:4]) not in ((70, b"DS\x02\0"), (60, b"DS\x01\0")):
+    if (len(raw), raw[:4]) not in ((72,b"DS\3\0"),(70, b"DS\x02\0"), (60, b"DS\x01\0")):
         raise ValueError("Unrecognized dual-encoder diagnostic format.")
     hz, now, _, motor_errors, mt, _, _, output_errors, ot, _, rotor, angles, _, _ = struct.unpack_from(
         "<14I", raw, 4
@@ -237,10 +241,13 @@ def decode_kinematics(raw):
 
 def sample(port, device):
     if device["timed"]:
-        raw=read_registers(port, device["id"], 0xA1, 70 if device["timed"] == 2 else 60,allow_alarm_status=True)
+        length=72 if device.get("planner_snapshot") else 70 if device["timed"]==2 else 60
+        raw=read_registers(port, device["id"], 0xA1, length,allow_alarm_status=True)
         row, details=decode_snapshot(raw)
         if device["timed"]==2:
             details["applied_pwm"]=struct.unpack_from("<h",raw,68)[0]
+        if length==72:
+            details["published_planner"]=dict(tick=row[0],position=struct.unpack_from("<H",raw,70)[0])
         if device.get("kinematics"):
             try:
                 size = 76 if device.get("kinematics_phase") else 72

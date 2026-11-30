@@ -125,6 +125,7 @@ def collect(run, speed, reverse, label, amplitude):
             run.metrics.setdefault('return_observations', {})[segment] = guard.return_observation
             if reference:
                 rows[-1]['planner_reads'] = reference.reads
+                rows[-1]['planner_method'] = reference.method
                 evidence[side] = activity(guard.read(0xAC,32),rows,key,side,
                                           expected[7],guard.token)
             legs.append(rows)

@@ -231,5 +231,17 @@
       "sts3215-f6p6.bin": "1e0ce212939428e989b1c912e792c9987ddca5cbf93d634dcbea830e1cea028d",
       "sts3215-f6p6.enc": "f873126f9044cf98abf4351b8469d42d6b693ea334a92e904353987dee98b983"
     }
+  },
+  {
+    "version": "0.4.5",
+    "max_profile_schema": 4,
+    "as5600_hyst1": true,
+    "compiler": "13.2.1",
+    "source_sha256": "5d80b1dc5c24e04536400abc10cb92b32d7578720aa80e9d0a2a424cd5afd25f",
+    "build_id": "69996f4fdd7df871f4e5715fcad907c6",
+    "artifacts": {
+      "sts3215-f6p6.bin": "f3d62b270e8ccc11368bee683304cf5a28a68d5db325b3e1dbc09098c529e80c",
+      "sts3215-f6p6.enc": "787cb07e5de18986de95517a280f0c857af6d51c0bf8f2e0a331c14d883a4c05"
+    }
   }
 ]

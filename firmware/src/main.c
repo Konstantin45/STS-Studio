@@ -456,14 +456,8 @@ int reg_read(uint32_t addr, uint8_t *out, uint8_t len)
         count = (0x57 - addr) & 0xFF;
     }
 
-    if (count != 0) {
-        uint32_t i = 0;
-        do {
-            out[i] = servo_regs_arr[i + addr];
-            i = (i + 1) & 0xFF;
-        } while (i < count);
-    }
-
+    /* count is at most 255. Our memcpy retains the same forward byte order. */
+    memcpy(out,servo_regs_arr+addr,count);
     return (int)(int16_t)count;
 }
 

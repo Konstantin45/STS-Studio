@@ -11,6 +11,7 @@ bash firmware/build.sh
 python3 firmware/tests/test_device_elf.py build/firmware
 python3 firmware/tests/test_motion_interleaving.py build/firmware
 python3 firmware/tests/test_encoder_retry.py build/firmware
+python3 firmware/tests/test_planner_snapshot.py build/firmware
 ```
 
 The complete build inputs live in this directory. After installing the toolchain and Python dependencies, a checkout builds offline. The [native UART implementation](src/uart_protocol.c), [register map](src/servo_regs.c), [controller](src/dual_feedback.c), [linker and startup files](linker/), [vendor headers](lib/) and [image packager](tools/encrypt.py) can be inspected directly. The original authors and source revisions are listed in [Sources and attribution](../THIRD_PARTY.md).
@@ -18,6 +19,40 @@ The complete build inputs live in this directory. After installing the toolchain
 The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and manifest to `build/firmware/`. Set `PYTHON` to choose the interpreter containing PyCryptodome. The manifest records the compiler version and a normalized source-tree digest. Matching release sources and compiler reproduce the published identity and both image SHA-256 digests. Other source/compiler combinations get their own identity. Verify the manifest against a trusted release and connect only the individual target servo for installation.
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
+
+## Timestamped published planner in 0.4.5
+
+READ 0xA1 with length 72 returns `DS 03 00`: the DS2 fields at their original
+offsets, followed by the published native R67 word (u16) at offset 70. R67 and
+the snapshot tick are captured under the same short interrupt mask as applied
+PWM. This observes the published telemetry word at assembly time, not the
+fractional PID planner's internal update instant. MT6701 and AS5600 retain
+their separate physical acquisition timestamps. Capability byte 38 bit 7 in
+SC advertises this additional read; 60-byte DS1 and 70-byte DS2 remain unchanged.
+
+The host keeps the existing `timed=2` capabilities and separately records
+`planner_snapshot`. New return captures store `planner_position` with each
+CSV sample and use `r67_snapshot_positions_v1`: each reference is
+`[snapshot_tick, published_R67, snapshot_tick]`, validated against those raw
+samples. Legacy `r67_common_positions_v1` retains its separate-read brackets.
+The common-position error, output sample, effort and endpoint limits do not
+change. Even the new method bounds a count crossing between consecutive
+observations; it does not interpolate an unobserved crossing or sensor angle.
+Paired comparisons cannot mix the two methods.
+
+DS3 adds two bytes (20 microseconds at 1 Mbit/s) and removes the separate R67
+request during these returns. Its 78-byte framed reply fits the existing
+128-byte UART transmit bank and generic adapter transport. The compiled test
+checks all 256 requested lengths, 142 interrupt boundaries, clock wrap, native
+packet checksum/capacity and 22,272 native register address/length pairs.
+The new snapshot mask is at most 22 instructions in these paths; this is an
+instruction count, not a measured wall-clock latency. Native register copying
+uses the existing forward-byte memcpy with the same validation and byte order.
+
+Code and initialized data occupy 26,620 of 26,624 application bytes with GCC
+13.2.1; the partition, compiler flags, profile schema and SRAM allocation are
+unchanged. This release changes neither controller mathematics nor acquisition
+retry policy. It makes no claim that physical I2C errors have disappeared.
 
 ## Bounded acquisition recovery in 0.4.4
 
@@ -163,8 +198,8 @@ Commands use native immediate unicast WRITE. Readbacks use native unicast READ. 
 | Register | Operation and layout |
 | --- | --- |
 | 0xA0 | Existing Dual feedback overrides and telemetry. WRITE 7 or 8 bytes with torque off. READ 32, 36 or 40 bytes. |
-| 0xA1 | READ 60 or 70. `DS`, version, reserved byte, then 14 u32 fields containing clock Hz, sample tick, motor sequence/errors/tick/max gap, output sequence/errors/tick/max gap, signed unwrapped motor count, packed motor/output raw angles, goal and PWM interrupt count. At offset 60, DS2 adds PWM transition tick, sequence and signed i16 duty. |
-| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8 and current bus ID u8. Byte 23 flags are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM profile trial, 64=extended precision profile when supported and 128=position routes. Byte 38 advertises shaft kinematics in bit 0, signed relative turns in bit 1, boot-referenced output phase in bit 2 and AS5600 diagnostics in bit 3. |
+| 0xA1 | READ 60, 70 or 72. `DS`, version, reserved byte, then 14 u32 fields containing clock Hz, sample tick, motor sequence/errors/tick/max gap, output sequence/errors/tick/max gap, signed unwrapped motor count, packed motor/output raw angles, requested goal and PWM interrupt count. At offset 60, DS2 adds PWM transition tick, sequence and signed i16 duty. DS3 adds published R67 u16 at offset 70, captured with the snapshot tick. |
+| 0xA2 | READ 40. `SC 01 00`, 12 UID bytes, flash and SRAM KiB (u16 each), board=1, motor=1, output=2 and feature bits (u8 each), then active generation and clock Hz (u32 each), profile size u16, chunk size u8 and current bus ID u8. Byte 23 flags are 1=DS2, 2=persistent calibration, 4=Dual feedback, 8=rotor map, 16=bounded motion, 32=RAM profile trial, 64=extended precision profile when supported and 128=position routes. Byte 38 advertises shaft kinematics in bit 0, signed relative turns in bit 1, boot-referenced output phase in bit 2, AS5600 diagnostics in bit 3, and the DS3 published-planner snapshot in bit 7. |
 | 0xA3 | READ 32. `SP 01`, last result u8, active generation u32, committed CRC u32, last request token u32, staging token u32, next byte offset u16, status flags u8, last opcode u8, active transaction token u32, previous valid generation u32. Flag values are 1=staging, 2=verified, 4=previous available, 8=trial active. |
 | 0xA4 | WRITE a profile command from the table below. |
 | 0xA5 | WRITE a motion command, or READ 32 for status. |
@@ -197,7 +232,7 @@ Profile result values are 0=OK, 1=bad command, 2=torque active/busy moving, 3=wr
 
 ### Encoder and PWM timestamps
 
-Use the 70-byte DS2 read for calibration. Both encoders and PWM use the 6 MHz GD32 clock. Each angle carries the time when the controller finished reading it over I²C. The encoders share a bus and complete at different times. The snapshot time records when the controller assembled the reply. The PWM edge time and sequence identify the most recent change in applied duty observed by the timer interrupt.
+Use the 72-byte DS3 read when advertised, otherwise the 70-byte DS2 read for calibration. Both encoders and PWM use the 6 MHz GD32 clock. Each angle carries the time when the controller finished reading it over I²C. The encoders share a bus and complete at different times. The snapshot time records when the controller assembled the reply. The PWM edge time and sequence identify the most recent change in applied duty observed by the timer interrupt.
 
 Firmware 0.3.2 publishes the MT6701 single-turn angle, unwrapped angle, sequence and time as one update. Read the low 14 bits of the unwrapped count to cross-check the single-turn phase in the same packet. An interrupted update in earlier firmware could mix samples. For the output map, align the motor trajectory to the AS5600 acquisition time. Sensor filtering and I²C transfer contribute delay between physical movement and either digital result. [Bench timing and replay](../docs/bench-verification.md#encoder-timing-in-032)
 

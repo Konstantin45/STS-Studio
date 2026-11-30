@@ -9,6 +9,9 @@ import zlib
 import device
 from calibration_motion import POSITION_KEEPALIVE_S
 
+BRACKET_METHOD="r67_common_positions_v1"
+SNAPSHOT_METHOD="r67_snapshot_positions_v1"
+
 
 def coordinate_frame(zero,table=None):
     if table is None:
@@ -25,12 +28,25 @@ class Reference:
         self.reads=[]
         self.first=True
         self.pending=None
+        self.method=None
 
     def observe(self,row):
         if self.first:  # Motion.move calls this once before issuing MOVE.
             self.first=False
             return
         tick=row["tick"]
+        method=SNAPSHOT_METHOD if "planner_position" in row else BRACKET_METHOD
+        if self.method is not None and self.method!=method:
+            raise ValueError("The planner snapshot format changed during the measured return.")
+        self.method=method
+        if method==SNAPSHOT_METHOD:
+            value=row["planner_position"]
+            if type(value) is not int or not 0<=value<=4095:
+                raise ValueError("Invalid published planner position in DS3.")
+            # This is the published R67 value at the DS3 assembly tick, not
+            # an assertion about the fractional PID planner update instant.
+            self.reads.append([tick,value,tick])
+            return
         if self.pending is not None:
             before,value=self.pending
             self.reads.append([before,value,tick])
@@ -73,12 +89,18 @@ def _effort(rows,origin,first,last):
     return dict(lower=lower,upper=min(upper,math.sqrt(max(squared))),hold=hold)
 
 
-def tracking(reads,rows,angles,goal,departure,frame=None):
+def tracking(reads,rows,angles,goal,departure,frame=None,*,method=BRACKET_METHOD):
     """Bound AS5600 error when r67 crosses each count in the final half of travel."""
     sign=1 if departure>goal else -1
     markers=list(range(abs(departure-goal)//2,0,-1))
     if not markers or not rows:
         raise ValueError("No common trajectory section for the controller comparison.")
+    if method not in (BRACKET_METHOD,SNAPSHOT_METHOD):
+        raise ValueError("Unknown planner observation method.")
+    if method==SNAPSHOT_METHOD:
+        if (any(type(r.get("planner_position")) is not int or not 0<=r["planner_position"]<=4095 for r in rows)
+                or reads!=[[r["tick"],r["planner_position"],r["tick"]] for r in rows]):
+            raise ValueError("Published planner references do not match the recorded DS3 samples.")
     origin=rows[0]["output_tick"]
     times=[(r["output_tick"]-origin)&device.MASK for r in rows]
     refs=[((a-origin)&device.MASK,sign*(p-goal),(b-origin)&device.MASK) for a,p,b in reads]
@@ -118,7 +140,7 @@ def tracking(reads,rows,angles,goal,departure,frame=None):
     effort=_effort(rows,origin,first_window,(early,late))
     # The controller-only caller always supplies raw AS5600 angles on its single saved zero.
     frame=frame if frame is not None else dict(source="controller_native_zero")
-    return dict(method="r67_common_positions_v1",from_counts=departure,to_counts=goal,frame=frame,
+    return dict(method=method,from_counts=departure,to_counts=goal,frame=frame,
                 start_counts=angles[0],start_error=abs(angles[0]-departure),
                 outside_section=sign*(angles[0]-goal)>markers[0],points=knots,reference=reads,effort=effort,
                 lower=sum(k["lower"] for k in knots)/len(knots),upper=sum(k["upper"] for k in knots)/len(knots))
@@ -159,13 +181,13 @@ def workload_issue(runs,center):
     for index in range(count):
         for side in ("above","below"):
             a,b=(runs[name][index][side].get("tracking",{}) for name in ("active","candidate"))
-            if (a.get("method")!="r67_common_positions_v1" or a["method"]!=b.get("method") or
+            if (a.get("method") not in (BRACKET_METHOD,SNAPSHOT_METHOD) or a["method"]!=b.get("method") or
                 not isinstance(a.get("frame"),dict) or a["frame"]!=b.get("frame") or
                 a["from_counts"]!=b["from_counts"] or a["to_counts"]!=b["to_counts"] or a["to_counts"]!=center or
                 not a["points"] or [k["planned"] for k in a["points"]]!=[k["planned"] for k in b["points"]]):
                 return "The controller trial lacks a matching measured trajectory reference."
             first=runs['active'][0][side]['tracking']
-            if any(t.get(k)!=first.get(k) for t in (a,b) for k in ('frame','from_counts','to_counts')) or any(
+            if any(t.get(k)!=first.get(k) for t in (a,b) for k in ('method','frame','from_counts','to_counts')) or any(
                     [k['planned'] for k in t['points']]!=[k['planned'] for k in first['points']] for t in (a,b)):
                 return 'The repeated comparison changed its coordinate frame or test geometry.'
             if not a["outside_section"] or not b["outside_section"]:

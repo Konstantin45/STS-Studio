@@ -92,7 +92,7 @@ class LoadedOutputSweep(Motion):
         present, planned = struct.unpack_from("<H", regs)[0], struct.unpack_from("<H", regs, 11)[0]
         self.endpoint.update(present=present, planned=planned)
         raw = self.read(0xA1, 70)
-        if len(raw) != 70 or raw[:4] != b"DS\2\0":
+        if (len(raw),raw[:4]) not in ((70,b"DS\2\0"),(72,b"DS\3\0")):
             raise ValueError("Endpoint verification requires timed dual-encoder feedback")
         now, errors = device.decode_snapshot(raw)
         clock, motor_clock, rotor, output_clock, angle = now

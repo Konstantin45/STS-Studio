@@ -426,7 +426,7 @@ fill(501,advanced)
 assert request(3,501)[3]==0 and request(4,501)[3]==0
 call('profile_boot')
 caps=bank(0xa2,40)
-assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,255,127))
+assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,255,255))
 assert bank(0xb8,16)==advanced[-16:] and bank(0xa8,24)[:6]==b'MP\x01\x00\x03\x00'
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 
@@ -1429,14 +1429,14 @@ assert start_profile(1560,0,factory)[3]==0
 fill(1560,factory)
 assert request(3,1560)[3]==0 and request(4,1560)[3]==0
 assert prepare_model(1561,models)==0 and request(7,1561)[3]==0
-assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,255,127))
+assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,255,255))
 call('motion_stop')
 assert bank(0xa8,24)[4]==0  # preview unwinds even before commit
 assert request(4,1561)[3]==0
 reset_as_board(False)
 m.mem_write(sr+5,b'\1')
 caps=bank(0xa2,40)
-assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,255,127))
+assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,255,255))
 assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==models
 assert call('reg_read',0xbe,scratch,1)==0xffffffff
 def expect_model(u,v):
@@ -1605,7 +1605,7 @@ call('motion_stop')
 assert bank(0xa8,24)[4]==rotor_incumbent[7] and request(4,1820)[3]==0
 reset_as_board(False)
 m.mem_write(sr+5,b'\1')
-assert bank(0xa2,40)[32:34]==struct.pack('<H',446) and bank(0xa2,40)[36:39]==bytes((4,255,127))
+assert bank(0xa2,40)[32:34]==struct.pack('<H',446) and bank(0xa2,40)[36:39]==bytes((4,255,255))
 assert b''.join(bank(0xb0+o//32,min(32,446-o)) for o in range(0,446,32))==observed
 
 def observation():

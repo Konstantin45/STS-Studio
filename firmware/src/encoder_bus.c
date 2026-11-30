@@ -321,20 +321,28 @@ int encoder_bus_tick(void)
 /* One current snapshot, assembled on demand. The recorder owns the history. */
 int encoder_bus_snapshot(uint32_t addr,uint8_t *out,uint8_t len)
 {
-    if (addr!=0xa1 || (len!=60 && len!=70)) return -1;
+    if (addr!=0xa1) return -1;
+    /* The extended packets have zero or two extra bytes beyond DS2. */
+    if (len!=60 && ((len-70u)&~2u)) return -1;
     uint32_t words[]={ CLOCK_HZ,cycles,motor.count,motor.errors,motor.latest,motor.max_gap,
         stock.count,stock.errors,stock.latest,stock.max_gap,total_motor,
         previous_motor|((uint32_t)paired_output<<16),
         servo_regs_arr[42]|((uint32_t)servo_regs_arr[43]<<8),servo_pwm_ticks };
     memcpy(out,"DS\1",4);
     memcpy(out+4,words,sizeof words);
-    if (len==70) {
+    if (len!=60) {
         uint32_t mask;
         __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(mask) :: "memory");
         uint32_t now=clock_sample(), edge=pwm_changed_at, seq=pwm_sequence;
         int16_t pwm=applied_pwm;
-        __asm volatile ("msr primask, %0" :: "r"(mask) : "memory");
         out[2]=2;
+        if (len==72) {
+            /* Observe the published native R67 word at this snapshot's clock,
+             * not the fractional planner's internal update timestamp. */
+            out[2]=3;
+            memcpy(out+70,servo_regs_arr+SR_PRESENT_GOAL_LO,2);
+        }
+        __asm volatile ("msr primask, %0" :: "r"(mask) : "memory");
         memcpy(out+8,&now,4);
         memcpy(out+60,&edge,4);
         memcpy(out+64,&seq,4);

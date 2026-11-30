@@ -80,6 +80,8 @@ class Motion:
         self.session = run.session
         self.port = self.session.serial
         self.node = run.node
+        devices=getattr(self.session,"devices",{})
+        self.planner_snapshot=isinstance(devices,dict) and devices.get(self.node,{}).get("planner_snapshot") is True
         self.token = secrets.randbelow(0xffffffff)+1
         self.seq = 0
         self.armed = False
@@ -167,7 +169,8 @@ class Motion:
             if address == 0xA1 and length == 70:
                 self.read_lock_timing=dict(read_lock_requested_ns=requested,read_lock_acquired_ns=acquired)
                 sent = perf_counter_ns()
-                raw = device.read_calibration_snapshot(self.port, self.node)
+                raw = (device.read_calibration_snapshot(self.port,self.node,planner=True)
+                       if self.planner_snapshot else device.read_calibration_snapshot(self.port,self.node))
                 self.snapshot_host_times = (sent, perf_counter_ns())
                 return raw
             return device.read_registers(self.port,self.node,address,length)
@@ -494,7 +497,7 @@ class Motion:
         try:
             raw=self.read(0xa1,70)
         except device.STSReadError as error:
-            if (error.node!=self.node or (error.address,error.length)!=(0xA1,70)
+            if (error.node!=self.node or error.address!=0xA1 or error.length not in (70,72)
                     or not error.data_reply or error.status!=2):
                 raise
             raw=error.frame[5:-1]
@@ -514,7 +517,7 @@ class Motion:
     def record(self, raw, label, goal, duty, passive=False, *, sample_started_ns=None):
         sample_start=perf_counter_ns() if sample_started_ns is None else sample_started_ns
         row,errors=device.decode_snapshot(raw)
-        if raw[:4]!=b"DS\2\0" or (not passive and any((row[0]-t)&0xffffffff > 60_000 for t in (row[1],row[3]))):
+        if raw[:4] not in (b"DS\2\0",b"DS\3\0") or (not passive and any((row[0]-t)&0xffffffff > 60_000 for t in (row[1],row[3]))):
             raise ValueError("Stale device-time shaft measurement")
         previous_errors=self.errors
         edge,pwm_seq,pwm=struct.unpack_from("<IIh",raw,60)
@@ -544,14 +547,17 @@ class Motion:
         rec.update(host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
                    motor_sample_count=motor_sample,output_sample_count=output_sample,
                    motor_errors=errors["motor_errors"],output_errors=errors["output_errors"])
+        planner=struct.unpack_from("<H",raw,70)[0] if raw[:4]==b"DS\3\0" else ""
         # writerow can block when a text buffer reaches the filesystem. Keep
         # the complete lease in memory, including its immediate released rest.
         if self.archive_deferred:
             if len(self.sample_rows)>=32768:
                 raise ValueError("Calibration lease exceeded its bounded sample archive.")
-            self.sample_rows.append([label,goal,duty,*rec.values()])
+            self.sample_rows.append([label,goal,duty,*rec.values(),planner])
         else:
-            self.writer.writerow([label,goal,duty,*rec.values()])
+            self.writer.writerow([label,goal,duty,*rec.values(),planner])
+        if planner!="":
+            rec["planner_position"]=planner
         buffered=perf_counter_ns()
         if not passive and previous_errors is not None and errors!=previous_errors:
             from acquisition_recovery import counter_error
@@ -851,4 +857,4 @@ class Motion:
 
 CSV_FIELDS=("stage","goal","requested_pwm","tick","motor_tick","rotor","output_tick","output_raw","motor_raw",
             "pwm_tick","pwm_seq","applied_pwm","native","host_read_start_ns","host_read_end_ns",
-            "motor_sample_count","output_sample_count","motor_errors","output_errors")
+            "motor_sample_count","output_sample_count","motor_errors","output_errors","planner_position")

@@ -405,6 +405,7 @@ PLANNER_VELOCITY_BUILDS = {
     "09e0809db937c2ba7eab79c17e28ab49",  # 0.4.2 also uses fractional native position.
     "33d124aca680155b1b8522965d856895",  # 0.4.3 serializes lease transitions and restoration.
     "a51454e528693b57426664ac25b44935",  # 0.4.4 bounds acquisition recovery and preview work.
+    "69996f4fdd7df871f4e5715fcad907c6",  # 0.4.5 adds a timed published-planner snapshot.
 }
 LOW_RATE_PLANNER_BUILDS = {
     "cab22bceb3c260b8e5d4934c8c343fee",  # 0.3.5 honors low rates during a guarded MOVE.

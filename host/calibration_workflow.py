@@ -924,6 +924,7 @@ class Run:
                                 **({"observe":reference.observe} if reference else {}))
                 if reference:
                     rows[-1]["planner_reads"]=reference.reads
+                    rows[-1]["planner_method"]=reference.method
                 if feedback_return:
                     observation=guard.return_observation
                     self.metrics.setdefault("return_observations",{})[segment]=observation
@@ -1032,7 +1033,9 @@ class Run:
         if scoring_stage in TRACKING_STAGES:
             # Motion has released the lease. Preserve raw bracketing even if scoring requests a new pair.
             with (self.directory/(scoring_stage+"-references.jsonl")).open("a",encoding="utf8") as stream:
-                stream.write(json.dumps(dict(recording=label,legs={str(n+1):legs[n][-1]["planner_reads"] for n in (1,3)}))+"\n")
+                stream.write(json.dumps(dict(recording=label,
+                    legs={str(n+1):legs[n][-1]["planner_reads"] for n in (1,3)},
+                    methods={str(n+1):legs[n][-1].get("planner_method","r67_common_positions_v1") for n in (1,3)}))+"\n")
         result={}
         active=bytes.fromhex(self.active["payload_hex"])
         setup=getattr(self,"measurement_setup",None)
@@ -1081,7 +1084,8 @@ class Run:
                 from controller_tracking import coordinate_frame,tracking
                 try:
                     frame=coordinate_frame(self.output_zero,reference[272:400] if use_map else None)
-                    endpoint["tracking"]=tracking(rows[-1]["planner_reads"],rows,native,self.center,departure,frame)
+                    endpoint["tracking"]=tracking(rows[-1]["planner_reads"],rows,native,self.center,departure,frame,
+                        method=rows[-1].get("planner_method","r67_common_positions_v1"))
                 except ValueError as exc:
                     raise ReturnSampleGap(str(exc)) from exc
                 levels=(getattr(self,"drive_model",None) or {}).get("qualified_pwm")
