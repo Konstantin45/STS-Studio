@@ -15,7 +15,7 @@ static struct {
     uint8_t original,reserved;
 } snapshot;
 _Static_assert(sizeof snapshot==32,"AS5600 diagnostic bank");
-static uint32_t last_read, last_trial, retry_at;
+static uint32_t last_read, last_trial;
 static uint8_t scanning,trial,dirty,stage,need_write,complete;
 /* A reset of the GD32 alone can leave the sensor's volatile CONF intact. */
 #define SAVED_HYST 0xa560ab00u
@@ -41,8 +41,6 @@ unsigned as_next(uint32_t now)
 {
     if (trial && (now-last_trial>=SECOND || (servo_regs_arr[40] && !motion_exclusive()))) trial=0;
     if (scanning && now-last_read>=SECOND) { scanning=0; complete=0; }
-    if (retry_at && (int32_t)(now-retry_at)<0) return 0;
-    retry_at=0;
     if (need_write) return CONF_LOW;
     if (scanning) return registers[stage];
     if (dirty && !as_profile_hyst) return CONF;
@@ -55,7 +53,6 @@ void as_complete(unsigned reg,unsigned value,uint32_t now)
 {
     if (!reg) { /* A failed optional transfer never publishes sensor data. */
         complete=need_write=stage=0;
-        retry_at=now+SECOND/10;
         return;
     }
     if (reg==CONF_LOW) {

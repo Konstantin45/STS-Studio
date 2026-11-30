@@ -715,7 +715,6 @@ void main_tick(void)
         if (result != 0) {
             uint32_t enc_val = (uint32_t)encoder_read((int32_t *)encoder_ctrl_arr);
             *(uint32_t *)(pwm_ctrl_arr + PWM_ENCODER_POS) = enc_val;
-            encoder_bus_output_sample((uint16_t)*(int32_t *)(encoder_ctrl_arr + ENC_RAW_ANGLE));
             adc_processing(adc_state_arr);
             adc_overload_check(adc_state_arr);
             i2c_ctrl_arr[I2C_PHASE0] = 1;

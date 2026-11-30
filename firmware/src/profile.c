@@ -81,21 +81,13 @@ int route_command(const uint8_t *p, unsigned len)
 }
 static unsigned page_size(const uint8_t *p)
 {
-    return p[7]=='4' ? OBSERVER_BYTES : p[7]=='3' ? MODEL_BYTES : p[7]=='2' ? PRECISION_BYTES : PROFILE_BYTES;
+    static const uint8_t half_sizes[]={PROFILE_BYTES/2,PRECISION_BYTES/2,MODEL_BYTES/2,OBSERVER_BYTES/2};
+    unsigned index=p[7]-'1';
+    return 2u*half_sizes[index<4 ? index : 0];
 }
-static int coefficients_ok(const uint8_t *p,unsigned size)
+static int observer_ok(const struct observer_parameters *o,unsigned flags)
 {
-    if(p[1]>1 || !p[2] || p[2]>64 || !p[3] || p[3]>64 || p[4]>120 ||
-       !p[5] || p[5]>100 || p[6]>100)return 0;
-    if(size==PROFILE_BYTES)return p[0]==1 && !p[7];
-    const uint8_t *q=p+PROFILE_BYTES;
-    if (q[0]>8 || q[1]>8 || q[2]>128 || q[3]>128 || q[4]>60 || q[5]>1 ||
-        q[6] || q[7] || ((p[7]&MOTOR_POSITION) && !(q[0] && q[1]))) return 0;
-    if (size==PRECISION_BYTES) return p[0]==2 && p[7]<=3;
-    if (size==OBSERVER_BYTES) {
-        unsigned flags=p[7];
-        const struct observer_parameters *o=(const void *)(p+MODEL_BYTES);
-        if(p[0]!=4 || ((flags&PLANNER_VELOCITY) && (!p[1] || !(flags&MOTOR_POSITION))) || o->reserved0 || o->reserved[0] || o->reserved[1] ||
+    if(o->reserved0 || o->reserved[0] || o->reserved[1] ||
            ((flags&BACKLASH) && !(flags&OBSERVER)) ||
            ((flags&(OBSERVER|MODEL_FF)) && (!(flags&MOTOR_POSITION) || !o->damping16 || o->damping16>8192 ||
             !o->gain16 || !o->max_speed || o->max_speed>4095 || !o->low_pwm ||
@@ -106,6 +98,24 @@ static int coefficients_ok(const uint8_t *p,unsigned size)
            ((flags&MODEL_FF) && ((flags&DIRECTIONAL_FF) || !o->ff_limit || o->ff_limit>60)) ||
            ((flags&BACKLASH) && (!o->slack256 || o->slack256>2048 || !o->threshold ||
             o->threshold>60 || o->threshold>o->high_pwm || !o->takeup_speed || o->takeup_speed>32)))return 0;
+    return 1;
+}
+static int coefficients_ok(const uint8_t *p,unsigned size)
+{
+    static const uint8_t maximum[]={1,64,64,120,100,100};
+    static const uint8_t option_maximum[]={8,8,128,128,60,1,0,0};
+    if(!p[2] || !p[3] || !p[5])return 0;
+    for(unsigned i=sizeof maximum;i--;)
+        if(p[i+1]>maximum[i])return 0;
+    if(size==PROFILE_BYTES)return p[0]==1 && !p[7];
+    const uint8_t *q=p+PROFILE_BYTES;
+    for(unsigned i=sizeof option_maximum;i--;)
+        if(q[i]>option_maximum[i])return 0;
+    if ((p[7]&MOTOR_POSITION) && !(q[0] && q[1])) return 0;
+    if (size==PRECISION_BYTES) return p[0]==2 && p[7]<=3;
+    if (size==OBSERVER_BYTES) {
+        if(p[0]!=4 || ((p[7]&PLANNER_VELOCITY) && (!p[1] || !(p[7]&MOTOR_POSITION))) ||
+           !observer_ok((const void *)(p+MODEL_BYTES),p[7]))return 0;
     } else if(p[0]!=3 || p[7]>15)return 0;
     if (p[423] || ((p[7] & (DIRECTIONAL_FF|DRIVE_MODEL)) ==
                                             (DIRECTIONAL_FF|DRIVE_MODEL))) return 0;
@@ -289,7 +299,11 @@ static unsigned execute(const uint8_t *p,unsigned len)
     }
     if(len!=5)return BAD_COMMAND;
     if(last_op==PREVIEW){
-        if(!verified || !body_ok(page(stage)))return BAD_PROFILE;
+        /* VERIFY checked the complete body. CHUNK cannot mutate a verified
+         * stage; BEGIN/ABORT clear its proof. Recomputing CRC here can starve
+         * an in-flight foreground encoder transaction before ARM. COMMIT
+         * still rechecks flash integrity before making the page durable. */
+        if(!verified)return BAD_PROFILE;
         if(!trial){dual_settings(prior_settings,0);dual_load_profile(page(stage)+BODY);}
         trial=1;arm_by=encoder_ticks()+12000000;return OK;
     }

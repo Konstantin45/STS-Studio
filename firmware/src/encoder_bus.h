@@ -7,7 +7,7 @@ int encoder_output_fresh(void);
 uint32_t encoder_ticks(void);
 int encoder_health(uint32_t now,uint16_t *raw,uint32_t *motor_errors,uint32_t *output_errors,uint32_t *oldest);
 void encoder_bus_init(void);
-void encoder_bus_output_sample(uint16_t output_counts);
+int encoder_bus_output_sample(uint16_t output_counts);
 int encoder_bus_tick(void);
 int encoder_bus_snapshot(uint32_t addr, uint8_t *out, uint8_t len);
 extern volatile uint32_t servo_pwm_ticks;

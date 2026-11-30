@@ -13,8 +13,7 @@ enum phase { IDLE, BUS_FREE, START_WRITE, SLAVE_WRITE, REGISTER_SENT,
 /* SysTick runs at HCLK/8. The foreground samples it more often than its
  * 2.8 s wrap period. All elapsed and deadline arithmetic is wrap-safe. */
 enum { CLOCK_HZ = 6000000, STOCK_PERIOD = CLOCK_HZ/1000,
-       MOTOR_PERIOD = CLOCK_HZ/2000, TIMEOUT = CLOCK_HZ/1000,
-       RETRY = CLOCK_HZ/10 };
+       MOTOR_PERIOD = CLOCK_HZ/2000, TIMEOUT = CLOCK_HZ/1000 };
 static volatile uint32_t *const systick = (volatile uint32_t *)0xe000e010;
 struct timing { uint32_t count, errors, latest, max_gap; };
 static struct timing motor, stock;
@@ -124,34 +123,51 @@ int encoder_as_complete(uint8_t reg,uint16_t value)
     if (stock_pending!=2) return 0;
     uint32_t mask;
     __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
-    as_complete(reg,value,clock_now());
+    uint32_t now=clock_now();
+    as_complete(now-started<TIMEOUT/2 ? reg : 0,value,now);
     stock_pending=0;
     __asm volatile ("msr primask,%0"::"r"(mask):"memory");
     return 1;
 }
 
-void encoder_bus_output_sample(uint16_t output_counts)
+static void output_timeout(unsigned state)
+{
+    encoder_output_error=(2u<<24) | (state<<16) | (uint16_t)bus[5];
+    bus[1]&=~0x700u;
+    encoder_i2c_arr[0]=7;
+}
+
+int encoder_bus_output_sample(uint16_t output_counts)
 {
     uint32_t mask;
     __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
-    successful(&stock,clock_now());
-    paired_output=output_counts;
-    encoder_as_raw=encoder_output_reversed ? 4095-output_counts : output_counts;
+    uint32_t now=clock_now();
+    int accepted=!stock_pending || now-started<TIMEOUT;
+    if(!accepted){
+        output_timeout(6); /* Ordinary failed-transfer recovery, no publication. */
+    }else{
+        successful(&stock,now);
+        paired_output=output_counts;
+        encoder_as_raw=encoder_output_reversed ? 4095-output_counts : output_counts;
+    }
     __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+    if(!accepted)return 0;
     kinematics_sample(1,stock.latest,output_counts);
     dual_output_sample(stock.latest);
     stock_pending = 0;
     valid_output = 1;
+    return 1;
 }
 
 static void abandon(uint32_t now)
 {
     /* Restore the stock peripheral setup on NACK, stuck BUSY or timeout.
-     * Back off and give the output encoder the next transaction. */
+     * Retry in the next ordinary motor slot. A due output acquisition still
+     * takes priority; failures publish no new sample or timestamp. */
     i2c_master_reset(encoder_i2c_arr);
     i2c_start_reinit(encoder_i2c_arr);
     ++motor.errors;
-    motor_due = now + RETRY;
+    motor_due = now + MOTOR_PERIOD;
     phase = IDLE;
 }
 
@@ -166,16 +182,17 @@ int encoder_bus_tick(void)
         volatile uint8_t *state = encoder_i2c_arr;
         if (*state == 0) {
             /* encoder_read_complete consumed an error or invalid angle. */
-            if (stock_pending==1) ++stock.errors;
+            if (stock_pending==1) {
+                ++stock.errors;
+                stock_due=now+STOCK_PERIOD;
+            }
             stock_pending = 0;
         } else {
             if (*state < 6 && now-started >= (stock_pending==2 ? TIMEOUT/2 : TIMEOUT)) {
                 uint32_t mask;
                 __asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(mask) :: "memory");
                 if (*state < 6) {
-                    encoder_output_error=(2u<<24) | ((uint32_t)*state<<16) | (uint16_t)bus[5];
-                    bus[1] &= ~0x700u;
-                    *state = 7;
+                    output_timeout(*state);
                 }
                 __asm volatile ("msr primask, %0" :: "r"(mask) : "memory");
             }
@@ -280,6 +297,10 @@ int encoder_bus_tick(void)
             uint32_t mask;
             __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
             now=clock_now();
+            if(now-started>=TIMEOUT){
+                __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+                abandon(now);return 0;
+            }
             uint32_t interval=now-motor.latest;
             encoder_capture_drive(now,interval);
             uint32_t prior=motor.count;

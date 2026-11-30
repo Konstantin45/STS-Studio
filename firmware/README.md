@@ -10,6 +10,7 @@ Use Linux or WSL with Bash, GNU Make, Arm GNU embedded GCC, binutils and newlib-
 bash firmware/build.sh
 python3 firmware/tests/test_device_elf.py build/firmware
 python3 firmware/tests/test_motion_interleaving.py build/firmware
+python3 firmware/tests/test_encoder_retry.py build/firmware
 ```
 
 The complete build inputs live in this directory. After installing the toolchain and Python dependencies, a checkout builds offline. The [native UART implementation](src/uart_protocol.c), [register map](src/servo_regs.c), [controller](src/dual_feedback.c), [linker and startup files](linker/), [vendor headers](lib/) and [image packager](tools/encrypt.py) can be inspected directly. The original authors and source revisions are listed in [Sources and attribution](../THIRD_PARTY.md).
@@ -17,6 +18,59 @@ The complete build inputs live in this directory. After installing the toolchain
 The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and manifest to `build/firmware/`. Set `PYTHON` to choose the interpreter containing PyCryptodome. The manifest records the compiler version and a normalized source-tree digest. Matching release sources and compiler reproduce the published identity and both image SHA-256 digests. Other source/compiler combinations get their own identity. Verify the manifest against a trusted release and connect only the individual target servo for installation.
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
+
+## Bounded acquisition recovery in 0.4.4
+
+MT6701 and AS5600 angle transactions retain their 1 ms acquisition deadline.
+After an error and bus reset, MT retries in its next 0.5 ms motor slot; AS retries
+in its next 1 ms output slot. Repeated output failures cannot keep an overdue AS
+request ahead of every MT request. Ordinary rates remain 2 kHz and 1 kHz. The
+first successful AS sample still establishes the initial shared-bus state before
+motor polling. Optional AS diagnostics retain their separate 0.5 ms transaction
+budget and retry in ordinary available scheduler slack. Neither path waits
+100 ms after a failed transfer, spins on the bus, or publishes failed bytes as a
+fresh acquisition. Timer-owned release and the 2 ms sensor freshness stop remain.
+
+The MT publication rechecks elapsed acquisition time under its short publication
+lock. AS validates completion before publishing its angle/timestamp or exposing
+raw data to native home/offset processing. A late completed diagnostic similarly
+cannot update the diagnostic bank with a new timestamp. Profile PREVIEW reuses
+the complete body validation from VERIFY: a verified staged page cannot be
+modified by CHUNK, and ABORT/new staging invalidates that proof. VERIFY and
+COMMIT still perform the full UID, CRC and coefficient checks. This cache covers
+protocol-reachable immutable staging; COMMIT still detects an injected flash
+corruption after VERIFY. It does not claim PREVIEW detects a spontaneous flash
+bit flip after verification.
+
+`test_encoder_retry.py` exercises compiled UART profile commands, ordinary-slot
+retries, NACK/timeout/stuck-BUSY/late-completion cases, fairness after a previously
+valid AS reading, fresh two-register MT restart, clock wrap and timer release.
+Its generic 446-byte PREVIEW executes 184 instructions versus 22,279 on 0.4.3.
+At 48 MHz these imply single-cycle lower bounds of 3.83 and 464.15 microseconds;
+they are not measured hardware latencies. A modeled in-flight MT transaction at
+666.67 microseconds stays within its 1 ms deadline with the new PREVIEW and
+exceeds it with the old one. The captured calibration pause proves an acquisition
+abort and the former 100 ms backoff, but its precise I2C state was not archived,
+so this model does not attribute that physical abort to PREVIEW alone.
+
+Compact coefficient validation preserves every limit. Run the differential test
+against an immutable 0.4.3 build directory:
+
+```sh
+python3 firmware/tests/test_profile_validation_parity.py /path/to/0.4.3 build/firmware
+python3 firmware/tests/test_encoder_retry.py /path/to/0.4.3 --expect-old
+```
+
+The 0.4.4 code and initialized data occupy 26,604 of 26,624 application bytes.
+`_ebss` is `0x20000a0c`, leaving 1,524 bytes to the top of SRAM, including the
+reserved heap/stack area. Compiled masked paths are 41 instructions for accepted
+AS publication, 40 for late rejection, 73 for MT publication, and at most 53
+for the tested optional diagnostic completions. Bus reset/reinitialization is
+outside the MT publication lock. The unchanged motion interleaving regression
+still has its longest tested mask at 299 instructions for A5 MOVE.
+Profile slots, native settings, loader, schema and source/license distribution
+are unchanged. The published identity and image hashes are recorded in
+`released-identities.json`; the clean-clone build must reproduce them.
 
 ## Atomic calibration transitions in 0.4.3
 

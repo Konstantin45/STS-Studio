@@ -250,6 +250,9 @@ uint32_t encoder_read_complete(uint8_t *ctrl)
         }
     }
 
+    /* Reject a late completed transfer before exposing its raw value to
+     * native position/home/offset handlers. Publication checks its deadline. */
+    if (!encoder_bus_output_sample((uint16_t)val)) return 0;
     /* Store raw encoder value */
     *(int32_t *)(ctrl + ENC_RAW_ANGLE) = val;
     {

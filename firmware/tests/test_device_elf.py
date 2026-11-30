@@ -125,7 +125,6 @@ for n in range(351):
     assert event(0)==0
     m.mem_write(symbols['encoder_i2c_arr'],bytes([6,0x01,0xce]))
     assert call('encoder_read_complete',symbols['encoder_ctrl_arr'])==1
-    call('encoder_bus_output_sample',462)
     for dt in (1500,4500):
         set_time(t+dt)
         raw=0x2ab0 if n==0 and dt==4500 else 0x2aaf
@@ -153,12 +152,16 @@ t=351*6000
 set_time(t); assert event(0)==1; call('encoder_bus_output_sample',462)
 set_time(t+1500); event(0); event(0x400)
 assert timing()[3]==1
+set_time(t+4499); event(0)
+assert timing()[2:4]==(702,1)
+set_time(t+4500); transaction(3,0x2aaf>>6); transaction(4,(0x2aaf<<2)&0xff)
+assert timing()[2:4]==(703,1)  # Retry in the next normal 0.5 ms motor slot.
 set_time(t+6000); assert event(0)==1; call('encoder_bus_output_sample',462)
 set_time(t+7500); event(0)
-assert timing()[2:4]==(702,1)
-t+=606000; set_time(t); assert event(0)==1; call('encoder_bus_output_sample',462)
-event(0); set_time(t+6001); event(0)
+assert timing()[2:4]==(703,1)
+set_time(t+13501); event(0)
 assert timing()[3]==2
+assert event(0)==1; call('encoder_bus_output_sample',462)
 assert bytes(m.mem_read(symbols['pwm_ctrl_arr'],64))==motor_before
 
 # Exercise the physical register entry point, configuration guards, PWM limits
@@ -1096,11 +1099,11 @@ assert phase==65535 and reading[6:8]==(1,1)
 fresh_axes()
 m.mem_write(sr+18,b'\0')
 def sensor_sample(t,config,raw):
+    word(symbols['cycles'],t);word(symbols['origin_counter'],0);set_time(t)
+    word(symbols['started'],t);m.mem_write(symbols['stock_pending'],b'\1')
     m.mem_write(sr+18,bytes([config]))
     m.mem_write(symbols['encoder_i2c_arr'],bytes([6,raw>>8,raw&255]))
     assert call('encoder_read_complete',enc)==1
-    angle=current_word(enc+20)
-    feed(1,t,angle)
     return boot_phase(t)
 assert sensor_sample(111000,0x80,3000)[0]==1095
 phase,reading=sensor_sample(117000,0x80,3005)
@@ -1266,7 +1269,6 @@ def scan_ms(n,fail=False):
     call('encoder_start_read',control)
     m.mem_write(sensor,bytes([6,0x02,0x54]))
     assert call('encoder_read_complete',control)==1
-    call('encoder_bus_output_sample',596)
     for dt in (100,1500,1800,4500,4800):
         set_time(tick+dt)
         if dt in (1500,4500):
@@ -1377,7 +1379,6 @@ for n in range(120):
     set_time(base+1200)
     m.mem_write(sensor,bytes([6,2,84]))
     assert call('encoder_read_complete',control)==1
-    call('encoder_bus_output_sample',596)
     end=short_window(base+1250)
     set_time(max(base+1500,end)); transaction(3,0x14)
     set_time(base+3825); transaction(4,0x78)

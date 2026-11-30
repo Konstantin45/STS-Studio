@@ -220,7 +220,7 @@ class RotorAcquisitionTests(unittest.TestCase):
         release,=[r for r in json.loads(ledger.read_text(encoding="utf8")) if r["version"]=="0.3.5"]
         self.assertIn(release["build_id"],ROTOR_PLANNER_BUILDS)
         self.assertNotIn(release["build_id"],PLANNER_VELOCITY_BUILDS)
-        for version in ("0.4.1", "0.4.2", "0.4.3"):
+        for version in ("0.4.1", "0.4.2", "0.4.3", "0.4.4"):
             recent,=[r for r in json.loads(ledger.read_text(encoding="utf8")) if r["version"]==version]
             self.assertIn(recent["build_id"],PLANNER_VELOCITY_BUILDS)
         self.assertTrue(PLANNER_VELOCITY_BUILDS<=ROTOR_PLANNER_BUILDS)
