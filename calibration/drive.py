@@ -361,6 +361,12 @@ def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_c
             parts = []
             for index, source in enumerate(_blocks(recordings[level]),1):
                 try:
+                    # A label cannot qualify an unmeasured duty. Zero is an
+                    # explicit released prelude/tail, not another driven level.
+                    observed = {abs(int(row["applied_pwm"])) for row in source} - {0}
+                    if level <= 0 or observed != {level}:
+                        raise ValueError(f"PWM {level}, {label} block {index}: recorded applied PWM "
+                                         f"{sorted(observed)} does not match its claimed level.")
                     segments, evidence = _excitation_segments(source, clock_hz=clock_hz,ratio=ratio,
                                                              motor_cpr=motor_cpr,output_cpr=output_cpr)
                 except ValueError as exc:

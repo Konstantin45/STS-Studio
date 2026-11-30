@@ -35,6 +35,20 @@ def recording(level, lengths=(120,), *, idle=False):
 
 
 class DriveSegmentsTests(unittest.TestCase):
+    def test_claimed_pwm_level_must_match_actual_drive_in_every_block(self):
+        from calibration.tests.test_precision import motors
+        training, validation = motors(0), motors(1)
+        # The original defect falsely qualified 34..46 from measurements of 24..36.
+        with self.assertRaisesRegex(ValueError, "recorded applied PWM.*claimed level"):
+            drive.motor_model({k+10:v for k,v in training.items()}, {k+10:v for k,v in validation.items()})
+        for changed in (training, validation):
+            rows = changed[24]
+            original = rows[20]["applied_pwm"]
+            rows[20]["applied_pwm"] = 99
+            with self.assertRaisesRegex(ValueError, "recorded applied PWM.*claimed level"):
+                drive.motor_model(training, validation)
+            rows[20]["applied_pwm"] = original
+
     def test_host_read_latency_and_device_acquisition_age_have_independent_clocks(self):
         a=dict(tick=2**32-6000,motor_tick=2**32-6600,output_tick=2**32-9600,pwm_seq=20,
                host_read_start_ns=500_000_000,host_read_end_ns=501_500_000)

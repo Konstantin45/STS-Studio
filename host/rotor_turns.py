@@ -120,7 +120,8 @@ def _turn(rows,speed,cap):
         &(np.maximum(abs(pwm[j]),abs(pwm[j-1]))<cap)&(abs(effort[j])<cap)]
     if not len(j):
         return dict(stats,reason="no usable directional PWM samples"),[]
-    return dict(stats,reason="qualified"),[dict(motor_raw=int(phase[i]),direction=direction,effort=int(effort[i])) for i in j]
+    return dict(stats,reason="qualified"),[dict(motor_raw=int(phase[i]),motor_tick=int(rows[i]["motor_tick"]),
+        rotor=int(rotor[i]),direction=direction,effort=int(effort[i])) for i in j]
 
 
 def analyze(chosen,speeds,old,ceiling,qualified_pwm=None):

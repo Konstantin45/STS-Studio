@@ -29,6 +29,8 @@ Studio fits on three conditions and predicts the fourth for each independent hol
 
 Geometry defaults to a 6 MHz device clock, signed motor/output ratio +345, 16384 motor counts/rev and 4096 output counts/rev. Set the signed gear ratio negative when encoder directions are opposite. Each capture belongs to one boot, servo, sensor installation and load condition. Store their identifiers with the run. Keep train and validation captures separate, including whole pass boundaries. Timestamp wraps are supported for intervals less than half the timer range. Host arrival times are irrelevant to the model.
 
+Motor blocks must contain only their claimed nonzero PWM amplitude; explicit zero-duty release samples are allowed. Output and rotor holdouts reject shared physical acquisitions, including copied CSV rows. Rotor extraction retains `motor_tick` and `rotor` for that check. Custom rotor CSVs containing only angle, direction and effort remain readable, but exact duplicate recordings are rejected and the result's `independence.limitation` explains that untimed rows cannot prove physical independence.
+
 See [control decisions and qualification](../docs/control-and-calibration.md) and [upstream attribution](ATTRIBUTION.md).
 
 ### Bench sequence and profile state

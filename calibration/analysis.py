@@ -119,10 +119,49 @@ def _cycle(knots, phase):
     return np.interp(phase % 1 * len(knots), np.arange(len(knots)+1), np.r_[knots, knots[0]])
 
 
+def _independent_passes(training, validation, kind):
+    """Compare physical acquisitions, including copies parsed from separate CSV files."""
+    def acquisition(row):
+        if kind == "output":
+            return tuple(int(row[k]) for k in ("motor_tick", "output_tick")) + (
+                int(row.get("rotor", row.get("motor_unwrapped"))), int(row["output_raw"]))
+        if row.get("motor_tick") not in (None, ""):
+            return (int(row["motor_tick"]), int(row["motor_raw"]),
+                    None if row.get("rotor") in (None, "") else int(row["rotor"]))
+        return None
+
+    def values(rows):
+        return sorted((float(r["motor_raw"]), float(r.get("applied_pwm", r.get("effort"))),
+                       int(r["direction"])) for r in rows)
+
+    holdout_ids = {id(r) for r in validation}
+    holdout_keys = {acquisition(r) for r in validation}
+    holdout_missing = None in holdout_keys
+    complete = not holdout_missing
+    holdout_keys.discard(None)
+    for rows in training:
+        keys = {acquisition(r) for r in rows}
+        missing = None in keys
+        complete = complete and not missing
+        keys.discard(None)
+        if holdout_ids.intersection(map(id, rows)) or keys & holdout_keys:
+            raise ValueError(f"Independent {kind} validation reuses physical acquisitions from training.")
+        # Angle/effort alone cannot identify a physical event. Refuse a duplicate
+        # entire untimed recording, while describing the limit for distinct CSVs.
+        if kind == "rotor" and (missing or holdout_missing) and values(rows) == values(validation):
+            raise ValueError("Duplicate rotor fit and validation data lack acquisition timestamps; "
+                             "independent captures require motor_tick and rotor provenance.")
+    return dict(method="device_acquisitions" if complete else "available_acquisitions_and_duplicate_recordings",
+                all_samples_timestamped=complete,
+                limitation=None if complete else "Untimed angle/effort CSV rows cannot prove physical independence.")
+
+
 def output_map(train_rows, validation_rows, *, active_knots=None, device_table=False, **geometry):
     """Quantize a candidate in native output counts, then test against the active map."""
     if train_rows is validation_rows:
         raise ValueError("Supply independent fit and validation captures")
+    train_rows, validation_rows = list(train_rows), list(validation_rows)
+    independence = _independent_passes([train_rows], validation_rows, "output")
     def samples(rows):
         rows = [r for r in rows if r.get("leg") in ("ascending", "descending")]
         t, out, motor, labels = _paired(rows, **geometry)
@@ -222,6 +261,7 @@ def output_map(train_rows, validation_rows, *, active_knots=None, device_table=F
                             improved_sectors=int(np.count_nonzero(improved)), total_sectors=len(before))
         sectors[side] = dict(active_deg=before.tolist(), candidate_deg=after.tolist())
     return dict(knots_counts=(proposed if device_table else proposed.astype(int)).tolist(), measured_knots=measured_knots,
+                independence=independence,
                 scores=scores, sector_residuals=sectors,
                 improves_both=all(s["candidate_deg"] < s["active_deg"] for s in scores.values()))
 
@@ -306,7 +346,8 @@ def rotor_pass(legs, speed, pwm_ceiling, timing_counts=None, reference=None):
             if duty is None:
                 continue
             # DS2 records CH2CV minus CH0CV after the native command polarity conversion.
-            rows.append(dict(motor_raw=int(b["motor_raw"]), direction=1 if velocity > 0 else -1, effort=duty))
+            rows.append(dict(motor_raw=int(b["motor_raw"]), motor_tick=int(b["motor_tick"]), rotor=int(b["rotor"]),
+                             direction=1 if velocity > 0 else -1, effort=duty))
     return rows
 
 
@@ -491,7 +532,8 @@ def rotor_travel_pass(leg, origin, goal, pwm_ceiling, windows=None, timing_count
         if timing_counts is not None:
             timing_counts[timing]=timing_counts.get(timing,0)+1
         if duty is not None and abs(duty)<pwm_ceiling:
-            rows.append(dict(motor_raw=int(b["motor_raw"]),direction=direction,effort=duty))
+            rows.append(dict(motor_raw=int(b["motor_raw"]), motor_tick=int(b["motor_tick"]), rotor=int(b["rotor"]),
+                             direction=direction,effort=duty))
     return rows
 
 
@@ -574,6 +616,9 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
     train_passes = list(train_passes)
     if not train_passes or any(p is validation_pass for p in train_passes):
         raise ValueError("Use an independent motor validation pass")
+    train_passes = [list(p) for p in train_passes]
+    validation_pass = list(validation_pass)
+    independence = _independent_passes(train_passes, validation_pass, "rotor")
     _, train_min, train_friction, cogging, friction = prepare([r for series in train_passes for r in series])
     if train_min < ROTOR_MIN_SAMPLES:
         raise ValueError("Both directions need training coverage of every motor phase bin")
@@ -595,6 +640,7 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
         raise ValueError("Invalid active rotor map")
     old, new = err(active), err(knots)
     return dict(knots=knots.astype(int).tolist(), active_pwm_rmse=old, candidate_pwm_rmse=new,
+                independence=independence,
                 effort_convention="positive_motor_direction", estimator="directional_phase_medians_v1",
                 signed_friction_pwm=dict(training=train_friction, validation=held_friction),
                 direction_consistent=held_friction is not None and min(train_friction, held_friction)>=0,

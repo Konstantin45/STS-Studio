@@ -90,7 +90,10 @@ class CalibrationTests(unittest.TestCase):
             rotor_map([tr],va[:256])
 
     def test_directional_phase_fit_is_invariant_to_unbalanced_passage_counts(self):
+        capture = 0
         def samples(forward, reverse, friction=20):
+            nonlocal capture
+            capture += 1
             rows = []
             for i in range(16):
                 phase = i * 1024
@@ -98,6 +101,8 @@ class CalibrationTests(unittest.TestCase):
                 for sign, repetitions in ((1, forward), (-1, reverse)):
                     rows.extend(dict(motor_raw=phase, applied_pwm=cogging + sign * friction,
                                      direction=sign) for _ in range(repetitions))
+            for i, row in enumerate(rows):
+                row.update(motor_tick=capture*10_000_000+i*1000, rotor=row["motor_raw"])
             return rows
         held_out = samples(3, 3)
         balanced = rotor_map([samples(3, 3)], held_out)
@@ -114,6 +119,35 @@ class CalibrationTests(unittest.TestCase):
         self.assertFalse(reversed_holdout["improves_both"])
         with self.assertRaisesRegex(ValueError, "coverage"):
             rotor_map([samples(100, 2)], held_out)
+
+    def test_rotor_holdout_rejects_copied_acquisitions_and_describes_untimed_csv(self):
+        def capture(offset):
+            return [dict(motor_raw=i*1024, effort=8*math.sin(i*math.tau/16)+20*s,
+                         direction=s, motor_tick=offset+j*1000, rotor=i*1024)
+                    for j, (s,i) in enumerate((s,i) for s in (-1,1) for i in range(16) for _ in range(3))]
+        training, held = capture(0), capture(1_000_000)
+        self.assertTrue(rotor_map([training],held)["independence"]["all_samples_timestamped"])
+        for copied in ([dict(r) for r in training], [dict(r) for r in held]):
+            copied[0] = dict(training[0])
+            with self.assertRaisesRegex(ValueError, "reuses physical acquisitions"):
+                rotor_map([training],copied)
+        untimed = [{k:v for k,v in r.items() if k not in ("motor_tick","rotor")} for r in training]
+        with self.assertRaisesRegex(ValueError, "Duplicate rotor.*lack acquisition timestamps"):
+            rotor_map([untimed],[dict(r) for r in untimed])
+        separate = [dict(r,effort=r["effort"]+.1) for r in untimed]
+        result = rotor_map([untimed],separate)
+        self.assertFalse(result["independence"]["all_samples_timestamped"])
+        self.assertIn("cannot prove physical independence",result["independence"]["limitation"])
+
+    def test_output_holdout_rejects_partial_copies_with_csv_aliases(self):
+        from calibration.analysis import output_map
+        # Rejection occurs before demanding a complete turn: one reused actual
+        # acquisition already invalidates the claimed independent recording.
+        training = [dict(tick=100, motor_tick=90, output_tick=95, rotor=1234, output_raw=1)]
+        held = [dict(tick=200, motor_tick=190, output_tick=195, rotor=2234, output_raw=2),
+                dict(tick="100", motor_tick="90", output_tick="95", motor_unwrapped="1234", output_raw="1")]
+        with self.assertRaisesRegex(ValueError, "reuses physical acquisitions"):
+            output_map(training,held,device_table=True)
 
     def test_ds2_sweeps_preserve_signed_timer_effort_in_both_directions(self):
         legs=[]
