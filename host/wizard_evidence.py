@@ -91,7 +91,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     probes=rng.get("probes",[])
     for sign,name in ((1,"positive"),(-1,"negative")):
         samples=[p for p in probes if p.get("physical_sign")==sign]
-        chart("range","PWM probes · "+name,"PWM","motor counts",[p["level"] for p in samples],
+        chart("range","PWM probes · "+name,"PWM (%)","motor counts",[p["level"]/10 for p in samples],
               [("Measured travel",[p.get("displacement_motor_counts") for p in samples])])
         variable=sorted({p["level"] for p in samples if p.get("working") is True}
                         & {p["level"] for p in samples if p.get("working") is False})
@@ -110,7 +110,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if timing.get(key):
             item=timing[key]
             add("drive",label,f"{item['median']:.2f} ms median · {item['p95']:.2f} ms at 95% · {item['max']:.2f} ms max")
-    chart("drive","Held-out speed error","PWM","output counts/s",[v["level"] for v in series],
+    chart("drive","Held-out speed error","PWM (%)","output counts/s",[v["level"]/10 for v in series],
           [(label,[v.get(key) for v in series]) for key,label in (("model_rmse","Model"),("sign_mean_rmse","Baseline"))])
     compared=[v for v in series if v.get("model_rmse") is not None and v.get("sign_mean_rmse") is not None]
     if compared:
@@ -120,7 +120,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             add("drive","At or above baseline",", ".join(f"{d/10:g}%" for d in missed))
     for b in metrics.get("motor_model",{}).get("validation_bands",[]):
         if b.get("pwm") and "relative_rmse" in b:
-            add("drive","PWM "+"–".join(map(str,b["pwm"])),f"{b['relative_rmse']:.3f} × baseline RMS (target < 1)")
+            add("drive","–".join(f"{v/10:g}" for v in b["pwm"])+"% PWM",f"{b['relative_rmse']:.3f} × baseline RMS (target < 1)")
     tuning=metrics.get("controller_tuning",{})
     first_dual=tuning.get("baseline_mode")=="Native"
     if first_dual: add("controller","Control comparison","Native versus Dual feedback with motor position")

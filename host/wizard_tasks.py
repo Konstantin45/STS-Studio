@@ -81,7 +81,7 @@ def observations(metrics):
     for name in ("positive","negative"):
         level = (rng.get("working_threshold_pwm") or {}).get(name)
         if level is not None:
-            put("range",name,"verified",f"{level} PWM")
+            put("range",name,"verified",f"{level/10:g}% PWM")
     if rng.get("state") in ("qualified","rejected"):
         put("range","interval","verified" if rng["state"]=="qualified" else "rejected",rng.get("reason",""))
     model = metrics.get("motor_model",{})
