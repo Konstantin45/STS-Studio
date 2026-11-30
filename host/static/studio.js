@@ -513,10 +513,8 @@ async function updateHistory(device, cal, active) {
     $('archive-show').disabled = !runs.length;
     const current = runs.some(r => r.run_id === seen);
     if (current) menu.value = seen;
-    if (!active && !CalibrationGuide.isReset() && menu.value && state.analysis?.state !== 'running' &&
-        (!current && (!cal.live_plot || finished) && (!state.analysis?.method || state.analysis?.archive))) {
-      await action('archive_open', {run_id:menu.value});
-    }
+    // Selection is restored by the host. Listing history must never select the newest run.
+    if (!current) menu.value = '';
   } catch (error) {
     if (archiveScope === scope) {
       archiveScope = '';
@@ -563,7 +561,7 @@ function renderLive(cal, active) {
 }
 function renderAnalysis(a) {
   $('analysis-status').classList.toggle('visually-hidden', Boolean(a.archive && !a.error && a.state === 'completed'));
-  $('analysis-status').textContent = a.error || (a.archive ?
+  $('analysis-status').textContent = a.error || (a.restoring && a.state==='running' ? 'Restoring selected report...' : a.archive ?
     'Servo ID ' + a.archive.id + ' · ' + StudioLayout.stageLabel(a.archive.stage) + (a.state === 'running' ? ' · Loading…' : '') :
     a.message || [a.method, a.state].filter(Boolean).join(' · '));
   $('save-analysis').hidden = a.state !== 'completed';

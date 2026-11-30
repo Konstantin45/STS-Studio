@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 import device
 import controls
 import overview
+import report_selection
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
@@ -85,15 +86,24 @@ class Session:
         self.overview = {}
         self.next_overview = 0
         self.analysis = {}
-        self.last_charted_run = None
+        self.report_selection = report_selection.load(session_file().with_name("selected-report.json"))
+        self.last_charted_run = self.report_selection.get("run_id") if self.report_selection.get("state") == "reset" else None
         self.joint = None
         self.maintenance = {"state": "idle"}
         self.relative_requests = set()
         self.updater = None
         if DEMO.is_file():
             self.recording("demo", DEMO.name, DEMO.read_text(encoding="utf8"))
+        report_selection.restore(self, session_file().parent / "calibrations")
         self.worker = threading.Thread(target=self.poll, daemon=True)
         self.worker.start()
+
+    def save_report_selection(self, value):
+        report_selection.save(session_file().with_name("selected-report.json"), value)
+        self.report_selection = value
+
+    def remember_report(self, record, args):
+        report_selection.remember(self, record, args)
 
     def recording(self, source, name, text):
         if self.serial:
@@ -246,10 +256,13 @@ class Session:
                     pass  # A run that stopped before writing a result has no archive.
                 self.last_charted_run=run["run_id"]
             analysis = self.analysis
+            selected_uid = self.devices.get(self.selected, {}).get("uid")
+            if analysis.get("archive") and self.selected is not None and analysis["archive"].get("uid") != selected_uid:
+                analysis = {}  # A saved report is evidence for its physical UID only.
             token = [analysis.get("run_id"), analysis.get("state")]
             live = self.view=="calibration" and flow and flow.busy(self)
             if analysis and (args.get("known_analysis")==token or (live and not args.get("include_analysis"))):
-                analysis = {k:analysis[k] for k in ("run_id","state","method","error","archive") if k in analysis}
+                analysis = {k:analysis[k] for k in ("run_id","state","method","error","archive","restoring") if k in analysis}
                 analysis["deferred"] = True
             if live and args.get("compact"):
                 run = {k:v for k,v in run.items() if k!="metrics"}
@@ -275,6 +288,7 @@ class Session:
                 joint=self.joint,
                 maintenance=self.maintenance,
                 analysis=analysis,
+                report_selection=self.report_selection,
                 calibration=run,
             )
         # Chart reduction may examine every retained sample. It must not hold
@@ -318,6 +332,20 @@ class Session:
                     raise ValueError("Choose a workspace view.")
                 self.view = name
                 return {"view": name}
+            if command == "archive_reset":
+                if flow and flow.busy(self):
+                    raise ValueError("Wait for the current calibration to finish before resetting its view.")
+                uid = self.devices.get(self.selected, {}).get("uid") if self.selected is not None else (
+                    self.analysis.get("archive", {}).get("uid") or self.report_selection.get("uid"))
+                if not uid or uid != args.get("uid"):
+                    raise ValueError("Reset must identify the selected physical servo or offline report.")
+                current = flow.status(self) if flow else {}
+                run_id = current.get("run_id") if current.get("uid") == uid else None
+                self.save_report_selection(dict(version=1, state="reset", uid=uid, run_id=run_id))
+                self.analysis = {}
+                self.last_charted_run = run_id
+                self.revision += 1
+                return self.report_selection
             if command == "archive_open":
                 import calibration_replay
                 if flow and flow.busy(self):
@@ -346,6 +374,7 @@ class Session:
                 import calibration_replay
 
                 result = calibration_replay.execute(self, command, args)
+                self.save_report_selection({})
                 current = flow.status(self) if flow else {}
                 if current.get("state") in ("completed","rejected","failed","stopped"):
                     self.last_charted_run=current.get("run_id")

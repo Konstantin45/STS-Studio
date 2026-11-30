@@ -130,9 +130,9 @@ function stoppedChain(render,stage) {
 test('fresh and reset views require Preflight and Continue resumes the failed range without skipping it',async()=>{
   const {el,render,guide,selectStage,stageButton,start,runTest,calls,complete}=fixture();
   for (const reset of [false,true]) {
-    if (reset) el('wizard-reset').onclick();
+    if (reset) await el('wizard-reset').onclick();
     selectStage('Rotor map');assert.equal(el('wizard-rerun').disabled,true);
-    await runTest();assert.equal(calls.length,reset?1:0);
+    await runTest();assert.equal(calls.filter(c=>c.name==='calibrate').length,reset?1:0);
     const pending=start();
     assert.equal(calls.at(-1).args.start_stage,undefined);
     assert.equal(calls.at(-1).args.test_stage,undefined);
@@ -141,7 +141,7 @@ test('fresh and reset views require Preflight and Continue resumes the failed ra
   }
   const root=stoppedChain(render,'range');
   assert.equal(el('guided-open').textContent,'Continue calibration');
-  selectStage('Rotor map');await runTest();assert.equal(calls.length,2);
+  selectStage('Rotor map');await runTest();assert.equal(calls.filter(c=>c.name==='calibrate').length,2);
   assert.equal(el('wizard-rerun').disabled,true);
   const pending=start();
   assert.equal(calls.at(-1).args.start_stage,'range');
@@ -161,7 +161,7 @@ test('local Preflight then individual tests form one chain and keep the selected
   const checks={preflight:['identity','range','guard'],encoders:['motor','output','moves'],
     output_filter:['baseline','decision'],range:['positive','negative','interval'],drive:['record','fit','holdout']};
   const names={preflight:'Preflight',encoders:'Encoders',output_filter:'Hysteresis',range:'PWM range',drive:'Motor model'};
-  el('wizard-reset').onclick();
+  await el('wizard-reset').onclick();
   const done=[];
   for (const [id,name] of Object.entries(names)) {
     selectStage(name);assert.equal(el('wizard-rerun').disabled,false,name);
@@ -330,7 +330,7 @@ test('preparation shows the achieved resting angle without claiming the measurem
   selectStage('Preflight');assert.doesNotMatch(facts(),/Starting angle|Both shafts at rest/);
 });
 
-function fixture(storage=new Map()) {
+function fixture(storage=new Map(), delayReset=false) {
   const nodes = new Map(), calls = [];
   const element = () => ({
     value:'', dataset:{}, children:[], events:{}, parentElement:{},
@@ -358,6 +358,7 @@ function fixture(storage=new Map()) {
   const document = {getElementById:el, createElement:element, addEventListener:(name,fn) => {if(name==='DOMContentLoaded')fn();}};
   const api = (name,args) => {
     calls.push({name,args:{...args}});
+    if (name==='archive_reset' && !delayReset) return Promise.resolve();
     return new Promise((resolve, reject) => {complete = resolve; fail = reject;});
   };
   const sessionStorage={getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -1069,7 +1070,8 @@ test('reset clears only this wizard view, survives status refresh, and leaves th
   reopened.guide.inspectArchive(run.run_id);reopened.guide.renderResult(archive,run,run.uid);
   assert.equal(reopened.stageButton('Rotor map').dataset.tone,'red');
   assert.equal(reopened.el('wizard-stop-reason').textContent,run.message);
-  assert.equal(first.calls.length+reopened.calls.length,0);
+  assert.deepEqual(first.calls.map(c=>c.name),['archive_reset']);
+  assert.equal(reopened.calls.length,0);
 });
 
 test('running keeps global controls visible and disabled; reset never sends STOP or hides an external run',async()=>{
@@ -1085,7 +1087,7 @@ test('running keeps global controls visible and disabled; reset never sends STOP
   el('wizard-reset').onclick();await start();await runTest();
   assert.equal(guide.activeStage(),'drive');
   assert.equal(el('stop-run').hidden,false);
-  assert.equal(calls.length,0);
+  assert.deepEqual(calls.map(c=>c.name),['archive_reset']);
 });
 
 test('reset followed by a fresh full run never imports old failures facts or plots into unmeasured stages',()=>{
@@ -1542,4 +1544,60 @@ test('a failed internal check is reported on its selected local test',()=>{
     assert.equal(guide.inspectedStage(),'rotor');
     assert.match(el('wizard-stop-title').textContent,/Rotor map/);
   }
+});
+
+
+test('restoring the selected report hides the empty wizard and cannot launch a run',async()=>{
+  const {state,device,render,el,guide,start,runTest,calls}=fixture();
+  const archive={uid:device.uid,run_id:'saved',outcome:'completed'};
+  for(const analysis of [
+    {archive,state:'running',restoring:true},
+    {archive,state:'failed',restoring:true,error:'Saved report could not be restored.'}
+  ]){
+    state.analysis=analysis;state.report_selection={state:'selected',uid:device.uid,run_id:'saved'};
+    render();guide.renderResult(analysis,{},device.uid);
+    assert.equal(el('wizard-rail').hidden,true);
+    assert.equal(el('wizard-detail').hidden,true);
+    assert.equal(el('wizard-start-note').hidden,true);
+    assert.equal(el('wizard-report-status').hidden,false);
+    assert.match(el('wizard-report-status').textContent,/Restoring selected report|could not be restored/);
+    assert.equal(el('guided-open').disabled,true);
+    assert.equal(el('wizard-rerun').disabled,true);
+    await start();await runTest();assert.equal(calls.length,0);
+  }
+  state.analysis={archive,state:'completed',guided:true,steps:[{id:'rotor',state:'retained'}]};
+  render();guide.renderResult(state.analysis,{},device.uid);
+  assert.equal(el('wizard-report-status').hidden,true);
+  assert.equal(el('wizard-rail').hidden,false);
+});
+
+test('server reset survives a fresh browser and selection supersedes old browser reset storage',()=>{
+  const storage=new Map([['sts-calibration-view:physical-unit',JSON.stringify({run:'old'})]]);
+  const {state,device,render,guide,stageButton}=fixture(storage);
+  const archive={uid:device.uid,run_id:'selected',outcome:'completed'};
+  state.report_selection={state:'selected',uid:device.uid,run_id:archive.run_id};
+  state.analysis={archive,state:'completed',guided:true,steps:[{id:'rotor',state:'retained'}]};
+  render();guide.renderResult(state.analysis,{},device.uid);
+  assert.equal(guide.isReset(),false);
+  assert.notEqual(stageButton('Rotor map').dataset.tone,'gray');
+  const restarted=fixture();
+  restarted.state.report_selection={state:'reset',uid:device.uid,run_id:null};
+  restarted.render();assert.equal(restarted.guide.isReset(),true);
+  assert.equal(restarted.stageButton('Rotor map').dataset.tone,'gray');
+  restarted.device.uid='foreign-unit';restarted.render();
+  assert.equal(restarted.guide.isReset(),false);
+  assert.equal(restarted.stageButton('Rotor map').dataset.tone,'gray');
+});
+
+
+test('pending reset cannot race either launch route or send a duplicate reset',async()=>{
+  const {el,calls,complete,start,runTest}=fixture(new Map(),true);
+  const pending=el('wizard-reset').onclick();
+  assert.equal(el('guided-open').disabled,true);
+  assert.equal(el('wizard-rerun').disabled,true);
+  await start();await runTest();await el('wizard-reset').onclick();
+  assert.deepEqual(calls.map(c=>c.name),['archive_reset']);
+  complete();await pending;
+  const launched=start();assert.equal(calls.at(-1).name,'calibrate');
+  complete();await launched;
 });

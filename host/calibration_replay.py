@@ -113,7 +113,7 @@ def demo():
             series("Candidate",[1,2,3,4],[s["candidate_deg"] for f in r["output_folds"] for s in f["scores"].values()]))]
 
 
-def execute(session, command, args, archive_root=None):
+def execute(session, command, args, archive_root=None, *, restoring=False):
     if command not in (*COMMANDS, "archive_open"):
         raise ValueError("Unknown replay operation")
     if getattr(session,"analysis",{}).get("state")=="running":
@@ -124,9 +124,10 @@ def execute(session, command, args, archive_root=None):
     if command=="archive_open":
         from calibration_archive import list_runs, read_run
         selected=session.devices.get(session.selected, {})
-        record=next((r for r in list_runs(archive_root,session.selected,selected.get("uid"))
+        uid=selected.get("uid") if session.selected is not None else args.get("uid")
+        record=next((r for r in list_runs(archive_root,session.selected,uid)
                      if r["run_id"]==args.get("run_id")),None)
-        if record is None:
+        if record is None or (args.get("uid") is not None and record["uid"] != args["uid"]):
             raise ValueError("Archived run does not belong to the selected servo or has no saved result.")
     options=args.get("options",{})
     if command=="analysis_import" and (method not in METHODS or not isinstance(options,dict) or
@@ -137,6 +138,10 @@ def execute(session, command, args, archive_root=None):
     progress=dict(run_id=uuid4().hex,state="running",method=method,summary={},plots=[])
     if record:
         progress["archive"]=record
+        if restoring:
+            progress["restoring"]=True
+        if hasattr(session, "remember_report"):
+            session.remember_report(record, args)
     session.analysis=progress
     def work():
         try:
@@ -148,7 +153,9 @@ def execute(session, command, args, archive_root=None):
         except Exception as error:
             result=dict(progress,state="failed",error=str(error))
         with session.lock:
-            session.analysis=result
-            session.revision+=1
+            # Reset or a new selection supersedes an unfinished read-only replay.
+            if session.analysis is progress:
+                session.analysis=result
+                session.revision+=1
     threading.Thread(target=work,daemon=True).start()
     return progress

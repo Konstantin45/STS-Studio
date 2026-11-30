@@ -28,3 +28,26 @@ test('full Studio render keeps shared device controls valid in idle calibration 
   }
   assert.equal(renders.length,3);
 });
+
+
+test('history listing never opens the newest report in place of the selected or reset view',async()=>{
+  const nodes=new Map(),calls=[];
+  function node(){return {value:'',children:[],hidden:true,dataset:{},style:{},classList:{toggle(){}},
+    setAttribute(){},addEventListener(){},append(...v){this.children.push(...v);},replaceChildren(...v){this.children=v;this.value=v[0]?.value || '';},
+    querySelector(){return node();},querySelectorAll(){return [];},tBodies:[{replaceChildren(){}}]};}
+  const el=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
+  const storage={getItem(){return '';}};
+  const ctx=vm.createContext({document:{getElementById:el,createElement:node,querySelectorAll:()=>[]},
+    location:{hash:''},window:{addEventListener(){}},sessionStorage:storage,localStorage:storage,
+    Option:function(text,value){this.text=text;this.value=value;},
+    StudioLayout:{stageLabel:x=>x},CalibrationGuide:{onStageChange(){},loadHistory(){},isReset:()=>false},
+    fetch:async(_,options)=>{const {command}=JSON.parse(options.body);calls.push(command);
+      return {ok:true,json:async()=>({runs:[{uid:'unit',id:1,run_id:'newest',stage:'rotor',completed_at:'2026-01-01T12:00:00Z'}]})};}});
+  vm.runInContext(source,ctx);
+  for(const analysis of [{},{state:'running',archive:{uid:'unit',run_id:'older-selected'}}]){
+    vm.runInContext('archiveScope="";state={analysis:'+JSON.stringify(analysis)+'}',ctx);
+    await vm.runInContext("updateHistory({id:1,uid:'unit'},{state:'idle'},false)",ctx);
+    assert.equal(el('archive-run').value,'');
+  }
+  assert.deepEqual(calls,['archive_list','archive_list']);
+});

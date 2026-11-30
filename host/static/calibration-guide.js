@@ -5,7 +5,7 @@ const CalibrationGuide = (() => {
   let launchDevice=null, launchIdentity=null, launchUid=null, request=null;
   let tracker=null, inspected=null, railNodes=[], redrawScope=null;
   let observedRun=null, lastActive=null, selectedArchive=null, latestArchive=null;
-  let resetView=null,lastRunId=null;
+  let resetView=null,lastRunId=null,resetPending=false;
   let chain=null;
   let fullTurnPreference=null;
   const manualStages=new Set(['backlash','fixed_output']);
@@ -468,8 +468,10 @@ const CalibrationGuide = (() => {
     } catch (_) { /* Preserve the view in memory if browser storage is unavailable. */ }
   }
 
-  function resetWizard() {
-    if (!launchUid || tracker?.active || submitting || el('wizard-reset').disabled) return;
+  async function resetWizard() {
+    if (!launchUid || tracker?.active || submitting || resetPending || el('wizard-reset').disabled) return;
+    const uid=launchUid;
+    resetPending=true;
     setResetView({run:lastRunId});
     chain=null;saveChain();
     selectedArchive=awaitingArchive=observedRun=inspected=lastActive=resumable=request=null;
@@ -477,6 +479,15 @@ const CalibrationGuide = (() => {
     paintTracker({},launchIdentity,false,true);
     el('guided-result').hidden=true;
     if (redrawScope) redrawScope();
+    try {
+      await api('archive_reset',{uid});
+      await refresh();
+    } catch (error) {
+      notice('Could not save the reset view: '+error.message);
+    } finally {
+      resetPending=false;
+      updateLaunchControls();
+    }
   }
 
   function showInterruption(stopped,active,preview,step,reason) {
@@ -1032,7 +1043,7 @@ const CalibrationGuide = (() => {
     const current = identity(session, device);
     const free=Boolean(current && !active && !session.scanning && session.view==='calibration');
     available=free && supported; basicAvailable=free && basic;
-    el('guided-open').disabled = !available || submitting;
+    el('guided-open').disabled = !available || submitting || resetPending;
     el('guided-open').hidden = false;
     el('stop-run').hidden = !active;
     const viewUid=device?.uid || session.analysis?.archive?.uid || null;
@@ -1054,11 +1065,28 @@ const CalibrationGuide = (() => {
         sequenceForUnit={uid:device.uid,order:cal.sequence};
       if (cal.history_context) liveContext=cal.history_context;
     }
+    if (Object.hasOwn(session,'report_selection') && !resetPending) {
+      const saved=session.report_selection;
+      resetView=saved?.state==='reset' && saved.uid===viewUid ? {run:saved.run_id} : null;
+    }
     launchDevice=device;
     launchIdentity=current;
     if (fullTurnPreference===null) el('guided-full-turn').checked=Boolean(device?.output_correction && device?.as5600_diagnostics);
     if (cal.run_id && cal.uid===device?.uid) lastRunId=cal.run_id;
     if (resetView && (active || (lastRunId && lastRunId!==resetView.run))) setResetView(null);
+    const restoring=!active && session.analysis?.archive &&
+      (!device || session.analysis.archive.uid===device.uid) &&
+      (session.analysis.state==='running' || session.analysis.restoring && session.analysis.state==='failed') && !resetView;
+    el('wizard-report-status').hidden=!restoring;
+    el('wizard-rail').hidden=Boolean(restoring);
+    if (restoring) {
+      text('wizard-report-status',session.analysis.error || 'Restoring selected report...');
+      for (const id of ['wizard-detail','wizard-interruption','guided-result','guided-live','wizard-start-note','guided-sequence-options']) el(id).hidden=true;
+      el('guided-open').disabled=el('wizard-rerun').disabled=true;
+      el('wizard-reset').disabled=!viewUid || resetPending;
+      available=basicAvailable=false;
+      return;
+    }
     const guided = Boolean(active && cal.guided);
     const step=cal.waiting_step;
     waitingStep=active && step?.token && step.run_id===cal.run_id && step.uid===device?.uid
@@ -1122,7 +1150,7 @@ const CalibrationGuide = (() => {
       el('guided-result').hidden=true;
       return;
     }
-    if (record && (analysis.deferred || analysis.state==='running')) {
+    if (record && (analysis.deferred || analysis.state==='running' || analysis.restoring && analysis.state==='failed')) {
       el('guided-result').hidden=true;
       return;
     }
@@ -1217,14 +1245,14 @@ const CalibrationGuide = (() => {
     const nextLabel=tracker?.item.steps.find(step=>step.id===sequenceStage)?.short || sequenceStage;
     const blocked=!manualStages.has(stage) ? (currentChain?precedingFailure(stage):stage!=='preflight'?'preflight':null) : null;
     const afterOutput=['returns','verify'].includes(sequenceStage);
-    el('guided-open').disabled=!available || !sameUnit || submitting || Boolean(tracker?.active) || incompatibleFixture || !sequenceStage;
+    el('guided-open').disabled=!available || !sameUnit || submitting || resetPending || Boolean(tracker?.active) || incompatibleFixture || !sequenceStage;
     text('guided-open',currentChain?'Continue calibration':'Start calibration');
     text('wizard-start-note',!sequenceStage?'All automatic tests in this calibration are complete. Select an earlier test to repeat it, or Reset to start again.':
       incompatibleFixture?'Continuing calibration requires a free shaft. Remove the fixture, then clear the pulley setting or select Free shaft in Returns.':
       !currentChain?'Start calibration begins at Preflight on a free shaft. Remove the lever or load and keep the full travel clear.':
       'Continue calibration from '+nextLabel+' through Readback. Completed tests in this calibration are kept. Keep the shaft free.');
     el('guided-open').title=!currentChain?'Run the full calibration sequence from Preflight':sequenceStage?'Continue from '+nextLabel+' through Readback':'Automatic calibration is complete';
-    el('wizard-reset').disabled=!launchUid || submitting || Boolean(tracker?.active);
+    el('wizard-reset').disabled=!launchUid || submitting || resetPending || Boolean(tracker?.active);
     el('wizard-start-note').hidden=Boolean(tracker?.active) || !available;
     el('guided-sequence-options').hidden=!available || !sameUnit || Boolean(tracker?.active);
     el('guided-filter-label').hidden=!device?.as5600_diagnostics;
@@ -1238,7 +1266,7 @@ const CalibrationGuide = (() => {
     }
     const single=el('wizard-rerun');
     single.hidden=!stage;
-    single.disabled=!eligible || Boolean(unavailable) || submitting || Boolean(blocked);
+    single.disabled=!eligible || Boolean(unavailable) || submitting || resetPending || Boolean(blocked);
     const reason=unavailable || (blocked?'Complete '+(tracker.item.steps.find(step=>step.id===blocked)?.short || blocked)+' first.':
       !eligible?'Connect and select a supported servo to run this test.':'');
     text('wizard-run-reason',reason);
@@ -1260,7 +1288,7 @@ const CalibrationGuide = (() => {
     const selected=tracker?.stage;
     const stage=single?(selected==='compare'?'rotor':selected):continuationTarget();
     const button=el(single?'wizard-rerun':'guided-open');
-    if ((single && !launchContext) || submitting || tracker.active || button.disabled || button.hidden ||
+    if ((single && !launchContext) || submitting || resetPending || tracker.active || button.disabled || button.hidden ||
         !canTest(stage) || identity(state,device)!==launchIdentity || (tracker.item.archive?.uid && tracker.item.archive.uid!==device.uid)) return;
     const args={id:device.id,uid:device.uid,guided:true,ready:true};
     if (chain && tracker.chainId===chain.id && !resetView) args.chain_id=chain.id;
