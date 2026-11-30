@@ -21,12 +21,15 @@ const CalibrationGuide = (() => {
     ['preflight','Preflight','Check servo and travel limits'],['encoders','Encoders','Check both encoders'],
     ['output_filter','Hysteresis','Test output sensor hysteresis'],['range','PWM range','Find usable motor drive'],
     ['drive','Motor model','Identify motor response'],['controller','Gains','Qualify controller gains'],
+    ['observer','Observer','Estimate motor speed and disturbance'],['trajectory_feedforward','Feedforward','Compensate commanded acceleration'],
     ['rotor','Rotor map','Measure rotor disturbance'],['compare','Compare','Compare matched active and candidate returns'],
-    ['output_map','Output map','Calibrate output encoder'],['fixed_output','Fixed output','Measure clamped shaft travel'],
+    ['output_map','Output map','Calibrate output encoder'],['backlash','Backlash','Compensate output reversal'],
+    ['fixed_output','Fixed output','Measure clamped shaft travel'],
     ['returns','Returns','Measure bidirectional returns'],['verify','Readback','Verify stored profile and torque']
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
   const basicTests=['preflight','verify','fixed_output','returns'];
+  const precisionTests=['observer','trajectory_feedforward','backlash'];
   const canTest=id=>available || basicAvailable && basicTests.includes(id);
   const descriptions={
     preflight:'Studio reads the servo ID, saved profile, travel limits and alarms before allowing motion.',
@@ -35,6 +38,9 @@ const CalibrationGuide = (() => {
     range:'Starting from rest, the motor receives short pulses in each direction. Studio finds the lowest drive level that keeps the motor turning reliably.',
     drive:'Studio measures how motor speed changes at several drive levels. It builds a model from the first pass and checks how well it predicts speed on a separate pass.',
     controller:'The servo repeats the same moves with the saved gains and the proposed gains. Studio compares how closely it follows the target, how it settles and how much drive it uses.',
+    observer:'Studio checks whether motor position and applied drive predict speed and disturbances on a separate recording. It then compares both settings on repeated movements.',
+    trajectory_feedforward:'The servo can add drive when the target accelerates. Studio compares tracking and motor effort during repeated changes of speed and direction.',
+    backlash:'Studio measures gear clearance from full-turn records at two load magnitudes, each applied in both directions. It tests the proposed correction during repeated reversals.',
     rotor:'Some rotor angles take more motor effort than others. Studio measures that effort in both directions and tests the proposed correction on separate recordings before trying it on the servo.',
     compare:'The servo approaches the same targets from both directions with each profile. Studio compares position error and motor effort to decide which profile to keep.',
     output_map:'The servo turns through a full revolution in both directions. Studio compares the output angle with the geared motor angle, then checks the correction on fresh passes and at several stopping positions.',
@@ -58,11 +64,13 @@ const CalibrationGuide = (() => {
       else if (s.id==='verify') setup='Leave the servo connected with torque released until readback finishes.';
       else if (s.id==='fixed_output') setup='Clamp the output in both directions and keep your hands clear of the shaft.';
       else if (mounted) setup='Support the joint even when torque is released and keep the allowed arc clear.';
+      else if (loaded && s.id==='backlash') setup='Start with the pulley unloaded and support it during torque release. Apply, reverse and remove the selected mass when Studio prompts.';
       else if (loaded) setup='Secure the pulley, clear a full turn and support the load whenever torque is released. Start unloaded and change the load only when prompted.';
       else if (s.id==='encoders') setup='Remove the lever and load, and keep your hands clear during these moves.';
+      else if (s.id==='backlash') setup='Record Output map with the constant-torque pulley at two different masses, then select the pulley here to compare reversals.';
       else setup='Secure the housing, remove the lever and load, and keep the shaft clear through a full turn.';
     }
-    if (current && waitingOperator && s.id==='output_map') setup='';
+    if (current && waitingOperator && ['output_map','backlash'].includes(s.id)) setup='';
     if (unavailable) setup=unavailable;
     const description=descriptions[s.id] || s.description || [s.what,s.how].filter(Boolean).join(' ') || s.benefit || '';
     text('wizard-explanation',[description,setup].filter(Boolean).join(' '));
@@ -74,6 +82,9 @@ const CalibrationGuide = (() => {
     range:{positive:'Positive drive threshold',negative:'Negative drive threshold',interval:'Qualify PWM range'},
     drive:{record:'Record motor response',fit:'Fit drive model',holdout:'Check independent data'},
     controller:{candidate:'Calculate gains',compare:'Matched controller returns',stored:'Read saved gains'},
+    ...Object.fromEntries(precisionTests.map(id=>[id,{fit:'Fit correction',holdout:'Check independent data',compare:'Compare both settings',stored:'Verify saved correction'}])),
+    backlash:{fit:'Measure clearance',holdout:'Check independent load sweeps',positive:'Apply positive load',
+      negative:'Reverse the load',remove:'Remove load',compare:'Compare both settings',stored:'Verify saved correction'},
     rotor:{capture:'Capture with stored gains',trial:'Capture with temporary gains',coverage:'Check phase coverage',
       compare:'Compare active and candidate maps',stored:'Read saved rotor map'},
     compare:{a:'Record active profile',b:'Record candidate profile',decision:'Evaluate matched returns'},
@@ -87,6 +98,7 @@ const CalibrationGuide = (() => {
     preflight:['identity','range','guard'],encoders:['motor','output','moves'],
     output_filter:['baseline','decision'],range:['positive','negative','interval'],drive:['record','fit','holdout'],
     controller:['candidate','compare','stored'],rotor:['coverage','compare','stored'],
+    ...Object.fromEntries(precisionTests.map(id=>[id,['fit','holdout','compare','stored']])),
     output_map:['travel','returns','decision'],returns:['1','2','3'],verify:['profile','torque','lock','alarm']
   };
   function evidencedStep(step) {
@@ -131,7 +143,7 @@ const CalibrationGuide = (() => {
       if (s.id==='controller' && phase==='compare') key='compare';
       if (s.id==='output_filter' && /compar/i.test(m)) key='trial';
       if (s.id==='encoders' && /reversals/i.test(m)) key='moves';
-      if (s.id==='output_map') key=item.waiting_operator?.phase;
+      if (s.id==='output_map' || (s.id==='backlash' && item.waiting_operator)) key=item.waiting_operator?.phase;
       if (s.id==='drive' && key==='record' && ['partial','not_run'].includes(evidence[key]?.[0]))
         evidence[key]=['running',evidence[key][1]];
       else if (key && !evidence[key]) evidence[key]=['running',m];
@@ -139,7 +151,8 @@ const CalibrationGuide = (() => {
     let pending=tracker.preview || s.state==='pending' || live ? 'pending' : 'unknown';
     if (s.state==='not_run' || s.state==='outside' || s.state==='skipped') pending=s.detail?.includes('No verified')?'unknown':'not_run';
     const rows=Object.entries(operations[s.id] || {}).sort(([a],[b])=>Number(b==='rest')-Number(a==='rest')).filter(([k])=>
-      s.id!=='output_map' || !['positive','negative','remove'].includes(k) || item.loaded_output || evidence[k]);
+      !['output_map','backlash'].includes(s.id) || !['positive','negative','remove'].includes(k) ||
+      (s.id==='output_map'?item.loaded_output:item.loaded_backlash) || evidence[k]);
     const measurements=[];
     const content=rows.map(([k,label])=>{
       const [status,detail]=evidence[k] || [pending,''];
@@ -169,12 +182,12 @@ const CalibrationGuide = (() => {
     return measurements;
   }
   function comparisonOwner(cal) {
-    const owners=['controller','rotor','output_map'];
+    const owners=['controller','rotor','output_map',...precisionTests];
     const stage=cal.test_stage || cal.archive?.stage || cal.stage;
     if (owners.includes(stage)) return stage;
     const labels=[cal.live_plot?.label,...(cal.segments || []).map(s=>s.label).reverse()];
     for (const label of labels) {
-      const name=/^compare-(controller|rotor|output)-/.exec(label || '')?.[1];
+      const name=/^compare-(controller|rotor|output|observer|trajectory_feedforward|backlash)-/.exec(label || '')?.[1];
       if (name) return name==='output'?'output_map':name;
     }
     if (owners.includes(cal.current_stage)) return cal.current_stage;
@@ -896,8 +909,9 @@ const CalibrationGuide = (() => {
     el('guided-options').hidden=!eligible;
     const s=tracker?.item.steps.find(step=>step.id===stage);
     const mounted=stage==='returns' && (eligible ? el('guided-fixture').value : tracker.item.fixture)==='mounted';
-    const loaded=stage==='output_map' && (eligible ? device.loaded_output_sweep && el('guided-use-load').checked
-      : tracker.item.loaded_output || tracker.item.fixture==='constant_torque');
+    const loadStage=['output_map','backlash'].includes(stage);
+    const loaded=loadStage && (eligible ? device.loaded_output_sweep && el('guided-use-load').checked
+      : tracker.item.loaded_output || tracker.item.loaded_backlash || tracker.item.fixture==='constant_torque');
     let unavailable='';
     if (s && launchIdentity && !tracker.active && (!tracker.item.archive?.uid || tracker.item.archive.uid===device.uid)) {
       if (device.board!==1 || device.motor!==1 || device.output!==2 || device.timed!==2 || device.clock!==6000000)
@@ -906,6 +920,7 @@ const CalibrationGuide = (() => {
       else if (!(device.caps & 32) && !basicTests.includes(stage)) unavailable='This test requires temporary profile trials in the servo firmware.';
       else if (stage==='output_map' && !outputMap) unavailable='An individual output map requires output correction and AS5600 diagnostics in the servo firmware.';
       else if (stage==='output_filter' && !device.as5600_diagnostics) unavailable='AS5600 hysteresis diagnostics are unavailable on this servo.';
+      else if (precisionTests.includes(stage) && !device[stage]) unavailable='This servo firmware does not advertise this correction. Other supported stages remain available.';
     }
     if (s) describeStage(s,eligible,mounted,loaded,unavailable);
     if (tracker?.active) return;
@@ -917,7 +932,7 @@ const CalibrationGuide = (() => {
     if (!eligible) return;
     const returns=stage==='returns';
     const filters=available && device.as5600_diagnostics && ['preflight','encoders','output_filter'].includes(stage);
-    el('guided-load-label').hidden=stage!=='output_map' || !device.loaded_output_sweep;
+    el('guided-load-label').hidden=!loadStage || !device.loaded_output_sweep;
     el('guided-load-fields').hidden=!loaded;
     el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
     el('guided-filter-label').hidden=!filters;
@@ -925,7 +940,7 @@ const CalibrationGuide = (() => {
     const keep=el('guided-keep-filter');
     keep.disabled=Boolean(resume && el('guided-resume-drive').checked);
     if (keep.disabled) keep.checked=true;
-    el('guided-full-turn-label').hidden=!available || !device.output_correction || ['output_map','fixed_output','returns','verify'].includes(stage);
+    el('guided-full-turn-label').hidden=!available || !device.output_correction || ['output_map','backlash','fixed_output','returns','verify'].includes(stage);
     el('guided-gap-label').hidden=(!available && !returns) || stage==='fixed_output' || stage==='verify' || Boolean(loaded);
     single.title=stage==='compare'?'Run the rotor test and compare matched returns':'Run this test and its required checks';
   }
@@ -938,7 +953,7 @@ const CalibrationGuide = (() => {
     if (!launchContext || submitting || tracker.active || button.disabled || button.hidden ||
         !canTest(stage) || identity(state,device)!==launchIdentity || (tracker.item.archive?.uid && tracker.item.archive.uid!==device.uid)) return;
     const args={id:device.id,uid:device.uid,guided:true,ready:true};
-    const loaded=stage==='output_map' && device.loaded_output_sweep && el('guided-use-load').checked;
+    const loaded=['output_map','backlash'].includes(stage) && device.loaded_output_sweep && el('guided-use-load').checked;
     const onlyMap=single && stage==='output_map';
     if (onlyMap) args.output_only=args.full_turn_output=true;
     else if (single) args.test_stage=stage;
@@ -950,7 +965,7 @@ const CalibrationGuide = (() => {
       const mass=Number(el('guided-load-mass').value), radius=Number(el('guided-load-radius').value);
       if (!Number.isFinite(mass) || !Number.isFinite(radius) || mass<=0 || radius<=0)
         return invalid('Enter the hanging mass in grams and the pulley radius in millimetres.');
-      Object.assign(args,{loaded_output:true,load_mass_g:mass,pulley_radius_mm:radius,release_supported:true});
+      Object.assign(args,{[stage==='backlash'?'loaded_backlash':'loaded_output']:true,load_mass_g:mass,pulley_radius_mm:radius,release_supported:true});
     }
     if (stage==='returns') {
       const degrees=Number(el('guided-arc').value), counts=Math.round(degrees*4096/360);

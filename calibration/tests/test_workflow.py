@@ -208,7 +208,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(end["state"],"completed",end["message"])
             self.assertFalse(held[0])
             self.assertEqual(end["metrics"]["device_readback"],dict(torque=0,lock=1,alarm=0,generation=11,map_percent=100,purpose="final"))
-            self.assertEqual([s["state"] for s in end["steps"]],["completed","completed","skipped","completed","completed","retained","retained","completed","completed"])
+            self.assertEqual([s["state"] for s in end["steps"]],["completed","completed","skipped","completed","completed","retained",
+                                                                 "skipped","skipped","retained","skipped","completed","completed"])
             self.assertEqual(end["metrics"]["encoder_health"]["state"],"ok")
             self.assertEqual(end["metrics"]["as5600"]["state"],"skipped")
             self.assertEqual((end["remaining_s"],end["progress"]),(0,1.0))
@@ -233,7 +234,7 @@ class WorkflowTests(unittest.TestCase):
             run.worker()
             self.assertEqual(run.view["state"],"stopped",run.view["message"])
             self.assertIn("Time limit",run.view["message"])
-            self.assertEqual([s["state"] for s in run.view["steps"]],["completed","stopped",*(["not_run"]*7)])
+            self.assertEqual([s["state"] for s in run.view["steps"]],["completed","stopped",*(["not_run"]*10)])
             self.assertEqual(run.metrics["device_readback"]["generation"],4)
             write.assert_not_called()
             commit.assert_not_called()

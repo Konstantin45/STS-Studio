@@ -1,5 +1,5 @@
 """Small stage-specific observations from live measurements or verified run archives."""
-from guided_calibration import STAGES, description
+from guided_calibration import STAGES, PRECISION_STAGES, description
 from wizard_tasks import measured, observations, return_pairs
 
 
@@ -10,6 +10,9 @@ BENEFITS = {
     "range":"Finds the drive interval that moves this servo repeatably.",
     "drive":"Predicts shaft speed from applied motor drive.",
     "controller":"Tests whether new loop gains improve tracking on the real servo.",
+    "observer":"Estimates speed and disturbances between motor encoder samples.",
+    "trajectory_feedforward":"Helps the shaft follow changes in commanded speed.",
+    "backlash":"Takes up measured clearance as the load reverses.",
     "rotor":"Corrects periodic motor torque and directional friction.",
     "output_map":"Corrects periodic disagreement between the two encoders.",
     "fixed_output":"Measures motor travel under opposing drive with the output clamped.",
@@ -119,7 +122,28 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     for field,label in (("baseline_gains","Active P / speed P / I"),("candidate_gains","Candidate P / speed P / I"),
                         ("stored_gains","Stored P / speed P / I")):
         if tuning.get(field): add("controller","Initial Dual P / speed P / I" if first_dual and field=="baseline_gains" else label," / ".join(str(tuning[field].get(k,"—")) for k in ("position_gain","velocity_kp","velocity_ki")))
-    for k in ("controller","rotor"):
+    for k in PRECISION_STAGES:
+        report=metrics.get(k,{})
+        add(k,"Result",report.get("reason"))
+        sources=report.get("source_runs",[])
+        if sources: add(k,"Source runs",", ".join(sources))
+        validation=report.get("validation",{})
+        for direction,label in ((1,"Increasing"),(-1,"Decreasing")):
+            bands=[b for b in validation.get("bands",[]) if b.get("direction")==direction]
+            unit="output counts" if k=="observer" else "PWM counts"
+            if bands:
+                chart(k,label+" drive · prediction error","PWM (%)",unit,
+                      [(b["low"]+b["high"])/20 for b in bands],
+                      [(name,[b.get(field) for b in bands]) for name,field in (("Active","baseline_rmse"),("Proposed","candidate_rmse"))])
+        geometry=validation.get("calibrated_loads_nm",[])
+        if geometry: add(k,"Measured load magnitudes",", ".join(f"{m:.4g} N·m" for m in geometry))
+        p=report.get("parameters") or {}
+        if "slack_q8" in p: add(k,"Gear clearance",f"{p['slack_q8']*360/(256*4096):.4f}°")
+        if "speed_limit_counts_s" in p: add(k,"Identified speed limit",f"{p['speed_limit_counts_s']*360/4096:.2f}°/s")
+        if "feedforward_limit_pwm" in p: add(k,"Feedforward limit",f"{p['feedforward_limit_pwm']/10:g}% PWM")
+        for direction,pairs in report.get("directional_comparisons",{}).items():
+            for label,detail in comparison_rows(pairs): add(k,direction.title()+" load · "+label,detail)
+    for k in ("controller","rotor",*PRECISION_STAGES):
         event=metrics.get("commissioning",{}).get(k,{})
         if k in facts: facts[k].extend(event.get("observations",[]))
         if k in rows and event.get("tracking_plot"): charts.setdefault(k,[]).append(event["tracking_plot"])

@@ -29,7 +29,7 @@ def make_run(folder):
     session=SimpleNamespace(lock=threading.RLock(),selected=1,serial=port)
     run=SimpleNamespace(session=session,start_port=port,guide=SimpleNamespace(stage_start=time.monotonic()),fixture="constant_torque",node=1,uid=UID,
                         id="a"*32,active=dict(generation=2,payload_hex=extended().hex()),check=Mock(),progress=Mock(),
-                        tx=None,stream=None,view={},args=args(),directory=Path(folder),metrics={},lo=800,hi=864,center=832,
+                        tx=None,stream=None,view={},args=args(),directory=Path(folder),metrics={},lo=800,hi=864,center=832,sensor_conf=lambda:4,
                         cap=120,output_zero=85)
     session.calibration_run=run
     return run

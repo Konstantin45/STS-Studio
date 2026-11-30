@@ -18,7 +18,7 @@ def corrected_native(payload, row, output_zero):
     # Keep the native turn at the seam, using the same persistent zero on all
     # runs. ARM's two instantaneous origin registers can differ by one sample.
     base = native + ((phase-output_zero-native+2048) % 4096 - 2048)
-    if payload is None or payload[0] != 3 or not payload[1] or not payload[7] & 4:
+    if payload is None or payload[0] < 3 or not payload[1] or not payload[7] & 4:
         return base
     i, fraction = divmod(phase,32)
     left = int.from_bytes(payload[272+i:273+i], 'little', signed=True)
@@ -33,7 +33,7 @@ def corrected_native(payload, row, output_zero):
 
 def slope_factors(payload):
     """Continuous local drive-gain envelope, before integer duty rounding."""
-    if payload[0] != 3 or not payload[7] & 8:
+    if payload[0] < 3 or not payload[7] & 8:
         return 1., 1.
     profiles.validate(payload)
     low, high = payload[422], payload[417]
@@ -51,7 +51,7 @@ def slope_factors(payload):
 
 def velocity_slope_bound(payload):
     """Bound |d(native PWM)/d(output counts/s)| for closed-loop damping checks."""
-    if payload[0] != 3 or not payload[7] & 8:
+    if payload[0] < 3 or not payload[7] & 8:
         return 0.
     profiles.validate(payload)
     emf_q20, speed = struct.unpack_from('<HH',payload,418)
@@ -126,7 +126,7 @@ def _drive_profile(model, payload):
         quantized = duty + np.interp(duty,grid,residuals)
         if np.mean((ideal-quantized)**2) >= np.mean((ideal-duty)**2):
             raise ValueError("The quantized inverse did not improve over linear PWM.")
-    candidate = bytearray(profiles.convert(payload,3))
+    candidate = bytearray(profiles.convert(payload,max(3,payload[0])))
     candidate[7] |= 8
     struct.pack_into('<17bBHHBB',candidate,400,*residuals,upper,emf_q20,speed,lower,0)
     profiles.validate(candidate)
@@ -248,7 +248,7 @@ def output_candidate(run, payload):
         raise ValueError("Output mapping requires the most recently verified controller profile.")
     capture=bytearray(active)
     if capture[0]>=3:
-        capture[7] &= ~4
+        capture[7] &= ~(4|64)
     # The full-turn fit uses raw shaft measurements. Its own previous table must
     # also be bypassed in the feedback that drives the recording trajectory.
     motor_reference=bool(run.active.get('loaded_output_sweep') and capture[0]>=2 and capture[7]&1)
@@ -269,7 +269,7 @@ def output_candidate(run, payload):
     if not fit['improves_both']:
         report.update(state='retained',reason='The quantized correction did not improve both held-out directions.')
         return payload
-    candidate = bytearray(profiles.convert(payload,3))
+    candidate = bytearray(profiles.convert(payload,max(3,payload[0])))
     candidate[7] |= 4
     struct.pack_into('<128b',candidate,272,*[round(v*4) for v in fit['knots_counts']])
     try:

@@ -1,6 +1,7 @@
 """Progress and outcomes for the unloaded STS3215 commissioning sequence."""
 import time
 
+PRECISION_STAGES=("observer","trajectory_feedforward","backlash")
 
 # Approximate wall times from the 1 Mbps bench, including the optional map comparison.
 STAGES = {
@@ -16,6 +17,10 @@ STAGES = {
               "Confirm sample rates and stable dynamics. Beat the directional speed baseline in all three held-out duty bands."),
     "controller": ("Gains", "Qualify gains and compare controllers", 25,
                    "Require stable sampled poles. Trial changed settings on matched returns and verify the selected profile."),
+    "observer": ("Observer", "Estimate motor speed and disturbance", 32,
+                 "Check the estimator against independent motor samples and compare both directions on the servo."),
+    "trajectory_feedforward": ("Feedforward", "Compensate commanded acceleration", 32,
+                               "Predict the drive needed for changing speed, then verify tracking on repeated accelerations and reversals."),
     # At an arc of 48 counts: 32 released legs at 6/8/10/6 counts per second,
     # plus settling, profile readback and matched trials for a qualified map.
     "rotor": ("Rotor map", "Measure rotor torque and friction", 280,
@@ -24,6 +29,8 @@ STAGES = {
     # pairs across four targets. Actual time depends on the initial position.
     "output_map": ("Output map", "Qualify the AS5600 correction", 630,
                    "Improve centered RMS both ways, then check for repeatable local regression at four targets."),
+    "backlash": ("Backlash", "Compensate output reversal", 32,
+                 "Measure both sides of the gear clearance under known opposing loads, then verify the correction on independent reversals."),
     "fixed_output": ("Fixed output", "Measure clamped shaft travel", 25,
                      "Record three opposing pulse pairs per tested drive level with at most two output counts of travel from the clamped position."),
     "returns": ("Returns", "Measure bidirectional returns", 20,
@@ -37,6 +44,7 @@ TEST_PLANS = {
     "output_filter": ("encoders","output_filter"), "range": ("range",),
     "drive": ("range","drive"), "controller": ("range","drive","controller"),
     "rotor": ("rotor",), "returns": ("returns",), "fixed_output": ("fixed_output",),
+    "observer": ("observer",), "trajectory_feedforward": ("trajectory_feedforward",), "backlash": ("backlash",),
 }
 
 # A clamped shaft uses an incompatible fixture and its own pulse test.
@@ -61,6 +69,12 @@ TEST_HELP = {
     "controller": ("Compares the current controller settings with a proposed set.",
                    "The motor should follow the target closely with reasonable drive effort.",
                    "The servo repeats the same small moves with both settings. Studio compares tracking, settling and PWM before saving a change."),
+    "observer": ("Estimates motor speed and the extra effort needed when the shaft falls behind.",
+                 "The controller can react to a disturbance between encoder samples.",
+                 "Studio checks the estimate on an independent recording, then compares the saved and proposed settings on the same movements."),
+    "trajectory_feedforward": ("Estimates the extra motor drive needed when requested speed changes.",
+                               "This can help the shaft follow an accelerating or slowing target.",
+                               "Studio checks the motor model and compares repeated accelerations and reversals before saving the correction."),
     "rotor": ("Checks whether the motor needs more drive at some angles than at others.",
               "A good correction can make slow turns smoother in both directions.",
               "The free shaft moves back and forth. Studio groups the drive readings by motor angle and checks the proposed map on separate recordings."),
@@ -73,6 +87,9 @@ TEST_HELP = {
     "fixed_output": ("Measures how far the motor can turn while the output is clamped.",
                      "This shows how much motion can come from gear play and flex under a small load.",
                      "With the output fixed in both directions, the servo applies brief, low drive pulses and records both encoders."),
+    "backlash": ("Measures the delay when the gears take up clearance after a reversal.",
+                 "The output shaft can lag while the motor changes direction.",
+                 "Studio checks both load directions on independent records and verifies a candidate on matched returns before saving."),
     "returns": ("Measures the difference between two stops at the same target.",
                 "The output can settle at a different angle when the approach direction changes.",
                 "The shaft approaches from each side three times. Studio reads the output after it settles and reports the difference in degrees."),
@@ -89,6 +106,9 @@ OPERATOR = {
     "range": "Remove the lever and load. Keep the shaft clear as the motor starts briefly in both directions.",
     "drive": "Keep the bare shaft free throughout both passes. Let the motor start and stop on its own.",
     "controller": "Leave the same bare shaft and load conditions in place for both settings. Keep hands clear.",
+    "observer": "Leave the bare shaft free during the comparison.",
+    "trajectory_feedforward": "Remove the lever and load before the repeated changes of speed.",
+    "backlash": "Start with the shaft free. A measured pair of opposing loads is needed to identify gear clearance.",
     "rotor": "Remove the lever, clamps and load. Keep hands clear until the back-and-forth movements finish.",
     "compare": "Keep the same fixture and load throughout the comparison. Let each move finish without touching the shaft.",
     "output_map": "For a bare test, remove the lever and clear the full turn. For a preload test, support the fixture and change the load only when prompted.",
@@ -106,6 +126,10 @@ def description(key):
 
 def stage_failure(key, metrics):
     """An unsuccessful prerequisite stops the next measurement; final readback is always allowed."""
+    if key in PRECISION_STAGES:
+        data=metrics.get(key,{})
+        if data.get("state") not in ("verified","retained","skipped"):
+            return data.get("reason") or "The precision trial has no verified outcome."
     if key=="encoders":
         data=metrics.get("encoder_health",{})
         from encoder_health import incompatible_gear_ratio
@@ -144,7 +168,7 @@ def validate_request(args, uid):
         raise ValueError("The prepared servo identity changed. Open calibration again")
     selected = args.get("test_stage", args.get("start_stage"))
     fixture_fields = {"fixture","radius_counts","supported_load"} if selected=="returns" else set()
-    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode"}:
+    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode"}:
         raise ValueError("Guided calibration selects its own fixture, stages and travel")
     if "start_stage" in args:
         first = args["start_stage"]
@@ -152,9 +176,9 @@ def validate_request(args, uid):
             raise ValueError("Select one starting stage for the free-shaft sequence or run a separate fixture test.")
         if first=="output_map" and args.get("full_turn_output") is not True:
             raise ValueError("Confirm full-turn clearance before starting at Output map.")
-        if first in ("returns","verify") and args.get("full_turn_output"):
+        if first in ("backlash","returns","verify") and args.get("full_turn_output"):
             raise ValueError("Full-turn mapping is outside the selected sequence.")
-        if first in ("rotor","output_map","returns","verify") and args.get("resume_drive_run"):
+        if first in (*PRECISION_STAGES,"rotor","output_map","returns","verify") and args.get("resume_drive_run"):
             raise ValueError("A motor recording is only used for a sequence that includes motor identification.")
     if selected=="returns":
         fixture=args.get("fixture","bare")
@@ -170,7 +194,10 @@ def validate_request(args, uid):
         raise ValueError("Choose an available individual calibration test and its applicable prerequisites.")
     if type(args.get("loaded_output",False)) is not bool:
         raise ValueError("Select a supported output calibration fixture.")
-    if args.get("loaded_output"):
+    if type(args.get("loaded_backlash",False)) is not bool or (args.get("loaded_backlash") and
+            (args.get("test_stage")!="backlash" or args.get("loaded_output") or args.get("full_turn_output"))):
+        raise ValueError("Use the calibrated backlash fixture only for the individual Backlash test.")
+    if args.get("loaded_output") or args.get("loaded_backlash"):
         from loaded_output import fixture
         fixture(args)
     elif any(k in args for k in ("load_mass_g","pulley_radius_mm","release_supported")):
@@ -252,7 +279,10 @@ class Guide:
 
     def end_step(self, key, metrics):
         state = "completed"
-        if key == "preflight":
+        if key in PRECISION_STAGES:
+            result=metrics[key]
+            state,detail=result["state"],result["reason"]
+        elif key == "preflight":
             detail = "Servo identity, travel limits and torque release verified."
         elif key == "encoders":
             detail = metrics["encoder_health"]["reason"]

@@ -25,7 +25,7 @@ import overview
 import encoder_health
 import as5600_trial
 import measurement_profile
-from guided_calibration import Guide, planned_steps, validate_request, working_arc
+from guided_calibration import Guide, PRECISION_STAGES, planned_steps, validate_request, working_arc
 import wizard_evidence
 import calibration_step_control as step_control
 from guided_calibration import stage_failure
@@ -112,15 +112,17 @@ def execute(session, command, args):
         raise ValueError("Another device operation is active")
     dev=session.devices[node]
     guided=args.get("guided",False)
-    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage"))):
+    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage"))):
         raise ValueError("A guided start requires the guided flag and explicit preparation confirmation")
     if guided:
         validate_request(args,dev.get("uid"))
-        if args.get("loaded_output") and not dev.get("loaded_output_sweep"):
+        if (args.get("loaded_output") or args.get("loaded_backlash")) and not dev.get("loaded_output_sweep"):
             raise ValueError("This servo does not support a device-guarded motor-position output sweep.")
     if dev.get("timed")!=2 or (dev.get("caps",0)&18)!=18 or dev.get("board")!=1 or (dev.get("motor"),dev.get("output"))!=(1,2):
         raise ValueError("The selected board needs timed magnetic sensors, an addressed motion guard and writable profiles")
     stage=args.get("stage","sequence")
+    if not guided and stage in PRECISION_STAGES:
+        raise ValueError("Start this calibration as a guided test to verify the measurements it depends on.")
     fixture=args.get("fixture","bare")
     radius=args.get("radius_counts",32)
     if guided and args.get("test_stage")=="fixed_output":
@@ -139,6 +141,8 @@ def execute(session, command, args):
         stage=args["test_stage"]
     elif guided and args.get("start_stage") in ("output_map","returns","verify"):
         stage=args["start_stage"]
+    if guided and args.get("loaded_backlash"):
+        fixture="constant_torque"
     if guided and args.get("output_only"):
         stage="output_map"
         if args.get("loaded_output"):
@@ -152,7 +156,9 @@ def execute(session, command, args):
         raise ValueError("Board 1 calibration requires its advertised 6 MHz device clock.")
     steps=(set(run.guide.steps) if run.guide else
            {"drive","rotor","returns"} if stage=="sequence" else {stage})
-    if steps.intersection({"encoders","output_filter","range","drive","controller","rotor","output_map"}) and not dev["caps"] & 32:
+    trial_steps={"encoders","output_filter","range","drive","controller","rotor","output_map"}
+    trial_steps.update(k for k in PRECISION_STAGES if dev.get(k))
+    if steps.intersection(trial_steps) and not dev["caps"] & 32:
         raise ValueError("The selected calibration stages require temporary profile trials. "
                          "Returns and readback are available with the saved profile.")
     if "output_map" in steps and (not dev.get("output_correction") or
@@ -161,6 +167,8 @@ def execute(session, command, args):
                          "AS5600 diagnostics. Start without full-turn output mapping for the remaining stages.")
     if args.get("test_stage")=="output_filter" and not dev.get("as5600_diagnostics"):
         raise ValueError("The selected firmware does not expose AS5600 diagnostics for a hysteresis test.")
+    if args.get("test_stage") in PRECISION_STAGES and not dev.get(args["test_stage"]):
+        raise ValueError("The selected servo firmware does not advertise this precision feature.")
     if guided:
         run.view["step_mode"]=args.get("step_mode","automatic")
     session.calibration_run=run
@@ -168,6 +176,36 @@ def execute(session, command, args):
     session.calibration_requests=cached
     run.thread.start()
     return status(session)
+
+
+def matched_rejection(run,runs,stage):
+    from output_returns import feedback_goal,settling_evidence
+    settling=settling_evidence(runs)
+    run.metrics.setdefault('comparison_settling',{})[stage or run.stage]=settling
+    if settling['reason']:
+        return 'Active profile retained. '+settling['reason']
+    target=getattr(run,"args",{}).get("return_gap_target_deg")
+    if target is not None:
+        gaps=feedback_goal(runs,target,settling)
+        run.metrics.setdefault("feedback_goal_trials",{})[stage]=gaps
+        if not gaps["qualified"]:
+            baseline=('no improvement over the active gap' if gaps['baseline_settled'] else
+                      'active gap unconfirmed because the baseline was still settling')
+            return f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline})."
+    for i in (0,1):
+        for side in ("above","below"):
+            old,new=(runs[which][i][side] for which in ("active","candidate"))
+            differences=[]
+            if new["mean_abs_counts"]>=old["mean_abs_counts"]:
+                differences.append("tracking error did not improve")
+            if new["rms_pwm"]>old["rms_pwm"]:
+                differences.append("required drive increased")
+            if abs(new["final_counts"]-run.center)>abs(old["final_counts"]-run.center):
+                differences.append("final-window position error increased")
+            if differences:
+                reason=", ".join(differences)
+                return f"Active profile retained. On return from {side}, {reason}."
+    return ""
 
 
 class Run:
@@ -184,7 +222,9 @@ class Run:
         self.thread=threading.Thread(target=self.worker,daemon=True)
         self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
                        message="Checking servo and working range",run_id=self.id,id=node,uid=uid,directory=str(self.directory))
-        if fixture=="constant_torque":
+        if fixture=="constant_torque" and args.get("loaded_backlash"):
+            self.view["loaded_backlash"]=True
+        elif fixture=="constant_torque":
             self.view["loaded_output"]=True
             self.guide.steps["output_map"]["criterion"]="Verify signed preload, improve independent passes for each load and travel direction, then check unloaded returns."
             # One extra complete training/validation pair of revolutions for the second load.
@@ -246,7 +286,7 @@ class Run:
             from rotor_trial_gains import record_identity
             record_identity(self)
             regs=device.read_registers(self.session.serial,self.node,0,71)
-            if self.guide:
+            if self.guide or self.stage=="sequence":
                 step_control.record_basis(self,regs)
             self.sensor_polarity = -1 if regs[18]&128 else 1
             if regs[33] or regs[65] or regs[55]!=1 or regs[18]!=12:
@@ -577,6 +617,12 @@ class Run:
         if rejection:
             return
         self.drive_model=result
+        if any(self.active.get(key) for key in PRECISION_STAGES[:2]):
+            from calibration.precision import identify_drive_features
+            proposals=identify_drive_features(result,*repeats,motor_period_s=self.drive_periods[0])
+            self.metrics["precision_identification"]=dict(proposals=proposals,uid=self.uid,run_id=self.id,
+                basis=self.metrics.get("commissioning_basis"),source_generation=self.active["generation"])
+            _save(self.directory/"precision-identification.json",self.metrics["precision_identification"])
         if self.stage=="drive":
             tuning=self.tune_candidate(bytes.fromhex(self.active["payload_hex"]))
             if tuning["state"]=="proposed":
@@ -625,6 +671,11 @@ class Run:
                     self.metrics.setdefault("return_observations",{})[segment]=observation
                     rows[-1]["return_observation"]=observation
                 legs.append(rows)
+            if getattr(self,"comparison_stage","") in PRECISION_STAGES:
+                raw=guard.read(0xAC,24)
+                if len(raw)!=24 or raw[:3]!=b"OB\1":
+                    raise ValueError("Missing live precision-controller evidence at the end of the trial.")
+                self.metrics.setdefault("precision_activity",{})[label]=raw[3]
         return legs
 
     def sample_periods(self):
@@ -738,6 +789,8 @@ class Run:
                 raise ReturnSampleGap("No distinct output acquisitions in the settled window.")
             endpoint=dict(final_counts=statistics.median(native[i] for i in indices),
                           raw_final_counts=statistics.median(corrected_native(None,rows[i],self.output_zero) for i in indices))
+            if getattr(self,"comparison_stage","")=="backlash":
+                endpoint["holding_pwm"]=statistics.median(rows[i]["applied_pwm"] for i in indices)
             stops=[leg[-1].get("return_observation") for leg in legs[n-1:n+1]]
             if all(stops):
                 endpoint.update(settled=all(s["settled"] for s in stops),
@@ -816,7 +869,7 @@ class Run:
         candidate=output_candidate(self,original)
         if candidate!=original:
             # Schema conversion fills new fields. Only the output bit and signed table may change.
-            expected=bytearray(profiles.convert(original,3))
+            expected=bytearray(profiles.convert(original,max(3,original[0])))
             expected[7]|=4
             expected[272:400]=candidate[272:400]
             if candidate!=expected:
@@ -864,10 +917,16 @@ class Run:
             self.perform("range",self.prepare_drive_range)
         if "controller" in steps:
             self.perform("controller",lambda:qualify_controller(self))
+        from precision_commissioning import qualify as qualify_precision
+        for key in PRECISION_STAGES[:2]:
+            if key in steps:
+                self.perform(key,lambda:qualify_precision(self,key))
         if "rotor" in steps:
             self.perform("rotor",lambda:qualify_rotor(self))
         if "output_map" in steps:
             self.perform("output_map", self.measure_output if self.stage=="output_map" else lambda:qualify_output(self))
+        if "backlash" in steps:
+            self.perform("backlash",lambda:qualify_precision(self,"backlash"))
         if "fixed_output" in steps:
             from fixed_output import measure
             self.perform("fixed_output",lambda:measure(self))
@@ -947,7 +1006,7 @@ class Run:
         _save(self.directory/"candidate.json",dict(uid=self.uid,base_generation=self.active["generation"],
                                                    payload_hex=candidate.hex()))
         stage=getattr(self,"comparison_stage","")
-        isolated=stage=="controller"
+        isolated=stage=="controller" or stage in PRECISION_STAGES
         if not isolated:
             with self.session.lock:
                 self.tx=profiles.stage_candidate(*args,self.uid,self.active["generation"],candidate)
@@ -958,38 +1017,21 @@ class Run:
             if compare_positions(self):
                 self.candidate=candidate
             return
-        runs=measurement_profile.compare_controllers(self,candidate) if isolated else self.matched_returns(stage)
+        if stage in PRECISION_STAGES:
+            from precision_commissioning import compare
+            runs=compare(self,stage,candidate)
+        else:
+            runs=measurement_profile.compare_controllers(self,candidate) if isolated else self.matched_returns(stage)
         _save(self.directory/"matched-comparison.json",runs)
         self.metrics["comparison"]=runs
-        from output_returns import feedback_goal,settling_evidence
-        settling=settling_evidence(runs)
-        self.metrics.setdefault('comparison_settling',{})[stage or self.stage]=settling
-        if settling['reason']:
-            self.metrics['profile_decision']='Active profile retained. '+settling['reason']
+        if stage in PRECISION_STAGES and self.metrics[stage].get("activity_passed") is not True:
+            self.metrics["profile_decision"]="Existing profile retained. The trial did not exercise the correction in both directions on every candidate pair."
             return
-        target=getattr(self,"args",{}).get("return_gap_target_deg")
-        if target is not None:
-            gaps=feedback_goal(runs,target,settling)
-            self.metrics.setdefault("feedback_goal_trials",{})[stage]=gaps
-            if not gaps["qualified"]:
-                baseline=('no improvement over the active gap' if gaps['baseline_settled'] else
-                          'active gap unconfirmed because the baseline was still settling')
-                self.metrics["profile_decision"]=f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline})."
-                return
-        for i in (0,1):
-            for side in ("above","below"):
-                old,new=(runs[which][i][side] for which in ("active","candidate"))
-                differences=[]
-                if new["mean_abs_counts"]>=old["mean_abs_counts"]:
-                    differences.append("tracking error did not improve")
-                if new["rms_pwm"]>old["rms_pwm"]:
-                    differences.append("required drive increased")
-                if abs(new["final_counts"]-self.center)>abs(old["final_counts"]-self.center):
-                    differences.append("final-window position error increased")
-                if differences:
-                    reason=", ".join(differences)
-                    self.metrics["profile_decision"]=f"Active profile retained. On return from {side}, {reason}."
-                    return
+        failure=(self.metrics.get(stage,{}).get("load_comparison_issue","") if stage=="backlash" else
+                 matched_rejection(self,runs,stage))
+        if failure:
+            self.metrics["profile_decision"]=failure
+            return
         if isolated:
             with self.session.lock:
                 self.check()
@@ -1175,7 +1217,8 @@ class Run:
             state,message="failed",str(exc)
         finally:
             self.view["final_phase"]=self.view["phase"]
-            if self.fixture=="constant_torque" and state!="completed" and not self.metrics.get("loaded_output",{}).get("load_removed"):
+            load=self.metrics.get("backlash" if self.args.get("loaded_backlash") else "loaded_output",{})
+            if self.fixture=="constant_torque" and state!="completed" and not load.get("load_removed"):
                 message+=" Support the fixture; verify torque release before removing the load. Reconfirm both loads on a new run."
             if self.tx is not None:
                 try:

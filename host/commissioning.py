@@ -8,6 +8,7 @@ import profile_transactions as profiles
 from drive_range import RangeRejected
 from wizard_evidence import comparison_rows, tracking_plot
 from calibration.controller import GAIN_NAMES
+from guided_calibration import PRECISION_STAGES
 
 
 def checkpoint(run, name, candidate):
@@ -33,7 +34,7 @@ def checkpoint(run, name, candidate):
     _save(run.directory / (name + "-comparison.json"), evidence)
     run.metrics.setdefault("commissioning", {})[name] = {
         k: evidence[k] for k in ("base_generation", "generation", "accepted", "reason")}
-    if name in ("controller","rotor"):
+    if name in ("controller","rotor",*PRECISION_STAGES):
         run.metrics["commissioning"][name]["observations"]=comparison_rows(evidence["comparisons"])
         run.metrics["commissioning"][name]["tracking_plot"]=tracking_plot(evidence["comparisons"])
     if run.tx is not None:
@@ -46,10 +47,14 @@ def checkpoint(run, name, candidate):
 
 
 def calibrated_sequence(run):
+    from precision_commissioning import qualify
     run.perform("controller",lambda:qualify_controller(run))
+    for key in PRECISION_STAGES[:2]:
+        run.perform(key,lambda:qualify(run,key))
     run.perform("rotor",lambda:qualify_rotor(run))
     if run.args.get("full_turn_output"):
         run.perform("output_map",lambda:qualify_output(run))
+    run.perform("backlash",lambda:qualify(run,"backlash"))
 
 
 def require_dual_support(run):

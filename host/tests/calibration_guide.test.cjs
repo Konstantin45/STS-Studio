@@ -96,10 +96,10 @@ test('step circles inspect local evidence without motion and keep the selected s
   assert.equal(calls.length,0);
 });
 
-test('the eleven stage buttons survive full runs, focused tests, and archived snapshots',()=>{
+test('stage buttons survive full runs, focused tests, and archived snapshots',()=>{
   const {el,guide,render,stageButton,selectStage,calls}=fixture();
   const names=['Preflight','Encoders','Hysteresis','PWM range','Motor model','Gains',
-    'Rotor map','Output map','Fixed output','Returns','Readback'];
+    'Observer','Feedforward','Rotor map','Output map','Backlash','Fixed output','Returns','Readback'];
   const rail=el('wizard-rail');
   const original=names.map(stageButton);
   function checkRail() {
@@ -244,11 +244,12 @@ test('a previous rotor result cannot mark a pending or blocked rotor step as pas
   assert.match(stageButton('Rotor map').children[2].textContent,/not run/i);
 });
 
-test('all eleven stages keep their rail mark and operation list scoped to the displayed run',()=>{
+test('all stages keep their rail mark and operation list scoped to the displayed run',()=>{
   const stages=[
     ['preflight','Preflight',['identity','range','guard']],['encoders','Encoders',['motor','output','moves']],
     ['output_filter','Hysteresis',['baseline','decision']],['range','PWM range',['positive','negative','interval']],
     ['drive','Motor model',['record','fit','holdout']],['controller','Gains',['candidate','compare','stored']],
+    ...[['observer','Observer'],['trajectory_feedforward','Feedforward'],['backlash','Backlash']].map(([id,name])=>[id,name,['fit','holdout','compare','stored']]),
     ['rotor','Rotor map',['capture','coverage','compare','stored']],['output_map','Output map',['travel','returns','decision']],
     ['fixed_output','Fixed output',['rest','10','20','30','40']],['returns','Returns',['1','2','3']],
     ['verify','Readback',['profile','torque','lock','alarm']]
@@ -484,7 +485,7 @@ test('an operation names its recorded outcome once, including older prefixed des
   assert.ok(!coverage['aria-label'] && !compare['aria-label']);
 });
 
-test('only the output map offers measured preload and requires a supported fixture', async () => {
+test('the output map offers measured preload and requires a supported fixture', async () => {
   const {device,el,selectStage,runTest,calls,complete,render}=fixture();
   Object.assign(device,{output_correction:true,as5600_diagnostics:true,loaded_output_sweep:true});
   render();selectStage('Output map');
@@ -505,6 +506,23 @@ test('only the output map offers measured preload and requires a supported fixtu
   const confirmed=el('wizard-confirm').onclick();await el('wizard-confirm').onclick();
   assert.equal(calls.length,2);assert.equal(calls[1].name,'calibrate_load_confirm');
   assert.equal(calls[1].args.token,'load-1');complete();await confirmed;
+});
+
+test('a supported backlash test starts its calibrated pulley comparison directly',async()=>{
+  const {device,el,selectStage,runTest,calls,complete,render}=fixture();
+  Object.assign(device,{backlash:true,loaded_output_sweep:true});
+  render();selectStage('Backlash');
+  el('guided-use-load').checked=true;el('guided-use-load').onchange();
+  assert.equal(el('guided-open').hidden,true);
+  assert.match(el('wizard-explanation').textContent,/apply, reverse and remove/i);
+  el('guided-load-mass').value='100';el('guided-load-radius').value='20';
+  const started=runTest();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].args.loaded_backlash,true);
+  assert.equal(calls[0].args.test_stage,'backlash');
+  assert.equal(calls[0].args.full_turn_output,undefined);
+  assert.equal(calls[0].args.loaded_output,undefined);
+  complete();await started;
 });
 
 test('a single start is device-bound and double clicking either launch button cannot duplicate it',async()=>{

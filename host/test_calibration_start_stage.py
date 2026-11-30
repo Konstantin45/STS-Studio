@@ -135,7 +135,8 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(end["start_stage"],"rotor")
         self.assertEqual(self.calls,["preflight","rotor","returns","verify"])
-        self.assertEqual([s["id"] for s in end["steps"]],self.calls)
+        self.assertEqual([s["id"] for s in end["steps"]],["preflight","rotor","backlash","returns","verify"])
+        self.assertEqual(end["metrics"]["backlash"]["state"],"skipped")
         self.assertNotIn("motor_model",end["metrics"])
         self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
 
@@ -144,7 +145,8 @@ class SelectedStageTests(unittest.TestCase):
         end=self.finish_run(self.launch(start_stage="controller",full_turn_output=True))
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","range","drive","controller","rotor","output_map","returns","verify"])
-        self.assertEqual([s["id"] for s in end["steps"]],self.calls)
+        self.assertEqual([s["id"] for s in end["steps"]],["preflight","range","drive","controller","observer",
+                         "trajectory_feedforward","rotor","output_map","backlash","returns","verify"])
 
     def test_sensor_filter_rechecks_both_encoders_before_launching_the_suffix(self):
         end=self.finish_run(self.launch(start_stage="output_filter"))

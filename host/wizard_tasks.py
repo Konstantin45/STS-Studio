@@ -106,6 +106,22 @@ def observations(metrics):
         put("drive","holdout","verified" if model["qualified_for_control"] else "rejected",model.get("reason",""))
     elif model.get("status") == "rejected":
         put("drive","holdout","not_run","Model fitting stopped before independent validation.")
+    from guided_calibration import PRECISION_STAGES
+    for key in PRECISION_STAGES:
+        result=metrics.get(key,{})
+        if key=="backlash":
+            for confirmation in result.get("confirmations",[]):
+                if confirmation.get("phase") in ("positive","negative","remove"):
+                    put(key,confirmation["phase"],"completed","Operator confirmed setup.")
+        if result.get("validation") and result.get("fit_state") in ("retained","proposed"):
+            fitted=result["fit_state"]=="proposed" and bool(result.get("parameters"))
+            put(key,"fit","completed" if fitted else "retained")
+            put(key,"holdout","verified" if fitted else "retained",result.get("fit_reason",""))
+        event=metrics.get("commissioning",{}).get(key,{})
+        if event.get("observations"):
+            put(key,"compare","verified" if event["accepted"] else "retained",event.get("reason",""))
+        if type(event.get("accepted")) is bool and type(event.get("generation")) is int:
+            put(key,"stored","verified" if event["accepted"] else "retained",f"Readback generation {event['generation']}.")
     tuning = metrics.get("controller_tuning",{})
     if tuning.get("candidate_gains"):
         put("controller","candidate","completed")

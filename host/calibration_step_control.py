@@ -5,6 +5,7 @@ import json
 import secrets
 import shutil
 import tempfile
+import zlib
 from pathlib import Path
 
 import device
@@ -12,16 +13,16 @@ import profile_transactions as profiles
 from calibration.controller import GAIN_NAMES
 from drive_range import RangeRejected
 from drive_resume import RUN_ID,interrupted_motor_stage
-from guided_calibration import SEQUENCE,STAGES,stage_failure
+from guided_calibration import PRECISION_STAGES,SEQUENCE,STAGES,stage_failure
 
 
 def record_basis(run,regs):
     """Fingerprint the calibration-relevant native settings and the actual firmware build."""
-    if run.args.get("output_only"):
+    if run.args.get("output_only") and not run.args.get("loaded_output"):
         return
     dev=getattr(run.session,"devices",{}).get(run.node,{})
     sensors=[dev.get(key) for key in ("board","motor","output","timed","clock")]
-    if (not dev.get("as5600_diagnostics") or dev.get("max_profile_schema")!=3
+    if (not dev.get("as5600_diagnostics") or (dev.get("max_profile_schema") or 0)<3
             or dev.get("uid")!=run.uid or None in sensors):
         return
     identity=run.directory/"controller-identity.json"
@@ -58,23 +59,69 @@ def _source(run,folder):
         return None
     fields=("uid","generation","crc32","payload_hex")
     before=_read_record(folder,"active-before.json")
-    if any(before.get(k)!=run.active[k] for k in fields):
-        return None
     try:
         after=_read_record(folder,"active-after.json")
     except (ValueError,OSError):
         after={}
     readback=metrics.get("device_readback",{})
-    verified=(all(after.get(k)==run.active[k] for k in fields) and
-              [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,run.active["generation"]])
+    same_final=all(after.get(k)==run.active[k] for k in fields)
+    if (not same_final and run.args.get('test_stage')=='backlash' and after.get('uid')==run.uid
+            and type(after.get('generation')) is int and after['generation']<run.active['generation']):
+        # A subsequent loaded output sweep can legitimately store a different
+        # output map. Those captures bypass that map and prove the common frame.
+        from precision_commissioning import _load_condition
+        then,now=(bytes.fromhex(a['payload_hex']) for a in (after,run.active))
+        schema=max(then[0],now[0])
+        same_final=(_load_condition(profiles.convert(then,schema))==_load_condition(profiles.convert(now,schema))
+                    and zlib.crc32(then)==after['crc32'])
+    verified=(same_final and [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,after.get("generation")])
+    if any(before.get(k)!=run.active[k] for k in fields) and not (verified and _profile_chain(folder,metrics,before,after)):
+        return None
     return result,verified
+
+
+def _profile_chain(folder,metrics,before,after):
+    """Verify every calibration commit connecting a capture's initial and final profile."""
+    if before['uid']!=after['uid']:
+        return False
+    generation=before['generation']
+    payload=bytes.fromhex(before['payload_hex'])
+    if zlib.crc32(payload)!=before['crc32']:
+        return False
+    if (folder/'sensor-profile.json').is_file():
+        from as5600_trial import with_preference
+        sensor=_read_record(folder,'sensor-profile.json')
+        updated=with_preference(payload)
+        if (sensor['uid']!=before['uid'] or sensor['payload_hex']!=updated.hex() or sensor['crc32']!=zlib.crc32(updated)
+                or sensor['generation']!=generation+1):
+            return False
+        generation,payload=sensor['generation'],updated
+    for key in ('controller','observer','trajectory_feedforward','rotor','output','backlash'):
+        entry=metrics.get('commissioning',{}).get(key)
+        if not entry:
+            continue
+        physical=_read_record(folder,key+'-comparison.json')
+        if (not all(entry.get(k)==physical[k] for k in ('accepted','base_generation','generation','reason'))
+                or physical['base_generation']!=generation or physical['base']!=payload.hex()):
+            return False
+        if entry['accepted'] is True:
+            payload=bytes.fromhex(physical['proposed'])
+            profiles.validate(payload)
+            generation+=1
+        elif entry['accepted'] is not False:
+            return False
+        if entry['generation']!=generation or physical['stored']!=payload.hex():
+            return False
+    return (generation==after['generation'] and after['payload_hex']==payload.hex() and after['crc32']==zlib.crc32(payload))
 
 
 def _controller_proven(run,folder,metrics):
     tuning=metrics.get("controller_tuning",{})
     checkpoint=metrics.get("commissioning",{}).get("controller",{})
-    pole=checkpoint.get("baseline_worst_discrete_pole",tuning.get("baseline_worst_discrete_pole"))
-    gains=tuning.get("baseline_gains",{})
+    accepted=checkpoint.get("accepted") is True
+    pole=(tuning.get("worst_discrete_pole") if accepted else
+          checkpoint.get("baseline_worst_discrete_pole",tuning.get("baseline_worst_discrete_pole")))
+    gains=tuning.get("stored_gains" if accepted else "baseline_gains",{})
     payload=run.active["payload_hex"]
     if (type(pole) not in (int,float) or not 0<=pole<1 or
             [gains.get(k) for k in GAIN_NAMES]!=list(bytes.fromhex(payload)[2:5])):
@@ -83,11 +130,17 @@ def _controller_proven(run,folder,metrics):
         return tuning.get("state")=="retained" and tuning.get("candidate_gains") is None
     try:
         physical=_read_record(folder,"controller-comparison.json")
-        generation=run.active["generation"]
+        if accepted:
+            stored=bytes.fromhex(physical['stored'])
+            return (tuning.get('state')=='verified' and stored[1:6]==bytes.fromhex(payload)[1:6]
+                    and checkpoint.get('generation')==physical['generation']==physical['base_generation']+1
+                    and physical['accepted'] is True and physical['proposed']==physical['stored']
+                    and all(len(physical['comparisons'].get(k,[]))==2 for k in ('active','candidate')))
+        generation=physical["generation"]
         return (checkpoint.get("using_baseline") is True and checkpoint.get("accepted") is False and
                 all(checkpoint.get(k)==physical[k] for k in ("base_generation","generation","accepted","reason")) and
                 physical["base_generation"]==physical["generation"]==generation and
-                physical["base"]==physical["stored"]==payload and
+                physical["base"]==physical["stored"] and bytes.fromhex(physical['stored'])[1:6]==bytes.fromhex(payload)[1:6] and
                 all(physical["comparisons"].get(k) for k in ("active","candidate")))
     except (KeyError,TypeError,ValueError,OSError):
         return False
@@ -95,11 +148,12 @@ def _controller_proven(run,folder,metrics):
 
 def require_prerequisites(run):
     """Standalone diagnostics never stand in for the prefix of an automatic commissioning run."""
-    start=run.args.get("start_stage")
+    start=run.args.get("start_stage") or (run.args.get("test_stage") if run.args.get("test_stage") in PRECISION_STAGES else None)
     resume=run.args.get("resume_drive_run")
     required=[]
     if start:
         required=[key for key in SEQUENCE[:SEQUENCE.index(start)] if key not in run.guide.steps
+                  and (key not in PRECISION_STAGES or run.active.get(key))
                   and (key!="output_map" or run.args.get("full_turn_output"))]
     if not required and not resume:
         return

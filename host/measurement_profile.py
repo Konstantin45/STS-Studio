@@ -137,7 +137,7 @@ def compare_controllers(run,candidate):
     starting=first_dual_profile(base) if first_dual else base
     allowed=bytearray(profiles.convert(starting,candidate[0]))
     allowed[2:5]=candidate[2:5]
-    if candidate[0]==3 and candidate[7]&8:
+    if candidate[0]>=3 and candidate[7]&8:
         allowed[7]|=8
         allowed[400:423]=candidate[400:423]
     if candidate!=allowed:

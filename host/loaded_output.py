@@ -27,7 +27,12 @@ PHASES = {
 
 
 def fixture(args):
-    if not all(args.get(k) is True for k in ("ready","guided","loaded_output","output_only","full_turn_output","release_supported")):
+    required=("ready","guided","release_supported")
+    if args.get("loaded_backlash") is True and args.get("test_stage")=="backlash":
+        valid=all(args.get(k) is True for k in required) and not args.get("loaded_output")
+    else:
+        valid=all(args.get(k) is True for k in (*required,"loaded_output","output_only","full_turn_output"))
+    if not valid:
         raise ValueError("Confirm the full-turn output-only fixture and passive support during torque release.")
     mass,radius=(args.get(k) for k in ("load_mass_g","pulley_radius_mm"))
     if any(type(v) not in (float,int) or not math.isfinite(v) or v<=0 for v in (mass,radius)):
@@ -83,7 +88,7 @@ def confirm(session,args):
         return dict(confirmed=True,phase=wait["phase"],uid=run.uid,run_id=run.id)
 
 
-def wait_load(run,phase,report):
+def wait_load(run,phase,report,*,artifact="loaded-output.json"):
     from calibration_workflow import _save
     sign,message=PHASES[phase]
     started=time.monotonic()
@@ -98,11 +103,41 @@ def wait_load(run,phase,report):
         released(run)
         report["confirmations"].append(dict(phase=phase,torque_sign=sign,nominal_torque_nm=sign*report["nominal_torque_nm"],
                                              utc_seconds=time.time(),uid=run.uid))
-        _save(run.directory/"loaded-output.json",report)
+        _save(run.directory/artifact,report)
     finally:
         with run.session.lock:
             run.view.pop("waiting_operator",None)
             run.guide.stage_start+=time.monotonic()-started
+
+
+class LoadObserver:
+    """Pair sparse observer readings with the next fresh AS sample, on the device clock."""
+    def __init__(self,guard,payload):
+        self.guard=guard
+        self.input_gain_q4=int.from_bytes(payload[426:428],"little")
+        if not self.input_gain_q4:
+            raise ValueError("A calibrated input gain is required to refer disturbance to physical PWM.")
+        self.pending=None
+        self.last_poll=None
+
+    def __call__(self,row):
+        if self.pending:
+            sample=self.pending
+            age=(row["output_tick"]-sample["observer_tick"])&device.MASK
+            if age<1<<31:
+                if age<=device.TICK_HZ//50:
+                    row.update(sample)
+                self.pending=None
+        elapsed=(row["tick"]-self.last_poll)&device.MASK if self.last_poll is not None else None
+        if elapsed is None or elapsed>=device.TICK_HZ//25:
+            self.last_poll=row["tick"]
+            raw=self.guard.read(0xAC,32)
+            if len(raw)!=32 or raw[:3]!=b"OB\1" or raw[30] not in (0,1) or raw[31] not in (0,1):
+                raise ValueError("The timed observer status is invalid.")
+            disturbance=struct.unpack_from("<i",raw,12)[0]
+            when,pwm,domain,saturated=struct.unpack_from("<IhBB",raw,24)
+            self.pending=dict(observer_tick=when,disturbance_pwm=disturbance*16/self.input_gain_q4,
+                              observer_applied_pwm=pwm,observer_in_domain=domain,observer_saturated=saturated)
 
 
 def _collect(run,sign,writer,file,raw_profile):
@@ -145,7 +180,9 @@ def _collect(run,sign,writer,file,raw_profile):
                     report["verified_leases"]=report.get("verified_leases",0)+1
                     if previous_errors is not None:
                         guard.errors=previous_errors
-                    rows=guard.move(goal,80,f"loaded-output-{sign:+d}-{index}-{goal}",settling_extension_s=2)
+                    observe=LoadObserver(guard,raw_profile) if recording is not None and raw_profile[7]&16 else None
+                    rows=guard.move(goal,80,f"loaded-output-{sign:+d}-{index}-{goal}",
+                                    **({"observe":observe} if observe else {}),settling_extension_s=2)
                     if previous_errors is not None and previous_errors!=guard.errors:
                         raise ValueError("Encoder errors changed across loaded sweep segments.")
                     previous_errors=guard.errors
@@ -202,7 +239,7 @@ def fit_loaded(records,payload):
     previous=np.asarray(previous)/4
     fits={sign:output_map(*records[sign],active_knots=previous,device_table=True) for sign in (1,-1)}
     merged=np.rint(2*(np.array(fits[1]["knots_counts"])+np.array(fits[-1]["knots_counts"]))).astype(int)
-    proposed=bytearray(profiles.convert(payload,3))
+    proposed=bytearray(profiles.convert(payload,max(3,payload[0])))
     proposed[7]|=4
     struct.pack_into("<128b",proposed,272,*merged)
     profiles.validate(proposed)
@@ -262,11 +299,16 @@ def candidate(run,payload):
     result=run.metrics["output_correction"]={}
     records={}
     baseline=bytearray(payload)
-    if payload[7]&4:
-        baseline[7]&=~4
+    if payload[0]>=3:
+        baseline[7]&=~(4|64)
         baseline[272:400]=bytes(128)
+    report["capture_profile_hex"]=bytes(baseline).hex()
+    report["output_zero"]=run.output_zero
+    report["basis"]=run.metrics.get("commissioning_basis")
+    report["sensor_conf"]=run.sensor_conf()
     try:
-        fields="load_sign nominal_torque_nm repeat leg segment tick motor_tick rotor output_tick output_raw native applied_pwm".split()
+        fields=("load_sign nominal_torque_nm repeat leg segment tick motor_tick rotor motor_raw output_tick output_raw native "
+                "applied_pwm observer_tick disturbance_pwm observer_applied_pwm observer_in_domain observer_saturated").split()
         with (run.directory/"loaded-output-records.csv").open("x",newline="",encoding="utf8") as file:
             writer=csv.DictWriter(file,fields,extrasaction="ignore")
             writer.writeheader()

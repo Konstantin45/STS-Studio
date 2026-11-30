@@ -60,7 +60,7 @@ def record_identity(run):
     """Optional read-only provenance for future cross-run gain comparisons."""
     from calibration_workflow import _save
     dev=getattr(run.session,"devices",{}).get(run.node,{})
-    if dev.get("max_profile_schema")!=3 or run.stage not in ("sequence","controller","rotor"):
+    if (dev.get("max_profile_schema") or 0)<3 or run.stage not in ("sequence","controller","rotor"):
         return
     try:
         raw=device.read_registers(run.session.serial,run.node,0xa6,32)
