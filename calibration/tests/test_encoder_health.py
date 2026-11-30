@@ -99,6 +99,16 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(self.board.log,[])
         self.assertEqual(self.run.metrics["encoder_health"]["sensors"]["output"]["state"],"fault")
 
+    def test_stationary_proof_survives_a_subsequent_direct_pulse_failure(self):
+        with patch("encoder_direct.supported",return_value=True), \
+             patch("encoder_direct.qualify",side_effect=ValueError("travel budget")), \
+             self.assertRaisesRegex(ValueError,"travel budget"):
+            health.measure(self.run)
+        for sensor in self.run.metrics["encoder_health"]["sensors"].values():
+            self.assertEqual(sensor["rest_check"]["state"],"ok")
+            self.assertEqual(sensor["state"],"inconclusive")
+            self.assertNotEqual(sensor["rest_check"]["reason"],sensor["reason"])
+
     def test_moving_released_shaft_blocks_before_the_first_arm(self):
         def drifting(port,node,addr,length):
             data=self.board.read(port,node,addr,length)

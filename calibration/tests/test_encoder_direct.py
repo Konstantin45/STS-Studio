@@ -135,7 +135,7 @@ class DirectCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"opposite"):
             direct.powered_response(zero,dict(early,output_tick=on+5),1,40,evidence,sensors,1)
 
-    def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None,adjacent=None,low=968):
+    def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None,adjacent=None,low=968,coast_ticks=0):
         now=2_000_000
         pwm_tick=1
         seq=0
@@ -175,7 +175,7 @@ class DirectCheck(unittest.TestCase):
                 frame_offset=-frame_offset
             zero=row(now);g.origin=position+int(frame_offset>0);before(g,zero)
             initial_position,initial_rotor=position,rotor
-            seq+=1;pwm_tick=now+6000;deadline=now+300000
+            seq+=1;pwm_tick=now+6000;deadline=now+width*6000
             steps=2 if duty==40 else 4
             out=[]
             for i in range(steps):
@@ -184,6 +184,9 @@ class DirectCheck(unittest.TestCase):
             seq+=1;pwm_tick=deadline+100;now=deadline+12000
             if spring=="both" or (spring=="first_side" and sign>0 and initial_position>=1000):
                 position,rotor=initial_position,initial_rotor
+            if coast_ticks:
+                position=initial_position+sign*round(coast_ticks/1380)
+                rotor=initial_rotor+sign*coast_ticks
             out.append(row(now));observe(g,out[-1])
             return g,zero,out,receipt(g.token,deadline,pwm_tick)
         self.last_report=report
@@ -195,7 +198,9 @@ class DirectCheck(unittest.TestCase):
         r=self.run_synthetic()
         self.assertEqual([x["ratio"] for x in r["moves"]],[345,345])
         self.assertEqual([x["direction"] for x in r["moves"]],[1,-1])
-        self.assertEqual(r["handoff"]["native_readback"],998)
+        self.assertEqual(r["handoff"]["native_readback"],1000)
+        self.assertEqual([(p["requested_physical_pwm"],p["width_ms"]) for p in r["pulses"]],
+                         [(40,50),(50,40),(-40,50),(-50,40)])
         self.assertTrue(all(x["released_stop"]["window_ms"]>=150 for x in r["pulses"]))
         with self.assertRaisesRegex(ValueError,"native pose"):self.run_synthetic(drift=3)
 
@@ -230,7 +235,24 @@ class DirectCheck(unittest.TestCase):
         self.assertEqual(self.last_report["sensors"]["motor"]["state"],"fault")
         self.assertLess(self.last_report["sensors"]["motor"]["observed_by_drive_direction"]["positive"],0)
         with self.assertRaisesRegex(ValueError,"unresolved"):self.run_synthetic(output_scale=0)
-        with self.assertRaisesRegex(ValueError,"budget"):self.run_synthetic(output_scale=3)
+        with self.assertRaisesRegex(ValueError,"budget"):self.run_synthetic(output_scale=5)
+
+    def test_fc062a_release_and_adaptive_duty_in_each_direction(self):
+        previous=dict(direction=-1,requested_physical_pwm=-40,width_ms=50,
+                      released_pulse_motor_ticks=-1195,released_pulse_output_counts=-1,
+                      signed_leg_motor_counts=-1195,signed_leg_output_counts=-1,peak_excursion_counts=1)
+        self.assertEqual(direct.next_pulse(60,previous,8)[:2],(50,40))
+        previous.update(requested_physical_pwm=-50,width_ms=40)
+        self.assertEqual(direct.next_pulse(60,previous,8)[:2],(60,33))
+        previous.update(requested_physical_pwm=-60,width_ms=50,peak_excursion_counts=7.15)
+        self.assertEqual(direct.next_pulse(60,previous,8)[:2],(60,27))
+        self.assertEqual(direct.next_pulse(60,None,8)[:2],(40,50))
+        # Actual fc062a positive coast exceeded the MT allowance even though
+        # the output still read exactly +8 and PWM had already timed out.
+        with self.assertRaisesRegex(ValueError,r"8-count travel budget with PWM off.*11088"):
+            self.run_synthetic(coast_ticks=11088)
+        self.assertEqual(len(self.last_report["pulses"]),1)
+        self.assertFalse(self.last_report["moves"])
 
     def test_springback_may_change_start_order_but_cannot_qualify_motion(self):
         report=self.run_synthetic(spring="first_side")

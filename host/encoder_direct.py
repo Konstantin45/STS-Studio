@@ -14,7 +14,7 @@ def supported(run):
             bool(dev.get("caps",0)&16) and dev.get("clock")==device.TICK_HZ)
 
 
-def pulsed_rows(zero,rows,status,guard,sign,level):
+def pulsed_rows(zero,rows,status,guard,sign,level,width_ms=drive_range.PULSE_MS):
     deadline,=struct.unpack_from("<I",status,16)
     stop,=struct.unpack_from("<I",status,24)
     if (status[:4]!=b"SM\1\0" or struct.unpack_from("<IH",status,4)!=(guard.token,guard.seq) or
@@ -25,8 +25,8 @@ def pulsed_rows(zero,rows,status,guard,sign,level):
     if not driven:
         raise ValueError("No signed applied PWM was observed during the encoder pulse.")
     edge=driven[0]["pwm_tick"]
-    start=(deadline-drive_range.PULSE_MS*6000)&device.MASK
-    if not 0<=drive_range.delta(edge,start)<drive_range.PULSE_MS*6000:
+    start=(deadline-width_ms*6000)&device.MASK
+    if not 0<=drive_range.delta(edge,start)<width_ms*6000:
         raise ValueError("The signed drive did not begin within the verified pulse interval.")
     released=[]
     for row in rows:
@@ -160,6 +160,32 @@ def released_start(run,rows,noise,reserve,errors,detail,label):
     return fresh
 
 
+def next_pulse(ceiling,previous,budget):
+    """Probe each direction independently and leave room for unpowered coast."""
+    pilot=min(40,ceiling)
+    if previous is None:
+        return pilot,drive_range.PULSE_MS,"First released probe in this direction."
+    sign=previous["direction"]
+    ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
+    reached=min(sign*previous["released_pulse_motor_ticks"]/ticks,sign*previous["released_pulse_output_counts"])
+    remaining=max(6-sign*previous["signed_leg_motor_counts"]/ticks,6-sign*previous["signed_leg_output_counts"])
+    peak=previous["peak_excursion_counts"]
+    duty=abs(previous["requested_physical_pwm"])
+    reason="Repeat the measured setting from a fresh released start."
+    # Three counts on each shaft per pulse suffice for a six-count leg in two pulses.
+    # Increase breakaway effort without increasing the pilot's duty-time product.
+    if peak<budget/2 and reached<min(3,remaining) and duty<ceiling:
+        duty=min(ceiling,duty+10)
+        reason="Little retained travel. Increase duty one percentage point with a shorter timed pulse."
+    width=min(previous["width_ms"],pilot*drive_range.PULSE_MS//duty)
+    if peak>budget/2:
+        # Peak already includes the entire coast. Target half the excursion allowance
+        # on a repeat; every actual sample still obeys the independent hard limit.
+        width=min(width,max(20,int(previous["width_ms"]*budget/(2*peak))))
+        reason="Shorten the pulse using the measured powered and coasting excursion."
+    return duty,width,reason
+
+
 def qualify(run,report,rest):
     from drive_range import released_pulse
     ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
@@ -173,7 +199,7 @@ def qualify(run,report,rest):
         return initial_position+drive_range.delta(row["rotor"],reference["rotor"])/ticks
     sign=1 if run.hi-initial_position>=initial_position-run.lo else -1
     directions=(sign,-sign)
-    report.update(method="timed_direct_pwm",pulse_ms=drive_range.PULSE_MS,pwm_ceiling=level,
+    report.update(method="timed_direct_pwm",max_pulse_ms=drive_range.PULSE_MS,pwm_ceiling=level,
                   excursion_limit_counts=budget,positions=[],pulses=[],moves=[])
     endpoints=[rest]
     while len(report["moves"])<2:
@@ -184,10 +210,11 @@ def qualify(run,report,rest):
             label+="-retry"
         launch=endpoints[-1]
         powered={"motor":0,"output":0}
+        previous=None
         for index in range(min(4,8-len(report["pulses"]))):
-            # Start gently and escalate only on a subsequent, separately verified release.
-            duty=min(level,40) if index==0 and leg==0 else level
-            detail=dict(direction=sign,requested_physical_pwm=sign*duty,leg=leg+1,attempt=index+1)
+            duty,width,reason=next_pulse(level,previous,budget)
+            detail=dict(direction=sign,requested_physical_pwm=sign*duty,width_ms=width,selection_reason=reason,
+                        leg=leg+1,attempt=index+1,peak_excursion_counts=0)
             report["pulses"].append(detail)
             run.progress("encoders",leg+1,3,"Checking both encoder directions with timed direct PWM")
             motor_noise=drive_range.start_noise_limit(run.metrics)
@@ -218,18 +245,21 @@ def qualify(run,report,rest):
             def observe(guard,row):
                 dm=drive_range.delta(row["rotor"],base["rotor"])
                 do=encoder_health.difference(row["output_raw"],base["output_raw"],4096)
-                detail.update(last_motor_ticks=dm,last_output_counts=do)
+                detail.update(last_motor_ticks=dm,last_output_counts=do,
+                              peak_excursion_counts=max(detail["peak_excursion_counts"],abs(dm)/ticks,abs(do)))
                 checked_output(run,row)
                 if row["rotor"]%16384!=row["motor_raw"]:
                     raise ValueError("Encoder phase or actual output travel was inconsistent during a direct pulse.")
                 if not run.lo<=motor_position(row)<=run.hi:
                     raise ValueError("Motor travel since the first released pose exceeded the armed range.")
                 if abs(dm)>budget*ticks or abs(do)>budget:
-                    raise ValueError("Direct encoder pulse exceeded its total travel budget including coast.")
+                    phase="under applied PWM" if row["applied_pwm"] else "with PWM off"
+                    raise ValueError(f"Direct encoder pulse exceeded its {budget}-count travel budget {phase}. "
+                                     f"Motor {dm:+d} ticks ({dm/ticks:+.3f} output counts), output {do:+d} counts.")
                 powered_response(zero_sample,row,sign,duty,detail,report["sensors"],motor_noise)
             segment=f"{label}-pulse-{index+1}"
-            guard,zero,rows,status=released_pulse(run,duty,sign,drive_range.PULSE_MS,segment,before=before,observe=observe)
-            driven,coast=pulsed_rows(zero,rows,status,guard,sign,duty)
+            guard,zero,rows,status=released_pulse(run,duty,sign,width,segment,before=before,observe=observe)
+            driven,coast=pulsed_rows(zero,rows,status,guard,sign,duty,width)
             # The last powered observation bounds coast even if the first released
             # USB frame arrives late. All travelled samples also obey the launch budget.
             end=driven[-1]
@@ -242,6 +272,8 @@ def qualify(run,report,rest):
                           signed_leg_motor_counts=final["motor_counts"],signed_leg_output_counts=final["output_counts"])
             detail["released_pulse_motor_ticks"]=drive_range.delta(rest[-1]["rotor"],zero["rotor"])
             detail["released_pulse_output_counts"]=encoder_health.difference(rest[-1]["output_raw"],zero["output_raw"],4096)
+            detail["actual_pwm_ms"]=drive_range.delta(coast[0]["pwm_tick"],driven[0]["pwm_tick"])/6000
+            previous=detail
             for axis in powered:
                 response=detail.get("powered_"+axis,{})
                 if response.get("samples",0)>=2:

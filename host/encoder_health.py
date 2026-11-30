@@ -218,6 +218,7 @@ def measure(run):
                           action="Inspect the sensor connection before motion.")
         if sensor["state"]=="warning":
             sensor.update(state="inconclusive",reason="The released shaft did not establish a quiet reference.")
+        sensor["rest_check"]=dict(state=sensor["state"],reason=sensor["reason"])
     summarize(run, report)
     if report["state"] in ("fault", "inconclusive"):
         raise ValueError("Cannot establish safe encoder acquisition. " + report["reason"])
