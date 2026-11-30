@@ -311,7 +311,7 @@ class SelectedStageTests(unittest.TestCase):
                          "trajectory_feedforward","rotor","output_map","backlash","returns","verify"])
 
     def test_solo_model_imports_actual_range_and_rebuilds_geometry_at_this_servo(self):
-        self.assertEqual(flow.status(self.session)["test_plans"]["drive"],["preflight","drive","verify"])
+        self.assertEqual(flow.status(self.session)["test_plans"]["drive"],["drive"])
         origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="range")
         self.assertEqual(self.finish_run(origin)["state"],"completed")
         self.calls.clear()
@@ -319,7 +319,8 @@ class SelectedStageTests(unittest.TestCase):
         end=self.finish_run(run)
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","drive","verify"])
-        self.assertEqual([s["id"] for s in end["steps"]],["preflight","drive","verify"])
+        self.assertEqual([s["id"] for s in end["steps"]],["drive"])
+        self.assertEqual([s["id"] for s in end["execution_steps"]],["preflight","drive","verify"])
         self.assertEqual(end["metrics"]["prerequisite_source"]["stage_sources"],{"range":origin.id})
         archived=json.loads((run.directory/"drive-range.json").read_bytes())
         original=json.loads((origin.directory/"drive-range.json").read_bytes())
@@ -337,6 +338,8 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(prior["encoders"]["source_run"],source.name)
         self.assertEqual(prior["output_filter"]["source_run"],source.name)
         self.assertEqual(prior["range"]["source_run"],source.name)
+        self.assertEqual(prior["preflight"]["source_run"],source.name)
+        self.assertEqual(prior["verify"]["source_run"],source.name)
         self.assertTrue(prior["encoders"]["tasks"])
         self.assertTrue(prior["output_filter"]["facts"])
         self.assertEqual(end["metrics"]["prerequisite_source"]["stages"],["range"])
@@ -350,8 +353,39 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertNotIn("encoders",{row["id"] for row in end["metrics"]["prerequisite_steps"]})
 
+    def test_local_worker_exposes_only_selected_stage_during_checks_measurement_and_errors(self):
+        self.complete_baseline()
+        for failure in (None,"preflight","record_drive_model","finish"):
+            with self.subTest(failure=failure):
+                snapshots=[]
+                def intercept(name):
+                    original=getattr(flow.Run,name)
+                    def operation(run,*args):
+                        snapshots.append(flow.status(self.session))
+                        result=original(run,*args)
+                        if name==failure:
+                            raise OSError("Injected "+name+" failure")
+                        return result
+                    return operation
+                with patch.object(flow.Run,"preflight",intercept("preflight")), \
+                        patch.object(flow.Run,"record_drive_model",intercept("record_drive_model")), \
+                        patch.object(flow.Run,"finish",intercept("finish")):
+                    run=self.launch(test_stage="drive",request_id="local-lifecycle-"+str(failure))
+                    result=self.finish_run(run)
+                archive=json.loads((run.directory/"result.json").read_bytes())
+                for snapshot in [*snapshots,result,archive]:
+                    self.assertEqual(snapshot["current_stage"],"drive")
+                    self.assertEqual([step["id"] for step in snapshot["steps"]],["drive"])
+                    self.assertEqual([step["id"] for step in snapshot["execution_steps"]],["preflight","drive","verify"])
+                self.assertEqual(result["state"],"failed" if failure else "completed")
+                self.assertEqual(result["steps"][0]["state"],result["state"])
+                self.assertEqual(result["final_phase"],"drive")
+                if not failure:
+                    self.assertEqual([s["execution_stage"] for s in snapshots],["preflight","drive","verify"])
+                    self.assertTrue(result["message"].startswith("Motor model test complete."),result["message"])
+
     def test_solo_filter_needs_measured_encoders_only_for_a_physical_comparison(self):
-        self.assertEqual(flow.status(self.session)["test_plans"]["output_filter"],["preflight","output_filter","verify"])
+        self.assertEqual(flow.status(self.session)["test_plans"]["output_filter"],["output_filter"])
         for conf,keep,expected in ((4,False,"completed"),(0,True,"completed"),(0,False,"rejected")):
             self.sensor_conf=conf
             self.calls.clear()
@@ -512,6 +546,8 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(self.finish_run(attempt)["state"],"completed")
         folder=attempt.directory
         saved=json.loads((folder/"result.json").read_bytes())
+        # Reproduce the older archive format that this narrow recovery recognizes.
+        saved["steps"]=saved.pop("execution_steps")
         saved.update(state="failed",current_stage="output_filter",
             message="[WinError 5] Access is denied: "+repr(str(folder/"wizard-progress.tmp"))+" -> "+repr(str(folder/"wizard-progress.json")))
         saved["metrics"].pop("as5600")
@@ -692,7 +728,7 @@ class SelectedStageTests(unittest.TestCase):
         expected=["preflight","rotor","controller","observer","trajectory_feedforward","output_map","backlash","returns","verify"]
         self.assertEqual(self.calls,expected)
         self.assertEqual([s["id"] for s in result["steps"]],expected)
-        self.assertEqual(result["test_plans"]["rotor"],["preflight","rotor","verify"])
+        self.assertEqual(result["test_plans"]["rotor"],["rotor"])
 
     def test_individual_success_cannot_qualify_a_missing_commissioning_prefix(self):
         self.finish_run(self.launch(test_stage="encoders",request_id="diagnostic"))

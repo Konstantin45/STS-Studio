@@ -475,13 +475,14 @@ const CalibrationGuide = (() => {
     const reviewing=archived && (selectedArchive===key ||
       (key!==latestArchive && (key!==observedRun?.id || uid!==observedRun?.uid)));
     const inSession=!preview && !reviewing && uid && uid===launchDevice?.uid;
-    const recorded=new Map((raw.steps || []).filter(s=>s.id).map(s=>[s.id,evidencedStep(s)]));
+    const localStage=raw.local_stage || raw.test_stage || (raw.stage==='output_map' && !raw.start_stage?'output_map':null);
+    const recorded=new Map((raw.steps || []).filter(s=>s.id && (!localStage || s.id===localStage)).map(s=>[s.id,evidencedStep(s)]));
     const oldCompare=recorded.get('compare');
-    const selectedStage=raw.start_stage || raw.test_stage;
+    const selectedStage=raw.start_stage || localStage;
     const continuing=selectedStage && selectedStage!=='preflight';
     const checking=Boolean(active && continuing && raw.current_stage==='preflight');
-    const localStage=raw.test_stage && !['preflight','verify'].includes(raw.test_stage)?raw.test_stage:null;
-    const localInternal=localStage && ['preflight','verify'].includes(raw.current_stage);
+    const internalStage=raw.internal_check || (localStage && raw.current_stage!==localStage?raw.current_stage:null);
+    const localInternal=localStage && internalStage;
     let currentId=localStage || (checking?selectedStage:raw.current_stage);
     if (oldCompare) {
       const owner=comparisonOwner(raw) || 'rotor';
@@ -542,11 +543,11 @@ const CalibrationGuide = (() => {
         else row.detail='Outside the selected sequence.';
       }
       if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
-      if ((checking && id==='preflight') || (active && localInternal && id===raw.current_stage))
+      if (checking && !localStage && id==='preflight')
         Object.assign(row,{state:'outside',detail:''});
       if (active && (checking || localInternal) && id===selectedStage)
-        Object.assign(row,{state:'running',fraction:0,internalCheck:raw.current_stage,
-          detail:raw.current_stage==='verify'?'Verifying saved settings and torque release.':'Checking the servo and saved measurements.'});
+        Object.assign(row,{state:'running',fraction:row.fraction || 0,internalCheck:internalStage || raw.current_stage,
+          detail:(internalStage || raw.current_stage)==='verify'?'Verifying saved settings and torque release.':'Checking the servo and saved measurements.'});
       if (!active && localInternal && id===localStage && ['failed','rejected','stopped'].includes(raw.archive?.outcome || raw.state))
         Object.assign(row,{state:raw.archive?.outcome || raw.state,detail:raw.message || raw.summary?.decision || '',fraction:0});
       const past=preview && resetView ? null : history[id];
@@ -994,8 +995,11 @@ const CalibrationGuide = (() => {
     el('guided-time').hidden=!guided || ![cal.elapsed_s,cal.remaining_s,cal.max_minutes].some(Number.isFinite);
     if (guided) {
       const steps = cal.steps || [];
-      text('guided-phase', (cal.test_stage && ['preflight','verify'].includes(cal.current_stage) || cal.start_stage && cal.start_stage!=='preflight' && cal.current_stage==='preflight') ?
-        (cal.current_stage==='verify'?'Verifying ':'Preparing ')+(tracker.item.steps.find(s=>s.id===(cal.start_stage || cal.test_stage))?.short || cal.start_stage || cal.test_stage) : cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
+      const internal=cal.internal_check || ((cal.test_stage && cal.current_stage!==cal.test_stage && ['preflight','verify'].includes(cal.current_stage) ||
+        cal.start_stage && cal.start_stage!=='preflight' && cal.current_stage==='preflight')?cal.current_stage:null);
+      const selected=cal.local_stage || cal.start_stage || cal.test_stage;
+      text('guided-phase', internal ?
+        (internal==='verify'?'Verifying ':'Preparing ')+(tracker.item.steps.find(s=>s.id===selected)?.short || selected) : cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
         steps.find(s => s.state === 'running')?.label || 'Calibration in progress');
       const timing = [];
       if (Number.isFinite(cal.elapsed_s)) timing.push(duration(cal.elapsed_s) + ' elapsed');
@@ -1128,7 +1132,7 @@ const CalibrationGuide = (() => {
     el('guided-resume-label').hidden=!resume || !available;
     el('guided-test-gap-label').hidden=!returns;
     textNode(single,'Run this test only');
-    single.title='Run only '+(s?.short || stage)+' and final readback';
+    single.title='Run only '+(s?.short || stage);
   }
 
   async function launch(single) {

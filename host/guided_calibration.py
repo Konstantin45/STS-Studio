@@ -155,7 +155,8 @@ def completion_message(result):
     """Summarize the executed wizard stages after final readback, including older recordings."""
     if not result.get("guided") or result.get("state") != "completed":
         return None
-    steps = {row["id"]: row for row in result.get("steps") or [] if isinstance(row, dict) and row.get("id") in STAGES}
+    steps = {row["id"]: row for row in result.get("execution_steps", result.get("steps")) or []
+             if isinstance(row, dict) and row.get("id") in STAGES}
     metrics = result.get("metrics") or {}
     readback = metrics.get("device_readback") or {}
     if (steps.get("verify", {}).get("state") not in ("completed", "verified") or
@@ -344,6 +345,7 @@ class Guide:
         self.max_minutes = max_minutes
         self.deadline = self.started + max_minutes * 60 if max_minutes else None
         self.test_stage=test_stage
+        self.local_stage=test_stage or ("output_map" if output_only else None)
         self.start_stage=start_stage
         self.plan_args=(full_turn_output,output_only,test_stage,start_stage)
         self.resume_motor=resume_motor
@@ -354,7 +356,14 @@ class Guide:
         self.fraction = 0.0
         self.stage_start = self.started
         self.ended = None
+        self.outcome = None
+        self.message = ""
         self.durations = [STAGES[key][2] for key in self.plan]
+
+    @property
+    def visible_plan(self):
+        """A local test owns its preparation and finalization; neither is another test."""
+        return [self.local_stage] if self.local_stage else list(self.plan)
 
     def use_rotor_first(self):
         """Select the motor-only path after reading the servo identity during preflight."""
@@ -453,6 +462,7 @@ class Guide:
 
     def close(self, state, message):
         self.ended = time.monotonic()
+        self.outcome, self.message = state, message
         stopped_at = self.steps[self.plan[self.index]]
         for step in self.steps.values():
             if step["state"] == "running":
@@ -469,7 +479,21 @@ class Guide:
         # Use measured stage speed once enough of the current stage has run.
         duration = (now - self.stage_start) / self.fraction if self.fraction >= .15 else nominal
         remaining = duration * (1 - self.fraction) + sum(self.durations[self.index+1:])
-        return dict(guided=True, test_stage=self.test_stage, start_stage=self.start_stage, max_minutes=self.max_minutes, elapsed_s=round(elapsed),
+        result = dict(guided=True, test_stage=self.test_stage, start_stage=self.start_stage, max_minutes=self.max_minutes, elapsed_s=round(elapsed),
                     current_stage=self.plan[self.index],stage_progress=self.fraction,sequence=list(self.sequence),
                     remaining_s=0 if self.ended else round(remaining), progress=done / total,
                     steps=[dict(step) for step in self.steps.values()])
+        if self.local_stage:
+            current=self.plan[self.index]
+            selected=dict(self.steps[self.local_stage])
+            internal=current if current!=self.local_stage else None
+            if internal and not self.ended:
+                selected.update(state="running", fraction=min(.99, done/total), internalCheck=internal,
+                                detail="Verifying saved settings and torque release." if current=="verify"
+                                else "Checking the servo and saved measurements.")
+            elif self.ended and self.outcome in ("failed","rejected","stopped"):
+                selected.update(state=self.outcome,detail=self.message,retry=False)
+            result.update(local_stage=self.local_stage, execution_stage=current, execution_steps=result["steps"],
+                          current_stage=self.local_stage, internal_check=internal, steps=[selected],
+                          stage_progress=selected.get("fraction",0.))
+        return result

@@ -50,8 +50,7 @@ def _add_guided_evidence(view,metrics,*,archived):
 
 def status(session):
     run=getattr(session,"calibration_run",None)
-    test_plans = {stage: list(planned_steps(test_stage=stage)) for stage in TEST_PLANS}
-    test_plans["output_map"] = ["preflight", "output_map", "verify"]
+    test_plans = {stage: [stage] for stage in (*TEST_PLANS,"output_map")}
     if run is None:
         return {"state":"idle","wizard_plan":list(planned_steps(True).values()),"test_plans":test_plans}
     with session.lock:
@@ -303,7 +302,7 @@ class Run:
                          resume_motor=bool(args.get("resume_drive_run"))) if args.get("guided") else None
         self.start_port=getattr(session,"serial",None)
         self.thread=threading.Thread(target=self.worker,daemon=True)
-        self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
+        self.view=dict(state="running",stage=stage,fixture=fixture,phase=(self.guide.local_stage if self.guide else None) or "preflight",step=0,total=1,progress=0.0,
                        message="Checking servo and working range",run_id=self.id,id=node,uid=uid,directory=str(self.directory))
         if fixture=="constant_torque" and args.get("loaded_backlash"):
             self.view["loaded_backlash"]=True
@@ -1409,7 +1408,7 @@ class Run:
             self.guide.begin(key)
             self.plot_points.clear()
             self.plot_label=None
-            self.view.update(phase=key,step=0,total=1,message=self.guide.steps[key]["label"])
+            self.view.update(phase=self.guide.local_stage or key,step=0,total=1,message=self.guide.steps[key]["label"])
         self.save_wizard_progress()
 
     def save_wizard_progress(self):
@@ -1467,7 +1466,7 @@ class Run:
                 else:
                     self.guide.end_step(key,self.metrics)
             return failure
-        if self.args.get("step_mode")=="manual":
+        if self.args.get("step_mode")=="manual" and (not self.guide.local_stage or key==self.guide.local_stage):
             return step_control.perform(self,key,operation,finish)
         self.gui_stage(key)
         self.check()
@@ -1539,7 +1538,7 @@ class Run:
         except Exception as exc:
             state,message="failed",str(exc)
         finally:
-            self.view["final_phase"]=self.view["phase"]
+            self.view["final_phase"]=self.guide.local_stage if self.guide and self.guide.local_stage else self.view["phase"]
             load=self.metrics.get("backlash" if self.args.get("loaded_backlash") else "loaded_output",{})
             if self.fixture=="constant_torque" and state!="completed" and not load.get("load_removed"):
                 message+=" Support the fixture; verify torque release before removing the load. Reconfirm both loads on a new run."

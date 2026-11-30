@@ -347,8 +347,8 @@ test('all stages keep their rail mark and operation list scoped to the displayed
     for (const state of ['pending','not_run']) {
       render({...active,steps:[{id:other,state:'running'},{...old,state}]},true);
       selectStage(label);
-      assert.equal(status(),state==='pending'?'Waiting':'Not run',label);
-      gray();
+      assert.equal(status(),'Previous verified',label);
+      assert.equal(stageButton(label).dataset.tone,'amber');
     }
     render({...active,state:'stopped'},false);
     function archive(runId,steps) {
@@ -1063,9 +1063,10 @@ test('a local test keeps compatible earlier measurements and stays selected thro
   const origin='b'.repeat(32),ctx={build:'042',sensor_conf:4,working_pwm:[45,60]};
   const prior=(id,keys)=>({id,state:'completed',reused:true,source_run:origin,verified_history:id!=='range',history_context:ctx,
     tasks:verifiedChecks(...keys),facts:[[id+' observation','Recorded measurement']]});
-  const priorSteps=[prior('encoders',['motor','output','moves']),prior('output_filter',['baseline','decision']),
+  const priorSteps=[prior('preflight',['identity','range','guard']),prior('verify',['profile','torque','lock','alarm']),
+    prior('encoders',['motor','output','moves']),prior('output_filter',['baseline','decision']),
     prior('range',['positive','negative','interval'])];
-  const source={run_id:origin,stages:['range'],history_sources:{encoders:origin,output_filter:origin}};
+  const source={run_id:origin,stages:['range'],history_sources:{preflight:origin,verify:origin,encoders:origin,output_filter:origin}};
   const base={uid:'physical-unit',guided:true,run_id:'local-drive',test_stage:'drive',history_context:ctx,
     prerequisite_source:source,prerequisite_steps:priorSteps};
   for (const phase of ['preflight','drive','verify']) {
@@ -1078,7 +1079,7 @@ test('a local test keeps compatible earlier measurements and stays selected thro
     assert.equal(stageButton('Motor model')['aria-current'],'step');
     assert.notEqual(stageButton('Preflight')['aria-current'],'step');
     assert.notEqual(stageButton('Readback')['aria-current'],'step');
-    for (const name of ['Encoders','Hysteresis','PWM range']) assert.equal(stageButton(name).dataset.tone,'green');
+    for (const name of ['Preflight','Readback','Encoders','Hysteresis','PWM range']) assert.equal(stageButton(name).dataset.tone,'green');
     assert.equal(el('wizard-previous').textContent,'');
     assert.equal(el('wizard-previous').hidden,true);
   }
@@ -1094,6 +1095,30 @@ test('a local test keeps compatible earlier measurements and stays selected thro
   const archived=fixture();archived.guide.renderResult({...finished,archive:{uid:'physical-unit',run_id:'local-drive',outcome:'completed'}},{},'physical-unit');
   assert.equal(archived.guide.inspectedStage(),'drive');
   assert.equal(archived.stageButton('Encoders').dataset.tone,'green');
+});
+
+test('local execution metadata never updates another test at any lifecycle boundary',()=>{
+  for (const selected of ['drive','rotor','preflight','verify','output_map']) {
+    const {render,guide,stageButton}=fixture();
+    const names={drive:'Motor model',rotor:'Rotor map',preflight:'Preflight',verify:'Readback',output_map:'Output map'};
+    const base={guided:true,uid:'physical-unit',run_id:'local-'+selected,local_stage:selected,current_stage:selected,
+      test_stage:selected==='output_map'?null:selected};
+    for (const phase of ['preflight',selected,'verify']) {
+      for (const outcome of ['running','failed','completed']) {
+        const internal=phase===selected?null:phase;
+        render({...base,state:outcome,internal_check:internal,execution_stage:phase,
+          execution_steps:[{id:'preflight',state:'completed',tasks:preflightChecks},
+            {id:'verify',state:'verified',tasks:verifiedChecks('profile','torque','lock','alarm')}],
+          steps:[{id:selected,state:outcome,message:'Selected result.'}]},outcome==='running');
+        assert.equal(guide.inspectedStage(),selected);
+        if (outcome==='running') assert.equal(stageButton(names[selected])['aria-current'],'step');
+        for (const other of ['preflight','verify'].filter(id=>id!==selected)) {
+          assert.equal(stageButton(names[other]).dataset.tone,'gray');
+          assert.notEqual(stageButton(names[other])['aria-current'],'step');
+        }
+      }
+    }
+  }
 });
 
 test('a local test cannot keep a prior green result after its measurement settings change',()=>{

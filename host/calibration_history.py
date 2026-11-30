@@ -72,7 +72,7 @@ def record_prerequisite_steps(run):
     from guided_calibration import stage_failure
     source = run.metrics.setdefault("prerequisite_source", dict(source))
     sensor = run.metrics.get("selected_stage_sensor_conf")
-    seen = {row["id"] for row in rows} | set(getattr(run.guide, "steps", {}))
+    seen = {row["id"] for row in rows} | set(getattr(run.guide, "visible_plan", getattr(run.guide, "steps", {})))
     candidates = sorted(run.directory.parent.glob("*/result.json"), key=lambda path:path.stat().st_mtime_ns, reverse=True)
     history_sources = {}
     for path in candidates:
@@ -85,7 +85,9 @@ def record_prerequisite_steps(run):
             metrics = result.get("metrics", {})
             if metrics.get("prerequisite_rejection") or _unmeasured_filter_archive_failure(run,path.parent,result,sensor):
                 continue
+            local = result.get("local_stage") or result.get("test_stage")
             measured = [step for step in result.get("steps", []) if step.get("id") not in seen
+                        and (not local or step.get("id")==local)
                         and step.get("state") not in (None,"pending","not_run","skipped")]
             seen.update(step["id"] for step in measured)
             if not measured:

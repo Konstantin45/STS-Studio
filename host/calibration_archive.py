@@ -842,7 +842,7 @@ def read_run(root, record, level=None, segment=None):
         report.update(guided=True, steps=result.get("steps", []),
                       device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
                       profile_decision=metrics.get("profile_decision", ""))
-        for key in ("current_stage","final_phase","stage_progress","progress","start_stage","test_stage","step_mode","stage_attempts","sequence"):
+        for key in ("current_stage","final_phase","stage_progress","progress","start_stage","test_stage","local_stage","internal_check","step_mode","stage_attempts","sequence"):
             if key in result:
                 report[key]=result[key]
         recorded=metrics.get("commissioning",{})
