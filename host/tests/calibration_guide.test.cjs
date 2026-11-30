@@ -55,6 +55,49 @@ function fixture() {
     complete:()=>complete(),fail:message=>fail(new Error(message))};
 }
 
+test('successful recovery remains visible while a later rejection keeps the red outcome',()=>{
+  const {render,el,stageButton,selectStage}=fixture();
+  const warnings=[{reason:'The motor sample expired.',recovery:'The independent repeat passed.'}];
+  const pre={id:'preflight',label:'Verify device',state:'completed',tasks:preflightChecks,warnings};
+  const enc={id:'encoders',label:'Check the encoders',state:'running'};
+  const cal={guided:true,run_id:'sample',current_stage:'encoders',steps:[pre,enc]};
+  render(cal,true);
+  const circle=stageButton('Preflight');
+  selectStage('Preflight');
+  assert.equal(circle.children[0].textContent,'!');
+  assert.equal(circle.dataset.tone,'amber');
+  assert.match(circle.children[2].textContent,/passed with warning/i);
+  assert.match(el('wizard-inspected').textContent,/passed with warning/i);
+  const list=el('wizard-warning-list').children;
+  assert.equal(list[0].children[0].textContent,warnings[0].reason);
+  assert.equal(list[0].children[1].textContent,warnings[0].recovery);
+  for (const state of ['failed','rejected']) {
+    render({...cal,steps:[{...pre,state,retry:true},enc]},true);
+    assert.equal(circle.dataset.tone,'red');
+    assert.equal(circle.children[0].textContent,'×');
+    assert.match(el('wizard-inspected').textContent,new RegExp(state,'i'));
+  }
+  selectStage('Encoders');
+  assert.equal(el('wizard-warnings').hidden,true);
+});
+
+test('measured settings are visible in the selected card and clear when inspecting another stage',()=>{
+  const {render,el,selectStage}=fixture();
+  const report={title:'Settings compared on the servo',columns:['Setting','From below','From above'],
+    rows:[[['6 / 24 / 5','Kept'],['2/2 settled','154 ms minimum'],['2/2 settled','161 ms minimum']]]};
+  render({guided:true,run_id:'trial',current_stage:'rotor',steps:[
+    {id:'controller',label:'Controller settings',state:'retained',trial_report:report},
+    {id:'rotor',label:'Rotor map',state:'running'}]},true);
+  selectStage('Gains');
+  assert.equal(el('wizard-trials').hidden,false);
+  assert.equal(el('wizard-trial-head').children[0].children[1].textContent,'From below');
+  const row=el('wizard-trial-body').children[0].children;
+  assert.equal(row[0].children[0].textContent,'6 / 24 / 5');
+  assert.equal(row[1].children[1].textContent,'154 ms minimum');
+  selectStage('Rotor map');
+  assert.equal(el('wizard-trials').hidden,true);
+});
+
 test('encoder help is one visible paragraph, including when opening an older recording', () => {
   const {el,guide,selectStage,calls}=fixture();
   assert.match(page,/<p id="wizard-explanation"><\/p>/);

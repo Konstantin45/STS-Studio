@@ -28,6 +28,45 @@ const CalibrationGuide = (() => {
     ['returns','Returns','Measure bidirectional returns'],['verify','Readback','Verify stored profile and torque']
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
+  function visualStatus(step) {
+    if (step.warnings?.length && ['completed','verified','retained'].includes(step.state))
+      return ['!',step.state==='retained'?'Kept with warning':'Passed with warning','amber'];
+    return statuses[step.retry && step.state==='running'?'retry':step.state] || ['·',step.state || 'Waiting','gray'];
+  }
+  function renderStageReport(step) {
+    const warnings=(step.warnings || []).filter(w=>w && w.reason && w.recovery);
+    const pane=el('wizard-warnings'),list=el('wizard-warning-list'),warningKey=JSON.stringify(warnings);
+    pane.hidden=!warnings.length;
+    if (list.dataset.key!==warningKey) {
+      list.dataset.key=warningKey;
+      list.replaceChildren(...warnings.map(w=>{
+        const li=document.createElement('li'),why=document.createElement('strong'),recovery=document.createElement('span');
+        why.textContent=w.reason;recovery.textContent=w.recovery;li.append(why,recovery);return li;
+      }));
+    }
+    const report=step.trial_report, panel=el('wizard-trials');
+    panel.hidden=!report?.rows?.length;
+    if (panel.hidden) return;
+    const key=JSON.stringify(report);
+    if (panel.dataset.key===key) return;
+    panel.dataset.key=key;text('wizard-trial-title',report.title);text('wizard-trial-note',report.note || '');
+    const heading=document.createElement('tr');
+    for (const label of report.columns) {
+      const th=document.createElement('th');th.scope='col';th.textContent=label;heading.append(th);
+    }
+    el('wizard-trial-head').replaceChildren(heading);
+    el('wizard-trial-body').replaceChildren(...report.rows.map(cells=>{
+      const row=document.createElement('tr');
+      cells.forEach(([label,detail],i)=>{
+        const cell=document.createElement(i===0?'th':'td'),value=document.createElement('span');
+        if (i===0) cell.scope='row';
+        value.textContent=label;cell.append(value);
+        if (detail) {const secondary=document.createElement('small');secondary.textContent=detail;cell.append(secondary);}
+        row.append(cell);
+      });
+      return row;
+    }));
+  }
   const basicTests=['preflight','verify','fixed_output','returns'];
   const precisionTests=['observer','trajectory_feedforward','backlash'];
   const canTest=id=>available || basicAvailable && basicTests.includes(id);
@@ -312,8 +351,10 @@ const CalibrationGuide = (() => {
     for (const row of rows) {
       if (!outcomes.has(row.state) || !railStages.some(([id])=>id===row.id)) continue;
       const old=history[row.id],detail=row.detail || '';
-      if (old && (old.time>time && !(archived && old.run===run) || old.run===run && old.state===row.state && old.detail===detail)) continue;
-      history[row.id]={run,time,state:row.state,detail};
+      const warnings=row.warnings || [];
+      if (old && (old.time>time && !(archived && old.run===run) || old.run===run && old.state===row.state &&
+          old.detail===detail && JSON.stringify(old.warnings || [])===JSON.stringify(warnings))) continue;
+      history[row.id]={run,time,state:row.state,detail,...(warnings.length?{warnings}:{})};
       changed=true;
     }
     if (changed) {
@@ -436,7 +477,7 @@ const CalibrationGuide = (() => {
     const current=steps.indexOf(currentStep);
     const focused=inspected===null?current:steps.findIndex(s=>s.id===inspected);
     const runState=raw.archive?.outcome || raw.state;
-    const phaseName=s=>s.short+' '+(statuses[s.state]?.[1] || s.state).toLowerCase();
+    const phaseName=s=>s.short+' '+visualStatus(s)[1].toLowerCase();
     let noticeText=preview?'Ready to calibrate':'';
     if (active) {
       if (lastActive && lastActive!==currentStep.id) transitionFrom=lastActive;
@@ -460,7 +501,7 @@ const CalibrationGuide = (() => {
     const fraction = (n)=>Number.isFinite(n)?Math.max(0,Math.min(1,n)):null;
     steps.forEach((s,i)=>{
       const {button,icon,label,status:caption}=railNodes[i];
-      const [mark,status,tone]=statuses[s.retry?'retry':s.state] || ['·',s.state || 'Waiting','gray'];
+      const [mark,status,tone]=visualStatus(s);
       textNode(icon,mark);
       textNode(caption,status);
       button.dataset.tone=tone; button.title=s.label+' · '+caption.textContent;
@@ -471,14 +512,15 @@ const CalibrationGuide = (() => {
     const s=steps[focused];
     el('guided-open').title=s.id==='compare'?'Start from Rotor map to compare profiles':
       'Start from '+(s.short || s.label || 'Preflight');
-    const state=(statuses[s.retry?'retry':s.state]||['',s.state])[1];
+    const state=visualStatus(s)[1];
+    renderStageReport(s);
     text('wizard-inspected',s.label+' · '+state+
       (['running','partial'].includes(s.state) && fraction(s.fraction)!==null?' · '+Math.round(s.fraction*100)+'%':''));
     text('wizard-criterion',s.criterion?'Target · '+s.criterion:'');
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
     const past=s.previousResult;
     text('wizard-previous',past?(s.state==='pending'?'Queued in this run. ':s.state==='not_run'?'Not reached in this run. ':preview?'':'Outside this run. ')+
-      'Previous run · '+statuses[past.state][1]+' · '+new Date(past.time).toLocaleString()+
+      'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+
       (past.detail?' · '+past.detail:''):'');
     const measurements=drawOperations(s,item,active);
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;

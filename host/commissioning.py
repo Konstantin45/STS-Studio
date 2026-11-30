@@ -7,6 +7,7 @@ import measurement_profile
 import profile_transactions as profiles
 from drive_range import RangeRejected
 from wizard_evidence import comparison_rows, tracking_plot
+import wizard_trials
 from calibration.controller import GAIN_NAMES
 from guided_calibration import PRECISION_STAGES
 
@@ -37,6 +38,10 @@ def checkpoint(run, name, candidate):
     if name in ("controller","rotor",*PRECISION_STAGES):
         run.metrics["commissioning"][name]["observations"]=comparison_rows(evidence["comparisons"])
         run.metrics["commissioning"][name]["tracking_plot"]=tracking_plot(evidence["comparisons"])
+        directional=(run.metrics.get(name) or {}).get("directional_comparisons")
+        compact=wizard_trials.matched(name,evidence,getattr(run,"center",None),directional)
+        if compact:
+            run.metrics["commissioning"][name]["trial_report"]=compact
     if run.tx is not None:
         with run.session.lock:
             profiles.discard_candidate(run.session.serial, run.node, run.tx, run.uid)
@@ -160,6 +165,9 @@ def qualify_controller(run):
     _save(run.directory/"controller-first-trial.json",previous)
     run.metrics["controller_first_trial"]=dict(health=previous["health"],reason=previous["reason"],
                                                proposed_gains=list(controller[2:5]))
+    first_report=run.metrics.get("commissioning",{}).get("controller",{}).get("trial_report")
+    if first_report:
+        run.metrics["controller_first_trial"]["trial_report"]=first_report
     controller[2:5]=bytes(alternate["gains"][k] for k in GAIN_NAMES)
     if measured_drive:
         run.metrics["drive_compensation"]["state"]="candidate"

@@ -32,11 +32,17 @@ def _recorded_readback(result):
 def _stage_results(result, fixed_ceiling=None):
     """Report recorded outcomes without fitting data or opening motion recordings."""
     rows = {}
+    metrics = result.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
 
     def add(key, state, detail=""):
         if key in STAGES and state in ("completed", "verified", "retained", "warning", "rejected",
                                        "inconclusive", "stopped", "failed"):
             rows[key] = dict(state=state, detail=detail[:320] if isinstance(detail, str) else "")
+            warnings=metrics.get("measurement_retries",{}).get(key)
+            if warnings and state in ("completed","verified","retained","warning"):
+                rows[key]["warnings"]=list(warnings)
 
     if result.get("guided"):
         for step in result.get("steps") or []:
@@ -44,9 +50,6 @@ def _stage_results(result, fixed_ceiling=None):
                 add(step["id"], step.get("state"), step.get("detail"))
         return rows
 
-    metrics = result.get("metrics")
-    if not isinstance(metrics, dict):
-        metrics = {}
     readback = _recorded_readback(result)
     if readback.get("purpose") in (None,"final") and type(readback.get("generation")) is int and all(
             type(readback.get(key)) is int for key in ("torque", "lock", "alarm")):
@@ -772,15 +775,22 @@ def read_run(root, record, level=None, segment=None):
             if key in result:
                 report[key]=result[key]
         recorded=metrics.get("commissioning",{})
-        for stage in ("controller","rotor"):
+        import wizard_trials
+        for stage in ("controller","rotor","observer","trajectory_feedforward","backlash"):
             event=recorded.get(stage,{})
             if (type(event.get("base_generation")) is int and type(event.get("generation")) is int
-                    and type(event.get("accepted")) is bool and "observations" not in event):
+                    and type(event.get("accepted")) is bool and ("observations" not in event or "trial_report" not in event)):
                 archived=load(stage+"-comparison.json")
                 if (archived.get("base_generation")==event["base_generation"] and archived.get("generation")==event["generation"]
                         and archived.get("accepted") is event["accepted"]):
-                    event["observations"]=wizard_evidence.comparison_rows(archived.get("comparisons",{}))
-                    event["tracking_plot"]=wizard_evidence.tracking_plot(archived.get("comparisons",{}))
+                    if "observations" not in event:
+                        event["observations"]=wizard_evidence.comparison_rows(archived.get("comparisons",{}))
+                        event["tracking_plot"]=wizard_evidence.tracking_plot(archived.get("comparisons",{}))
+                    center=(experiment.get("post_drive_window") or {}).get("center",experiment.get("center"))
+                    directional=(metrics.get(stage) or {}).get("directional_comparisons")
+                    compact=wizard_trials.matched(stage,archived,center,directional)
+                    if compact:
+                        event["trial_report"]=compact
         report["steps"]=wizard_evidence.attach(report["steps"],metrics,archived=True,
                                               expand_legacy=not (result.get("test_stage") or result.get("start_stage")))
         for key in ("encoder_health", "as5600", "drive_range", "commissioning", "controller_tuning", "drive_compensation", "output_correction",

@@ -1,6 +1,7 @@
 """Small stage-specific observations from live measurements or verified run archives."""
 from guided_calibration import STAGES, PRECISION_STAGES, description
 from wizard_tasks import measured, observations, return_pairs
+from wizard_trials import stage_report
 
 
 BENEFITS = {
@@ -281,9 +282,11 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
         if step.get("state") in ("pending","not_run","outside"):
             # Other stages may have read the same registers, including emergency cleanup.
-            for field in ("facts","plots","tasks"):
+            for field in ("facts","plots","tasks","trial_report"):
                 step.pop(field,None)
         else:
+            trial=stage_report(key,metrics)
+            if trial: step["trial_report"]=trial
             if facts[key]: step["facts"]=facts[key]
             if key in charts: step["plots"]=charts[key]
             if key in tasks: step["tasks"]={**step.get("tasks",{}),**tasks[key]}
@@ -301,6 +304,9 @@ def individual(stage,metrics,*,archived=False):
     keys=["preflight",*keys,"verify"]
     evidence={s["id"]:s for s in attach([dict(id=key) for key in keys],metrics,
                                         archived=archived,expand_legacy=False)}
+    for key,warnings in metrics.get("measurement_retries",{}).items():
+        if key in evidence and warnings:
+            evidence[key]["warnings"]=list(warnings)
     data={key:metrics[key] for key in ("device_readback","profile_decision") if key in metrics}
     if metrics.get("drive_range"): data["drive_range"]={"state":metrics["drive_range"].get("state")}
     comparison=metrics.get("comparison") or {}
