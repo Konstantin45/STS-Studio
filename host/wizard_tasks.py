@@ -82,9 +82,10 @@ def observations(metrics):
             put("preflight", key, "verified", detail)
     sensors = metrics.get("encoder_health", {}).get("sensors", {})
     for axis, sensor in sensors.items():
-        state = {"ok":"verified", "fault":"failed", "warning":"warning", "inconclusive":"inconclusive"}.get(sensor.get("state"))
+        rest = sensor.get("rest_check", sensor)
+        state = {"ok":"verified", "fault":"failed", "warning":"warning", "inconclusive":"inconclusive"}.get(rest.get("state"))
         if state and "stationary_span_counts" in sensor:
-            put("encoders", axis, state, sensor.get("reason", ""))
+            put("encoders", axis, state, rest.get("reason", ""))
     if metrics.get("encoder_health", {}).get("moves"):
         moves = metrics["encoder_health"]["moves"]
         observed = [m for m in moves if m.get("direction") in (-1, 1) and

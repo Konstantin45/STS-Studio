@@ -255,6 +255,22 @@ class ArchiveTests(unittest.TestCase):
         metrics["encoder_health"]["moves"].append(dict(direction=-1,motor_counts=2000,output_counts=-3))
         self.assertEqual(observations(metrics)["encoders"]["moves"][0],"failed")
 
+    def test_encoder_motion_failure_preserves_its_measured_rest_checks(self):
+        from wizard_tasks import observations
+        sensor=dict(state="inconclusive",reason="Reversal recording was incomplete.",
+                    stationary_span_counts=1,
+                    rest_check=dict(state="ok",reason="Fresh stationary samples within one code."))
+        report=dict(state="failed",sensors=dict(output=sensor),
+                    moves=[dict(direction=-1,motor_counts=-9000,output_counts=-6)])
+        tasks=observations(dict(encoder_health=report))["encoders"]
+        self.assertEqual(tasks["output"],["verified",sensor["rest_check"]["reason"]])
+        self.assertEqual(tasks["moves"][0],"partial")
+        self.assertEqual(report["state"],"failed")
+        sensor["rest_check"]=dict(state="fault",reason="Stale stationary samples.")
+        self.assertEqual(observations(dict(encoder_health=report))["encoders"]["output"][0],"failed")
+        del sensor["rest_check"]
+        self.assertEqual(observations(dict(encoder_health=report))["encoders"]["output"][0],"inconclusive")
+
     def test_encoder_rest_uses_the_successful_release_check(self):
         from wizard_evidence import attach
         # The drifting pulse can have a longer observation window than the
