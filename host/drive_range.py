@@ -249,12 +249,29 @@ def in_launch(rest,bounds,previous,noise):
             >=ROTOR_PHASE_SECTOR+noise+previous["noise_counts"])
 
 
+def nearby_working_preparation(history,stalled,rest,noise):
+    """Find observed breakaway near the two released starts that just recoiled."""
+    last=stalled[-1]
+    phase=rest["motor_phase"]
+    radius=min(ROTOR_PHASE_SECTOR//2,
+               max(phase_separation(phase,t["start_motor_raw"]) for t in stalled)+max(8,4*noise+4))
+    matches=[t for t in history if
+             (t["physical_sign"],t["level"],t["width_ms"])==(last["physical_sign"],last["level"],last["width_ms"])
+             and t.get("signed_motor_travel",0)>=ROTOR_PHASE_SECTOR+noise
+             and t.get("signed_output_travel",0)>0
+             and t["physical_sign"]*(t["released_end_counts"]-t["released_start_counts"])>0
+             and phase_separation(t["start_motor_raw"],phase)<=radius]
+    return min(matches,key=lambda t:(abs(t["released_start_counts"]-rest["native"])>1,
+                                     phase_separation(t["start_motor_raw"],phase)),default=None)
+
+
 def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=None,required_bounds=None):
     """Use the achieved released pose, then bounded, independently recorded direct pulses only if needed."""
     low,high=bounds
     allowed=required_bounds if required_bounds is not None else bounds
     if not run.lo<=allowed[0]<=low<=high<=allowed[1]<=run.hi:
         raise RangeRejected("The released launch interval lies outside the approved working arc.")
+    launch_deadline=time.monotonic()+12
     rows,rest,noise=initial or measured_rest(run,label+"-rest")
     attempts=run.metrics.setdefault("pwm_preparation",[])
     probes=run.metrics["drive_range"]["probes"]
@@ -263,6 +280,17 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
     preferred_direction=0
     stationary_approaches=0
     free_phase=bool(run.metrics["drive_range"].get("threshold_window"))
+    # During motor identification the sweep requires its full clearance. A
+    # positioning pulse may briefly move outward only on the cleared bare turn.
+    recover_transit=(free_phase and previous is None and required_bounds is not None and
+                     run.metrics["drive_range"].get("capture_window",{}).get("origin_policy")=="released_native_v2")
+    phase_retry_used=False
+    shift_used=False
+    shift_from=[]
+    def check_deadline():
+        if recover_transit and time.monotonic()>=launch_deadline:
+            raise RangeRejected(f"Direct preparation reached its 12 s pulse-launch deadline at {rest['native']}. "
+                                f"The required clearance interval is {allowed[0]} to {allowed[1]}.")
     def observed_start(rest):
         positions=[*rest["released_output_counts"],rest["native"]]
         frame=rest.get("native_bracket",{})
@@ -288,7 +316,8 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                                    f"the independent phase requires {ROTOR_PHASE_SECTOR+noise+previous['noise_counts']:.0f}.")
         if index==12:
             raise RangeRejected(f"Direct preparation stopped after 12 pulses at {rest['native']}; "
-                                f"the required launch interval {low} to {high} or independent rotor phase was not reached.")
+                                f"the required launch interval {allowed[0]} to {allowed[1]} or independent rotor phase was not reached.")
+        check_deadline()
         pos=rest["native"]
         # Favor a movement into the middle. If only phase separation is needed,
         # use the side with available native room. The phase is measured again afterwards.
@@ -298,6 +327,9 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
             direction=-1
         else:
             direction=1 if pos<(low+high)/2 else -1
+        shifting=bool(shift_from)
+        if shifting:
+            direction=-direction
         if phase_only and free_phase:
             # Move away from the previous measured MT phase. If both phases
             # coincide use the side with more room, then try the opposite
@@ -321,6 +353,8 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         choices=[p for p in probes if p["working"] and p["physical_sign"]==direction
                  and p.get("displacement_motor_counts",0)>0
                  and (p.get("signed_output_travel_counts",0)>0 or phase_only)]
+        if shifting:
+            choices=[p for p in choices if p["level"] in run.metrics["drive_range"].get("levels",[])]
         if not choices and phase_only:
             raise PhaseUnavailable("No measured direct pulse in this direction can establish the independent rotor phase.")
         if not choices:
@@ -329,7 +363,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         strongest=max(p["level"] for p in choices)
         # A phase change needs only a fraction of a motor turn. For a larger transit,
         # use the strongest recorded working pulse; within the interval use the smallest.
-        level=min(p["level"] for p in choices) if phase_only else strongest
+        level=min(p["level"] for p in choices) if phase_only or shifting else strongest
         if phase_only and any(p["level"]==phase_level for p in choices):
             # Use the current candidate, already sustained in this direction.
             level=phase_level
@@ -340,21 +374,24 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         excursion=max([excursion,*earlier])
         reserve=2+2*excursion
         room=run.hi-observed_high if direction>0 else observed_low-run.lo
-        if phase_only:
+        if phase_only or shifting:
             room=min(observed_low-run.lo,run.hi-observed_high)
         if room<reserve:
             raise RangeRejected(f"Only {room} counts of approved travel from {pos} for preparation; "
                                 f"the measured direct pulse needs {reserve}.")
         target_distance=max(1,abs((low+high)/2-pos))
         width=max(20,min(PULSE_MS,math.ceil(PULSE_MS*min(1.,target_distance/max(1,excursion)))))
-        if phase_only or stationary_approaches:
+        if phase_only or stationary_approaches or shifting:
             width=PULSE_MS
         trial=dict(series=label,attempt=index+1,level=level,physical_sign=direction,width_ms=width,
                    released_start_counts=pos,start_motor_raw=rest["motor_phase"],accepted_interval_counts=list(allowed),
                    preferred_interval_counts=list(bounds),observed_start_range=[observed_low,observed_high],
                    required_preparation_room_counts=reserve)
+        if shifting:
+            trial["purpose"]="change_released_rotor_phase"
         attempts.append(trial)
         def before(guard,zero):
+            check_deadline()
             check_errors(run,guard.errors)
             if ((zero["pwm_seq"],zero["pwm_tick"])!=(rows[-1]["pwm_seq"],rows[-1]["pwm_tick"])
                     or abs(delta(zero["rotor"],rows[-1]["rotor"]))>max(8,4*noise+4)
@@ -364,7 +401,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
             if direct_native_frame(run):
                 origins.extend((raw-run.output_zero)%4096 for raw in (guard.raw_origin,zero["output_raw"]))
             available=run.hi-max(origins) if direction>0 else min(origins)-run.lo
-            if phase_only:
+            if phase_only or shifting:
                 available=min(run.hi-max(origins),min(origins)-run.lo)
             if available<reserve:
                 raise RangeRejected(f"New ARM origin {guard.origin} has only {available} counts for direct preparation.")
@@ -395,13 +432,40 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                              abs(encoder_health.difference(r["output_raw"],zero["output_raw"],4096)),
                              math.ceil(abs(delta(r["rotor"],zero["rotor"]))/MOTOR_COUNTS_PER_OUTPUT_COUNT))
                          for r in samples+rows))
+        if shifting:
+            margin=max(8,4*noise+4)
+            separated=min(phase_separation(rest["motor_phase"],ref) for ref in shift_from)
+            trial["released_phase_separation_counts"]=separated
+            if response["signed_motor_travel"]<=margin or separated<=margin:
+                raise RangeRejected(f"The phase-change pulse ended at {rest['native']} with {separated} motor counts "
+                                    f"of separation (more than {margin} needed); required clearance {allowed[0]} to {allowed[1]}.")
+            shift_from=[]
+            stationary_approaches=0
+            continue
         if free_phase and not phase_only and not in_launch(observed_start(rest),allowed,previous,noise):
             negligible=(not response["output_advanced"] and
                         response["signed_motor_travel"]<=max(8,4*noise+4))
             stationary_approaches=stationary_approaches+1 if negligible else 0
             if stationary_approaches>=2:
-                raise RangeRejected(f"Two measured {level/10:g}% PWM preparations could not move the released "
-                                    f"shaft from {pos} into the native clearance interval {low} to {high}.")
+                stalled=attempts[-2:]
+                if recover_transit and index<11:
+                    match=nearby_working_preparation(attempts[:-2],stalled,rest,noise)
+                    if match and not phase_retry_used and not shift_used:
+                        phase_retry_used=True
+                        trial["phase_retry_basis"]=dict(series=match["series"],attempt=match["attempt"],
+                            start_motor_raw=match["start_motor_raw"],signed_motor_travel=match["signed_motor_travel"],
+                            released_start_counts=match["released_start_counts"],signed_output_travel=match["signed_output_travel"])
+                        # Keep the last failed probe: one more recoil then triggers a phase change.
+                        stationary_approaches=1
+                        continue
+                    if not shift_used and index<10:
+                        shift_used=True
+                        shift_from=[t[k] for t in stalled for k in ("start_motor_raw","end_motor_raw")]
+                        continue
+                raise RangeRejected(f"Direct preparation ended at {rest['native']}; the last {level/10:g}% pulse "
+                                    f"moved the motor {response['powered_motor_peak_ticks']} ticks under drive, retained "
+                                    f"{response['signed_motor_travel']} ticks and {response['signed_output_travel']} output counts. "
+                                    f"The required clearance interval is {allowed[0]} to {allowed[1]}.")
 
 
 def preparation_response(zero,samples,released,sign,level,noise):
