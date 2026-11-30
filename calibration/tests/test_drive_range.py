@@ -49,6 +49,8 @@ class DriveRangeTests(unittest.TestCase):
                 self.assertFalse(drive_range.assess(*frames(50,sign,travel),50,sign)["working"])
             with self.assertRaisesRegex(drive_range.RangeRejected,"direction"):
                 drive_range.assess(*args,50,-sign)
+            with self.assertRaisesRegex(drive_range.RangeRejected,"persistently opposite"):
+                drive_range.assess(*frames(50,sign,lambda ms:-20*ms),50,sign)
             with self.assertRaisesRegex(drive_range.RangeRejected,"three parts"):
                 drive_range.assess(args[0],args[1][:5],50,sign)
 
@@ -87,6 +89,56 @@ class DriveRangeTests(unittest.TestCase):
         probes=run.metrics["drive_range"]["probes"]
         self.assertEqual([p["repeat"] for p in probes if p["level"]==45 and p["physical_sign"]==1],[1,2,3,4])
         self.assertEqual(len([p for p in probes if p["level"]==60]),4)
+
+    def test_4967696_failed_third_start_never_requests_a_fourth_phase_at_that_level(self):
+        # Actual two late MT increments from each of the six recorded 3.5% starts.
+        evidence={(1,1):(136,21),(1,-1):(29,21),(2,-1):(15,29),(2,1):(244.5,57),
+                  (3,1):(207,83),(3,-1):(-3,0)}
+        run=SimpleNamespace(cap=60,metrics={},progress=Mock())
+        def probe(run,level,sign,repeat,attempt=1):
+            if level==35:
+                increments=evidence[repeat,sign]
+                works=min(increments)>8
+            else:
+                works=level>=45
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=works,working=works)
+        with patch.object(drive_range,'probe',side_effect=probe):
+            self.assertEqual(min(drive_range.measure(run,Mock())),45)
+        results=run.metrics["drive_range"]
+        results35=[r for r in results["probes"] if r["level"]==35]
+        self.assertEqual(len(results35),6)
+        decisions={r["level"]:r for r in results["level_decisions"]}
+        self.assertEqual(decisions[35]["state"],"not_proven")
+        self.assertEqual(decisions[45]["completed"],dict(positive=4,negative=4))
+        self.assertEqual(decisions[60]["completed"],dict(positive=2,negative=2))
+
+    def test_phase_unavailable_requires_verified_healthy_release_and_full_qualification_higher(self):
+        def fake(run,level,sign,repeat,attempt=1):
+            if level==45 and repeat==4:
+                raise drive_range.PhaseUnavailable("Only 121 distinct phase counts.")
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=level>=45,working=level>=45)
+        run=Mock(cap=60,lo=10,hi=74,metrics={})
+        run.arm.return_value.read.return_value=b"DF\1"+bytes(37)
+        with patch.object(drive_range,'probe',side_effect=fake),patch.object(drive_range.device,'decode_snapshot',
+                        return_value=(None,dict(motor_errors=1,output_errors=0))):
+            self.assertEqual(min(drive_range.measure(run,Mock())),50)
+            run.check_drive_release.assert_called_once_with(10,74)
+            run.arm.return_value.read.assert_called_once_with(0xa0,40)
+            item=next(d for d in run.metrics["drive_range"]["level_decisions"] if d["level"]==45)
+            self.assertEqual((item["state"],item["completed"]),("not_proven",dict(positive=3,negative=3)))
+            run.arm.return_value.read.return_value=b"DF\1"+bytes(6)+b"\4"+bytes(30)
+            with self.assertRaisesRegex(drive_range.RangeRejected,"fault register"):
+                drive_range.measure(run,Mock())
+            run.arm.return_value.read.return_value=b"DF\1"+bytes(37)
+            run.check_drive_release.side_effect=ValueError("unconfirmed release")
+            with self.assertRaisesRegex(ValueError,"unconfirmed release"):
+                drive_range.measure(run,Mock())
+        def broken(run,level,sign,repeat,attempt=1):
+            if level==45 and repeat==4:
+                raise drive_range.RangeRejected("Motor went backwards under PWM.")
+            return fake(run,level,sign,repeat,attempt)
+        with patch.object(drive_range,'probe',side_effect=broken),self.assertRaisesRegex(drive_range.RangeRejected,"backwards"):
+            drive_range.measure(run,Mock())
 
     def test_rejection_before_any_dependent_guided_motion_or_setting(self):
         s=SimpleNamespace(lock=threading.RLock(),closed=threading.Event(),serial=None)

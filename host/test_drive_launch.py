@@ -84,6 +84,31 @@ class DriveLaunchTests(unittest.TestCase):
                 drive_range.prepare_launch(run,(115,120),"pwm-prepare-x",initial=rest(121,6000))
         run.recenter.assert_not_called()
 
+    def test_two_ineffective_released_phase_pulses_end_one_candidate_before_a_third(self):
+        # Observed MT sequence of the first two preparatory pulses in 4967696.
+        positions=[10363,10350,10350]
+        def rest(raw):
+            row=dict(native=1632,rotor=raw,output_raw=1717,pwm_seq=1,pwm_tick=100)
+            return [row],dict(native=1632,motor_phase=raw,released_output_counts=[1632,1632]),0
+        run=Mock(lo=1600,hi=1664,cap=60,metrics={"drive_range":{"probes":[
+            dict(level=n,working=True,physical_sign=-1,displacement_motor_counts=95,
+                 signed_output_travel_counts=0,start_excursion_counts=1) for n in (30,35)]}})
+        issued=[]
+        def pulse(run,level,sign,width,label,*,before):
+            i=len(issued)
+            issued.append(level)
+            zero=rest(positions[i])[0][-1]
+            guard=Mock(origin=1632,errors=dict(motor_errors=0,output_errors=0))
+            before(guard,zero)
+            rows=[dict(zero,applied_pwm=-level,rotor=zero["rotor"]-30*j,motor_tick=j*24000) for j in range(4)]
+            return guard,zero,rows,bytes(32)
+        prev=dict(start_motor_raw=10474,noise_counts=0)
+        with patch.object(drive_range,"released_pulse",side_effect=pulse), \
+             patch.object(drive_range,"measured_rest",side_effect=[rest(p) for p in positions[1:]]):
+            with self.assertRaisesRegex(drive_range.PhaseUnavailable,"124 motor counts apart"):
+                drive_range.prepare_launch(run,(1625,1637),"phase",previous=prev,initial=rest(positions[0]),phase_level=35)
+        self.assertEqual(issued,[35,35])
+
     def test_c69d5_powered_direction_is_distinguished_from_torque_off_recoil(self):
         # MT and raw AS from the two physical attempts at 6% PWM.
         for origin,motor,final in ((10465,[10461,10376,10282,10220,10198,10198],10330),

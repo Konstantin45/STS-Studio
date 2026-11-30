@@ -15,6 +15,10 @@ class RangeRejected(ValueError):
     """The direct drive could not demonstrate a usable range."""
 
 
+class PhaseUnavailable(RangeRejected):
+    """The independently released rotor phase could not be established for this PWM level."""
+
+
 class SparseProbe(RangeRejected):
     """The motor stopped on its hardware deadline but a measurement window was missed."""
 
@@ -127,6 +131,8 @@ def assess(rest,rows,level,sign):
     a,b,c=[statistics.median(x for _,x in window) for window in windows]
     threshold=max(8.,4*noise+4.)
     increments=[b-a,c-b]
+    if c < -threshold and max(increments) < -threshold:
+        raise RangeRejected("The motor moved persistently opposite to the measured signed PWM in both late intervals.")
     moved=max(a,b,c)>threshold
     # This fit observes the motor. Each late interval must resolve continued
     # movement above the stationary motor noise even below one output code.
@@ -178,7 +184,7 @@ def in_launch(rest,bounds,previous,noise):
             >=ROTOR_PHASE_SECTOR+noise+previous["noise_counts"])
 
 
-def prepare_launch(run,bounds,label,*,previous=None,initial=None):
+def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=None):
     """Use the achieved released pose, then bounded, independently recorded direct pulses only if needed."""
     low,high=bounds
     if not run.lo<=low<=high<=run.hi:
@@ -186,9 +192,16 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None):
     rows,rest,noise=initial or measured_rest(run,label+"-rest")
     attempts=run.metrics.setdefault("pwm_preparation",[])
     probes=run.metrics["drive_range"]["probes"]
+    slow_phase_pulses=0
     for index in range(13):
         if in_launch(rest,bounds,previous,noise):
             return rows,noise,rest["native"]
+        observed_low,observed_high=rest["released_output_counts"]
+        phase_only=previous is not None and low<=observed_low<=observed_high<=high
+        if phase_only and (slow_phase_pulses>=2 or index==12):
+            separation=phase_separation(rest["motor_phase"],previous["start_motor_raw"])
+            raise PhaseUnavailable(f"The released positions are {separation} motor counts apart; "
+                                   f"the independent phase requires {ROTOR_PHASE_SECTOR+noise+previous['noise_counts']:.0f}.")
         if index==12:
             raise RangeRejected(f"Direct preparation stopped after 12 pulses at {rest['native']}; "
                                 f"the required launch interval {low} to {high} or independent rotor phase was not reached.")
@@ -196,13 +209,14 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None):
         # Favor a movement into the middle. If only phase separation is needed,
         # use the side with available native room. The phase is measured again afterwards.
         direction=1 if pos<(low+high)/2 else -1
-        phase_only=low<=pos<=high and previous is not None
         # Within an approved interval a separately verified motor displacement can
         # shift rotor phase even below one output count. Reserve space on both sides.
         # For output repositioning require measured output motion in the intended direction.
         choices=[p for p in probes if p["working"] and p["physical_sign"]==direction
                  and p.get("displacement_motor_counts",0)>0
                  and (p.get("signed_output_travel_counts",0)>0 or phase_only)]
+        if not choices and phase_only:
+            raise PhaseUnavailable("No measured direct pulse in this direction can establish the independent rotor phase.")
         if not choices:
             raise RangeRejected(f"No measured direct pulse in direction {direction:+d} has demonstrated both "
                                 f"motor and output travel for preparation from {pos} into {low} to {high}.")
@@ -210,6 +224,9 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None):
         # A phase change needs only a fraction of a motor turn. For a larger transit,
         # use the strongest recorded working pulse; within the interval use the smallest.
         level=strongest if pos<low or pos>high else min(p["level"] for p in choices)
+        if phase_only and any(p["level"]==phase_level for p in choices):
+            # Use the current candidate, already sustained in this direction.
+            level=phase_level
         matched=[p for p in choices if p["level"]==level]
         excursion=max(p["start_excursion_counts"] for p in matched)
         earlier=[a["released_excursion_counts"] for a in attempts if a.get("physical_sign")==direction
@@ -245,6 +262,15 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None):
             raise RangeRejected("The preparation pulse had no measured applied drive.")
         rows,rest,noise=measured_rest(run,pulse_label+"-released")
         response=preparation_response(zero,samples,rows[-1],direction,level,noise)
+        if phase_only:
+            # With twelve attempts available, two negligible net displacements
+            # at this phase cannot establish separation at the observed rate.
+            needed=max(0,ROTOR_PHASE_SECTOR+noise+previous["noise_counts"]-
+                       phase_separation(trial["start_motor_raw"],previous["start_motor_raw"]))
+            negligible=abs(response["signed_motor_travel"])*max(1,12-index)<needed
+            slow_phase_pulses=slow_phase_pulses+1 if negligible else 0
+        else:
+            slow_phase_pulses=0
         trial.update(released_end_counts=rest["native"],end_motor_raw=rest["motor_phase"],
                      **response,stop_tick=int.from_bytes(status[24:28],"little"),
                      released_excursion_counts=max([abs(r["native"]-guard.origin) for r in samples+rows]))
@@ -288,7 +314,7 @@ def threshold_start(run,level,sign,repeat,label):
         previous=next((p for p in reversed(probes) if (p["level"],p["physical_sign"],p["repeat"])==(level,sign,3)),None)
         if previous is None:
             raise RangeRejected("The first offset rotor phase is missing for this direction.")
-    rows,noise,achieved=prepare_launch(run,bounds,"pwm-prepare-"+label,previous=previous,initial=initial)
+    rows,noise,achieved=prepare_launch(run,bounds,"pwm-prepare-"+label,previous=previous,initial=initial,phase_level=level)
     return rows,noise,achieved,bounds,previous
 
 
@@ -340,7 +366,7 @@ def probe(run,level,sign,repeat,attempt=1):
         if not bounds[0]<=min(guard.origin,check["native"])<=max(guard.origin,check["native"])<=bounds[1]:
             raise RangeRejected("The released output moved outside the threshold approach interval before PWM.")
         if previous and phase_separation(check["motor_raw"],previous["start_motor_raw"])<ROTOR_PHASE_SECTOR+noise+previous["noise_counts"]:
-            raise RangeRejected("The final rotor acquisition did not confirm the offset phase separation before PWM.")
+            raise PhaseUnavailable("The final rotor acquisition did not confirm the independent phase before PWM.")
     guard,check,samples,_=released_pulse(run,level,sign,PULSE_MS,label,before=before)
     pulse_io=guard.pulse_io
     result=assess(rest,samples,level,sign)
@@ -362,6 +388,15 @@ def probe(run,level,sign,repeat,attempt=1):
     return result
 
 
+def confirm_range_release(run):
+    raw=run.check_drive_release(run.lo,run.hi)
+    _,errors=device.decode_snapshot(raw)
+    check_errors(run,errors)
+    status=run.arm().read(0xa0,40)
+    if len(status)!=40 or status[:3]!=b"DF\1" or status[9]:
+        raise RangeRejected("The released controller must confirm a clear fault register before testing another PWM level.")
+
+
 def measure(run,save):
     cap=min(60,run.cap)
     steps=sorted({*range(10,cap+1,5),cap})
@@ -373,16 +408,20 @@ def measure(run,save):
     run.metrics["drive_range"]=report
     save(report)
     common_floor=None
+    decisions=report["level_decisions"]=[]
     try:
         for level in steps:
             # Once the lower bound is proved, corroborate it at the independent upper bound.
             if level!=cap and common_floor is not None:
                 continue
             passed={s:[] for s in directions}
-            for repeat in (1,2,3,4):
+            target_repeats=2 if level==cap else 4
+            reason=None
+            for repeat in range(1,target_repeats+1):
+                if repeat>=3 and any(not row["working"] for group in passed.values() for row in group):
+                    reason="A measured start did not sustain motion. No further phase test is needed at this PWM."
+                    break
                 if repeat==3:
-                    if level==cap or not all(r["working"] for group in passed.values() for r in group):
-                        break
                     report["max_probes"]+=4
                 for sign in ((1,-1) if repeat%2 else (-1,1)):
                     report.update(current_pwm=level,physical_sign=sign,repeat=repeat)
@@ -392,22 +431,39 @@ def measure(run,save):
                         try:
                             measured=probe(run,level,sign,repeat,attempt)
                             break
+                        except PhaseUnavailable as exc:
+                            if repeat!=4 or level==cap:
+                                raise
+                            confirm_range_release(run)
+                            reason=str(exc)
+                            break
                         except (SparseProbe, PulseExpired) as exc:
                             report.setdefault("discarded_probes",[]).append(
                                 dict(level=level,sign=sign,repeat=repeat,attempt=attempt,reason=str(exc)))
                             save(report)
                             if attempt==2:
                                 raise
+                    if reason:
+                        break
                     report["probes"].append(measured)
                     passed[sign].append(measured)
                     save(report)
+                    if repeat>=3 and not measured["working"] and level!=cap:
+                        reason="The offset start did not sustain motion in both late intervals."
+                        break
+                if reason:
+                    break
+            joint_pass=all(len(pair)==target_repeats and all(r["working"] for r in pair) for pair in passed.values())
+            decisions.append(dict(level=level,state="qualified" if joint_pass else "not_proven",reason=reason or
+                ("All required signed starts sustained motion." if joint_pass else "Motion was not sustained in both directions."),
+                completed={directions[sign]:len(rows) for sign,rows in passed.items()}))
+            save(report)
             for sign,key in directions.items():
                 if onset[key] is None and all(r["moved"] for r in passed[sign]):
                     onset[key]=level
                 if sustained[key] is None and all(r["working"] for r in passed[sign]):
                     sustained[key]=level
-            joint_pass=all(r["working"] for pair in passed.values() for r in pair)
-            if joint_pass and common_floor is None:
+            if joint_pass and level!=cap and common_floor is None:
                 common_floor=level
             if level==cap and not joint_pass:
                 raise RangeRejected("Both directions must sustain motion in both repeats at the allowed PWM ceiling.")
