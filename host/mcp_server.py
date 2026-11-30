@@ -88,6 +88,7 @@ SPECS = {
             "id": INTEGER,
             "uid": STRING,
             "guided": {"type":"boolean"},
+            "chain_id": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Continue or locally retest within this calibration chain. Use the chain_id returned by its full Start or local Preflight; only accepted prerequisites from that chain are reused."},
             "step_mode": {"type":"string","enum":["automatic","manual"],"description":"Pause with torque released after each stage for inspection and an explicit decision."},
             "resume_drive_run": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Reuse a complete direct-PWM recording from an interrupted recent full wizard on this bare servo. Requires keep_sensor_settings and preparation confirmation."},
             "output_only": {"type":"boolean","description":"Run only the AS5600 output correction in the guided wizard. Requires full_turn_output and ready."},

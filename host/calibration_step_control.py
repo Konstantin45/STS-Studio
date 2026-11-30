@@ -46,10 +46,24 @@ def record_basis(run,regs):
 _read_record=local_evidence.read
 
 
+def _input_chain(run):
+    chain=getattr(run,"chain_id",None) or run.args.get("chain_id")
+    # A newly created root's metadata is not an explicit request to reuse a
+    # previous chain. Preserve legacy resume requests without a chain argument.
+    return None if (chain==getattr(run,"id",None) and run.args.get("resume_drive_run")
+                    and not run.args.get("chain_id")) else chain
+
+
+def same_chain(run,result):
+    """Explicit wizard chains cannot consume or be superseded by another attempt tree."""
+    chain=_input_chain(run)
+    return not chain or result.get("run_id")==chain or result.get("chain_id")==chain
+
+
 def _source(run,folder,result=None):
     if result is None:
         result=_read_record(folder,"result.json")
-    if (result.get("run_id")!=folder.name or result.get("id")!=run.node or result.get("uid")!=run.uid or
+    if (not same_chain(run,result) or result.get("run_id")!=folder.name or result.get("id")!=run.node or result.get("uid")!=run.uid or
             result.get("guided") is not True or result.get("fixture")!="bare" or
             result.get("state") not in ("completed","rejected","failed","stopped")):
         return None
@@ -227,7 +241,7 @@ def _saved_model(run,folders,sensor):
             continue
         result=_read_record(folder,"result.json")
         metrics=result.get("metrics",{})
-        if (result.get("uid")!=run.uid or result.get("id")!=run.node or result.get("fixture")!="bare" or
+        if (not same_chain(run,result) or result.get("uid")!=run.uid or result.get("id")!=run.node or result.get("fixture")!="bare" or
                 not result.get("guided") or metrics.get("prerequisite_rejection")):
             continue
         measured=_measured(result,{"range","drive"})
@@ -322,7 +336,7 @@ def _resumed_rotor_prefix(run,child,result,candidates,required,confirmed,sensor)
         raise ValueError("The parent recording must precede the resumed controller run.")
     for middle in candidates[candidates.index(child)+1:candidates.index(parent)]:
         recorded=_read_record(middle,"result.json")
-        if (recorded.get("uid")==run.uid and recorded.get("id")==run.node and
+        if (same_chain(run,recorded) and recorded.get("uid")==run.uid and recorded.get("id")==run.node and
                 not recorded.get("metrics",{}).get("prerequisite_rejection")):
             rows=_measured(recorded,set(inherited+["range","drive"]))
             _corroborate(run,middle,recorded,rows,confirmed,sensor)
@@ -370,7 +384,7 @@ def _latest_input(run,folders,key,sensor):
         if folder==run.directory or folder.resolve().parent!=root:
             continue
         result=_read_record(folder,"result.json")
-        if (result.get("uid")!=run.uid or result.get("id")!=run.node or result.get("fixture")!="bare"
+        if (not same_chain(run,result) or result.get("uid")!=run.uid or result.get("id")!=run.node or result.get("fixture")!="bare"
                 or not result.get("guided") or result.get("metrics",{}).get("prerequisite_rejection")):
             continue
         rows=_measured(result,{key})
@@ -410,19 +424,22 @@ def _filter_encoder_basis(run,folder,metrics,sensor):
 def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
     single=run.args.get("test_stage")
+    chain=_input_chain(run)
     order=getattr(run.guide,"sequence",SEQUENCE)
     if single=="backlash" and "backlash" not in order:
         index=order.index("returns")
         order=(*order[:index],"backlash",*order[index:])
     model_based_rotor=(single=="rotor" and getattr(run,"rotor_first",False))
     start=run.args.get("start_stage") or (single if single in PRECISION_STAGES or single=="controller" or model_based_rotor else None)
+    if chain and single in order and single!="preflight":
+        start=single
     resume=run.args.get("resume_drive_run")
     required=[]
     if start:
         required=[key for key in order[:order.index(start)] if key not in run.guide.steps
                   and (key not in PRECISION_STAGES or run.active.get(key))
                   and (key!="output_map" or run.args.get("full_turn_output"))
-                  and not (single=="controller" and key=="rotor")]
+                  and not (not chain and single=="controller" and key=="rotor")]
     sensor=None
     if ((start or single) and "encoders" not in run.guide.steps and run.metrics.get("commissioning_basis")
             and (set(run.guide.steps)-{"preflight","verify","fixed_output"})):
@@ -434,9 +451,9 @@ def require_prerequisites(run):
         except (OSError,ValueError):
             pass  # Missing evidence cannot confirm an older prerequisite.
     standalone_input=None
-    if single=="drive" and not resume:
+    if single=="drive" and not resume and not chain:
         standalone_input="range"
-    if single=="output_filter" and not run.args.get("keep_sensor_settings"):
+    if single=="output_filter" and not run.args.get("keep_sensor_settings") and not chain:
         from as5600_trial import HYST
         # Reading an already selected one-count setting is a stationary test.
         if type(sensor) is not int:
@@ -458,6 +475,7 @@ def require_prerequisites(run):
         run.gui_stage(single or start or "range")
         run.metrics["prerequisite_rejection"]=message
         action=(f" Run {STAGES[standalone_input][0]} first, then run {STAGES[single][0]} again." if standalone_input else
+                f" Complete the required stage in this calibration chain, then retry {STAGES.get(single or start,('calibration',))[0]}." if chain else
                 " Start calibration from Preflight to measure the required stages in order.")
         raise RangeRejected(message+action)
     root=run.directory.parent.resolve()
@@ -511,7 +529,7 @@ def require_prerequisites(run):
             result=_read_record(folder,"result.json")
         except read_error:
             continue
-        if (result.get("uid")!=run.uid or result.get("id")!=run.node or
+        if (not same_chain(run,result) or result.get("uid")!=run.uid or result.get("id")!=run.node or
                 result.get("fixture")!="bare" or not result.get("guided")):
             continue
         if result.get("metrics",{}).get("prerequisite_rejection"):
@@ -530,7 +548,7 @@ def require_prerequisites(run):
         resumed_prefix=(start=="rotor" and result["metrics"].get("resumed_drive")
                         and "encoders" not in {s["id"] for s in sequence})
         partial=bool(result.get("start_stage") and set(required)-{s["id"] for s in sequence} and not resumed_prefix)
-        sensor_source=(imported and result.get("test_stage")=="output_filter" and
+        sensor_source=((imported or chain) and result.get("test_stage")=="output_filter" and
                        required==["encoders","output_filter"])
         if ((result.get("test_stage") or result.get("stage")!="sequence") and not sensor_source
                 or partial or incomplete or (resume and folder.name!=resume)):
@@ -579,7 +597,7 @@ def require_prerequisites(run):
                 reject("The live output sensor settings differ from the verified parent recording.")
             continue
         encoder_parent=None
-        if sensor_source and not any(s.get("id")=="encoders" for s in sequence):
+        if sensor_source and "encoders" not in confirmed and not any(s.get("id")=="encoders" for s in sequence):
             # Single Hysteresis either tested a measured Encoders prerequisite or
             # only read the current configuration. In both cases retain the source
             # of the actual earlier shaft movements for the subsequent Gains check.
@@ -612,7 +630,7 @@ def require_prerequisites(run):
                 attempts.check_range(run,current_range["working_pwm"])
             except read_error as exc:
                 reject(str(exc))
-        if ordered!=required:
+        if [key for key in ordered if key not in confirmed]!=[key for key in required if key not in confirmed]:
             reject("Earlier stages were not verified in commissioning order.")
         # New calculations consume independently accepted newer measurements;
         # matching a historical numerical value is not an acceptance criterion.
@@ -622,7 +640,8 @@ def require_prerequisites(run):
             run.metrics["prerequisite_source"]["model_run_id"]=confirmed["drive"][0].name
         if imported:
             source,run.drive_model,run.drive_periods=imported
-            stage_sources={k:source.name if k in ("range","drive") else folder.name for k in original_required}
+            stage_sources=dict(run.metrics["prerequisite_source"]["stage_sources"])
+            stage_sources.update({k:source.name for k in ("range","drive") if k in original_required})
             model_evidence=_read_record(source,"result.json")["metrics"].get("prerequisite_source",{}).get("stage_sources",{})
             if "range" in stage_sources and "range" in model_evidence:
                 stage_sources["range"]=model_evidence["range"]
@@ -640,20 +659,49 @@ def require_prerequisites(run):
         if start=="drive" and "range" not in run.guide.steps:
             if fresh_range:
                 source,run.metrics["drive_range"]=fresh_range
-                run.metrics["prerequisite_source"]["stage_sources"]={
-                    key:source.name if key=="range" else folder.name for key in original_required}
+                run.metrics["prerequisite_source"]["stage_sources"]["range"]=source.name
             else:
                 run.metrics["drive_range"]=local_evidence.measured_range(folder,result,run.cap)
         if start=="output_filter" and "encoders" not in run.guide.steps:
             run.metrics["encoder_health"]=copy.deepcopy(metrics["encoder_health"])
         if "encoders" in required and not bytes.fromhex(run.active["payload_hex"])[1]:
-            run.metrics["prerequisite_source"]["encoder_moves"]=metrics.get("encoder_health",{}).get("moves",[])
+            evidence=confirmed.get("encoders",(folder,metrics))[1]
+            run.metrics["prerequisite_source"]["encoder_moves"]=evidence.get("encoder_health",{}).get("moves",[])
         from calibration_history import record_prerequisite_steps
         record_prerequisite_steps(run)
         return
     if resume:
         reject("The motor recording lacks matching firmware, sensor settings or verified profile.")
-    first=STAGES[required[0]][0]
+    if chain and all(key in confirmed for key in required):
+        # A chain can be built one local test at a time. Each receipt above has
+        # independently passed its identity, setup, release and quality checks;
+        # an unrelated historical full run is neither needed nor permitted.
+        sources={key:confirmed[key][0].name for key in required}
+        if imported:
+            source,run.drive_model,run.drive_periods=imported
+            sources.update({key:source.name for key in ("range","drive") if key in original_required})
+            domain=run.metrics.get("model_operating_domain",{})
+            if "range" in sources and domain.get("range_run_id"):
+                sources["range"]=domain["range_run_id"]
+        if fresh_range:
+            source,run.metrics["drive_range"]=fresh_range
+            sources["range"]=source.name
+        run.metrics["prerequisite_source"]=dict(run_id=chain,stages=original_required,
+            stage_sources=sources,output_sensor_configuration=sensor,
+            confirming_runs={key:value[0].name for key,value in confirmed.items()})
+        if imported:
+            run.metrics["prerequisite_source"]["model_run_id"]=imported[0].name
+        if "encoders" in confirmed:
+            health=confirmed["encoders"][1]["encoder_health"]
+            if start=="output_filter":
+                run.metrics["encoder_health"]=copy.deepcopy(health)
+            if not bytes.fromhex(run.active["payload_hex"])[1]:
+                run.metrics["prerequisite_source"]["encoder_moves"]=health.get("moves",[])
+        from calibration_history import record_prerequisite_steps
+        record_prerequisite_steps(run)
+        return
+    missing=[key for key in required if key not in confirmed]
+    first=STAGES[(missing or required or original_required)[0]][0]
     reject(f"No commissioning record verifies {first} and the required stages on this servo configuration.")
 
 

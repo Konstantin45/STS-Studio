@@ -45,6 +45,7 @@ def reuse_record(metrics):
 def record_prerequisite_steps(run):
     """Copy display evidence only after the service verified the exact prerequisite chain."""
     from wizard_evidence import attach
+    from calibration_step_control import same_chain
     source = run.metrics.get("prerequisite_source") or {}
     rows = []
     for key in source.get("stages", []):
@@ -55,7 +56,7 @@ def record_prerequisite_steps(run):
             continue
         try:
             result = json.loads((run.directory.parent/origin/"result.json").read_bytes())
-            if result.get("uid") != run.uid or result.get("id") != run.node or result.get("run_id") != origin:
+            if not same_chain(run,result) or result.get("uid") != run.uid or result.get("id") != run.node or result.get("run_id") != origin:
                 continue
             step = next((s for s in result.get("steps", []) if s.get("id") == key), None)
             if not step or step.get("state") not in ("completed", "verified", "retained"):
@@ -81,7 +82,7 @@ def record_prerequisite_steps(run):
             continue
         try:
             result = json.loads(path.read_bytes())
-            if result.get("uid") != run.uid or result.get("id") != run.node or not result.get("guided"):
+            if not same_chain(run,result) or result.get("uid") != run.uid or result.get("id") != run.node or not result.get("guided"):
                 continue
             metrics = result.get("metrics", {})
             if metrics.get("prerequisite_rejection") or _unmeasured_filter_archive_failure(run,path.parent,result,sensor):
