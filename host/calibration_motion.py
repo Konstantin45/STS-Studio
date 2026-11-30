@@ -93,6 +93,7 @@ class Motion:
         self.last_renewal = 0
         self.snapshot_host_times = None
         self.last_snapshot = None
+        self.last_good_sample = None
         self.segment = None
         self.arm_deadline = None
         self.check_stop_owner = False
@@ -302,6 +303,12 @@ class Motion:
             issued=time.monotonic()
             try:
                 status=self._exchange_guard(packet)
+            except device.STSReadError as exc:
+                from acquisition_recovery import status_alarm
+                interrupted=status_alarm(self,exc)
+                if interrupted is not None:
+                    raise interrupted from exc
+                raise
             finally:
                 if self.guard_io is not None:
                     self.guard_io.update(command_lock_requested_ns=lock_requested,command_lock_acquired_ns=lock_acquired)
@@ -312,6 +319,10 @@ class Motion:
         magic, result, token, seq, state, reason = struct.unpack_from("<3sBIHBB",status)
         if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state or reason:
             detail,event=self._guard_event(status,f"command {packet[0] if packet else '?'}",packet=packet,request_ns=request_ns)
+            from acquisition_recovery import sensor_error
+            interrupted=sensor_error(self,event)
+            if interrupted is not None:
+                raise interrupted
             if (magic == b"SM\x01" and token == self.token and state == 4 and reason == 2 and seq > 0
                     and ((result == 4 and seq == self.seq - 1) or (result == 0 and seq == self.seq))):
                 if expected_state == 3 and event.get("deadline_kind")=="command":
@@ -418,21 +429,38 @@ class Motion:
             if self.port is not self.session.serial:
                 raise OSError("Connection lost. The device lease must expire before another run")
             if self.check_stop_owner:
-                status=device.read_registers(self.port,self.node,0xa5,32)
+                try:
+                    status=device.read_registers(self.port,self.node,0xa5,32)
+                except device.STSReadError as exc:
+                    from acquisition_recovery import released_alarm_data
+                    status=released_alarm_data(self,exc,0xA5,32)
                 if len(status)!=32 or status[:3]!=b"SM\1":
                     raise OSError("Could not verify the owner before releasing the calibration lease")
                 if int.from_bytes(status[4:8],"little")!=self.token:
                     self.armed=False
                     return  # STOP is device-wide, regardless of the token it carries.
-            status=self._exchange_guard(struct.pack("<BI",5,self.token))
-            if status[:4]!=b"SM\1\0" or status[10] not in (0,4) or device.read_registers(self.port,self.node,40,1)!=b"\0":
+            try:
+                status=self._exchange_guard(struct.pack("<BI",5,self.token))
+            except device.STSReadError as exc:
+                from acquisition_recovery import released_alarm_data
+                status=released_alarm_data(self,exc,0xA5,32)
+            try:
+                torque=device.read_registers(self.port,self.node,40,1)
+            except device.STSReadError as exc:
+                from acquisition_recovery import released_alarm_data
+                torque=released_alarm_data(self,exc,40,1)
+            if status[:4]!=b"SM\1\0" or status[10] not in (0,4) or torque!=b"\0":
                 raise OSError("Torque release was not confirmed")
             self.release_receipt=status
         self.armed=False
 
     def __exit__(self, *exc):
+        from acquisition_recovery import AcquisitionInterrupted
+        self.acquisition_interruption=exc[1] if len(exc)>1 and isinstance(exc[1],AcquisitionInterrupted) else None
         try:
             self.release()
+            if len(exc)>1 and isinstance(exc[1],AcquisitionInterrupted):
+                exc[1].release_proof=self.release_receipt
         finally:
             if not self.defer_sample_archive:
                 self.flush_samples()
@@ -460,7 +488,24 @@ class Motion:
 
     def sample(self, label, goal, duty):
         sample_start=perf_counter_ns()
-        raw=self.read(0xa1,70)
+        try:
+            raw=self.read(0xa1,70)
+        except device.STSReadError as error:
+            if (error.node!=self.node or (error.address,error.length)!=(0xA1,70)
+                    or not error.data_reply or error.status!=2):
+                raise
+            raw=error.frame[5:-1]
+            device.decode_snapshot(raw)
+            if int.from_bytes(raw[44:48],'little')%16384!=int.from_bytes(raw[48:50],'little'):
+                raise error
+            from acquisition_recovery import AcquisitionInterrupted,delta
+            try:
+                self.record(raw,label,goal,duty,sample_started_ns=sample_start)
+            except AcquisitionInterrupted as interrupted:
+                if delta(interrupted.after['output_errors'],interrupted.before['output_errors'])==1:
+                    raise interrupted from error
+                raise error
+            raise error  # An alarm byte without a decoded +1 AS failure is not recoverable evidence.
         return self.record(raw,label,goal,duty,sample_started_ns=sample_start)
 
     def record(self, raw, label, goal, duty, passive=False, *, sample_started_ns=None):
@@ -506,9 +551,14 @@ class Motion:
             self.writer.writerow([label,goal,duty,*rec.values()])
         buffered=perf_counter_ns()
         if not passive and previous_errors is not None and errors!=previous_errors:
+            from acquisition_recovery import counter_error
+            interrupted=counter_error(self,getattr(self,'last_good_sample',None),rec,label) if issue is None else None
+            if interrupted is not None:
+                raise interrupted
             raise ValueError(f"Encoder acquisition error counters changed during {label} at device tick {tick}: "
                              f"{previous_errors} to {errors}.")
         self.errors=errors
+        self.last_good_sample=dict(rec)
         if issue:
             detail=dict(segment=label,passive=passive,canonical=canonical,relative=relative,origin=self.origin,
                         raw_origin=self.raw_origin,output_raw=angle,output_tick=ot,tick=tick,applied_pwm=pwm,
@@ -594,10 +644,21 @@ class Motion:
                     break
                 check_at=time.monotonic()+.1
         request_ns=perf_counter_ns()
-        status=self.read(0xa5,self.position_status_size)
+        try:
+            status=self.read(0xa5,self.position_status_size)
+        except device.STSReadError as exc:
+            from acquisition_recovery import status_alarm
+            interrupted=status_alarm(self,exc)
+            if interrupted is not None:
+                raise interrupted from exc
+            raise
         if (len(status)!=self.position_status_size or status[:4]!=b"SM\1\0" or status[10:12]!=b"\2\0"
                 or int.from_bytes(status[4:8],"little")!=self.token or int.from_bytes(status[8:10],"little")!=self.seq):
             detail,event=self._guard_event(status[:32],"position end",request_ns=request_ns)
+            from acquisition_recovery import sensor_error
+            interrupted=sensor_error(self,event)
+            if interrupted is not None:
+                raise interrupted
             if (event.get("token")==self.token and event["sequence"]==self.seq and event["result"]==0
                     and event["state"]==4 and event["reason"]==2 and event.get("deadline_kind")=="command"):
                 raise PositionLeaseExpired(f"The servo released its position lease during {label} ({detail}).",event)

@@ -11,6 +11,7 @@ import encoder_health
 from guided_calibration import record_recovery
 from calibration_motion import PulseExpired, direct_native_frame
 from calibration_attempts import AcquisitionIncomplete
+from acquisition_recovery import AcquisitionInterrupted
 
 
 class RangeRejected(ValueError):
@@ -172,6 +173,10 @@ def phase_separation(a,b):
 def check_errors(run,errors):
     pair=[errors["motor_errors"],errors["output_errors"]]
     first=run.metrics.setdefault("pwm_start_errors",pair)
+    if run.metrics.get('acquisition_epochs'):
+        from acquisition_recovery import current_errors
+        resolved=current_errors(run,dict(zip(('motor_errors','output_errors'),first)))
+        first=[resolved['motor_errors'],resolved['output_errors']]
     if first!=pair:
         raise RangeRejected(f"Encoder error counters changed between released PWM measurements: {first} to {pair}.")
 
@@ -994,13 +999,16 @@ def measure(run,save):
                             confirm_range_release(run)
                             reason=str(exc)
                             break
-                        except (SparseProbe, PulseExpired, LaunchPositionMiss) as exc:
+                        except (SparseProbe, PulseExpired, LaunchPositionMiss, AcquisitionInterrupted) as exc:
                             discarded=str(exc)
                             report.setdefault("discarded_probes",[]).append(
                                 dict(level=level,sign=sign,repeat=repeat,attempt=attempt,reason=str(exc)))
                             save(report)
                             if attempt==2:
                                 raise
+                            if isinstance(exc,AcquisitionInterrupted):
+                                from acquisition_recovery import recover
+                                recover(run,exc,f'range-{level}-{sign}-{repeat}-attempt-{attempt}')
                     if reason:
                         break
                     report["probes"].append(measured)

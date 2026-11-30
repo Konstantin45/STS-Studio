@@ -19,9 +19,9 @@ def publish(run, key, report):
         run.view[key] = copy.deepcopy(report)
 
 
-def rest_frames(run, label, seconds, observe=None):
+def rest_frames(run, label, seconds, observe=None, *, reader=None):
     """Acquire paired DS2 samples with the drive released, outside an A5 lease."""
-    reader = run.arm()
+    reader = run.arm() if reader is None else reader
     if reader.read(40, 1) != b"\0":
         raise ValueError("Release torque before recording the stationary encoders")
     regs = reader.read(0, 71)

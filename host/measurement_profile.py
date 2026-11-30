@@ -240,6 +240,9 @@ def carry_encoder_epoch(run,setup):
     else:
         source="released encoder check"
     from drive_range import check_errors
+    if run.metrics.get('acquisition_epochs'):
+        from acquisition_recovery import current_errors
+        expected=current_errors(run,expected)
     check_errors(run,expected)
     setup["record"]["counter_source"]=source
     setup["record"]["expected_errors"]=expected.copy()

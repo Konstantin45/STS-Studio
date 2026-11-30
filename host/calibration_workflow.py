@@ -20,6 +20,7 @@ import drive_range
 import calibration_history
 import profile_transactions as profiles
 from calibration_motion import CSV_FIELDS, Cancelled, InsufficientPulseRoom, Motion, PositionLeaseExpired, PulseExpired, ReturnSampleGap
+from acquisition_recovery import AcquisitionInterrupted
 
 from calibration import MotorFitRejected, motor_model, repeatability
 from calibration.controller import GAIN_NAMES, controller_gains
@@ -530,6 +531,13 @@ class Run:
                         raise
                     retry_reasons.append(str(exc))
                     self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
+                except AcquisitionInterrupted as exc:
+                    self.metrics.setdefault('discarded_drive_blocks',[]).append(dict(recording=series,reason=str(exc),kind=exc.kind))
+                    if attempt==2:
+                        raise
+                    from acquisition_recovery import recover
+                    recover(self,exc,series)
+                    retry_reasons.append(str(exc))
                 except PulseExpired:
                     # The guard has confirmed torque-off. Restart this level as a separate recording.
                     self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
@@ -1264,13 +1272,20 @@ class Run:
                 if self.staged_payload is not None:
                     self.expected_profile=self.staged_payload if preview else bytes.fromhex(self.active["payload_hex"])
                 result=self.returns(recording,reverse,endpoints_only=endpoints_only)
-            except (ReturnSampleGap,PositionLeaseExpired) as exc:
+            except (ReturnSampleGap,PositionLeaseExpired,AcquisitionInterrupted) as exc:
                 reason=str(exc) if attempt<3 else f"Matched return {label} stopped after {attempt} attempts. {exc}"
                 self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=reason,
-                    kind="return_sample_gap" if isinstance(exc,ReturnSampleGap) else "position_lease_expired"))
+                    kind="acquisition_interrupted" if isinstance(exc,AcquisitionInterrupted) else
+                         "return_sample_gap" if isinstance(exc,ReturnSampleGap) else "position_lease_expired"))
                 retry_reasons.append(reason)
                 if attempt==3:
+                    if isinstance(exc,AcquisitionInterrupted):
+                        exc.args=(reason,)
+                        raise
                     raise type(exc)(reason) from exc
+                if isinstance(exc,AcquisitionInterrupted):
+                    from acquisition_recovery import recover
+                    recover(self,exc,recording)
                 if isinstance(exc,PositionLeaseExpired):
                     # The motion guard verified torque off. Re-establish the
                     # initial approach before recording a whole new pair.
