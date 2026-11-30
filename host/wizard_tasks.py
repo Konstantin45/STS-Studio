@@ -169,6 +169,12 @@ def observations(metrics):
         event=metrics.get("commissioning",{}).get(key,{})
         if type(event.get("accepted")) is bool and type(event.get("generation")) is int:
             put(key,"compare","verified" if event["accepted"] else "retained",event.get("reason",""))
+            # A checkpoint is recorded only after its own profile commit/readback.
+            # Later stages may change the final generation or fail before final readback.
+            if (key=='rotor' and type(event.get('base_generation')) is int and
+                    event['generation']==event['base_generation']+int(event['accepted'])):
+                put(key,'stored','verified' if event['accepted'] else 'retained',
+                    f"Readback generation {event['generation']}.")
     if tuning.get("stored_gains") and tuning.get("state") in ("verified", "retained"):
         put("controller","stored",tuning["state"])
     capture=metrics.get("rotor_acquisition",{})

@@ -3,6 +3,7 @@ const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const {execFileSync} = require('node:child_process');
 
 const script = readFileSync(path.join(__dirname, '../static/calibration-guide.js'), 'utf8');
 const page = readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
@@ -10,6 +11,26 @@ const ids = new Set(Array.from(page.matchAll(/\bid="([^"]+)"/g), match => match[
 const verifiedChecks=(...keys)=>Object.fromEntries(keys.map(k=>[k,['verified','Read back in this run.']]));
 const preflightChecks=verifiedChecks('identity','range','guard');
 const encoderChecks=verifiedChecks('motor','output','moves');
+
+test('actual 41ad rotor checkpoint stays Complete after later output-map failure and readback changes',()=>{
+  const snapshot=JSON.parse(readFileSync(path.join(__dirname,'../testdata/rotor_41ad_checkpoint.json'),'utf8'));
+  // Exercise the real backend projection and then the UI's required-check gate.
+  const project=record=>JSON.parse(execFileSync('python',['-c',
+    'import sys,json; from wizard_evidence import attach; r=json.load(sys.stdin); r["steps"]=attach(r["steps"],r["metrics"],archived=True); print(json.dumps(r))'],
+    {cwd:path.join(__dirname,'../..'),env:{...process.env,PYTHONPATH:path.join(__dirname,'..')},input:JSON.stringify(record),encoding:'utf8'}));
+  for (const generation of [14,15,null]) {
+    const record=structuredClone(snapshot);
+    record.metrics.device_readback=generation===null?{}:{...record.metrics.device_readback,generation};
+    const {device,render,stageButton,selectStage,el}=fixture();
+    device.uid=record.uid;
+    render(project(record),false);
+    assert.equal(stageButton('Rotor map').children[2].textContent,'Complete');
+    assert.equal(stageButton('Output map').children[2].textContent,'Rejected');
+    assert.equal(stageButton('Returns').children[2].textContent,'Not run');
+    selectStage('Rotor map');
+    assert.match(el('wizard-tasks').children.map(row=>row.textContent || row.children.map(c=>c.textContent).join(' ')).join('|'),/Read saved rotor map/);
+  }
+});
 
 
 function stoppedChain(render,stage) {

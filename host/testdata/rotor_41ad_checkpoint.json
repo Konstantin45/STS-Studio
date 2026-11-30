@@ -1,0 +1,86 @@
+{
+  "uid": "564a574c30343107484b3735",
+  "run_id": "41ad9adad01a43b3849422bdcfdacd5b",
+  "stage": "sequence",
+  "guided": true,
+  "state": "failed",
+  "current_stage": "output_map",
+  "sequence": [
+    "preflight",
+    "encoders",
+    "output_filter",
+    "range",
+    "drive",
+    "rotor",
+    "controller",
+    "observer",
+    "trajectory_feedforward",
+    "output_map",
+    "returns",
+    "verify"
+  ],
+  "message": "Servo rejected ARM as UNHEALTHY (6), state 4, previous stop reason 1. Inspect fresh encoder samples, alarms and pending native motion.",
+  "steps": [
+    {
+      "id": "rotor",
+      "state": "completed"
+    },
+    {
+      "id": "output_map",
+      "state": "failed"
+    },
+    {
+      "id": "returns",
+      "state": "not_run"
+    },
+    {
+      "id": "verify",
+      "state": "not_run"
+    }
+  ],
+  "metrics": {
+    "commissioning": {
+      "rotor": {
+        "base_generation": 13,
+        "generation": 14,
+        "accepted": true,
+        "reason": "Committed and verified generation 14"
+      }
+    },
+    "rotor_acquisition": {
+      "profile_restored": true,
+      "incumbent_generation": 13,
+      "incumbent_map_percent": 100,
+      "attempts": [
+        {
+          "prefix": "rotor",
+          "state": "captured",
+          "verified_segments": 8,
+          "gains": [
+            11,
+            1,
+            10
+          ]
+        }
+      ]
+    },
+    "rotor_coverage": {
+      "passed": true,
+      "reason": "Every training and holdout bin reached the minimum sample count."
+    },
+    "device_readback": {
+      "torque": 0,
+      "lock": 1,
+      "alarm": 0,
+      "generation": 14,
+      "map_percent": 100,
+      "purpose": "after_interruption"
+    },
+    "output_correction": {
+      "state": "candidate",
+      "local_returns": {
+        "state": "incomplete"
+      }
+    }
+  }
+}
