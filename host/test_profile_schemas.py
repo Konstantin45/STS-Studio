@@ -47,6 +47,33 @@ def read_banks(payload, flags=127, schema=2, mask=3, encoder_support=0):
 
 
 class ProfileSchemaTests(unittest.TestCase):
+    def test_model_gains_and_independent_feedforward_round_trip(self):
+        base = bytearray(extended())
+        base[7] = 1
+        plant = dict(decay_q4=320,input_gain_q4=800,speed_limit_counts_s=85,pwm_min=45,pwm_max=60)
+        gains = dict(kx_q15=5000,kv_q8=4000,kd_q1=80)
+        ff = profiles.with_precision_feature(base,'trajectory_feedforward',dict(plant,feedforward_limit_pwm=30))
+        self.assertEqual((len(ff),ff[0],ff[7]),(446,4,33))
+        obs = profiles.with_precision_feature(ff,'observer',dict(plant,**gains))
+        self.assertEqual(obs[7],49)
+        full = profiles.with_precision_feature(obs,'backlash',dict(slack_q8=220,force_threshold_pwm=5,takeup_rate_counts_s=4))
+        self.assertEqual(full[7],113)
+        with patch.object(profiles,'read_registers',side_effect=read_banks(full,schema=4,mask=127,encoder_support=80)):
+            report = profiles._read(object(),1)
+        self.assertTrue(report['backlash'] and report['parameters']['backlash'])
+        self.assertEqual(report['parameters']['observer_model']['kx_q15'],5000)
+        self.assertEqual(report['payload_hex'],full.hex())
+        self.assertEqual(profiles.convert(full,2),base)
+        with self.assertRaisesRegex(ValueError,'previous motor model'):
+            profiles.with_precision_feature(full,'trajectory_feedforward',dict(plant,pwm_min=40,feedforward_limit_pwm=30))
+        with self.assertRaisesRegex(ValueError,'requires the motion observer'):
+            profiles.with_precision_feature(ff,'backlash',dict(slack_q8=220,force_threshold_pwm=5,takeup_rate_counts_s=4))
+        # An explicitly disabled observer must be requalified after a plant change.
+        inactive = bytearray(full)
+        inactive[7]=1
+        replaced=profiles.with_precision_feature(inactive,'trajectory_feedforward',dict(plant,pwm_min=40,feedforward_limit_pwm=30))
+        self.assertEqual(profiles._parameters(replaced)['observer_model']['kx_q15'],0)
+
     def test_failed_a3_read_preserves_the_a4_operation_and_offset(self):
         with patch.object(profiles,"send_write") as send,patch.object(profiles,"_status",
                 side_effect=ValueError("READ 0xA3, status-only reply")),patch.object(

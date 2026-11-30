@@ -68,15 +68,27 @@ const ControllerSettings = (() => {
       const p=r.precision;
       if (r.precision_error) rows.push(['Precision status readback',r.precision_error]);
       for (const [bit,label,key] of [[1,'Motor position and output bias','motor_position'],[2,'Velocity feedforward','velocity_feedforward'],
-        [4,'Output-angle correction','output_correction'],[8,'Motor drive model','drive_compensation']]) {
+        [4,'Output-angle correction','output_correction'],[8,'Motor drive model','drive_compensation'],
+        [16,'Motion observer','observer'],[32,'Trajectory feedforward','trajectory_feedforward'],
+        [64,'Reversal compensation','backlash']]) {
         const val=!(supported&bit) ? 'Unavailable on this firmware' : !p ? 'Status unavailable' :
           p.active_flags&bit ? 'Regulating' : p.configured_flags&bit ? 'Enabled · inactive' : 'Off';
         rows.push([label,val]);
         if (supported&bit) rows.push([label+' · saved',saved ? (saved[key] ? 'Enabled' : 'Off') : 'Unavailable']);
       }
+      const sample=r.observer_sample;
+      const observed=Boolean(sample && (sample.motor_tick || sample.direction_flags));
+      const format=(value)=>Number(value.toFixed(2)).toString();
+      const modelRows=[];
+      if (r.observer_error) modelRows.push(['Observer readback',r.observer_error]);
+      if (observed && (p?.configured_flags & 16)) modelRows.push(
+        ['Last estimated speed',format(sample.speed_counts_s)+' counts/s'],
+        ['Last estimated disturbance',sample.disturbance_counts_s2+' counts/s²']);
+      if (observed && (p?.configured_flags & 32)) modelRows.push(['Last trajectory feedforward',sample.feedforward_pwm+' PWM']);
+      if (observed && (p?.configured_flags & 64)) modelRows.push(['Last reversal correction rate',format(sample.takeup_counts_s)+' counts/s']);
       fields($('precision-status'),p ? [['Output bias',p.bias_counts+' counts'],
         ['Applied feedforward',p.feedforward_pwm+' PWM'],['Output tracking error',p.tracking_error_counts+' counts'],
-        ['Saturation',p.saturated ? 'Yes' : 'No'],['Motor updates',p.motor_updates]] : []);
+        ['Saturation',p.saturated ? 'Yes' : 'No'],['Motor updates',p.motor_updates],...modelRows] : modelRows);
     }
     fields($('controller-values'),rows);
     $('native-coefficients').hidden=!showNative;

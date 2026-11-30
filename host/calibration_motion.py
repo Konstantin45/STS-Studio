@@ -475,7 +475,7 @@ class Motion:
         payload = setup["payload"] if setup else getattr(self.run,"expected_profile",None)
         if payload is None and getattr(self.run,"active",None):
             payload = bytes.fromhex(self.run.active["payload_hex"])
-        corrected=bool(payload and payload[0] == 3 and payload[1] and payload[7] & 4)
+        corrected=bool(payload and payload[0] >= 3 and payload[1] and payload[7] & 4)
         persistent_zero=corrected or getattr(self,"output_comparison",False)
         if persistent_zero:
             from calibration_models import corrected_native

@@ -37,8 +37,8 @@ def _check_target_profile(build_id, digest, archive):
     payload = bytes.fromhex(archive["payload_hex"])
     schema = payload[0]
     if target is None:
-        if schema == 3:
-            raise ValueError("Target support for the active schema 3 is unknown. Choose a registered build "
+        if schema >= 3:
+            raise ValueError(f"Target support for the active schema {schema} is unknown. Choose a registered build "
                              "or save the profile and explicitly convert it to a compatible schema first.")
         return
     maximum = target["max_profile_schema"]

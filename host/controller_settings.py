@@ -1,4 +1,5 @@
 """Inspect controller selection, runtime overrides and stored settings without actuating the servo."""
+import struct
 from device import profile_support, read_registers
 from profile_transactions import _read, _precision
 
@@ -57,4 +58,15 @@ def read(session, node):
                     result["precision"] = _precision(port, node, allow_alarm_status=True)
                 except (ValueError, OSError) as exc:
                     result["precision_error"] = str(exc)
+    if result["precision_mask"] & 16:
+        try:
+            raw = read_registers(port, node, 0xac, 32, allow_alarm_status=True)
+            tag, flags, x, v, d, ff, takeup, tick, pwm, domain, saturated = struct.unpack("<3sBiiiiiIhBB",raw)
+            if tag != b'OB\x01' or flags & ~63 or max(domain,saturated) > 1:
+                raise ValueError("Unrecognized motion observer readback.")
+            result["observer_sample"] = dict(motor_tick=tick, position_offset_counts=x/65536, speed_counts_s=v/256,
+                disturbance_counts_s2=d, feedforward_pwm=ff, takeup_counts_s=takeup/16, applied_pwm=pwm,
+                in_model_range=bool(domain), saturated=bool(saturated), direction_flags=flags)
+        except (OSError, ValueError, struct.error) as exc:
+            result["observer_error"] = str(exc)
     return result

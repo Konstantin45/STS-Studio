@@ -297,7 +297,7 @@ def rotor_profile_plots(record, archives, final_generation):
         plots.append(chart)
     output, drive = [], []
     for label, generation, payload in profiles:
-        if payload[0] != 3:
+        if payload[0] < 3:
             continue
         name = label + (f" · g{generation}" if generation is not None else "")
         output_knots = struct.unpack_from("128b",payload,272)
@@ -460,7 +460,7 @@ def replay_output_sectors(directory, before, candidate, scores):
 
     baseline = bytes.fromhex(before["payload_hex"])
     proposed = bytes.fromhex(candidate["payload_hex"])
-    if len(proposed) != 424 or not proposed[7] & 4:
+    if len(proposed) < 424 or not proposed[7] & 4:
         raise ValueError("The archived candidate contains no active output table")
     previous = [n/4 for n in struct.unpack_from("128b",baseline,272)] if baseline[7]&4 else None
     captures = {0:[], 1:[]}

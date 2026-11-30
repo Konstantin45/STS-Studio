@@ -10,7 +10,19 @@ COMMANDS = ("profile_read", "profile_apply", "profile_rollback")
 SIZE = 264
 EXTENDED_SIZE = SIZE + 8
 MODEL_SIZE = 424
-SIZES = {1: SIZE, 2: EXTENDED_SIZE, 3: MODEL_SIZE}
+OBSERVER_MODEL = struct.Struct("<4H8B3H")
+SIZES = {1: SIZE, 2: EXTENDED_SIZE, 3: MODEL_SIZE, 4: MODEL_SIZE + OBSERVER_MODEL.size}
+FEATURE_MASKS = {1: 0, 2: 3, 3: 15, 4: 127}
+MODEL_FIELDS = ("decay_q4", "input_gain_q4", "speed_limit_counts_s", "slack_q8", "pwm_min",
+                "pwm_max", "reserved_gain", "feedforward_limit_pwm", "force_threshold_pwm",
+                "takeup_rate_counts_s", "reserved0", "reserved1", "kx_q15", "kv_q8", "kd_q1")
+PLANT_FIELDS = ("decay_q4", "input_gain_q4", "speed_limit_counts_s", "pwm_min", "pwm_max")
+GAIN_FIELDS = ("kx_q15", "kv_q8", "kd_q1")
+PRECISION_FEATURES = {
+    "observer": (16, PLANT_FIELDS + GAIN_FIELDS),
+    "trajectory_feedforward": (32, PLANT_FIELDS + ("feedforward_limit_pwm",)),
+    "backlash": (64, ("slack_q8", "force_threshold_pwm", "takeup_rate_counts_s")),
+}
 CHUNK = 32
 
 
@@ -47,12 +59,60 @@ def validate(payload):
             raise ValueError("Reserved flags must be zero in profile schema 1.")
     else:
         limit, rate, positive, negative, clamp = payload[264:269]
-        allowed = 3 if payload[0] == 2 else 15
+        allowed = FEATURE_MASKS[payload[0]]
         if (flags & ~allowed or limit > 8 or rate > 8 or max(positive, negative) > 128 or
                 clamp > 60 or payload[269] > 1 or any(payload[270:272]) or (flags & 1 and not (limit and rate))):
             raise ValueError("Extended profile flags or coefficients are outside the supported ranges.")
-        if payload[0] == 3:
+        if payload[0] >= 3:
             validate_models(payload)
+        if payload[0] == 4:
+            validate_precision_model(payload)
+
+
+def validate_precision_model(payload):
+    flags = payload[7]
+    decay, gain, speed, slack, low, high, unused, ff_limit, threshold, rate, r0, r1, kx, kv, kd = OBSERVER_MODEL.unpack_from(payload, MODEL_SIZE)
+    if r0 or r1 or unused:
+        raise ValueError("Reserved observer profile bytes must be zero.")
+    if flags & 64 and not flags & 16:
+        raise ValueError("Backlash correction requires the motion observer.")
+    if flags & 48 and not (flags & 1 and 1 <= decay <= 8192 and gain and 1 <= speed <= 4095 and 1 <= low < high <= 250):
+        raise ValueError("The motion model requires motor-position feedback and a calibrated operating range.")
+    if flags & 16 and not (1 <= kx <= 32767 and kv and kd and kx * kv > 6292 * kd):
+        raise ValueError("Observer gains are outside the supported range.")
+    if flags & 32 and (flags & 2 or not 1 <= ff_limit <= 60):
+        raise ValueError("Trajectory feedforward requires a calibrated limit. Disable velocity feedforward first.")
+    if flags & 64 and not (1 <= slack <= 2048 and 1 <= threshold <= min(60, high) and 1 <= rate <= 32):
+        raise ValueError("Backlash correction requires a measured clearance, effort threshold and take-up rate.")
+
+
+def with_precision_feature(payload, key, parameters):
+    """Encode one calibrated feature, keeping the source profile and unrelated settings intact."""
+    bit, names = PRECISION_FEATURES[key]
+    if set(parameters) != set(names) or any(type(parameters[name]) is not int for name in names):
+        raise ValueError(f"Incomplete or non-integer {key} model parameters.")
+    result = bytearray(convert(payload, 4))
+    values = dict(zip(MODEL_FIELDS, OBSERVER_MODEL.unpack_from(result, MODEL_SIZE)))
+    changed_plant = any(parameters[name] != values[name] for name in PLANT_FIELDS if name in parameters)
+    if changed_plant and result[7] & (48 ^ bit):
+        raise ValueError("An enabled controller still uses the previous motor model.")
+    if key == "observer" and (changed_plant or any(parameters[n] != values[n] for n in GAIN_FIELDS)):
+        if result[7] & 64:
+            raise ValueError("The enabled backlash correction uses the previous observer.")
+        values["slack_q8"] = values["force_threshold_pwm"] = values["takeup_rate_counts_s"] = 0
+    if changed_plant and key == "trajectory_feedforward":
+        for name in GAIN_FIELDS + ("slack_q8", "force_threshold_pwm", "takeup_rate_counts_s"):
+            values[name] = 0
+    if changed_plant and key == "observer":
+        values["feedforward_limit_pwm"] = 0
+    values.update(parameters)
+    try:
+        OBSERVER_MODEL.pack_into(result, MODEL_SIZE, *(values[name] for name in MODEL_FIELDS))
+    except struct.error as exc:
+        raise ValueError(f"{key} model parameters exceed the profile field size.") from exc
+    result[7] |= bit
+    validate(result)
+    return bytes(result)
 
 
 def validate_models(payload):
@@ -88,7 +148,7 @@ def convert(payload, schema):
     common = min(len(converted), len(payload))
     converted[:common] = payload[:common]
     converted[0] = schema
-    converted[7] &= {1: 0, 2: 3, 3: 15}[schema]
+    converted[7] &= FEATURE_MASKS[schema]
     return bytes(converted)
 
 
@@ -100,13 +160,17 @@ def _parameters(payload):
                       bias_limit_counts=payload[264], bias_rate_counts_s=payload[265],
                       feedforward_positive_gain=payload[266]/64, feedforward_negative_gain=payload[267]/64,
                       feedforward_limit_pwm=payload[268], as5600_hyst1=bool(payload[269]))
-    if len(payload) == MODEL_SIZE:
+    if len(payload) >= MODEL_SIZE:
         params.update(output_correction=bool(payload[7] & 4), drive_compensation=bool(payload[7] & 8),
                       output_knots_q4=list(struct.unpack_from('<128b', payload, 272)),
                       drive_pwm_residuals=list(struct.unpack_from('<17b', payload, 400)),
                       drive_pwm_min=payload[422], drive_pwm_max=payload[417],
                       drive_emf_q20=int.from_bytes(payload[418:420], 'little'),
                       drive_speed_limit=int.from_bytes(payload[420:422], 'little'))
+    if payload[0] == 4:
+        params.update({name: bool(payload[7] & bit) for name, (bit, _) in PRECISION_FEATURES.items()})
+        params["observer_model"] = {k: v for k, v in zip(MODEL_FIELDS, OBSERVER_MODEL.unpack_from(payload, MODEL_SIZE))
+                                    if not k.startswith("reserved")}
     return params
 
 

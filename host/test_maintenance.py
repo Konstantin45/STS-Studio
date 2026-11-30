@@ -224,6 +224,13 @@ class MaintenanceTests(unittest.TestCase):
                 edited[7]=12
                 edited[272]=2
                 struct.pack_into('<17bBHHBB',edited,400,*([0]*8+[1]+[0]*8),60,2,80,20,0)
+            if initial.get('observer'):
+                edited[7] |= 1
+                edited[264:266]=bytes([6,2])
+                plant=dict(decay_q4=320,input_gain_q4=800,speed_limit_counts_s=85,pwm_min=45,pwm_max=60)
+                edited=profiles.with_precision_feature(edited,'observer',dict(plant,kx_q15=5000,kv_q8=4000,kd_q1=80))
+                edited=profiles.with_precision_feature(edited,'trajectory_feedforward',dict(plant,feedforward_limit_pwm=30))
+                edited=bytearray(profiles.with_precision_feature(edited,'backlash',dict(slack_q8=220,force_threshold_pwm=5,takeup_rate_counts_s=4)))
             edited[2]=20
             args=dict(id=1,uid=initial['uid'],expected_generation=initial['generation'],payload_hex=edited.hex())
             installed=profiles.execute(session,'profile_apply',args)

@@ -25,6 +25,22 @@ For the GD32F1x0, memory densities are available in the 32-bit word at 0x1FFFF7E
 
 ## Addressed calibration transaction
 
+### Motion model extension (0.4.0)
+
+Descriptor 0xA2 byte 38 bit 6 advertises schema 4. Supported feature bits in byte 37 include 16 for the observer, 32 for trajectory feedforward and 64 for backlash compensation. The committed profile size in bytes 32–33 remains authoritative when an older profile is active. Schema 4 occupies 446 bytes. It retains the model tables at their schema 3 offsets and uses little-endian fields in its extension.
+
+| Byte offset | Wire value |
+| --- | --- |
+| 424, 426 | Unsigned 16-bit motor damping (1/s) and input gain (output counts/s² per PWM unit), both scaled by 16 |
+| 428, 430 | Unsigned 16-bit maximum qualified speed in output counts/s and gear clearance in 1/256 of an output count |
+| 432, 433 | Minimum and maximum qualified absolute PWM, one byte each |
+| 434 | Reserved, zero |
+| 435–437 | One byte each for the maximum trajectory contribution in PWM units, reversal threshold in equivalent PWM and maximum take-up rate in output counts/s |
+| 438, 439 | Reserved, zero |
+| 440, 442, 444 | Unsigned 16-bit stationary observer gains for one motor acquisition. Divide by 32768, 256 and 2 to obtain the position, velocity and disturbance innovation gains respectively. |
+
+Register 0xAC returns the last completed motor-step snapshot. A 24-byte read begins with `OB`, format version 1 and sticky activity flags. Pairs of bits record positive and negative activity for qualified motion (0–1), trajectory feedforward (2–3) and backlash take-up (4–5). Five signed 32-bit values follow, in order: motor position relative to the native anchor (Q16 output counts), speed (Q8 output counts/s), equivalent disturbance (output counts/s²), trajectory contribution (PWM units), and take-up rate (Q4 output counts/s). A 32-byte read adds the 6 MHz acquisition tick (u32), time-weighted physical PWM over the preceding motor interval (i16), in-range flag (u8) and saturation flag (u8). An ordinary release keeps the most recent sample for that profile. Loading a different profile clears the snapshot, including when a guarded stop ends a temporary trial. Read activity before ending a trial. Check the acquisition tick before aligning it with an output encoder observation.
+
 1. Acquire the selected UID/ID, firmware schema, active profile revision, operating state and both sensor health counters. Save the original settings and profile on the host. Changes on one axis leave the other devices' profiles untouched.
 2. Negotiate the excitation limits and device deadline. Each movement carries a session token, sequence, allowed travel, rate or PWM bound, and maximum duration. The servo checks fresh sensor data and stops at its deadline, including after link loss. A stop always takes priority. Packet latency may reduce throughput. It cannot extend a motor command or alter the timestamp of a measurement.
 3. Archive raw samples and the fit on the host. Validate the candidate against the active profile on independent data. Preserve the decision, coefficients and fixture/load conditions. Calibration in an assembled robot must use the joint limits and supported load specified for that robot.

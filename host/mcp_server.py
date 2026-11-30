@@ -36,7 +36,7 @@ SPECS = {
     "profile_apply": (
         "Apply a complete profile and verify readback. An explicit target_schema of 1 strips schema 2 precision settings.",
         {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "payload_hex": STRING,
-         "target_schema": {"type": "integer", "enum": [1, 2, 3]}, "archive_crc32": INTEGER},
+         "target_schema": {"type": "integer", "enum": [1, 2, 3, 4]}, "archive_crc32": INTEGER},
         ["id", "uid", "expected_generation", "payload_hex"],
     ),
     "profile_rollback": (

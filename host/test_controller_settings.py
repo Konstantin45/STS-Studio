@@ -1,3 +1,4 @@
+import struct
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -92,6 +93,16 @@ class ControllerSettingsTests(unittest.TestCase):
         row = controller_settings.read(self.session, 1)
         self.assertEqual((row["alarm"], row["dual"]["fault"], row["saved"]), (2, 4, None))
         self.profile.assert_not_called()
+
+    def test_servo_clock_and_observer_readings_share_one_reply(self):
+        self.session.devices[1].update(caps=127,uid=self.uid.hex())
+        self.identity[23], self.identity[36], self.identity[37], self.identity[38] = 127, 2, 127, 64
+        self.banks[0xac] = struct.pack("<3sBiiiiiIhBB",b"OB\1",3,32768,192,-50,-4,-8,5678,-35,1,0)
+        sample=controller_settings.read(self.session,1)["observer_sample"]
+        self.assertEqual((sample["motor_tick"],sample["position_offset_counts"],sample["speed_counts_s"],
+                          sample["disturbance_counts_s2"],sample["takeup_counts_s"]),
+                         (5678,.5,.75,-50,-.5))
+        self.assertEqual(self.reads.count(0xac),1)
 
     def test_identity_and_selection_changes_reject_before_access_to_extensions(self):
         self.session.devices[1].update(caps=63, uid=self.uid.hex())

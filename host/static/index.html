@@ -401,6 +401,7 @@
                 <option value="1">Schema 1 · discard precision settings</option>
                 <option value="2">Schema 2 · discard output and drive model tables</option>
                 <option value="3">Schema 3 · calibrated model tables</option>
+                <option value="4">Schema 4 · calibrated motion controller</option>
               </select>
             </label>
             <dl id="profile-details" hidden></dl>
@@ -445,9 +446,7 @@
               /></label>
               </fieldset>
               <fieldset id="precision-box" hidden>
-                <legend>Experimental precision control</legend>
-                <p>Each feature works independently in dual-feedback position control. Slow bias corrects the output after the commanded motion settles.</p>
-                <p>The bench goal is ±0.05 mm at a 111 mm lever tip. Verification requires an external displacement reference.</p>
+                <legend>Precision control</legend>
                 <div id="precision-position">
                   <label>Motor position and slow output bias<select id="tune-bias">
                     <option value="0">Off</option><option value="1">Enabled</option>
@@ -469,6 +468,16 @@
                 <label id="precision-drive" hidden>Calibrated motor drive model<select id="tune-drive-model">
                   <option value="0">Off</option><option value="1">Enabled</option>
                 </select></label>
+                <label id="precision-observer" hidden>Motion observer<select id="tune-observer">
+                  <option value="0">Off</option><option value="1">Enabled</option>
+                </select></label>
+                <label id="precision-trajectory" hidden>Trajectory feedforward<select id="tune-trajectory">
+                  <option value="0">Off</option><option value="1">Enabled</option>
+                </select></label>
+                <label id="precision-backlash" hidden>Reversal compensation<select id="tune-backlash">
+                  <option value="0">Off</option><option value="1">Enabled</option>
+                </select></label>
+                <p id="observer-guidance" hidden>Run calibration to measure the motor model. Reversal compensation also requires a calibrated observer and measurements under load.</p>
                 <dl id="precision-status"></dl>
               </fieldset>
               <button class="primary" id="controller-save">Save controller profile</button>

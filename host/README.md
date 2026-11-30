@@ -83,6 +83,8 @@ Schema 1 stores 264 bytes. Schema 2 stores 272 bytes, including the same 256-byt
 
 Schema 3 on firmware 0.3.0 stores 424 bytes. It adds a periodic AS5600 output correction and a measured drive correction for PWM and speed. Each has a separate enable setting. The optional full-turn measurement in the wizard requires a bare shaft with its entire rotation clear. The default run stays inside the local calibration arc. Proposed gain or map changes go through the same matched return trials before Studio commits and reads the profile back.
 
+Firmware 0.4.0 accepts schema 4 (446 bytes) and continues to run existing profiles. The calibration sequence includes **Observer**, **Feedforward** and **Backlash** when the servo advertises them. Select a step to see its evidence and decision. For known-load measurements, follow the fixture instructions before attaching or changing a load. Under **Tools and settings → Controller settings → Precision features**, read the saved configuration and enable or disable calibrated functions with torque released. Changing the operating model can require recalibration of functions that use it. [Controller and calibration details](../docs/control-and-calibration.md)
+
 ## Use from an MCP client
 
 Start Studio once. `python host/studio.py --no-browser` starts the same workspace headless. Running the plain launcher later opens the window. Register an MCP stdio server using an absolute Python executable and an absolute path to `host/mcp_server.py`. A client configuration typically looks like this.

@@ -24,6 +24,18 @@ The target precision controller unwraps the signed motor angle and divides by th
 
 ## Commission a loose servo
 
+On the GD32F130F6 board, firmware 0.4.0 adds three optional controls to dual-feedback position mode. Studio tests each addition against the saved controller on the same commanded movements. The ordinary STS position command and the native PID remain available.
+
+| Wizard step | What changes in the servo | Evidence before saving |
+| --- | --- | --- |
+| Observer | A three-state observer predicts motor position, speed and equivalent disturbance from measured PWM, motor angle and the servo clock. The host calculates the steady-state Kalman gains. The servo applies the quantized gains at motor acquisition. | Fit the plant on the first PWM pass. Check the prediction before each new observation on a separate pass, in both directions and across the tested drive range. Compare qualified candidates on the servo. |
+| Trajectory feedforward | A copy of the native trajectory planner advances one step. The drive model estimates the PWM needed for the upcoming speed and acceleration, including braking. | Check inverse dynamics on independent motor data, then compare the same physical approaches with the feature off and on. Verify that the servo actually applied feedforward in both directions. |
+| Backlash | The output correction slows as reference speed increases. A persistent reversal of estimated load can shift the motor reference through a measured clearance at a limited rate. The observer reports acceleration equivalent to a disturbance. Inferring load direction from it requires validation under known loads. | Record opposing constant torques at two known magnitudes to separate clearance from elastic deflection. Compare the proposed correction with the saved profile under each load direction. A bare-shaft run reports which fixture is needed. |
+
+The observer and trajectory feedforward share the measured motor model. The velocity feedback source can be selected independently of feedforward. Reversal compensation uses the observer to identify the loaded side of the gears. The rotor effort map and output angle table have their own settings. A test that keeps the saved settings records its reason in the wizard. Encoder agreement and repeatability are reported in output counts and degrees. Measuring the position of a lever tip requires an external reference.
+
+The STS implementation uses the physical PWM observed at its own H-bridge, an MT6701 on the motor and an AS5600 on the output. ServoProject's DS3225 uses its own motor model, encoder hardware and force-direction input. [ServoProject DS3225 configuration](https://github.com/adamb314/ServoProject/blob/7a80c914be54e71f6d608ed3854188e269883d7c/ArduinoSketch/config/defaultDS3225.h) · [ServoProject controller](https://github.com/adamb314/ServoProject/blob/7a80c914be54e71f6d608ed3854188e269883d7c/ArduinoSketch/src/Control/DCServo.cpp)
+
 Choose the responding STS ID, inspect the board and encoder capabilities, and back up its configuration. Start with the horn unloaded and verify travel, stop response, encoder signs, gear ratio and zero continuity at low speed. A free-standing servo can have full rotary clearance while the same servo in a robot has limited travel. Store those limits separately with the fixture or robot joint.
 
 | Stage | Exercise | Result and decision |
