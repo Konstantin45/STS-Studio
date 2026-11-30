@@ -482,6 +482,57 @@ class DriveLaunchTests(unittest.TestCase):
         self.assertEqual(guard.excitation.call_args.kwargs["launch_interval"],(1638,1654))
         self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1649)
 
+    def test_parking_remeasures_one_code_crossing_but_stops_on_guard_or_encoder_faults(self):
+        from calibration_workflow import Run
+        from overview import output_zero
+        port=object()
+        uid="a"*24
+        for fault,message in ((None,None),("travel","limits"),("lock","guard"),("alarm","guard"),
+                              ("uid","identity"),("crc","identity"),("counters","error counters"),("stale","stale"),
+                              ("physical_travel","output encoder is outside")):
+            with self.subTest(fault=fault):
+                run=object.__new__(Run)
+                run.check=Mock()
+                run.start_port=port
+                run.session=SimpleNamespace(lock=nullcontext(),serial=port,selected=1)
+                run.node,run.uid,run.active,run.tx=1,uid,dict(generation=13,crc32=321),None
+                run.lo,run.center,run.hi,run.cap,run.output_zero=68,100,132,120,output_zero(0)
+                run.metrics=dict(drive_range=dict(levels=[60],probes=[dict(level=60,working=True,start_excursion_counts=3)]))
+                if fault=="physical_travel":
+                    run.metrics["drive_range"]["capture_window"]={"origin_policy":"released_native_v2"}
+                regs=bytearray(71)
+                regs[55]=int(fault!="lock")
+                regs[65]=int(fault=="alarm")
+                regs[18]=12
+                for off,value in ((9,0),(11,4095),(16,120),(48,120),(56,133 if fault=="travel" else 130)):
+                    struct.pack_into("<H",regs,off,value)
+                guard=bytearray(32)
+                guard[:3]=b'SM'+bytes([1])
+                guard[10:12]=bytes([4,1])
+                def sample(position):
+                    return [dict(tick=1_000_000+i*24_000,motor_tick=999_000+i*24_000,output_tick=998_500+i*24_000,
+                        rotor=15000,motor_raw=15000,output_raw=position,native=position,pwm_tick=100,pwm_seq=8,
+                        applied_pwm=0,motor_errors=0,output_errors=0) for i in range(61)]
+                raw=b'DS'+bytes([2,0])+struct.pack("<14IIIh",6_000_000,100000,1,int(fault=="counters"),88000 if fault=="stale" else 99900,
+                    0,1,0,99900,0,15000,(133 if fault=="physical_travel" else 129)<<16|15000,0,0,0,0,0)
+                def prepare(*args):
+                    struct.pack_into("<H",regs,56,128)
+                with patch("encoder_health.rest_frames",side_effect=[sample(129),sample(128)]), patch.object(
+                        drive_range,"prepare_launch",side_effect=prepare) as prep, patch("profile_transactions._identity",
+                        return_value=(bytes.fromhex("b"*24 if fault=="uid" else uid),{})), patch("profile_transactions._status",
+                        return_value=dict(flags=0,generation=13,crc32=0 if fault=="crc" else 321)), patch(
+                        "device.read_registers",side_effect=lambda port,node,reg,n:bytes(regs if reg==0 else guard)), patch(
+                        "device.read_calibration_snapshot",return_value=raw):
+                    if fault:
+                        with self.assertRaisesRegex(ValueError,message):
+                            run.final_drive_recenter((68,132))
+                        prep.assert_not_called()
+                    else:
+                        run.final_drive_recenter((68,132))
+                        prep.assert_called_once_with(run,(71,129),"pwm-prepare-park")
+                        self.assertEqual(run.metrics["drive_park"]["released_output_counts"],[128,128])
+                        self.assertIn("130",run.metrics["drive_park"]["attempts"][0])
+
     def test_start_room_is_set_by_both_physical_bounds_independently_of_sampled_threshold_positions(self):
         data=measured_range()
         self.assertAlmostEqual(drive_range.required_plateau_room(data),32.53,places=2)

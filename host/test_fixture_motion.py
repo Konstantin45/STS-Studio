@@ -4,7 +4,7 @@ import struct
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock,patch
+from unittest.mock import MagicMock,Mock,patch
 
 import device
 import fixed_output
@@ -31,6 +31,55 @@ class FixtureMotionTests(unittest.TestCase):
                 changed=[dict(r) for r in rows]
                 if patcher: changed[-1][patcher[0]]=patcher[1]
                 self.assertFalse(guard.settled(changed,1000))
+
+    def test_expired_return_restarts_only_after_a_verified_usable_position(self):
+        from calibration_workflow import PositionLeaseExpired, Run
+        from calibration_motion import Motion
+        port=object()
+        def state(position):
+            data=bytearray(27)
+            data[15]=1
+            struct.pack_into("<H",data,16,position)
+            return data
+        for case,error in (("ok",None),("pending","pending"),("torque","released"),("outside","area"),
+                           ("released_drift","area"),("short_rest","150 ms"),("other_port","connection")):
+            with self.subTest(case=case):
+                run=SimpleNamespace(center=1635,amplitude=23,lo=1603,hi=1667,stream=None,
+                    check=Mock(),start_port=port,staged_payload=None,metrics={},stage="returns",
+                    returns=Mock(side_effect=[PositionLeaseExpired("verified deadline"),"fresh pair"]))
+                start=state(1670 if case=="outside" else 1638)
+                if case=="pending": start[24]=1
+                if case=="torque": start[0]=1
+                finish=state(1647 if case=="released_drift" else 1638)
+                # db95ed7 observed +3 counts for the full 197 ms window at this very goal.
+                guard=MagicMock(port=object() if case=="other_port" else port)
+                guard.read.side_effect=[start,finish]
+                def positioning(goal,speed,label):
+                    self.assertEqual((goal,speed,guard.next_start),(1635,32,(1624,1646)))
+                    ticks=[1_000_000+i*26_000 for i in range(46 if case!="short_rest" else 10)]
+                    rows=[dict(tick=t,motor_tick=t-1000,output_tick=t-1600,native=1638,rotor=12000+12*i) for i,t in enumerate(ticks)]
+                    check=object.__new__(ReturnPositioning)
+                    check.next_start=guard.next_start
+                    check.run=run
+                    read=bytearray(13)
+                    struct.pack_into("<H",read,0,1638)
+                    struct.pack_into("<H",read,11,1635)
+                    check.read=Mock(return_value=read)
+                    self.assertFalse(Motion.settled(check,rows,goal))
+                    if not check.settled(rows,goal):
+                        raise ValueError(check.settle_failure)
+                guard.move.side_effect=positioning
+                with patch("output_returns.ReturnPositioning",return_value=guard):
+                    if error:
+                        with self.assertRaisesRegex(ValueError,error):
+                            Run.recorded_returns(run,"pair",False,False)
+                        self.assertEqual(run.returns.call_count,1)
+                    else:
+                        self.assertEqual(Run.recorded_returns(run,"pair",False,False),"fresh pair")
+                        self.assertEqual(run.metrics["accepted_return_recordings"]["pair"],"pair-attempt-2")
+                    if case in ("pending","torque","outside","other_port"):
+                        guard.move.assert_not_called()
+                self.assertEqual((run.lo,run.hi),(1603,1667))
 
     def test_visit_observes_released_start_before_next_lease(self):
         session=SimpleNamespace(serial=None,lock=threading.RLock())

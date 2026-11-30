@@ -626,7 +626,7 @@ class Run:
             _save(self.directory/"drive-capture-complete.json",receipt)
         return repeats
 
-    def check_drive_release(self,low,high):
+    def check_drive_release(self,low,high,*,position_interval=None):
         with self.session.lock:
             self.check()
             if self.session.serial is not self.start_port or self.session.selected!=self.node:
@@ -647,9 +647,20 @@ class Run:
                     overview.output_zero(word(31))!=self.output_zero):
                 raise ValueError("Servo release, guard, frame or native travel limits could not be confirmed.")
             raw=device.read_calibration_snapshot(self.start_port,self.node)
-            row,_=device.decode_snapshot(raw)
+            row,errors=device.decode_snapshot(raw)
             if max((row[0]-t)&device.MASK for t in (row[1],row[3]))>=12_000:
                 raise ValueError("Encoder samples are stale after the motor acquisition.")
+            if position_interval is not None:
+                drive_range.check_errors(self,errors)
+                if (self.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2"
+                        and not low<=(row[4]-self.output_zero)%4096<=high):
+                    raise ValueError("The fresh output encoder is outside the approved parking travel.")
+                lower,upper=position_interval
+                if not low<=lower<=upper<=high:
+                    raise ValueError("Parking interval exceeds the approved travel.")
+                if not lower<=word(56)<=upper:
+                    raise drive_range.LaunchPositionMiss(
+                        f"Released native output {word(56)} is outside the required parking interval {lower} to {upper}.")
             return raw
 
     def final_drive_recenter(self, normal_window):
@@ -674,7 +685,7 @@ class Run:
                 for row in rows:
                     drive_range.check_errors(self,row)
                 evidence=drive_range.park_evidence(rows,normal_window,reserve,drive_range.start_noise_limit(self.metrics))
-                raw=self.check_drive_release(*interval)
+                raw=self.check_drive_release(*normal_window,position_interval=interval)
                 if measured.get("capture_window",{}).get("origin_policy")=="released_native_v2":
                     common=[dict(r,native=(r["output_raw"]-self.output_zero)%4096) for r in rows]
                     checked=drive_range.park_evidence(common,normal_window,reserve,drive_range.start_noise_limit(self.metrics))
@@ -1158,7 +1169,8 @@ class Run:
                 if isinstance(exc,PositionLeaseExpired):
                     # The motion guard verified torque off. Re-establish the
                     # initial approach before recording a whole new pair.
-                    self.recenter()
+                    from output_returns import prepare_retry
+                    prepare_retry(self)
             else:
                 self.metrics.setdefault("accepted_return_recordings",{})[label]=recording
                 stage=getattr(self,"comparison_stage","") or "returns"

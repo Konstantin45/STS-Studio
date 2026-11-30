@@ -134,6 +134,31 @@ class ReturnPositioning(Motion):
         return planner==goal and lo<=actual<=hi
 
 
+def prepare_retry(run):
+    """Re-establish the permitted starting area after a released position lease."""
+    margin = min(12, run.amplitude) - 1
+    area = (max(run.lo, run.center-margin), min(run.hi, run.center+margin))
+    if margin < 0 or not area[0] <= run.center <= area[1]:
+        raise ValueError("Return retry needs a usable starting area inside the prepared travel.")
+    guard = ReturnPositioning(run, run.stream)
+    if guard.port is not run.start_port:
+        raise ValueError("Return retry lost its prepared connection.")
+
+    def released_in(bounds):
+        state = guard.read(40, 27)
+        if (len(state) != 27 or state[0] or state[15] != 1 or any(state[24:27])):
+            raise ValueError("Return retry requires released torque, locked settings, no alarm and no pending motion.")
+        position = int.from_bytes(state[16:18], "little")
+        if not bounds[0] <= position <= bounds[1]:
+            raise ValueError(f"Released output {position} is outside the next return area {bounds[0]} to {bounds[1]}.")
+
+    released_in((run.lo, run.hi))
+    with guard:
+        guard.next_start = area
+        guard.move(run.center, 32, "return-retry-position")
+    released_in(area)
+
+
 def visit(run, target):
     with run.session.lock:
         run.check()

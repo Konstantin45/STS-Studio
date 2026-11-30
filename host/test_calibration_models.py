@@ -216,7 +216,7 @@ class ProfileModelsTests(unittest.TestCase):
         port = object()
         run = SimpleNamespace(center=100, lo=68, hi=132, start_port=port, node=1,
             session=SimpleNamespace(serial=port, selected=1, lock=nullcontext()), check=Mock(), arm=Mock())
-        for reading in (b"", b"\\1"+bytes(15)+struct.pack("<H",100), bytes(16)+struct.pack("<H",133)):
+        for reading in (b"", bytes([1])+bytes(15)+struct.pack("<H",100), bytes(16)+struct.pack("<H",133)):
             with self.subTest(reading=reading), patch.object(models.device, "read_registers", return_value=reading):
                 with self.assertRaisesRegex(ValueError,"released servo|outside the prepared range"):
                     models._collect_revolutions(run)
