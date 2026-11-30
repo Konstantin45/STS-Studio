@@ -12,6 +12,8 @@ python3 firmware/tests/test_device_elf.py build/firmware
 python3 firmware/tests/test_motion_interleaving.py build/firmware
 python3 firmware/tests/test_encoder_retry.py build/firmware
 python3 firmware/tests/test_planner_snapshot.py build/firmware
+python3 firmware/tests/test_numeric_bounds.py build/firmware
+python3 firmware/tests/test_baud_table.py build/firmware
 ```
 
 The complete build inputs live in this directory. After installing the toolchain and Python dependencies, a checkout builds offline. The [native UART implementation](src/uart_protocol.c), [register map](src/servo_regs.c), [controller](src/dual_feedback.c), [linker and startup files](linker/), [vendor headers](lib/) and [image packager](tools/encrypt.py) can be inspected directly. The original authors and source revisions are listed in [Sources and attribution](../THIRD_PARTY.md).
@@ -19,6 +21,33 @@ The complete build inputs live in this directory. After installing the toolchain
 The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and manifest to `build/firmware/`. Set `PYTHON` to choose the interpreter containing PyCryptodome. The manifest records the compiler version and a normalized source-tree digest. Matching release sources and compiler reproduce the published identity and both image SHA-256 digests. Other source/compiler combinations get their own identity. Verify the manifest against a trusted release and connect only the individual target servo for installation.
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
+
+## Mapped output quantization in 0.4.7
+
+For a stopped trajectory, the slow output integrator now freezes when the
+target lies inside the AS5600 code's continuously mapped half-code interval.
+Both edges use their own map slope, including at knots and the raw wrap. This
+removes the persistent fractional point error without changing raw samples,
+the map's original Q4 motor correction, accumulated bias, inner PI integral,
+or the intentional moving/backlash correction. Displacement outside the bin
+retains the existing correction and limits. The canonical native-frame guard
+is unchanged. See [the exact equation and bounds](../docs/output-bin-proof.md).
+
+Compiled ARM tests compare 98,304 real outer-loop cases to the rational
+reference, including signed map corrections and full raw wrap. Six-second
+replays of the saved gen19 map at goals2527/2528 preserve prior bias and inner
+integral while clearing outer bias rate; neighboring-code displacement still
+corrects in both directions. These are controller tests, not physical holding
+proof. The test inputs in `calibration/output_bin.py` and
+`calibration/tests/data/holding_profile_gen19.json` must accompany a source
+archive containing the firmware tests.
+
+Code and initialized data occupy 26,616 of 26,624 bytes with GCC13.2.1. Sharing
+the previously duplicated 64-byte native baud table makes room for the gate;
+all values, index fallbacks and actual USART configuration are covered by
+compiled parity tests. No acquisition, release or control protection was
+removed. The [independent numeric audit](../docs/047-independent-numeric-audit.md)
+includes exact observer arithmetic and states its scope and limits.
 
 ## Trajectory-directed rotor friction in 0.4.6
 

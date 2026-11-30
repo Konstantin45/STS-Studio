@@ -30,18 +30,8 @@ int32_t scaled_divide(int64_t numerator, uint32_t divisor)
     return (int32_t)(numerator < 0 ? -quotient : quotient);
 }
 
-/* Baud rate table — matches vtables.c baud_rate_config but with struct access */
-struct baud_entry { uint32_t baud; uint32_t bit_time; };
-const struct baud_entry baud_table_ext[8] = {
-    { 1000000, 10 },
-    {  500000, 20 },
-    {  250000, 40 },
-    {  128000, 79 },
-    {  115107, 87 },
-    {   76800, 131 },
-    {   57600, 174 },
-    {   38400, 261 },
-};
+/* Share the native {baud, bit_time} table; values and index fallback are unchanged. */
+extern const uint32_t baud_rate_config[];
 
 /* The standard library's unrolled copy and fill cost nearly 400 bytes on
  * this 32 KiB part. The same forward loops serve the STS register buffers. */
@@ -96,7 +86,7 @@ uint32_t baud_tx_time(uint32_t unused, uint32_t idx)
     (void)unused;
     uint32_t val;
     if (idx < 8) {
-        val = baud_table_ext[idx].bit_time;
+        val = baud_rate_config[2*idx+1];
     } else {
         val = 10;
     }

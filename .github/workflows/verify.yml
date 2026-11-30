@@ -33,6 +33,8 @@ jobs:
       - run: python firmware/tests/test_motion_interleaving.py build/firmware
       - run: python firmware/tests/test_encoder_retry.py build/firmware
       - run: python firmware/tests/test_planner_snapshot.py build/firmware
+      - run: python firmware/tests/test_numeric_bounds.py build/firmware
+      - run: python firmware/tests/test_baud_table.py build/firmware
       - run: python -m unittest discover -s host -p test_maintenance.py
         env:
           STS_STUDIO_TEST_ELF: build/firmware

@@ -1,8 +1,8 @@
-# Quantized output feedback: separate proposal after firmware 0.4.6
+# Quantized output feedback in firmware 0.4.7
 
-This is an executable reference calculation and implementation proposal. It
-changes no firmware, sensor setting, sample, target, motor loop or calibration
-decision. The proposed interval is the code-centered one-count quantization
+This documents the executable reference and the firmware 0.4.7 implementation.
+The change preserves sensor settings, samples, targets and the inner motor
+loop. The interval is the code-centered one-count quantization
 cell, expressed in the same raw-code coordinate used by the output-map fit;
 it is not a new measurement of physical absolute-angle uncertainty or AS5600
 hysteresis/filter dynamics.
@@ -48,7 +48,7 @@ CRC 2493010924. At raw2612, zero85, its corrected cell is
 outside below the lower edge2527.08984375; real outward displacement still
 requests correction.
 
-## Proposed firmware change, pending physical 0.4.6 result
+## Firmware change after the physical 0.4.6 hold
 
 Only at a stopped trajectory, if the target belongs to the mapped cell, set
 the *outer integrator's* `bias_error` to zero. Its existing zero-error branch
@@ -76,7 +76,12 @@ account for the half-code widths. The unsigned range form is valid because
 both slopes satisfy the profile validation bound and the width stays positive.
 All intermediates fit int32 for the current bounded error and signed byte map.
 With the map disabled the existing integer-zero behavior already suffices.
-This is a size-conscious algebraic proposal, not a compiled or deployed patch.
+For error clamped to +/-8191, signed-byte knots and fraction0..31, the Q8
+center magnitude is below2.13million; the interval width is2..766. Arithmetic
+before the unsigned range test fits int32. The packed return combines the
+unchanged signed Q4 correction and the inside bit. GCC's arithmetic right
+shift restores negative odd packed values exactly, unlike division by2.
+The Q4 interpolation itself retains C's truncation toward zero.
 
 Unsupported inverted/scaled native configurations remain unsupported in this
 firmware path. Their reference tests establish the affine mathematics; they do
@@ -84,11 +89,16 @@ not remove the existing canonical-frame guard or claim compatibility.
 
 ## Validation boundary
 
-Seven focused tests cover the fractional-error counterexample, actual profile
+Eight focused tests cover the fractional-error counterexample, actual profile
 CRC, mapped endpoint slopes, positive/negative resolved displacement, zero and
 multi-turn seams, inversion/scale, strict near-plateau validation and preservation
 of a nonzero existing bias while the target is within the cell. The physical
-0.4.6 same-goal long hold determines whether a separate firmware change is
-needed. A changed controller would then need compiled parity against this
-reference and a new physical holding comparison; these tests alone do not
-establish mechanical stability.
+0.4.6 same-goal hold reproduced the predicted residual cycle after the separate
+friction correction. Firmware 0.4.7 passes98,304 compiled outer-loop cases
+against this reference and six-second saved-map holds at goals2527/2528.
+The holds preserve nonzero bias and inner integral and correct both neighboring
+code displacement directions. Outside-bin behavior retains the existing Q4
+rounding and finite-rate integrator; it does not promise a response to an
+infinitesimal continuous error below those original resolutions. These tests
+do not establish mechanical stability; a new physical holding comparison is
+still required.

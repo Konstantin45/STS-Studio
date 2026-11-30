@@ -1940,3 +1940,93 @@ for flags in (1,129):
     word(pc+44,1);call('position_pid_reset',pid)
     assert getword(pid+12)==0 and request(5,tx)[3]==0
 print('Six-second ARM holds preserved force-only compensation during 900-tick MT reversals and one-code AS changes, with planner velocity both disabled and enabled.')
+
+# Exact continuous AS quantization-bin calculation against the independent
+# rational reference, including negative packed Q4 corrections and knot seams.
+import runpy
+mapped_interval_q8=runpy.run_path(str(Path(__file__).resolve().parents[2]/'calibration/output_bin.py'))['mapped_interval_q8']
+physical_fixture=json.loads((Path(__file__).resolve().parents[2]/'calibration/tests/data/holding_profile_gen19.json').read_text())
+holding_image=bytes.fromhex(physical_fixture['payload_hex'])
+assert zlib.crc32(holding_image)==physical_fixture['crc32']
+holding_knots=list(struct.unpack('128b',holding_image[272:400]))
+bin_maps=([0]*128,[round(110*math.sin(i*2*math.pi/128)) for i in range(128)],
+          [-128,-1,126,127]+[-128]*124,holding_knots)
+bin_cases=0
+def trunc_div(value,denominator):
+    return (abs(value)//denominator)*(-1 if value<0 else 1)
+for number,knots in enumerate(bin_maps):
+    image=bytearray(holding_image);image[272:400]=struct.pack('128b',*knots)
+    tx=2200+number
+    assert prepare_model(tx,image)==0 and request(7,tx)[3]==0
+    setup_precision(0)
+    for raw in range(4096):
+        m.mem_write(symbols['encoder_as_raw'],struct.pack('<H',raw))
+        low,high=mapped_interval_q8(raw,knots)
+        center=(low+high)/512
+        i,f=divmod(raw,32);product=(knots[(i+1)&127]-knots[i])*f
+        q4=knots[i]*4+(abs(product)//8)*(-1 if product<0 else 1)
+        goals=(math.floor(center)-1,math.floor(center),math.ceil(center),math.ceil(center)+1)
+        for error in tuple(goal-raw for goal in goals)+(-8191,8191):
+            # Exercise the real outer loop: GCC may inline output_reference.
+            # actual=0 corresponds to a canonical zero at this physical raw
+            # code; integer error then removes that frame offset exactly.
+            m.mem_write(symbols['regulating'],b'\0')
+            tick=(tick+6000)&0xffffffff
+            output(0,error)
+            assert signed_reg(symbols['rotor_gap'])==-trunc_div(q4*1380,16),(raw,error,q4)
+            word(symbols['bias_time'],0);word(symbols['bias_rate256'],64)
+            m.mem_write(symbols['saturated'],b'\0')
+            tick=(tick+6000)&0xffffffff
+            output(0,error)
+            inside=low<=(raw+error)*256<=high
+            bias_error=0 if inside else error*16+q4
+            requested=max(-32,min(32,bias_error))*16
+            rate=64+trunc_div((requested-64)*6000,187500) if bias_error else 0
+            expected=trunc_div(rate*6000,256) if bias_error else 0
+            assert signed_reg(symbols['bias_rate256'])==rate,(raw,error,inside,rate,signed_reg(symbols['bias_rate256']))
+            assert signed_reg(symbols['bias_time'])==expected,(raw,error,inside,expected)
+            bin_cases+=1
+    m.mem_write(sr+40,b'\0');call('dual_watch',tick)
+    assert request(5,tx)[3]==0
+print('Compiled mapped-bin/unchanged signed Q4 parity:',bin_cases,'cases, including full raw wrap and error limits.')
+
+# The exact saved map now has an equilibrium inside its AS code bin. Preserve
+# an already earned quarter-count bias and a nonzero inner integral; clear only
+# the outer bias RATE. Both sensors are still sampled and the motor loop runs.
+for number,(raw,goal) in enumerate(((2612,2527),(2613,2528))):
+    tx=2300+number
+    assert prepare_model(tx,holding_image)==0 and request(7,tx)[3]==0
+    m.mem_write(symbols['encoder_as_raw'],struct.pack('<H',raw))
+    setup_precision(goal)
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+    m.mem_write(scratch,bytes((68,1,1,6,12,5,12,100)))
+    assert call('reg_write',0xa0,scratch,8)==8
+    m.mem_write(sr+40,b'\1');output(goal,goal)
+    word(pid+12,0)
+    word(symbols['bias_time'],1500000)  # 1/4 output count in six-MHz time units.
+    word(symbols['bias_rate256'],64)
+    word(symbols['rotor_gap'],345)
+    word(symbols['integral256'],7*256)
+    word(symbols['integral_remainder'],0)
+    for n in range(12000):
+        if not n%2:output(goal,goal)
+        acquisition()
+        if not n%40:
+            assert signed_reg(symbols['bias_time'])==1500000,(raw,n,precision())
+            assert signed_reg(symbols['bias_rate256'])==0
+            assert signed_reg(symbols['integral256'])==7*256
+            assert struct.unpack_from('<i',dual_state(),16)[0]==0
+            assert dual_state()[9]==0 and not bank(0xa8,24)[6]
+    # A real neighboring-code displacement outside the mapped bin still
+    # drives the outer loop in its original correcting direction.
+    for direction in (-1,1):
+        word(symbols['bias_time'],0);word(symbols['bias_rate256'],0)
+        word(symbols['integral256'],0);word(symbols['integral_remainder'],0)
+        m.mem_write(symbols['encoder_as_raw'],struct.pack('<H',raw-direction))
+        for n in range(80):
+            if not n%2:output(goal-direction,goal)
+            acquisition()
+        assert direction*signed_reg(symbols['bias_time'])>0,(raw,direction,precision())
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+    assert request(5,tx)[3]==0
+print('Six-second exact gen19 holds at2527/2528 froze only outer rate, preserved bias and inner integral, and corrected both neighboring-code displacement signs.')

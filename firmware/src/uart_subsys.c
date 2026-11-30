@@ -56,9 +56,8 @@ extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
 extern uint8_t i2c_ctrl_arr[]; extern volatile uint8_t * const i2c_ctrl;
 extern uint8_t reg_permissions[88];
 
-/* Baud rate table (defined in util.c) */
-struct baud_entry { uint32_t baud; uint32_t bit_time; };
-extern const struct baud_entry baud_table_ext[8];
+/* Shared native {baud, bit_time} table. */
+extern const uint32_t baud_rate_config[];
 
 /* Forward declarations within this file */
 void baud_rate_change(uint8_t *param, uint32_t baud_idx);
@@ -624,7 +623,7 @@ void baud_rate_change(uint8_t *param, uint32_t baud_idx)
 
     uint32_t baud;
     if (baud_idx <= 7) {
-        baud = baud_table_ext[baud_idx].baud;
+        baud = baud_rate_config[baud_idx*2];
     } else {
         baud = 1000000;
     }

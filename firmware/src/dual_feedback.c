@@ -315,13 +315,21 @@ static int rotor_effort(uint16_t angle, int direction)
 
 /* Phase refers to the physical AS5600 register. The extended controls require
  * the board's 0x0c frame. Raw registers and acquisition history stay physical. */
-static int output_error16(void)
+static int output_reference(int error)
 {
     if (!(features & OUTPUT_MAP)) return 0;
     const int8_t *knots=(const int8_t *)options+8;
-    unsigned phase=encoder_as_raw, i=phase>>5;
+    unsigned phase=encoder_as_raw, i=phase>>5, fraction=phase&31;
     int left=knots[i], right=knots[(i+1)&127];
-    return left*4+(right-left)*(int)(phase&31)/8;  /* Q2 knots to Q4 counts */
+    int dr=right-left, dl=fraction ? dr : left-knots[(i-1)&127];
+    int product=dr*(int)fraction;
+    /* Transform both half-code edges by the continuous map. At a knot the
+     * left edge uses the preceding slope, including across raw phase zero.
+     * Profile validation makes both corrected slopes strictly positive. */
+    int center=2*(error*128+left*32+product);
+    int inside=(unsigned)(center+128-dl)<=(unsigned)(256-dl-dr);
+    /* Pack the exact bin decision below the unchanged signed Q4 correction. */
+    return (left*4+product/8)*2+inside;
 }
 
 /* Invert the identified velocity-dependent current model followed by the
@@ -368,7 +376,8 @@ int dual_position_output(int32_t actual, int32_t goal)
             limit(planned,4095*15)*600/(int)elapsed : 0;
     }
     int error=limit(goal-actual,8191);
-    int correction=output_error16(), corrected_error=error*16+correction;
+    int reference=output_reference(error);
+    int correction=reference>>1, corrected_error=error*16+correction;
     if (features&1) {
         if (regulating) {
             int change=actual-output_anchor;
@@ -378,7 +387,7 @@ int dual_position_output(int32_t actual, int32_t goal)
             /* The output loop acts on a one-second time scale. A 32 ms filter limits
              * bias-rate transients. Freeze the bias when the effort is saturated. */
             int planned=*(int32_t *)(pid_state_arr+12);
-            int bias_error=corrected_error, weight=256;
+            int bias_error=(reference&1) ? 0 : corrected_error, weight=256;
             if(planned) {
                 bias_error=0;
                 if((features&BACKLASH) && observer.domain && elapsed) {
