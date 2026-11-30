@@ -1096,7 +1096,7 @@ class Run:
         step_control.require_prerequisites(self)
         steps = self.guide.steps
         if "encoders" in steps:
-            self.perform("encoders",lambda:encoder_health.measure(self))
+            self.perform("encoders",lambda:encoder_health.measure_guided(self))
         if "output_filter" in steps:
             self.perform("output_filter",self.measure_filter)
         if "drive" in steps:
@@ -1345,7 +1345,7 @@ class Run:
                   message="Last saved stage boundary. Final servo state requires a fresh readback."))
 
     def perform(self,key,operation):
-        if key in ("encoders","range","drive"):
+        if key in ("range","drive"):
             acquire=operation
             operation=lambda:self.measure_upstream(key,acquire)
         if self.guide and "drive" in self.guide.steps and key in ("controller","rotor","output_map"):

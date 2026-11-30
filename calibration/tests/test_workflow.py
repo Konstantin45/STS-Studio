@@ -231,6 +231,7 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
              patch("calibration_motion.time",servo),patch("device.read_registers",read),patch("device.send_write",write), \
              patch.object(workflow.Run,"measure_upstream",lambda run,key,operation:operation()), \
+             patch("measurement_profile.stage_released"), \
              patch("profile_transactions._read",return_value=profile),patch.object(workflow.Run,"prepare_drive_range",measured_range), \
              patch.object(workflow.Run,"record_drive_model",model),patch("commissioning.qualify_controller",controller), \
              patch("commissioning.qualify_rotor",rotor):

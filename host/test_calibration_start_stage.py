@@ -42,7 +42,7 @@ class SelectedStageTests(unittest.TestCase):
             def call(run,*args,op=method):
                 return getattr(self,op)(run,*args)
             self.enterContext(patch.object(flow.Run,method,call))
-        self.enterContext(patch.object(encoder_health,"measure",side_effect=self.encoders))
+        self.enterContext(patch.object(encoder_health,"measure_guided",side_effect=self.encoders))
         self.enterContext(patch.object(flow.Run,"sensor_conf",lambda run:self.sensor_conf))
         self.enterContext(patch.object(flow.Run,"measure_output",lambda run:self.qualify_output(run)))
         for method in ("qualify_controller","qualify_rotor","qualify_output"):

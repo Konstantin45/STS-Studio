@@ -8,6 +8,7 @@ import encoder_health
 from bare_sweep import verify_released_rest
 
 LEG_COUNTS=6
+EXCURSION_COUNTS=8
 PROBES_PER_LEG=4
 # Allow the two low-duty pilots per direction and up to one pulse for each
 # required output count. Both directions share this budget; a stalled leg
@@ -214,7 +215,7 @@ def qualify(run,report,rest):
     ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
     # Archived 50 ms pulses reached 6.12 output-equivalent counts by the first
     # 10–15 ms after expiry. Enforce the entire eight-count budget through rest.
-    budget=8
+    budget=EXCURSION_COUNTS
     level=min(run.cap,60)
     reference=rest[-1]
     initial_position=checked_output(run,reference)

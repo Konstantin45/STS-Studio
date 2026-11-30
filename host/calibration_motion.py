@@ -49,6 +49,7 @@ class EndpointNotSettled(ValueError):
 
 class Motion:
     position_status_size = 32
+    release_on_entry = False
 
     def __init__(self, run, stream):
         self.run = run
@@ -456,6 +457,9 @@ class Motion:
             rows.append(row)
             if observe is not None:
                 observe(row)
+            if self.release_on_entry and self.settled(rows,goal):
+                endpoint_verified=True
+                break
             if self.output_comparison and ((row["output_tick"]-rows[0]["output_tick"])&device.MASK)>=compare_ticks:
                 if settle_ticks and ((row["output_tick"]-rows[0]["output_tick"])&device.MASK)<compare_ticks+settle_ticks:
                     if not self.settled(rows,goal):

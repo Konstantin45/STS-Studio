@@ -99,6 +99,186 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(self.board.log,[])
         self.assertEqual(self.run.metrics["encoder_health"]["sensors"]["output"]["state"],"fault")
 
+    def edge_board(self,position,*,outward=False,post_error=False,known_build=True,effort=None):
+        b,run=self.board,self.run
+        b.position=b.goal=position
+        run.center=4063 if position>2048 else 32
+        run.lo,run.hi=run.center-32,run.center+32
+        run.output_zero=84
+        base=bytes((1,1,9,1,7,12,100,0))+bytes(256)
+        crc=zlib.crc32(base)
+        run.active=dict(generation=13,crc32=crc,payload_hex=base.hex())
+        ident=dict(id=b.node,uid=b.uid,board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        run.session.devices[b.node].update(ident,caps=16)
+        run.metrics["rotor_firmware_identity"]=dict(ident,build_id="8329aef5be0d28f6b5aa5114cabdb4d3"
+                                                    if known_build else "old",run_id=run.id)
+        run.progress=lambda *args:None
+        self.enterContext(patch("profile_transactions._identity",return_value=(bytes.fromhex(b.uid),{})))
+        self.enterContext(patch("profile_transactions._status",return_value=dict(generation=13,crc32=crc,flags=0)))
+        self.enterContext(patch("profile_transactions.stage_candidate",side_effect=AssertionError("Unexpected flash")))
+        self.enterContext(patch("profile_transactions.commit_candidate",side_effect=AssertionError("Unexpected commit")))
+        def read(port,node,address,size):
+            if address==0xa7:
+                return b"PX\1\0"+struct.pack("<III",crc,0,13)
+            if address==0xa0:
+                return b"DF\1\0"+base[1:6]+bytes(27)+base[6:7]+bytes(3)
+            if address==56:
+                return struct.pack("<H",round(b.position))+bytes(size-2)
+            data=b.read(port,node,address,size)
+            if address==0xa5:
+                data=data[:28]+struct.pack("<HH",run.lo,run.hi)
+            if address==0xa1 and post_error and 5 in b.log:
+                data=bytearray(data)
+                struct.pack_into("<I",data,16,1)
+            if address==0xa1 and b.torque and effort is not None:
+                data=bytearray(data)
+                struct.pack_into("<h",data,68,60)
+            return data
+        self.enterContext(patch("device.read_registers",read))
+        caps=[]
+        def write(port,node,address,packet,**kwargs):
+            if packet[0]==1:
+                caps.append(packet[-1])
+            b.write(port,node,address,packet,**kwargs)
+            if packet[0]==2 and outward:
+                b.goal=b.origin+(4 if position>2048 else -4)
+            if packet[0]==2 and effort=="stalled":
+                b.goal=b.origin
+        self.enterContext(patch("device.send_write",write))
+        def qualify(r,report,rows):
+            self.assertTrue(r.measurement_setup["direct_pwm_only"])
+            self.assertEqual(r.cap,120)
+            self.assertFalse(b.torque)
+            self.assertEqual(report["moves"],[])
+            self.assertEqual(r.metrics["measurement_profiles"]["encoder_positioning"][0]["restored"],True)
+            self.assertGreaterEqual((rows[-1]["tick"]-rows[0]["tick"])/6e6,.4)
+            self.actual=rows[-1]
+        self.qualify=self.enterContext(patch("encoder_direct.qualify",side_effect=qualify))
+        return caps
+
+    def assert_inward_entry(self,position):
+        caps=self.edge_board(position)
+        health.measure_guided(self.run)
+        self.qualify.assert_called_once()
+        self.assertEqual(caps,[60])
+        self.assertEqual([s for s in self.board.log if s!=4],[1,2,5])
+        proof=self.run.metrics["encoder_health"]["positioning"]
+        self.assertEqual((proof["state"],proof["direction"],proof["positioning_reserve_counts"]),
+                         ("verified",-1 if position>2048 else 1,16))
+        self.assertEqual(proof["field_before"]["status"],32)
+        self.assertEqual(self.run.metrics["encoder_health"]["sensors"]["output"]["status"],32)
+        self.assertTrue(proof["final_frame"]["verified"])
+        self.assertEqual(proof["final_motor_ticks"],self.actual["rotor"])
+        self.assertGreater(abs(self.actual["native"]-self.run.center),2)
+        self.assertGreaterEqual(min(self.actual["native"]-self.run.lo,self.run.hi-self.actual["native"]),9)
+        self.assertEqual(self.run.active["generation"],13)
+        self.assertIsNone(self.run.tx)
+
+    def test_prepares_released_position_from_native_zero(self):
+        self.assert_inward_entry(0)
+
+    def test_prepares_released_position_from_native_maximum(self):
+        self.assert_inward_entry(4095)
+
+    def test_d98f_upper_edge_seven_counts_before_first_pwm(self):
+        # Archive d98f62f7: allowed [4031,4095], center 4063, AS raw 76/77
+        # with saved zero 85 = 4087/4088; worst remaining travel 7.
+        self.assert_inward_entry(4088)
+
+    def test_eight_passive_counts_make_room_for_one_code_at_next_arm(self):
+        self.assert_inward_entry(4087)
+
+    def test_nine_passive_counts_are_enough_without_positioning(self):
+        self.edge_board(4086)
+        health.measure_guided(self.run)
+        self.assertEqual(self.board.log,[])
+        self.qualify.assert_called_once()
+
+    def test_normal_direct_measurement_uses_only_new_baseline_and_signed_pulses(self):
+        import encoder_direct
+        original=encoder_direct.qualify
+        self.edge_board(4088)
+        self.qualify.side_effect=original
+        health.measure_guided(self.run)
+        report=self.run.metrics["encoder_health"]
+        self.assertEqual(report["state"],"ok")
+        self.assertEqual(len(report["moves"]),2)
+        self.assertEqual({r["direction"] for r in report["moves"]},{-1,1})
+        self.assertEqual(report["pulses"][0]["start_frame"]["released"]["rotor"],report["positioning"]["final_motor_ticks"])
+        self.assertEqual(self.board.log.count(2),1)
+        self.assertGreaterEqual(self.board.log.count(3),2)
+        self.assertEqual(self.run.metrics["direct_encoder_epoch"]["generation"],13)
+
+    def test_old_build_inside_usable_area_needs_no_positioning(self):
+        caps=self.edge_board(33,known_build=False)
+        health.measure_guided(self.run)
+        self.assertEqual(caps,[])
+        self.qualify.assert_called_once()
+
+    def test_old_build_at_edge_gets_no_motion(self):
+        caps=self.edge_board(4088,known_build=False)
+        with self.assertRaisesRegex(ValueError,"low-speed"):
+            health.measure_guided(self.run)
+        self.assertEqual(caps,[])
+        self.qualify.assert_not_called()
+
+    def test_edge_bad_magnet_blocks_positioning(self):
+        caps=self.edge_board(4088)
+        self.board.status=0x10
+        with self.assertRaisesRegex(ValueError,"field check"):
+            health.measure_guided(self.run)
+        self.assertEqual(caps,[])
+        self.qualify.assert_not_called()
+
+    def test_edge_outward_motion_aborts_and_releases_without_measuring(self):
+        self.edge_board(4088,outward=True)
+        with self.assertRaisesRegex(ValueError,"outward"):
+            health.measure_guided(self.run)
+        self.qualify.assert_not_called()
+        self.assertEqual((self.board.log[-1],self.board.torque,self.run.cap),(5,0,120))
+        self.assertEqual(self.run.metrics["encoder_health"]["positioning"]["state"],"failed")
+
+    def test_edge_post_stop_acquisition_error_aborts_without_measuring(self):
+        self.edge_board(4088,post_error=True)
+        with self.assertRaisesRegex(ValueError,"error counter"):
+            health.measure_guided(self.run)
+        self.qualify.assert_not_called()
+        self.assertEqual((self.board.log[-1],self.board.torque,self.run.cap),(5,0,120))
+
+    def test_sustained_ceiling_with_both_shafts_moving_inward_can_reach_entry(self):
+        self.edge_board(4095,effort="moving")
+        health.measure_guided(self.run)
+        self.qualify.assert_called_once()
+        self.assertEqual(self.run.metrics["encoder_health"]["positioning"]["peak_pwm"],60)
+
+    def test_sustained_ceiling_without_inward_progress_aborts_and_releases(self):
+        self.edge_board(4088,effort="stalled")
+        with self.assertRaisesRegex(ValueError,"without resolved inward progress"):
+            health.measure_guided(self.run)
+        self.qualify.assert_not_called()
+        self.assertEqual((self.board.log[-1],self.board.torque,self.run.cap),(5,0,120))
+
+    def test_d98f_released_handoff_compares_raw_output_across_native_origins(self):
+        import encoder_positioning as entry
+        # d98f first released DS2 clock, native/AS pair, MT and edge. A second
+        # R56 acquisition can legally anchor the very same 4087/4088 AS band
+        # one count lower. Captures here use representative 4 ms spacing.
+        run=SimpleNamespace(output_zero=85,lo=4031,hi=4095)
+        def sample(i,bias):
+            phase=76+i%2
+            return dict(tick=2439261147+24000*i,motor_tick=2439259088+24000*i,output_tick=2439259964+24000*i,
+                        rotor=515404,motor_raw=7500,output_raw=phase,native=(phase-85)%4096+bias,pwm_tick=1466661480,
+                        pwm_seq=548666,applied_pwm=0,motor_errors=3,output_errors=0,
+                        motor_sample_count=15128340+8*i,output_sample_count=7564547+4*i)
+        tail=[sample(i,0) for i in range(25)]
+        quiet=[sample(i,-1) for i in range(25,55)]
+        self.assertEqual(entry.observed_band(run,tail),[4087,4088])
+        self.assertEqual(entry.observed_band(run,quiet),[4086,4088])
+        entry.quiet_handoff(run,tail,quiet,1)
+        shifted=[dict(r,output_raw=r["output_raw"]+2,native=r["native"]+2) for r in quiet]
+        with self.assertRaisesRegex(ValueError,"changed position"):
+            entry.quiet_handoff(run,tail,shifted,1)
+
     def test_stationary_proof_survives_a_subsequent_direct_pulse_failure(self):
         with patch("encoder_direct.supported",return_value=True), \
              patch("encoder_direct.qualify",side_effect=ValueError("travel budget")), \

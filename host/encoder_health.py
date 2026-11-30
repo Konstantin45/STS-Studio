@@ -194,12 +194,93 @@ def summarize(run, report):
     publish(run, "encoder_health", report)
 
 
-def measure(run):
-    from bare_sweep import verify_released_rest
+def new_report(run):
     report = dict(state="running", reason="Recording both shafts with torque released.", moves=[],
                   sensors={axis:dict(name=name,state="inconclusive",reason="Awaiting samples.",action="")
                            for axis,name in (("motor","MT6701"),("output","AS5600"))})
     publish(run, "encoder_health", report)
+    return report
+
+
+def checked_rest(run, report, label="encoder-health-rest", recovery=None):
+    frames = rest_frames(run, label, .4)
+    for axis in report["sensors"]:
+        sensor=report["sensors"][axis]=stationary(frames,axis)
+        key=axis+"_errors"
+        sensor["baseline_errors"]=frames[0][key]
+        if recovery and frames[0][key]!=recovery[key]:
+            sensor.update(state="fault",reason="Acquisition error counter changed since the verified reference.",
+                          action="Inspect the sensor connection before motion.")
+        if sensor["state"]=="warning":
+            sensor.update(state="inconclusive",reason="The released shaft did not establish a quiet reference.")
+        sensor["rest_check"]=dict(state=sensor["state"],reason=sensor["reason"])
+    summarize(run, report)
+    if report["state"] in ("fault", "inconclusive"):
+        raise ValueError("Cannot establish safe encoder acquisition. " + report["reason"])
+    return frames
+
+
+def check_magnet(run,report):
+    if getattr(run.session,"devices",{}).get(run.node,{}).get("as5600_diagnostics"):
+        from as5600_trial import check_field
+        check_field(run,report)
+
+
+def qualify_direct(run,report,frames):
+    import encoder_direct
+    report["baseline_errors"]={axis+"_errors":frames[-1][axis+"_errors"] for axis in report["sensors"]}
+    try:
+        encoder_direct.qualify(run,report,frames)
+    except Cancelled:
+        raise
+    except (OSError,ValueError) as exc:
+        report["motion_error"]=str(exc)
+        for sensor in report["sensors"].values():
+            if sensor["state"]=="ok":
+                sensor.update(state="inconclusive",reason="The full bidirectional encoder check was incomplete.")
+        summarize(run,report)
+        raise ValueError(f"Direct encoder check stopped: {exc}") from exc
+    summarize(run,report)
+    if report["state"] in ("fault","inconclusive"):
+        raise ValueError("Motor identification stopped. "+report["reason"])
+
+
+def measure_guided(run):
+    import encoder_direct
+    if not encoder_direct.supported(run):
+        return run.measure_upstream("encoders",lambda:measure(run))
+    import encoder_positioning
+    report=new_report(run)
+    original=bytes.fromhex(run.active["payload_hex"])
+    def positioning_failed(exc):
+        report.setdefault("positioning",{}).update(state="failed",reason=str(exc))
+        report.update(state="fault" if report.get("state")=="fault" else "inconclusive",reason=str(exc))
+        publish(run,"encoder_health",report)
+    try:
+        with measurement_profile.using(run,original,"encoder_positioning") as setup:
+            measurement_profile.stage_released(run.arm(),setup)
+            frames=checked_rest(run,report)
+            check_magnet(run,report)
+            stopped=encoder_positioning.prepare(run,report,frames)
+        if stopped is not None:
+            run.check_drive_release(run.lo,run.hi)
+    except (ValueError,OSError) as exc:
+        if "positioning" in report:
+            positioning_failed(exc)
+        raise
+    def check():
+        try:
+            current=frames if stopped is None else encoder_positioning.new_reference(run,report,stopped)
+        except (ValueError,OSError) as exc:
+            positioning_failed(exc)
+            raise
+        return qualify_direct(run,report,current)
+    return run.measure_upstream("encoders",check)
+
+
+def measure(run):
+    from bare_sweep import verify_released_rest
+    report=new_report(run)
     setup=getattr(run,"measurement_setup",None)
     recovery=None
     if setup and setup["payload"]!=setup["base"]:
@@ -208,41 +289,11 @@ def measure(run):
         if (run.tx is None or run.tx!=run.ready_profile_tx or recovery.get("tx")!=run.tx):
             raise ValueError("Missing verified encoder recovery after staging the measurement profile.")
         report["staged_tx"]=run.tx
-    frames = rest_frames(run, "encoder-health-rest", .4)
-    for axis in report["sensors"]:
-        sensor=report["sensors"][axis]=stationary(frames,axis)
-        key=axis+"_errors"
-        sensor["baseline_errors"]=frames[0][key]
-        if recovery and frames[0][key]!=recovery[key]:
-            sensor.update(state="fault",reason="Acquisition error counter changed after verified flash recovery.",
-                          action="Inspect the sensor connection before motion.")
-        if sensor["state"]=="warning":
-            sensor.update(state="inconclusive",reason="The released shaft did not establish a quiet reference.")
-        sensor["rest_check"]=dict(state=sensor["state"],reason=sensor["reason"])
-    summarize(run, report)
-    if report["state"] in ("fault", "inconclusive"):
-        raise ValueError("Cannot establish safe encoder acquisition. " + report["reason"])
-    if getattr(run.session,"devices",{}).get(run.node,{}).get("as5600_diagnostics"):
-        from as5600_trial import check_field
-        check_field(run,report)
+    frames=checked_rest(run,report,recovery=recovery)
+    check_magnet(run,report)
     import encoder_direct
     if encoder_direct.supported(run):
-        report["baseline_errors"]={axis+"_errors":frames[-1][axis+"_errors"] for axis in report["sensors"]}
-        try:
-            encoder_direct.qualify(run,report,frames)
-        except Cancelled:
-            raise
-        except (OSError,ValueError) as exc:
-            report["motion_error"]=str(exc)
-            for sensor in report["sensors"].values():
-                if sensor["state"]=="ok":
-                    sensor.update(state="inconclusive",reason="The full bidirectional encoder check was incomplete.")
-            summarize(run,report)
-            raise ValueError(f"Direct encoder check stopped: {exc}") from exc
-        summarize(run,report)
-        if report["state"] in ("fault","inconclusive"):
-            raise ValueError("Motor identification stopped. "+report["reason"])
-        return
+        return qualify_direct(run,report,frames)
     amplitude = min(8,run.radius-4)
     endpoints = []
     partial = []
