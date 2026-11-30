@@ -51,6 +51,13 @@ def same_release(first,rows):
         previous=row
 
 
+def known_position_planner(run):
+    ident=run.metrics.get("rotor_firmware_identity",{})
+    return (ident.get("build_id") in LOW_RATE_PLANNER_BUILDS and ident.get("id")==run.node
+            and ident.get("run_id")==run.id and ident.get("uid")==run.uid and
+            [ident.get(k) for k in ("board","motor","output","timed","clock")]==[1,1,2,2,device.TICK_HZ])
+
+
 class EntryMotion(Motion):
     # The preparatory command ends at the first evidenced inward arrival.
     # Final rest is measured after STOP; a PID target error has no role here.
@@ -59,13 +66,14 @@ class EntryMotion(Motion):
     def observe(self,row):
         position=checked_output(self.run,row)
         if self.start is None:
-            drive_range.checked_direct_start(self.run,self,self.quiet,row,self.noise,LABEL)
+            drive_range.checked_direct_start(self.run,self,self.quiet,row,self.noise,self.segment,
+                                            expected_errors=self.expected_errors)
             self.detail["armed_start"]=self.run.metrics["last_pwm_start_check"].copy()
             if struct.unpack_from("<HH",self.last_guard_ack[0],28)!=(self.run.lo,self.run.hi):
                 raise ValueError("The positioning lease did not confirm the prepared travel limits.")
             self.start=row
             self.base=position
-            self.direction=1 if self.run.center>position else -1
+            self.direction=1 if self.target>position else -1
             self.detail["direction"]=self.direction
         rotor=drive_range.delta(row["rotor"],self.start["rotor"])/drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
         if (row["rotor"]%16384!=row["motor_raw"] or not self.run.lo<=self.base+rotor<=self.run.hi
@@ -100,9 +108,9 @@ class EntryMotion(Motion):
             rotor=drive_range.delta(row["rotor"],self.start["rotor"])/drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
             points=(pos,row["native"],self.base+rotor)
             if (self.direction*(pos-self.base)<2 or self.direction*rotor<1
-                    or min(points)<self.run.lo+self.entry_reserve or max(points)>self.run.hi-self.entry_reserve):
+                    or min(points)<self.entry_area[0] or max(points)>self.entry_area[1]):
                 return False
-        self.endpoint=dict(tick=b["tick"],bracket_ticks=0,lease_native=b["native"],motor_ticks=b["rotor"])
+        self.endpoint=dict(tick=b["tick"],bracket_ticks=0,lease_native=b["native"],output_raw=b["output_raw"],motor_ticks=b["rotor"])
         return True
 
 
@@ -117,10 +125,7 @@ def prepare(run,report,frames):
     if min(band[0]-run.lo,run.hi-band[1])>=RESERVE:
         detail["state"]="already_in_range"
         return None
-    ident=run.metrics.get("rotor_firmware_identity",{})
-    if (ident.get("build_id") not in LOW_RATE_PLANNER_BUILDS or ident.get("id")!=run.node
-            or ident.get("run_id")!=run.id or ident.get("uid")!=run.uid or
-            [ident.get(k) for k in ("board","motor","output","timed","clock")]!=[1,1,2,2,device.TICK_HZ]):
+    if not known_position_planner(run):
         raise ValueError("Inward positioning requires a verified build supporting low-speed guarded moves. "
                          "Release the shaft inside the approved encoder start area before retrying.")
     if not run.lo+RESERVE<=run.center<=run.hi-RESERVE or run.hi-run.lo>256:
@@ -129,7 +134,6 @@ def prepare(run,report,frames):
         raise ValueError("Inward positioning needs a fresh AS5600 magnet and field check.")
     detail["field_before"]={k:report["sensors"]["output"][k] for k in ("status","agc","magnitude","conf")}
     initial=frames[-1]
-    original_cap=run.cap
     setup=run.measurement_setup
     if (not setup or setup["label"]!="encoder_positioning" or setup["base"]!=setup["payload"]
             or setup["direct_pwm_only"] or run.tx is not None):
@@ -138,27 +142,34 @@ def prepare(run,report,frames):
     goal=start+max(-32,min(32,run.center-start))
     detail.update(goal_counts=goal,pwm_ceiling=min(run.cap,60),generation=setup["generation"],crc32=setup["crc32"])
     run.progress("encoders",0,3,"Moving the unloaded shaft inward to make room for both encoder directions")
+    half_arc=min(run.center-run.lo,run.hi-run.center)
+    margin=max(RESERVE,min(2*EXCURSION_COUNTS,half_arc//2))
+    detail["positioning_reserve_counts"]=margin
+    return position_leg(run,detail,tail,goal,(run.lo+margin,run.hi-margin),LABEL,drive_range.start_noise_limit(run.metrics))
+
+
+def position_leg(run,detail,tail,goal,area,label,noise,*,settling_extension_s=0):
+    """One inward command with a verified release and quiet rest at the achieved position."""
+    if not run.lo<=area[0]<=goal<=area[1]<=run.hi or run.hi-run.lo>256:
+        raise ValueError("The next positioning area or goal is outside the bounded lease.")
+    original_cap=run.cap
+    setup=run.measurement_setup
+    expected={k:tail[-1][k] for k in ("motor_errors","output_errors")}
     try:
-        quiet=encoder_health.rest_frames(run,LABEL+"-start",.12)
-        noise=drive_range.start_noise_limit(run.metrics)
+        quiet=encoder_health.rest_frames(run,label+"-start",.12)
         quiet_handoff(run,tail,quiet,noise)
-        drive_range.check_errors(run,initial)
-        quiet[-1]["native_bracket"]=drive_range.confirm_quiet_frame(run,LABEL,quiet[-1],noise)
+        quiet[-1]["native_bracket"]=drive_range.confirm_quiet_frame(run,label,quiet[-1],noise,expected_errors=expected)
         run.cap=detail["pwm_ceiling"]
         guard=EntryMotion(run,run.stream)
         guard.detail,guard.quiet,guard.noise=detail,quiet,noise
         guard.start=guard.at_limit=None
-        # Aim inside the central half of a short arc, with at most two pulse
-        # budgets each way. The torque-off acceptance still uses one budget + 1.
-        half_arc=min(run.center-run.lo,run.hi-run.center)
-        guard.entry_reserve=max(RESERVE,min(2*EXCURSION_COUNTS,half_arc//2))
-        detail["positioning_reserve_counts"]=guard.entry_reserve
+        guard.entry_area,guard.target,guard.expected_errors=area,goal,expected
         guard.ceiling=min(run.cap,10*setup["base"][5]) if setup["base"][1] else run.cap
         with guard:
-            guard.errors={k:initial[k] for k in ("motor_errors","output_errors")}
-            guard.move(goal,32,LABEL,guard.observe)
+            guard.errors=expected
+            guard.move(goal,32,label,guard.observe,settling_extension_s=settling_extension_s)
         detail["arrival"]=guard.endpoint
-        stopped=verify_released_rest(guard,guard.endpoint,LABEL,coast_limit=EXCURSION_COUNTS,
+        stopped=verify_released_rest(guard,guard.endpoint,label,coast_limit=EXCURSION_COUNTS,
                                      observe=lambda _,row:guard.observe(row))
         detail["state"]="released"
         return stopped[-1]
@@ -183,7 +194,8 @@ def new_reference(run,report,stopped):
         raise ValueError("The shaft exceeded its coast allowance after the positioning stop.")
     band=observed_band(run,frames)
     last=frames[-1]
-    bracket=drive_range.confirm_quiet_frame(run,LABEL+"-end",last,noise)
+    bracket=drive_range.confirm_quiet_frame(run,LABEL+"-end",last,noise,
+                                           expected_errors={k:stopped[k] for k in ("motor_errors","output_errors")})
     positions=[*band,bracket["register_native"],*bracket["canonical"]]
     if min(min(positions)-run.lo,run.hi-max(positions))<RESERVE:
         raise ValueError(f"Released encoder start {min(positions)} to {max(positions)} lacks {RESERVE} counts of reserve.")

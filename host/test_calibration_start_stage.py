@@ -37,6 +37,7 @@ class SelectedStageTests(unittest.TestCase):
         # This fixture models wizard stage dispatch. Register-level CRC and
         # torque-off verification are exercised in test_measurement_profile.
         self.enterContext(patch.object(flow.measurement_profile,"stage_released"))
+        self.enterContext(patch("calibration_center.prepare_stage"))
         for method in ("preflight","prepare_drive_range","record_drive_model","measure_filter",
                        "return_report","finish","interrupted_readback"):
             def call(run,*args,op=method):

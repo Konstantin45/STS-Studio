@@ -124,6 +124,8 @@ class EncoderTests(unittest.TestCase):
                 return b"DF\1\0"+base[1:6]+bytes(27)+base[6:7]+bytes(3)
             if address==56:
                 return struct.pack("<H",round(b.position))+bytes(size-2)
+            if (address,size)==(40,27):
+                return bytes([b.torque])+bytes(14)+b"\1"+struct.pack("<H",round(b.position))+bytes(9)
             data=b.read(port,node,address,size)
             if address==0xa5:
                 data=data[:28]+struct.pack("<HH",run.lo,run.hi)
@@ -278,6 +280,190 @@ class EncoderTests(unittest.TestCase):
         shifted=[dict(r,output_raw=r["output_raw"]+2,native=r["native"]+2) for r in quiet]
         with self.assertRaisesRegex(ValueError,"changed position"):
             entry.quiet_handoff(run,tail,shifted,1)
+
+    def center_board(self,position):
+        import json
+        self.edge_board(position)
+        r=self.run
+        r.args.update(center_bare_shaft=True)
+        r.native_limits=(0,4095)
+        r.guide=SimpleNamespace(deadline=None)
+        (r.directory/"experiment.json").write_text(json.dumps(dict(low=r.lo,center=r.center,high=r.hi)))
+        return r
+
+    def test_each_segment_to_midpoint_is_bounded_and_released_on_both_sides(self):
+        import calibration_center as center
+        r=self.center_board(4088)
+        proof=center.prepare_stage(r,"encoders")
+        self.assertEqual(proof["state"],"verified")
+        self.assertEqual(proof["initial_counts"],4088)
+        self.assertEqual(proof["requested_center"],2048)
+        self.assertLessEqual(abs(proof["achieved_reference"]-2048),23)
+        self.assertGreater(abs(proof["achieved_reference"]-2048),2)
+        self.assertEqual((r.lo,r.center,r.hi),(2016,2048,2080))
+        self.assertGreater(len(proof["legs"]),8)
+        for leg in proof["legs"]:
+            self.assertLessEqual(leg["approved_counts"][1]-leg["approved_counts"][0],256)
+            self.assertEqual(leg["state"],"released")
+            self.assertGreaterEqual(leg["rest_windows"][-1]["output_ms"],400)
+            self.assertGreaterEqual(leg["rest_windows"][-1]["motor_ms"],400)
+            self.assertEqual(leg["pwm_ceiling"],60)
+        self.assertEqual(self.board.log.count(2),self.board.log.count(5))
+        self.assertNotIn(3,self.board.log)
+        before=list(self.board.log)
+        repeat=center.prepare_stage(r,"encoders")
+        self.assertEqual(repeat["legs"],[])
+        self.assertEqual(self.board.log,before)
+        self.assertGreater(repeat["reference_tick"],proof["reference_tick"])
+
+    def test_center_uses_native_midpoint_with_ranged_measurement_on_a_return_test(self):
+        import calibration_center as center
+        r=self.center_board(1010)
+        r.native_limits=(1000,1101)
+        r.radius=12
+        r.args["radius_counts"]=12
+        self.assertTrue(center.requested(r))
+        self.assertEqual(center.measurement_arc(r),(1039,1051,1063))
+        proof=center.prepare_stage(r,"returns")
+        self.assertEqual(proof["requested_center"],1051)
+        self.assertLessEqual(abs(proof["achieved_reference"]-1051),3)
+        self.assertTrue(all(1000<=leg["approved_counts"][0]<=leg["approved_counts"][1]<=1101 for leg in proof["legs"]))
+
+    def test_center_preserves_legacy_local_and_archive_geometry(self):
+        import calibration_center as center
+        r=self.center_board(4088)
+        for args,fixture in (({},'bare'),({'full_turn_output':True,'radius_counts':32},'bare'),
+                ({'full_turn_output':True,'resume_drive_run':'parent'},'bare'),
+                ({'center_bare_shaft':True},'mounted'),({'center_bare_shaft':True,'loaded_output':True},'bare')):
+            r.args,r.fixture=args,fixture
+            self.assertFalse(center.requested(r))
+            center.prepare_stage(r,"range")
+        self.assertEqual(self.board.log,[])
+
+    def test_common_center_waits_for_both_axes_and_rejects_slow_coast(self):
+        import calibration_center as center
+        r=self.center_board(2048)
+        original=r.arm
+        # Constant AS cannot hide very slow MT motion within any 80 ms
+        # tail. This exceeds the one-tick noise bound over a full 400 ms.
+        def arm():
+            guard=original()
+            old=guard.record
+            def record(*a,**k):
+                row=old(*a,**k)
+                row["rotor"]+=int(row["tick"]//300_000)
+                row["motor_raw"]=row["rotor"]%16384
+                return row
+            guard.record=record
+            return guard
+        with patch.object(r,"arm",side_effect=arm),self.assertRaisesRegex(ValueError,"400 ms"):
+            center.prepare_stage(r,"range")
+        self.assertEqual(self.board.log,[])
+        self.assertEqual(r.metrics["stage_preparation"]["range"][0]["state"],"failed")
+
+    def test_midpoint_handoff_to_first_direct_arm_includes_fresh_400_ms_and_shared_frame(self):
+        import calibration_center as center
+        import encoder_direct
+        qualify=encoder_direct.qualify
+        run=self.center_board(4088)
+        self.qualify.side_effect=qualify
+        proof=center.prepare_stage(run,"encoders")
+        health.measure_guided(run)
+        frame=proof["first_arm"]
+        self.assertEqual(frame["state"],"verified")
+        self.assertGreater(frame["arm_tick"],frame["rest_windows"][-1]["end_tick"])
+        self.assertGreater(frame["zero_tick"],frame["arm_tick"])
+        self.assertGreaterEqual(frame["rest_windows"][-1]["motor_ms"],400)
+        self.assertEqual(run.metrics["encoder_health"]["state"],"ok")
+        self.assertEqual(len(run.metrics["encoder_health"]["moves"]),2)
+        self.assertIsNone(run.pending_stage_start)
+
+    def test_changed_pose_before_first_measurement_cannot_start_a_new_lease(self):
+        import calibration_center as center
+        run=self.center_board(2048)
+        proof=center.prepare_stage(run,"range")
+        self.board.position+=3
+        before=list(self.board.log)
+        with self.assertRaisesRegex(ValueError,"changed before the first motion"),run.arm():
+            self.fail("motion cannot start from a changed reference")
+        self.assertEqual(before,self.board.log)
+        self.assertEqual(proof["first_arm"]["state"],"failed")
+
+    def test_interval_begins_after_stop_and_accepts_small_coast_before_settling(self):
+        import calibration_center as center
+        r=self.center_board(2048)
+        base=int(self.board.seconds*6e6)
+        r.lo,r.center,r.hi=2016,2048,2080
+        self.board.position+=2
+        arrival=dict(released_stop=dict(stop_tick=base),motor_ticks=2048*1380,output_raw=(2048+84)%4096)
+        proof={}
+        rows,_=center.stationary_window(r,"coast",proof,1,arrival=arrival)
+        self.assertGreater(rows[0]["motor_tick"],base)
+        self.assertGreaterEqual(proof["rest_windows"][-1]["output_ms"],400)
+        arrival["released_stop"]["stop_tick"]=rows[-1]["tick"]+6_000_000
+        with self.assertRaisesRegex(ValueError,"predate"):
+            center.stationary_window(r,"bad",{},1,arrival=arrival)
+
+    def test_first_arm_rejects_old_sensor_frames_reordered_guard_and_wrong_travel(self):
+        import calibration_center as center
+        from unittest.mock import Mock
+        r=self.center_board(2048)
+        r.lo,r.hi=2016,2080
+        r.measurement_setup={"label":"range"}
+        last=dict(native=2048,output_raw=2132,rotor=1380,motor_raw=1380,tick=10_000,
+                  motor_tick=9000,output_tick=9000,motor_sample_count=7,output_sample_count=8,
+                  motor_errors=0,output_errors=1,applied_pwm=0,pwm_tick=140,pwm_seq=4)
+        fresh=dict(last,tick=30_000,motor_tick=23_000,output_tick=25_000,motor_sample_count=10,output_sample_count=11)
+        for issue in ("motor stale","output stale","guard after snapshot","wrong bounds","ok"):
+            with self.subTest(issue=issue):
+                zero=dict(fresh)
+                if issue.endswith("stale"):
+                    for suffix in ("tick","sample_count"):
+                        k=issue.split()[0]+"_"+suffix
+                        zero[k]=last[k]
+                ack=bytes(28)+struct.pack("<HH",2015 if issue=="wrong bounds" else r.lo,r.hi)
+                guard=SimpleNamespace(run=r,token=42,origin=2048,raw_origin=2132,last_guard_ack=(ack,),
+                    arm_status_tick=31_000 if issue=="guard after snapshot" else 18_000,sample=Mock(return_value=zero))
+                receipt=dict(first_arm={},motor_rest_limit_ticks=1,accepted_counts=[2025,2071])
+                if issue=="ok":
+                    center.after_first_arm(guard,receipt,[last])
+                    self.assertEqual(receipt["first_arm"]["state"],"verified")
+                else:
+                    with self.assertRaises(ValueError):
+                        center.after_first_arm(guard,receipt,[last])
+                    self.assertEqual(receipt["first_arm"]["state"],"failed")
+
+    def test_staged_measurement_requires_own_recovered_counter_epoch_before_first_arm(self):
+        import calibration_center as center
+        r=self.center_board(2048)
+        proof=center.prepare_stage(r,"range")
+        r.ready_profile_tx=r.tx=119
+        r.measurement_setup=dict(generation=proof["generation"],base_crc32=proof["crc32"],record={"encoder_recovery_tx":119})
+        # A new addressed physical acquisition follows staging during the same
+        # boot; both encoder counters and PWM epoch restart from the new origin.
+        r.metrics["post_flash_encoders"]=dict(tx=119,tick=proof["reference_tick"]+100,motor_errors=1,output_errors=2,
+            warm=20,frames=5,stable_ticks=790_000,applied_pwm=0,rotor=proof["motor_reference"],
+            output_raw=(proof["achieved_reference"]+84)%4096,motor_tick=900,output_tick=800,motor_count=2,output_count=1,
+            pwm_seq=16,pwm_tick=88)
+        row=dict(tick=proof["reference_tick"]+3_000_000,motor_tick=1900,output_tick=1800,motor_sample_count=52,
+                 output_sample_count=50,rotor=proof["motor_reference"],output_raw=(proof["achieved_reference"]+84)%4096,
+                 motor_errors=1,output_errors=2,pwm_seq=16,pwm_tick=88)
+        guard=SimpleNamespace(run=r)
+        with patch.object(center,"stationary_window",return_value=([row],[2048])):
+            center.before_first_arm(guard,proof)
+            self.assertEqual(proof["first_arm"]["recovery_tx"],119)
+            r.measurement_setup["record"]["encoder_recovery_tx"]=120
+            with self.assertRaisesRegex(ValueError,"verified profile transaction"):
+                center.before_first_arm(guard,proof)
+
+    def test_preparation_progress_never_advances_the_measurement_fraction(self):
+        import calibration_center as center
+        r=self.center_board(4088)
+        r.view["progress"]=0
+        center.prepare_stage(r,"range")
+        self.assertEqual(r.view["progress"],0)
+        self.assertIn("stage_preparation",r.view["metrics"])
+        self.assertIn("settled",r.view["message"])
 
     def test_stationary_proof_survives_a_subsequent_direct_pulse_failure(self):
         with patch("encoder_direct.supported",return_value=True), \

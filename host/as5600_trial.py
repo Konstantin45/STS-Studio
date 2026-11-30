@@ -189,7 +189,7 @@ def verify_profile_conf(run, candidate):
     return diag.wait(run.metrics["as5600"][key],after=diag.io()["now"])
 
 
-def check_field(run,health):
+def check_field(run,health,*,publish_health=True):
     """Require repeated, fresh field status before the very first move."""
     diag = Diagnostic(run)
     samples = [diag.wait()]
@@ -204,9 +204,11 @@ def check_field(run,health):
         output.update(state="fault" if all(d["status"] & 0x38 != 0x20 for d in samples) else "inconclusive",
                       reason="Magnet detection or field strength was outside its operating range.",
                       action="Check magnet centering and spacing, then repeat.")
-        summarize(run,health)
+        if publish_health:
+            summarize(run,health)
         raise ValueError("AS5600 field check failed before motion. "+output["action"])
-    summarize(run,health)
+    if publish_health:
+        summarize(run,health)
 
 
 class Recorder:

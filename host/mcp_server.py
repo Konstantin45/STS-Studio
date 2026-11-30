@@ -98,6 +98,7 @@ SPECS = {
             "release_supported": {"type":"boolean","description":"The fixture supports the load during every torque-off interval."},
             "keep_sensor_settings": {"type":"boolean","description":"Check both encoders and keep the existing AS5600 settings during guided calibration."},
             "full_turn_output": {"type":"boolean","description":"Confirm full-turn clearance for the bare-shaft sequence, including motor identification and output mapping. Each direct-PWM block keeps its own bounded travel window."},
+            "center_bare_shaft": {"type":"boolean","description":"Confirm the shaft is unloaded and free across its native travel. Before testing, move it to the midpoint with bounded movements and verify both shafts have stopped. An explicit Returns radius bounds the measurement around this midpoint."},
             "test_stage": {"type":"string","enum":list(TEST_PLANS),"description":"Run a single test. For fixed_output secure the shaft in both directions. For mounted returns provide fixture, radius_counts and supported_load."},
             "start_stage": {"type":"string","enum":list(SEQUENCE),"description":"Begin the sequence at this stage and continue in order. Studio includes its required measurements and checks the stored profile. Confirm full_turn_output to begin at Output map."},
             "low_duty_capture": {"type":"string","enum":["standard","extended"],"description":"Advanced motor identification. Extended records longer constant low-duty plateaus."},

@@ -195,7 +195,7 @@ def direct_start_origins(run,guard,quiet_raw,zero,proof):
     return origins
 
 
-def checked_direct_start(run,guard,rows,zero,noise,label):
+def checked_direct_start(run,guard,rows,zero,noise,label,*,expected_errors=None):
     last=rows[-1]
     bracket=last.get("native_bracket",{})
     proof=run.metrics["last_pwm_start_check"]=dict(segment=label,state="checking",native_bracket=bracket,
@@ -206,7 +206,10 @@ def checked_direct_start(run,guard,rows,zero,noise,label):
     try:
         if len(proof["released"])!=len(fields) or len(proof["zero"])!=len(fields):
             raise UnsettledStart("Missing released or armed DS2 fields for direct PWM.")
-        check_errors(run,guard.errors)
+        if expected_errors is None:
+            check_errors(run,guard.errors)
+        elif guard.errors!=expected_errors:
+            raise RangeRejected("Encoder error counters changed before the positioning command.")
         if any(row["rotor"]%MOTOR_CPR!=row["motor_raw"] for row in (last,zero)):
             raise RangeRejected("The multi-turn motor counter disagrees with the observed rotor phase.")
         if any(not 0<=delta(row["tick"],row[k])<=60_000 for row in (last,zero) for k in ("motor_tick","output_tick")):
@@ -238,7 +241,7 @@ def checked_direct_start(run,guard,rows,zero,noise,label):
     return origins
 
 
-def confirm_quiet_frame(run,label,last,noise):
+def confirm_quiet_frame(run,label,last,noise,*,expected_errors=None):
     """Bracket an independent native register read by fresh quiet DS2 captures."""
     reader=run.arm()
     reader.origin=last["native"]
@@ -247,7 +250,10 @@ def confirm_quiet_frame(run,label,last,noise):
         raise RangeRejected("Torque was enabled before the released frame check.")
     def capture(side):
         sample=reader.record(reader.read(0xa1,70),label+"-frame-"+side,"",0,passive=True)
-        check_errors(run,reader.errors)
+        if expected_errors is None:
+            check_errors(run,reader.errors)
+        elif reader.errors!=expected_errors:
+            raise RangeRejected("Encoder error counters changed across the released register readback.")
         return sample
     left=capture("left")
     native=int.from_bytes(reader.read(56,2),"little")

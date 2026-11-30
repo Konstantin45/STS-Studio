@@ -130,7 +130,7 @@ def execute(session, command, args):
         raise ValueError("Another device operation is active")
     dev=session.devices[node]
     guided=args.get("guided",False)
-    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage"))):
+    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","center_bare_shaft","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage"))):
         raise ValueError("A guided start requires the guided flag and explicit preparation confirmation")
     if guided:
         validate_request(args,dev.get("uid"))
@@ -309,10 +309,16 @@ class Run:
     def progress(self, phase, step, total, message, retry=False):
         self.check()
         with self.session.lock:
+            self.view.pop("preparing",None)
             self.view.update(phase=phase,step=step,total=total,progress=step/total,message=message)
             if self.guide:
                 self.guide.update(phase,step,total)
                 self.guide.steps[self.guide.plan[self.guide.index]]["retry"]=retry
+
+    def preparation_progress(self,phase,message):
+        self.check()
+        with self.session.lock:
+            self.view.update(phase=phase,preparing=True,message=message,metrics=self.metrics.copy())
 
     def check(self):
         if self.stop.is_set() or self.session.closed.is_set():
@@ -358,6 +364,10 @@ class Run:
             self.center=self.args.get("center_counts",position)
             if self.guide and self.stage!="fixed_output" and "radius_counts" not in self.args:
                 self.center,self.radius=working_arc(position,word(9),word(11))
+            elif self.guide and self.args.get("center_bare_shaft"):
+                # The operator selected this radius for the later centered test.
+                # Preflight only reads the current location and bounds its initial local observation.
+                self.center=max(self.native_limits[0]+self.radius,min(self.native_limits[1]-self.radius,position))
             if type(self.center) is not int or not 0<=self.center<=4095:
                 raise ValueError("Calibration center must be a native single-turn count")
             if "center_counts" in self.args and self.stage!="returns":
@@ -564,6 +574,12 @@ class Run:
             self.metrics["drive_park"]=dict(state="not_required",
                 reason="The individual motor test ends with the shaft released in its measured capture range.")
             return
+        import calibration_center
+        if calibration_center.requested(self):
+            self.check_drive_release(*capture)
+            self.metrics["drive_park"]=dict(state="awaiting_positioning",normal_window=list(original),
+                capture_limits=list(capture),previous_center=self.center)
+            return  # The POSITION handoff runs only after the direct-PWM scope has closed.
         self.lo,self.hi=capture
         resume_window=original
         initial_center=self.center
@@ -1345,6 +1361,7 @@ class Run:
                   message="Last saved stage boundary. Final servo state requires a fresh readback."))
 
     def perform(self,key,operation):
+        import calibration_center
         if key in ("range","drive"):
             acquire=operation
             operation=lambda:self.measure_upstream(key,acquire)
@@ -1357,6 +1374,31 @@ class Run:
                 self.view.update(phase=key,step=0,total=1,progress=0,
                                  message="Verifying the stored profile and torque" if key=="verify" else "Starting "+key)
             return operation()
+        if calibration_center.requested(self) and key not in ("preflight","verify","fixed_output",*PRECISION_STAGES):
+            measure=operation
+            def operation():
+                if key!="output_filter" or (not self.args.get("keep_sensor_settings")
+                        and self.session.devices[self.node].get("as5600_diagnostics")
+                        and self.sensor_conf() & as5600_trial.HYST != 4):
+                    calibration_center.prepare_stage(self,key)
+                result=measure()
+                park=self.metrics.get("drive_park",{})
+                if key=="drive" and park.get("state")=="awaiting_positioning":
+                    try:
+                        prepared=calibration_center.prepare_stage(self,key,handoff=True)
+                        handoff=dict(low=self.lo,center=self.center,high=self.hi,previous_center=park["previous_center"],
+                                     previous_window=park["normal_window"],measured_origin=prepared["initial_counts"])
+                        self.metrics["post_drive_window"]=handoff
+                        path=self.directory/"experiment.json"
+                        exp=json.loads(path.read_text(encoding="utf8"))
+                        exp["post_drive_window"]=handoff
+                        _save(path,exp)
+                        park.update(state="verified",required_clearance_counts=prepared["accepted_counts"][0]-self.lo,
+                                    confirmed_reference=prepared["achieved_reference"],reference_tick=prepared["reference_tick"])
+                    except (ValueError,OSError) as exc:
+                        park.update(state="failed",reason=str(exc))
+                        raise
+                return result
         def finish():
             failure=stage_failure(key,self.metrics)
             with self.session.lock:

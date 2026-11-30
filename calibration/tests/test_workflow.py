@@ -190,6 +190,19 @@ class WorkflowTests(unittest.TestCase):
             start.assert_not_called()
             write.assert_not_called()
 
+    def test_requested_midpoint_is_separate_from_a_full_output_map(self):
+        from guided_calibration import validate_request
+        args=dict(guided=True,uid=Servo.uid,ready=True,center_bare_shaft=True)
+        for stage in ("encoders","range","controller"):
+            validate_request(dict(args,test_stage=stage),Servo.uid)
+        validate_request(dict(args,test_stage="returns",fixture="bare",radius_counts=32),Servo.uid)
+        validate_request(dict(args,start_stage="preflight"),Servo.uid)
+        for extra in (dict(test_stage="preflight"),dict(test_stage="verify"),dict(test_stage="fixed_output"),
+                      dict(test_stage="returns",fixture="mounted",supported_load=True,radius_counts=32),
+                      dict(center_bare_shaft=1),dict(resume_drive_run="0"*32),dict(center_counts=2000)):
+            with self.subTest(extra=extra),self.assertRaises(ValueError):
+                validate_request(args|extra,Servo.uid)
+
     def test_guided_bounds_select_an_inward_center_near_the_limits(self):
         from guided_calibration import working_arc
         for pos,lo,hi,expected in ((0,0,4095,(32,32)),(4090,0,4095,(4063,32)),
@@ -787,7 +800,7 @@ class WorkflowTests(unittest.TestCase):
                 run.metrics["profile_decision"]="Independent error increased."
             def final():
                 run.metrics["device_readback"]=dict(generation=11,map_percent=100)
-            with patch.object(run,"preflight"),patch.object(run,"output_only",side_effect=retain) as output, \
+            with patch.object(run,"preflight"),patch("calibration_center.prepare_stage"),patch.object(run,"output_only",side_effect=retain) as output, \
                  patch.object(run,"finish",side_effect=final),patch.object(run,"drive") as drive, \
                  patch.object(run,"rotor") as rotor,patch("as5600_trial.measure") as trial, \
                  patch("encoder_health.measure") as encoders,patch.object(run,"return_report") as returns:

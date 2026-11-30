@@ -205,6 +205,8 @@ def qualify(run,key):
         if base==candidate:
             report.update(state='retained',reason='The saved profile already has these measured parameters.')
             return
+        from calibration_center import prepare_stage
+        prepare_stage(run,key)
         accepted=checkpoint(run,key,candidate)
         if run.active['uid']!=run.uid or bytes.fromhex(run.active['payload_hex'])!=(candidate if accepted else base):
             raise ValueError('The final profile differs from the physically compared setting.')

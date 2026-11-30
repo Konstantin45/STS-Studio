@@ -20,6 +20,8 @@ class Cancelled(Exception):
 
 def direct_native_frame(run):
     setup=getattr(run,"measurement_setup",None)
+    if isinstance(setup,dict) and setup.get("label")=="stage_positioning":
+        return True
     if not isinstance(setup,dict) or setup.get("direct_pwm_only") is not True:
         return False
     stage=setup.get("label")
@@ -211,7 +213,10 @@ class Motion:
                         break
                     recovery=dict(tx=tx,tick=now,motor_errors=counters[0],output_errors=counters[1],
                         warm=dual[10],frames=frames,stable_ticks=(now-first)&device.MASK,motor_age=ages[0],
-                        output_age=ages[1],output_i2c_status_replies=status_polls)
+                        output_age=ages[1],output_i2c_status_replies=status_polls,
+                        motor_tick=mt,output_tick=ot,motor_count=mc,output_count=oc,rotor=row[2],output_raw=row[4],
+                        pwm_tick=struct.unpack_from("<I",raw,60)[0],pwm_seq=struct.unpack_from("<I",raw,64)[0],
+                        applied_pwm=struct.unpack_from("<h",raw,68)[0])
                     self.run.metrics["post_flash_encoders"]=recovery
                     self.run.ready_profile_tx=tx
                     return recovery
@@ -304,6 +309,12 @@ class Motion:
             self.check()
         if self.read(40,1) != b"\0":
             raise ValueError("Servo torque must be released before an experiment")
+        pending=getattr(self.run,"pending_stage_start",None)
+        if pending and (not setup or setup["label"] not in ("stage_positioning","encoder_positioning")):
+            import calibration_center
+            start_rows=calibration_center.before_first_arm(self,pending)
+        else:
+            pending=None
         # An ARM acknowledgement can be lost after the servo accepts it.
         self.armed=True
         try:
@@ -317,6 +328,8 @@ class Motion:
                 raise ValueError("Servo reported an origin outside the selected range")
             if setup:
                 measurement_profile.verify(self,setup)
+            if pending:
+                calibration_center.after_first_arm(self,pending,start_rows)
             return self
         except BaseException:
             # A rejected ARM can belong to another caller. STOP is a device-wide

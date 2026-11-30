@@ -114,7 +114,7 @@ TEST_HELP = {
 
 OPERATOR = {
     "preflight": "Secure the housing. Support any attached load before starting a wizard that releases torque.",
-    "encoders": "Remove the lever and load. Leave the shaft free and keep your hands clear during the short moves.",
+    "encoders": "Remove the lever and load. For midpoint preparation, clear the full native travel. Studio moves near the middle, waits for both shafts to settle and then checks the short reversals. Keep hands clear until the run ends.",
     "output_filter": "Leave the shaft free. Do not press or guide it while Studio measures small reversals.",
     "range": "Remove the lever and load. Keep the shaft clear as the motor starts briefly in both directions.",
     "drive": "Keep the bare shaft free throughout both passes. Let the motor start and stop on its own.",
@@ -229,8 +229,13 @@ def validate_request(args, uid):
         raise ValueError("The prepared servo identity changed. Open calibration again")
     selected = args.get("test_stage", args.get("start_stage"))
     fixture_fields = {"fixture","radius_counts","supported_load"} if selected=="returns" else set()
-    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode"}:
+    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","center_bare_shaft","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode"}:
         raise ValueError("Guided calibration selects its own fixture, stages and travel")
+    center=args.get("center_bare_shaft",False)
+    if type(center) is not bool or (center and (args.get("fixture","bare")!="bare" or args.get("loaded_output")
+            or args.get("loaded_backlash") or args.get("resume_drive_run") or selected=="fixed_output"
+            or args.get("test_stage") in ("preflight","verify") or args.get("start_stage")=="verify")):
+        raise ValueError("Midpoint positioning requires an unloaded free shaft and a new moving calibration.")
     if "start_stage" in args:
         first = args["start_stage"]
         if first not in SEQUENCE or "test_stage" in args or args.get("output_only") or args.get("loaded_output"):
