@@ -1,10 +1,14 @@
 :root {
-  --ink: #192b2b;
-  --muted: #516565;
-  --line: #d6ded9;
-  --paper: #f5f7f3;
+  --ink: #20332e;
+  --muted: #586d64;
+  --line: #dce4df;
+  --paper: #f3f6f4;
   --surface: #fff;
-  --accent: #13645a;
+  --surface-soft: #f7f9f7;
+  --accent: #176650;
+  --accent-soft: #e6f2eb;
+  --radius: 10px;
+  --control-radius: 6px;
   --motor: #08796a;
   --output: #ae4a1e;
   font-family: 'Inter', 'Segoe UI', Arial, sans-serif;
@@ -17,6 +21,7 @@
 }
 body {
   margin: 0;
+  line-height: 1.45;
 }
 button,
 input,
@@ -34,8 +39,10 @@ button:disabled {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+summary:focus-visible,
+dialog:focus-visible,
 .file:focus-within {
-  outline: 3px solid #3fbc9b;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 header {
@@ -44,10 +51,11 @@ header {
   align-items: center;
   gap: 32px;
   padding: 0 30px;
-  background: #152d2e;
+  background: #18372d;
   color: #fff;
-  border-bottom: 3px solid #9dc6a7;
+  border-bottom: 1px solid #335346;
 }
+header :focus-visible { outline-color: #a8dfb9; }
 .brand {
   display: flex;
   align-items: center;
@@ -113,7 +121,7 @@ header {
   min-height: calc(100vh - 70px);
 }
 aside {
-  background: #eef2ed;
+  background: var(--surface);
   border-right: 1px solid var(--line);
   padding: 34px 15px;
 }
@@ -136,9 +144,9 @@ aside h2 {
   border: 0;
   background: none;
   text-align: left;
-  color: #425754;
+  color: var(--muted);
   padding: 10px 12px;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   font-size: 14px;
 }
 .nav {
@@ -153,13 +161,15 @@ aside h2 {
   line-height: 1;
 }
 .nav.active {
-  background: #d6e7db;
-  color: #164e42;
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
 }
 .nav:hover,
 .side-action:hover {
-  background: #e0e8e1;
+  background: var(--surface-soft);
 }
+.nav.active:hover { background: var(--accent-soft); }
 .aside-line {
   height: 1px;
   background: var(--line);
@@ -204,22 +214,24 @@ h1 {
 }
 h3 {
   margin: 0;
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
-  letter-spacing: -0.7px;
+  letter-spacing: -0.3px;
 }
 .outline,
 .primary {
-  padding: 8px 13px;
-  border: 1px solid #beccc2;
-  background: #fff;
-  border-radius: 5px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid #cbd7cf;
+  background: var(--surface);
+  border-radius: var(--control-radius);
   color: var(--ink);
   font-size: 13px;
   font-weight: 550;
 }
 .outline:hover:enabled {
-  background: #eef4ee;
+  background: var(--surface-soft);
+  border-color: #96b3a2;
 }
 .outline span {
   margin-left: 5px;
@@ -229,6 +241,7 @@ h3 {
   color: white;
   border-color: var(--accent);
 }
+.primary:hover:enabled { background: #12553f; border-color: #12553f; }
 .card-head p,
 .form-card p {
   color: var(--muted);
@@ -250,13 +263,13 @@ h3 {
 }
 .card {
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius);
   background: var(--surface);
   overflow: hidden;
 }
 .card-head {
   padding: 18px 22px 13px;
-  border-bottom: 1px solid #e6ece6;
+  border-bottom: 1px solid var(--line);
 }
 .card-head p {
   margin: 4px 0 0;
@@ -315,12 +328,16 @@ h3 {
 input,
 select {
   color: var(--ink);
-  background: #fff;
-  border: 1px solid #bfcac2;
-  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid #c5d2c9;
+  border-radius: var(--control-radius);
   min-height: 34px;
   padding: 5px 9px;
+  max-width: 100%;
+  font-size: 13px;
 }
+input:disabled, select:disabled { color: var(--muted); background: var(--surface-soft); }
+input[type='checkbox'] { accent-color: var(--accent); }
 input[type='number'] {
   width: 100px;
 }
@@ -438,7 +455,8 @@ dd {
   min-width: 0;
   padding: 12px 12px 4px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: var(--radius);
+  background: var(--surface);
   margin: 6px 0;
 }
 .plot-cursor {
@@ -512,8 +530,9 @@ td {
 thead {
   position: sticky;
   top: 0;
-  background: #f2f5ef;
+  background: var(--surface-soft);
 }
+th { font-weight: 600; color: var(--muted); }
 td:first-child,
 td:nth-child(3) {
   font-family: Consolas, monospace;
@@ -524,6 +543,7 @@ td input[type='number'] {
   padding: 2px 4px;
 }
 td button.outline {
+  min-height: 26px;
   padding: 3px 7px;
   margin-left: 4px;
 }

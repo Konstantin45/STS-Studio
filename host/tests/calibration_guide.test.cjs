@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const {execFileSync} = require('node:child_process');
 
 const script = readFileSync(path.join(__dirname, '../static/calibration-guide.js'), 'utf8');
+const settingsScript = readFileSync(path.join(__dirname, '../static/workspace.js'), 'utf8').split('const StudioLayout =')[0];
 const page = readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
 const ids = new Set(Array.from(page.matchAll(/\bid="([^"]+)"/g), match => match[1]));
 const verifiedChecks=(...keys)=>Object.fromEntries(keys.map(k=>[k,['verified','Read back in this run.']]));
@@ -334,6 +335,8 @@ function fixture(storage=new Map()) {
   const element = () => ({
     value:'', dataset:{}, children:[], events:{}, parentElement:{},
     setAttribute(key, value) { this[key] = value; },
+    showModal() { this.open=true; }, close() { this.open=false;this.onclose?.(); },
+    focus() { document.activeElement=this; }, isConnected:true, getClientRects() { return [{}]; },
     addEventListener(key, fn) { this.events[key] = fn; },
     reset() {}, reportValidity() { return true; }, closest() { return this.parentElement; },
     replaceChildren(...children) { this.children = children; }, append(...children) { this.children.push(...children); }
@@ -352,13 +355,13 @@ function fixture(storage=new Map()) {
   const device = {id:1,uid:'physical-unit',board:1,motor:1,output:2,timed:2,clock:6000000,caps:63};
   const state = {view:'calibration', source:'live',port:'bench',selected:1,devices:[device]};
   let complete, fail, requestNumber = 0;
-  const document = {getElementById:el, createElement:element, addEventListener:(_,fn) => fn()};
+  const document = {getElementById:el, createElement:element, addEventListener:(name,fn) => {if(name==='DOMContentLoaded')fn();}};
   const api = (name,args) => {
     calls.push({name,args:{...args}});
     return new Promise((resolve, reject) => {complete = resolve; fail = reject;});
   };
   const sessionStorage={getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
-  const guide = vm.runInNewContext(script + '\nCalibrationGuide',
+  const guide = vm.runInNewContext(settingsScript + '\n' + script + '\nCalibrationGuide',
     {state,document,api,sessionStorage,notice(){},refresh(){},crypto:{randomUUID:()=>'request-'+(++requestNumber)}});
   const render = (cal={},active=false) => guide.render(state,device,cal,active,true);
   const start = () => el('guided-open').onclick();

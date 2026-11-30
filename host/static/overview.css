@@ -5,11 +5,12 @@
 #ov-status,#ov-hint { font-size:11px; color:var(--muted); }
 #ov-status { margin: 7px 12px; }
 .overview-telemetry { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); border-top:1px solid var(--line); }
-.overview-telemetry div { padding:6px 12px; font-size:11px; color:var(--muted); }
-.overview-telemetry strong { display:block; margin-top:2px; color:var(--ink); font:600 14px/1.3 Consolas,monospace; }
-.ov-position-work { display:flex; flex-wrap:wrap; align-items:end; justify-content:start; padding:12px; gap:12px; }
-.ov-fields { flex:0 1 auto; min-width:0; max-width:100%; }
-#ov-dials,.overview-settings { border:1px solid var(--line); border-radius:6px; background:#f8faf8; }
+.overview-telemetry div { padding:8px 14px; font-size:11px; color:var(--muted); border-inline-end:1px solid var(--line); }
+.overview-telemetry div:last-child { border-inline-end:0; }
+.overview-telemetry strong { display:block; margin-top:2px; color:var(--ink); font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; }
+.ov-position-work { display:flex; flex-wrap:wrap; align-items:start; justify-content:start; padding:12px; gap:12px; }
+.ov-fields { flex:0 1 270px; min-width:0; max-width:100%; }
+#ov-dials,.overview-settings { border:1px solid var(--line); border-radius:var(--radius); background:var(--surface-soft); }
 #ov-dials { display:grid; grid-template-columns:112px 80px 80px 96px; align-items:center; justify-items:stretch; gap:8px; padding:12px; max-width:100%; }
 #ov-angle { grid-area:1 / 1; }
 .ov-turn-reading { grid-area:1 / 2; display:grid; justify-items:center; gap:2px; font-size:11px; color:var(--muted); }
@@ -51,7 +52,10 @@
 #overview-console .ov-fader-label { display:flex; flex-direction:column; align-items:center; gap:3px; }
 #overview-console #ov-fader { writing-mode:vertical-lr; direction:rtl; width:30px; height:81px; padding:0; accent-color:var(--accent); cursor:ns-resize; }
 .overview-commands { padding:0 0 8px; }
-.overview-settings { padding:12px; display:grid; grid-template-columns:minmax(125px,165px) minmax(150px,180px) 80px; align-items:end; gap:8px; }
+.overview-settings { padding:12px; display:grid; grid-template-columns:minmax(0,1fr) 76px; align-items:end; gap:10px 8px; }
+.overview-settings > label { grid-column:1 / -1; }
+#ov-hint { grid-column:1 / -1; line-height:1.4; }
+#ov-hint:empty { display:none; }
 #ov-setting-form { display:contents; }
 .overview-commands:has(#ov-go[hidden]) { display:none; }
 .overview-settings select { width:100%; min-width:0; }
@@ -67,7 +71,7 @@ header #ov-stop { flex:none; min-height:30px; padding:4px 10px; font-size:13px; 
 #ov-stop:enabled { background:#a32925; border-color:#a32925; color:white; }
 #ov-stop::before { content:''; display:inline-block; width:7px; height:7px; background:currentColor; margin-right:5px; }
 #overview-console label { display:grid; gap:2px; color:var(--muted); font-size:11px; }
-#overview-console input,#overview-console select,#overview-console button { font-size:12px; min-height:27px; padding:3px 7px; }
+#overview-console input,#overview-console select,#overview-console button { font-size:12px; min-height:30px; padding:4px 7px; }
 #overview-console input[type=number] { width:100%; min-width:0; text-align:center; font-variant-numeric:tabular-nums; }
 #overview-console #ov-route { display:inline-flex; align-items:center; justify-content:center; width:22px; height:20px; min-height:20px; padding:0; }
 #ov-route[hidden] { display:none; }
@@ -83,10 +87,16 @@ header #ov-stop { flex:none; min-height:30px; padding:4px 10px; font-size:13px; 
   .ov-position-work { padding:8px; gap:8px; }
   #ov-dials { width:100%; grid-template-columns:repeat(3,minmax(0,1fr)) minmax(78px,1fr); padding:8px; gap:6px; }
   #ov-dials.numeric-only { width:auto; grid-template-columns:minmax(0,112px) minmax(0,80px) 96px; }
-  .ov-fields { width:100%; }
+  .ov-fields { flex-basis:100%; }
   #overview-console input[type=number] { max-width:100%; }
   .overview-settings { padding:8px; grid-template-columns:minmax(0,1fr) 80px; }
   .overview-settings > label { grid-column:1 / -1; }
+}
+@media (max-width:440px) {
+  #ov-dials:not(.numeric-only) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  #ov-dials:not(.numeric-only) .ov-mode-action { grid-area:3 / 1 / 4 / -1; display:flex; gap:8px; }
+  #ov-dials:not(.numeric-only) .ov-mode-action select { flex:1; }
+  #ov-dials:not(.numeric-only) #ov-enable { flex:0 0 96px; width:auto; }
 }
 @media (min-width:1180px) and (min-height:745px) {
   #overview-console #ov-fader { height:90px; }

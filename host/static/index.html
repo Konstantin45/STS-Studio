@@ -189,12 +189,19 @@
               <button type="button" class="primary" id="guided-open" aria-describedby="wizard-start-note" disabled>Start calibration</button>
               <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
               <span id="guided-time" hidden></span>
+              <button type="button" id="calibration-settings" class="outline" aria-label="Calibration settings" title="Calibration settings" aria-haspopup="dialog" aria-controls="cal-setup-view" aria-expanded="false"><span aria-hidden="true">&#9881;</span></button>
             </div>
             <p id="wizard-start-note">Start calibration runs the full sequence on a free shaft. Remove the lever or load and keep the full travel clear.</p>
             <ol id="wizard-rail" aria-label="Select a calibration stage"></ol>
           </section>
 
-          <details id="cal-setup-view"><summary>Calibration settings</summary>
+          <dialog id="cal-setup-view" aria-labelledby="calibration-settings-title">
+            <div class="settings-heading">
+              <h2 id="calibration-settings-title">Calibration settings</h2>
+              <button type="button" id="calibration-settings-close" class="outline" aria-label="Close calibration settings" title="Close calibration settings" autofocus>&#215;</button>
+            </div>
+            <div class="settings-body">
+            <p id="calibration-settings-error" role="alert" tabindex="-1" hidden></p>
 <section id="guided-sequence-options" hidden><h3>Sequence</h3>
             <div class="guided-fields">
               <label id="guided-filter-label" hidden><span><input id="guided-keep-filter" type="checkbox" /> Keep current output sensor filter</span></label>
@@ -401,7 +408,8 @@
               <button class="primary" id="controller-save">Save controller profile</button>
             </form>
           </div>
-          </details>
+            </div>
+          </dialog>
           <section id="wizard-interruption" aria-labelledby="wizard-stop-title" hidden>
             <strong id="wizard-stop-title"></strong>
             <p id="wizard-stop-reason"></p>

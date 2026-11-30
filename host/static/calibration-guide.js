@@ -1271,7 +1271,7 @@ const CalibrationGuide = (() => {
     else if (stage!=='preflight') args.start_stage=stage;
     if (!single && !el('guided-full-turn-label').hidden && el('guided-full-turn').checked)
       args.full_turn_output=true;
-    const invalid=message=>{ el('cal-setup-view').open=true; showError(message); };
+    const invalid=message=>{ CalibrationSettings.open({trigger:button,error:message}); showError(message); };
     if (!single && stage==='output_map' && !args.full_turn_output)
       return invalid('Confirm full-turn clearance to continue from Output map.');
     if (loaded) {
@@ -1369,7 +1369,7 @@ const CalibrationGuide = (() => {
     el('wizard-rerun').onclick=()=>tracker?.active ? advance('repeat') : launch(true);
     el('wizard-setup').onclick=()=>{
       if (tracker?.active) return;
-      el('cal-setup-view').open=true;
+      CalibrationSettings.open({trigger:el('wizard-setup'),focusId:'guided-use-load'});
       el('wizard-stage-details').open=true;
       el('guided-options').scrollIntoView?.({block:'nearest'});
     };

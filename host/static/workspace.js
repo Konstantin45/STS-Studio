@@ -1,4 +1,66 @@
 'use strict';
+const CalibrationSettings = (() => {
+  const el = id => document.getElementById(id);
+  let returnFocus=null, backdropPressed=false, busy=false;
+
+  function open({trigger,focusId,error=''}={}) {
+    if (busy) return;
+    const dialog=el('cal-setup-view'), message=el('calibration-settings-error');
+    message.textContent=error;
+    message.hidden=!error;
+    if (!dialog.open) {
+      returnFocus=trigger || document.activeElement || el('calibration-settings');
+      dialog.showModal(); // Native dialog supplies focus containment and inert background.
+    }
+    el('calibration-settings').setAttribute('aria-expanded','true');
+    const target=el(focusId || (error?'calibration-settings-error':'calibration-settings-close'));
+    target?.focus();
+  }
+
+  function close() {
+    const dialog=el('cal-setup-view');
+    if (dialog.open) dialog.close();
+  }
+
+  function setBusy(value) {
+    busy=Boolean(value);
+    el('calibration-settings').disabled=busy;
+    if (busy) close();
+  }
+
+  function init() {
+    const dialog=el('cal-setup-view');
+    el('calibration-settings').onclick=()=>open({trigger:el('calibration-settings')});
+    el('calibration-settings-close').onclick=close;
+    dialog.oncancel=event=>{event.preventDefault();close();};
+    dialog.onclose=()=>{
+      if (dialog.open) return;
+      el('calibration-settings').setAttribute('aria-expanded','false');
+      el('calibration-settings-error').hidden=true;
+      backdropPressed=false;
+      const visible=node=>node && !node.disabled && !node.hidden && node.isConnected && node.getClientRects().length;
+      const target=[returnFocus,el('calibration-settings'),el('stop-run')].find(visible);
+      returnFocus=null;
+      target?.focus();
+    };
+    const outside=event=>{
+      const box=dialog.getBoundingClientRect();
+      return event.target===dialog && (event.clientX<box.left || event.clientX>box.right || event.clientY<box.top || event.clientY>box.bottom);
+    };
+    dialog.onpointerdown=event=>{backdropPressed=outside(event);};
+    dialog.onclick=event=>{
+      if (backdropPressed && outside(event)) close();
+      backdropPressed=false;
+    };
+    document.addEventListener('studio-view-changed',()=>{
+      if (el('calibration').hidden) close();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded',init);
+  return {open,close,setBusy};
+})();
+
 const StudioLayout = (() => {
   const byId = id => document.getElementById(id);
   let previousAnalysis=null;
@@ -65,7 +127,6 @@ const StudioLayout = (() => {
 
   function init() {
     byId('setup-section').onchange = () => { selectSetup(); redraw(); };
-    byId('cal-setup-view').ontoggle=redraw;
     for (const id of ['analysis-plot-choice','live-plot-choice']) byId(id).onchange = redraw;
     for (const btn of byId('firmware-options').querySelectorAll('button')) btn.onclick = () => {
       for (const b of byId('firmware-options').querySelectorAll('button')) {
@@ -97,7 +158,7 @@ const StudioLayout = (() => {
       (!byId('guided-live-models').hidden || !byId('guided-live-encoders').hidden);
     byId('run-controls').hidden=!active || (cal.guided && !liveDetails);
     byId('cal-results-view').hidden=active;
-    byId('cal-setup-view').hidden=active;
+    CalibrationSettings.setBusy(active);
     byId('live-empty').hidden=live;
     byId('live-tools').hidden=!live;
     for(const option of byId('setup-section').options) {
