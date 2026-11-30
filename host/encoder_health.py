@@ -104,11 +104,17 @@ class EncoderMotion(Motion):
             self.settle_failure=(f"The shafts continued moving at the end of the encoder check "
                                  f"({self.endpoint['output_span']} output counts, {self.endpoint['motor_span']} motor ticks).")
             return False
-        payload=(getattr(self.run,"active",None) or {}).get("payload_hex","")
-        profile=bytes.fromhex(payload)
+        setup=getattr(self.run,"measurement_setup",None)
+        profile=setup["payload"] if setup else bytes.fromhex((getattr(self.run,"active",None) or {}).get("payload_hex",""))
         ceiling=min(self.run.cap,10*profile[5]) if profile and profile[1] else self.run.cap
+        duty=[r["applied_pwm"] for r in window]
+        hits=sum(abs(p)>=ceiling for p in duty)
+        self.endpoint.update(pwm_ceiling=ceiling,at_ceiling_samples=hits,effort_samples=len(duty),
+                             signed_pwm_range=[min(duty),max(duty)])
         if self.endpoint["peak_abs_pwm"]>=ceiling:
-            self.settle_failure="Drive reached the effort limit at the end of the encoder check."
+            self.settle_failure=(f"Drive reached the effort limit at the end of the encoder check "
+                                 f"({hits}/{len(duty)} samples at the {ceiling/10:g}% PWM limit, "
+                                 f"applied range {min(duty)/10:+g} to {max(duty)/10:+g}%).")
             return False
         return True
 

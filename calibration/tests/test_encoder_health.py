@@ -210,6 +210,15 @@ class EncoderTests(unittest.TestCase):
                 rows=[dict(row,**{field:value(i)}) for i,row in enumerate(base)]
                 self.assertFalse(guard.settled(rows,1000))
 
+    def test_alternating_drive_at_the_limit_is_reported_even_at_a_steady_output(self):
+        guard=health.EncoderMotion(self.run,self.run.stream)
+        rows=[dict(tick=i*24_000,motor_tick=i*24_000,output_tick=i*24_000,native=1629,
+                   rotor=6800+i%4*180,applied_pwm=-120 if i%4==0 else 93) for i in range(46)]
+        self.assertFalse(guard.settled(rows,1627))
+        self.assertEqual(guard.endpoint["signed_pwm_range"],[-120,93])
+        self.assertEqual(guard.endpoint["at_ceiling_samples"],12)
+        self.assertIn("12/46",guard.settle_failure)
+
     def test_stuck_motor_signal_and_coast_after_stop_abort_the_encoder_check(self):
         for case in ("stuck","coast"):
             with self.subTest(case=case):
