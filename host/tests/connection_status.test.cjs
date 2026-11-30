@@ -50,7 +50,7 @@ test('an unconfirmed motion command is not resent on reconnect', async () => {
   const ui = fixture([new Error('Failed to fetch'), live()]);
   await ui.run("action('calibrate')");
   await ui.run('tick()');
-  assert.match(ui.element('notification').textContent, /could not confirm/);
+  assert.match(ui.element('notification').textContent, /Response lost for calibrate/);
   assert.deepEqual(ui.commands, ['calibrate', 'state']);
 });
 

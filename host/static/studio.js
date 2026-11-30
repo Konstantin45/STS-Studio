@@ -48,7 +48,9 @@ async function api(command, args = {}) {
     });
     data = await res.json();
   } catch (cause) {
-    throw new StudioConnectionError('Studio could not confirm the request. Check the live state before trying again.', {cause});
+    const error=new StudioConnectionError('Response lost for '+command.replaceAll('_',' ')+'.', {cause});
+    error.command=command;
+    throw error;
   }
   if (!res.ok) throw Error(data.error || res.statusText);
   return data;
@@ -94,7 +96,9 @@ async function action(command, args = {}) {
     await refresh();
     return result;
   } catch (e) {
-    notice(e.message);
+    if (e instanceof StudioConnectionError && command==='archive_open')
+      showConnectionStatus('Recorded run unavailable. Reconnecting to Studio.');
+    else notice(e.message);
   }
 }
 function showTab(name) {
@@ -384,7 +388,7 @@ function render() {
   );
   $('cal-progress').value = progress;
   $('cal-progress').hidden = !cal.run_id || cal.guided;
-  $('run-state').textContent = cal.run_id ? cal.message || StudioLayout.stageLabel(cal.phase)
+  $('run-state').textContent = CalibrationGuide.isReset()?'':cal.run_id ? cal.message || StudioLayout.stageLabel(cal.phase)
     : !canCal ? 'Calibration requires a supported servo with two encoders.'
     : !trials ? 'This servo supports individual tests. The full sequence requires profile trials.' : '';
   $('flash-start').disabled = !allow || (capable && (!report || savedGeneration !== report.generation));
@@ -426,11 +430,11 @@ function render() {
   StudioLayout.update(cal, state.analysis, active);
   if (!$('calibration').hidden) {
     updateHistory(d, cal, active);
-    renderLive(cal, active);
+    renderLive(CalibrationGuide.isReset()?{}:cal, active);
     $('results-card').hidden = active;
     const a = state.analysis || {};
     if (!active) {
-      const selectedAnalysis = a.archive && d && a.archive.uid !== d.uid ? {} : a;
+      const selectedAnalysis = CalibrationGuide.isReset() || (a.archive && d && a.archive.uid !== d.uid) ? {} : a;
       CalibrationGuide.renderResult(selectedAnalysis, cal, d?.uid);
       renderAnalysis(selectedAnalysis);
     }
@@ -459,7 +463,7 @@ async function updateHistory(device, cal, active) {
     $('archive-show').disabled = !runs.length;
     const current = runs.some(r => r.run_id === seen);
     if (current) menu.value = seen;
-    if (!active && menu.value && state.analysis?.state !== 'running' &&
+    if (!active && !CalibrationGuide.isReset() && menu.value && state.analysis?.state !== 'running' &&
         (!current && (!cal.live_plot || finished) && (!state.analysis?.method || state.analysis?.archive))) {
       await action('archive_open', {run_id:menu.value});
     }

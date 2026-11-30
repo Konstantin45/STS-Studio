@@ -195,15 +195,24 @@
           </div>
         </section>
         <section id="calibration" class="pane" hidden>
-          <div class="section-head">
-            <div>
-              <h1>Calibration</h1>
-            </div>
-          </div>
           <section id="wizard-tracker" aria-label="Calibration progress">
-            <p id="wizard-transition" role="status" aria-atomic="true">Ready to calibrate</p>
+            <div class="wizard-toolbar" role="group" aria-label="Calibration actions">
+              <button type="button" id="wizard-reset" class="outline" title="Clear the wizard view. Saved runs and the servo profile are kept." disabled>Reset calibration</button>
+              <button type="button" class="primary" id="guided-open" aria-describedby="wizard-start-note" disabled>Start calibration</button>
+              <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
+              <p id="wizard-transition" role="status" aria-atomic="true" hidden></p>
+            </div>
+            <p id="wizard-start-note">Start calibration runs the full sequence on a free shaft. Remove the lever or load and keep the full travel clear.</p>
             <ol id="wizard-rail" aria-label="Select a calibration stage"></ol>
           </section>
+          <details id="guided-sequence-options" hidden><summary>Full calibration settings</summary>
+            <div class="guided-fields">
+              <label id="guided-filter-label" hidden><span><input id="guided-keep-filter" type="checkbox" /> Keep current output sensor filter</span></label>
+              <label id="guided-full-turn-label" hidden><span><input id="guided-full-turn" type="checkbox" /> Allow full-turn travel and measure the output map</span></label>
+              <label>Maximum encoder return gap (°)<input id="guided-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
+              <label>Stop calibration after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
+            </div>
+          </details>
           <section id="wizard-interruption" aria-labelledby="wizard-stop-title" hidden>
             <strong id="wizard-stop-title"></strong>
             <p id="wizard-stop-reason"></p>
@@ -213,19 +222,15 @@
           <section id="wizard-detail" hidden>
             <div id="wizard-stage-evidence">
               <div class="wizard-heading"><h2 id="wizard-inspected"></h2>
-                <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button>
-                <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button></div>
+                <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button></div>
               <div class="wizard-launch">
                 <p id="wizard-explanation"></p>
                 <div class="wizard-launch-actions">
-                  <button type="button" class="primary" id="guided-open" aria-describedby="wizard-explanation" disabled>Start calibration</button>
                   <button type="button" id="wizard-rerun" class="outline" aria-describedby="wizard-explanation" hidden>Run test</button>
                 </div>
               </div>
-              <p id="wizard-launch-plan" hidden></p>
               <p id="guided-error" role="alert" hidden></p>
               <p id="wizard-previous"></p>
-              <span id="wizard-criterion"></span>
               <section id="wizard-warnings" class="wizard-warnings" aria-labelledby="wizard-warning-title" hidden>
                 <h3 id="wizard-warning-title">Warnings</h3><ul id="wizard-warning-list"></ul>
               </section>
@@ -236,7 +241,7 @@
                 </table>
               </section>
               <ol id="wizard-tasks" aria-label="Operations in the selected stage"></ol>
-              <span id="wizard-actual"></span>
+              <p id="wizard-now" role="status" hidden></p>
             </div>
             <div id="wizard-step-action" hidden><strong id="wizard-step-message"></strong>
               <button type="button" id="wizard-continue" class="primary">Continue</button></div>
@@ -254,11 +259,9 @@
                 <label>Hanging mass (g)<input id="guided-load-mass" type="number" min="0" step="any"></label>
                 <label>Pulley radius (mm)<input id="guided-load-radius" type="number" min="0" step="any"></label>
               </fieldset>
-              <label id="guided-filter-label" hidden><span><input id="guided-keep-filter" type="checkbox" /> Keep current output sensor filter</span></label>
               <label id="guided-resume-label" hidden><span><input id="guided-resume-drive" type="checkbox" /> Use the motor recording from the selected interrupted run</span></label>
-              <label id="guided-full-turn-label" hidden><span><input id="guided-full-turn" type="checkbox" /> Allow full-turn travel and measure the output map</span></label>
-                <label id="guided-gap-label">Maximum encoder return gap (°)<input id="guided-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
-                <label>Stop after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
+                <label id="guided-test-gap-label" hidden>Maximum encoder return gap (°)<input id="guided-test-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
+                <label>Stop test after (minutes)<input id="guided-test-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
               </div>
               </details>
             </div>
