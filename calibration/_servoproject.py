@@ -1003,8 +1003,22 @@ class SystemIdentificationObject:
                     contineusA = median(aList)
 
                 modelParameters = (contineusA, contineusB, friction, emf, pwmCompModel)
-                _, _, _, errorSum = self.calcSimResults(testData[0], modelParameters,
-                        pwmList=pwmList, aList=aList)
+                def signed_residual(block):
+                    return self.calcSimResults(block, modelParameters, pwmList=pwmList, aList=aList)[-1]
+
+                if recordingGroups is None:
+                    errorSum = signed_residual(testData[0])
+                else:
+                    # The original primary recording contains the full PWM sweep.
+                    # Studio records each level in separate, re-armed blocks. Score
+                    # each at its own start; a split block must not overweight its level.
+                    level_errors = []
+                    for group in recordingGroups:
+                        samples = sum(len(block) for block in group)
+                        if samples:
+                            level_errors.append(math.fsum(len(block)*signed_residual(block)
+                                                         for block in group)/samples)
+                    errorSum = math.fsum(level_errors)/len(level_errors)
 
                 return errorSum, modelParameters, pwmCompDiagData
 

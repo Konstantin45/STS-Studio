@@ -345,12 +345,16 @@ def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_c
     if not all(np.isfinite(x) and x > 0 for x in (clock_hz, motor_cpr, output_cpr)) or not np.isfinite(ratio) or ratio == 0:
         raise ValueError("Invalid encoder geometry")
     levels = sorted(train, reverse=True)
-    if any(train[level] is validation[level] for level in levels):
-        raise ValueError("Supply separate fit and comparison recordings")
     if any(not _blocks(train[k]) or not _blocks(validation[k]) for k in levels):
         raise ValueError("A motor recording block is empty")
-    if any(a is b for k in levels for a in _blocks(train[k]) for b in _blocks(validation[k])):
-        raise ValueError("Supply separate fit and comparison recording blocks")
+    def acquisitions(recording):
+        for data in recording.values():
+            for block in _blocks(data):
+                for row in block:
+                    if int(row["applied_pwm"]):
+                        yield (int(row["motor_tick"]),int(row["rotor"]),int(row["pwm_seq"]),int(row["pwm_tick"]))
+    if not set(acquisitions(train)).isdisjoint(acquisitions(validation)):
+        raise ValueError("Independent motor validation reuses driven encoder and PWM acquisitions from training.")
     def split(recordings, label):
         blocks_by_level = {}
         for level in levels:
@@ -373,7 +377,12 @@ def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_c
         if not any("excluded" not in s for s in entry["segments"]):
             raise ValueError(f"Insufficient contiguous bidirectional excitation at PWM {entry['level']}, "
                              f"{entry['pass_name']} block {entry['block']}")
-    learned = {level:[rows for segments in training[level] for rows,_ in segments] for level in levels}
+    # Process each independent training block in a repeatable order, including
+    # across a 32-bit tick wrap. Never integrate across two separate blocks.
+    learned = {}
+    for level in levels:
+        pairs=sorted(zip(_blocks(train[level]),training[level]),key=lambda item:int(item[0][0]["motor_tick"]))
+        learned[level]=[rows for _,segments in pairs for rows,_ in segments]
     all_blocks = [block for level in levels for block in learned[level]]
     model = SystemIdentificationObject(all_blocks[0], additionalData=all_blocks[1:],
                                        recordingGroups=[learned[k] for k in levels])

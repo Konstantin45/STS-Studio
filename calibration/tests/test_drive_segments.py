@@ -151,18 +151,24 @@ class DriveSegmentsTests(unittest.TestCase):
 
     def test_separate_released_preludes_produce_one_measured_pole_per_pwm_level(self):
         levels=[40,45,50,55]
-        def capture(level):
+        def capture(level,loss):
             t=np.arange(400)*.004
             u=np.where(t<.06,0,level*np.where((np.arange(len(t))//30)%2,1,-1))
             position=np.zeros(len(t));v=0.
             for i in range(1,len(t)):
-                v=.83*v+.17*u[i-1]
+                v=.83*v+.17*(u[i-1]-loss*np.sign(v))
                 position[i]=position[i-1]+.004*v
             return np.column_stack((t,position,u,t))
-        groups=[[capture(level),capture(level)] for level in levels]
+        groups=[[capture(level,1),capture(level,4)] for level in levels]
         blocks=[b for group in groups for b in group]
         model=drive.SystemIdentificationObject(blocks[0],additionalData=blocks[1:],recordingGroups=groups)
         np.testing.assert_array_equal(model.pwmList,levels)
+        # The first block is now the other friction condition at another level.
+        # Fitting only that block would make friction a function of file order.
+        groups=[group[::-1] for group in reversed(groups)]
+        blocks=[b for group in groups for b in group]
+        other=drive.SystemIdentificationObject(blocks[0],additionalData=blocks[1:],recordingGroups=groups)
+        np.testing.assert_allclose(model.servoModelParameters[:4],other.servoModelParameters[:4],rtol=1.e-4,atol=1.e-4)
 
     def test_nonmonotone_training_response_uses_measured_constant_damping(self):
         levels=[4,5,6,7]
@@ -231,6 +237,18 @@ class DriveSegmentsTests(unittest.TestCase):
         levels=list(range(32,48,4))
         train={level:recording(level,(115,120)) for level in levels}
         test={level:recording(level,(115,120)) for level in levels}
+        with self.assertRaisesRegex(ValueError,"reuses driven"):
+            drive.motor_model(train,test)
+        for samples in test.values():
+            for row in samples:
+                for name in ("tick","motor_tick","pwm_tick"):
+                    row[name]=(row[name]+20_000_000)&0xffffffff
+        # One copied interior acquisition is sufficient to invalidate a fold,
+        # even when the rest of its held-out recording really is independent.
+        mixed=dict(test)
+        mixed[levels[0]]=test[levels[0]][:40]+[train[levels[0]][40].copy()]+test[levels[0]][41:]
+        with self.assertRaisesRegex(ValueError,"reuses driven"):
+            drive.motor_model(train,mixed)
         fitted=SimpleNamespace(servoModelParameters=[80.,15.,2.,0.,[levels,levels]],
                     pwmList=levels,aList=[80.]*4,bList=[15.]*4,getPwmLinearizer=lambda _:LINEAR)
         with patch.object(drive,"SystemIdentificationObject",return_value=fitted):
@@ -240,6 +258,11 @@ class DriveSegmentsTests(unittest.TestCase):
                        if c["pass_name"]=="validation" and c["level"]==row["level"])
                 self.assertEqual(row["samples"],sum(s["scored_samples"] for s in c["segments"]))
                 self.assertEqual(len(c["segments"]),2)
+            changed={level:[dict(row,rotor=2*row["rotor"]) for row in rows] for level,rows in test.items()}
+            other=drive.motor_model(train,changed)
+            for key in ("continuous_a","continuous_b","friction","emf","curve","transient_fit"):
+                self.assertEqual(result[key],other[key])
+            self.assertNotEqual(result["validation"],other["validation"])
             fitted.servoModelParameters[0]=.1
             with self.assertRaisesRegex(ValueError,"initial-state qualification") as failed:
                 drive.motor_model(train,test)
