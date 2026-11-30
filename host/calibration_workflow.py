@@ -693,8 +693,15 @@ class Run:
                     if not interval[0]<=(fresh[4]-self.output_zero)%4096<=interval[1]:
                         raise drive_range.LaunchPositionMiss("The canonical readback moved outside the verified handoff interval.")
                     evidence["canonical_output_counts"]=checked["released_output_counts"]
-                    evidence["native_bracket"]=drive_range.confirm_quiet_frame(self,"pwm-park-readback",rows[-1],
-                                                                               drive_range.start_noise_limit(self.metrics))
+                    bracket=drive_range.confirm_quiet_frame(self,"pwm-park-readback",rows[-1],
+                                                          drive_range.start_noise_limit(self.metrics))
+                    positions=[bracket["register_native"],*bracket["canonical"]]
+                    if min(positions)<normal_window[0] or max(positions)>normal_window[1]:
+                        raise ValueError(f"Final released readings {positions} left the approved parking travel {normal_window}.")
+                    if min(positions)<interval[0] or max(positions)>interval[1]:
+                        raise drive_range.LaunchPositionMiss(
+                            f"Final released readings {positions} left the verified parking interval {interval}.")
+                    evidence["native_bracket"]=bracket
             except (OSError,ValueError) as exc:
                 park["attempts"].append(str(exc))
                 park.update(state="failed",reason=str(exc))

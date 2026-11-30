@@ -5,7 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock,patch
+from unittest.mock import Mock,call,patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"host"))
 import drive_resume as resume
@@ -351,13 +351,48 @@ class ResumeTests(unittest.TestCase):
             struct.pack_into("<I",packet,64,1)
             with self.assertRaisesRegex(ValueError,"counter"):resume.check_clock(src,packet,20)
 
+    def test_final_native_bracket_must_stay_inside_the_parking_interval(self):
+        for native,angle,expected_error in ((75,75,None),(76,75,"parking interval"),
+                                             (75,76,"parking interval"),(77,76,"approved parking travel")):
+            with self.subTest(native=native,angle=angle):
+                run=Mock(lo=40,hi=80,center=60,output_zero=0,metrics=dict(
+                    drive_range=dict(capture_window=dict(origin_policy="released_native_v2"))))
+                def sample(i,value):
+                    tick=100_000+i*24_000
+                    return dict(tick=tick,motor_tick=tick-1000,output_tick=tick-1500,
+                                native=value,output_raw=value,rotor=500,motor_raw=500,applied_pwm=0,
+                                pwm_seq=5,pwm_tick=80_000,motor_errors=0,output_errors=0)
+                def next_reader():
+                    reader=Mock(errors=dict(motor_errors=0,output_errors=0))
+                    reader.read.side_effect=[bytes(1),b"left",native.to_bytes(2,"little"),b"right",bytes(1)]
+                    reader.record.side_effect=[sample(51,angle),sample(52,angle)]
+                    return reader
+                run.arm.side_effect=next_reader
+                rows=[sample(i,75) for i in range(51)]
+                with patch("encoder_health.rest_frames",return_value=rows) as rest,patch(
+                        "device.decode_snapshot",return_value=((0,0,0,0,75),{})),patch("drive_range.prepare_launch") as prepare:
+                    if expected_error:
+                        with self.assertRaisesRegex(ValueError,expected_error):
+                            Run.final_drive_recenter(run,(44,76))
+                    else:
+                        Run.final_drive_recenter(run,(44,76))
+                        evidence=run.metrics["drive_park"]["native_bracket"]
+                        self.assertEqual((evidence["register_native"],evidence["canonical"]),(75,[75,75,75]))
+                    if expected_error=="parking interval":
+                        prepare.assert_called_once_with(run,(45,75),"pwm-prepare-park")
+                        self.assertEqual(rest.call_count,2)
+                    else:
+                        prepare.assert_not_called()
+                        self.assertEqual(rest.call_count,1)
+                    self.assertEqual(run.metrics["drive_park"]["state"],"failed" if expected_error else "verified")
+
     def test_recenter_retries_one_transport_failure_only_after_verified_release(self):
         run=Mock(lo=40,hi=80,center=60,metrics={})
         with patch('encoder_health.rest_frames',side_effect=[TimeoutError(),[]]) as rest,patch('drive_range.park_evidence',return_value={}):
             Run.final_drive_recenter(run,(44,76))
         self.assertEqual(rest.call_count,2)
         run.recenter.assert_not_called()
-        self.assertEqual([c.args for c in run.check_drive_release.call_args_list],[(40,80),(45,75)])
+        self.assertEqual(run.check_drive_release.call_args_list,[call(40,80),call(44,76,position_interval=(45,75))])
         self.assertEqual(run.metrics['drive_park']['state'],'verified')
         run.check_drive_release.side_effect=ValueError("foreign")
         with patch('encoder_health.rest_frames',side_effect=TimeoutError()) as rest,self.assertRaisesRegex(ValueError,"foreign"):
