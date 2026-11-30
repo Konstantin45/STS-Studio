@@ -13,7 +13,7 @@ from itertools import groupby
 from statistics import median
 
 from calibration_replay import plot, series
-from guided_calibration import STAGES
+from guided_calibration import STAGES, completion_message
 from profile_transactions import validate
 from wizard_tasks import fixed_tasks, measured, return_pairs
 
@@ -551,7 +551,7 @@ def read_run(root, record, level=None, segment=None):
         return json.loads(path.read_bytes()) if path.is_file() else {}
     result = load("result.json") or load("wizard-progress.json")
     experiment = load("experiment.json")
-    summary = {"run_outcome": result["state"], "decision": result["message"]}
+    summary = {"run_outcome": result["state"], "decision": completion_message(result) or result["message"]}
     plots, groups, parts = [], defaultdict(list), []
     metrics = result.get("metrics", {})
     reading=_recorded_readback(result)

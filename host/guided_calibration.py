@@ -137,6 +137,54 @@ def description(key):
     return dict(zip(("what","why","how"),TEST_HELP[key]),operator=OPERATOR[key])
 
 
+def completion_message(result):
+    """Summarize the executed wizard stages after final readback, including older recordings."""
+    if not result.get("guided") or result.get("state") != "completed":
+        return None
+    steps = {row["id"]: row for row in result.get("steps") or [] if isinstance(row, dict) and row.get("id") in STAGES}
+    metrics = result.get("metrics") or {}
+    readback = metrics.get("device_readback") or {}
+    if (steps.get("verify", {}).get("state") not in ("completed", "verified") or
+            readback.get("purpose") not in (None, "final") or type(readback.get("generation")) is not int or
+            (readback.get("torque"), readback.get("lock"), readback.get("alarm")) != (0, 1, 0) or
+            any(row.get("state") in ("rejected", "failed", "stopped") for row in steps.values())):
+        return None
+
+    scope = result.get("test_stage") or result.get("stage")
+    title = f"{STAGES[scope][0]} test complete." if scope in STAGES and not result.get("start_stage") else "Calibration complete."
+    parts = [title, f"Verified profile generation {readback['generation']}."]
+    saved, kept, warnings = [], [], []
+    trials = metrics.get("commissioning") or {}
+    for key, row in steps.items():
+        label = STAGES[key][0].lower()
+        trial = trials.get("output" if key == "output_map" else key) or {}
+        if row.get("warnings") or row.get("state") == "warning":
+            warnings.append(STAGES[key][0])
+        if row.get("state") == "retained":
+            kept.append(label)
+        elif (trial.get("accepted") is True or
+              (key == "output_filter" and (metrics.get("as5600") or {}).get("state") == "applied") or
+              (key == "output_map" and (metrics.get("output_correction") or {}).get("state") == "verified")):
+            if key == "controller":
+                tuning = metrics.get("controller_tuning") or {}
+                gains = tuning.get("stored_gains") or {}
+                fields = ("position_gain", "velocity_kp", "velocity_ki")
+                if all(type(gains.get(field)) is int for field in fields):
+                    label = "controller gains " + "/".join(str(gains[field]) for field in fields)
+                if (metrics.get("controller_planner_velocity") or {}).get("stored") is True:
+                    label += " with planner velocity enabled"
+            saved.append(label)
+    if saved:
+        parts.append("Saved " + ", ".join(saved) + ".")
+    if kept:
+        parts.append("Kept existing settings for " + ", ".join(kept) + ".")
+    if warnings:
+        parts.append("Warnings on " + ", ".join(warnings) + ".")
+    if result.get("display_warning"):
+        parts.append(result["display_warning"])
+    return " ".join(parts)
+
+
 def stage_failure(key, metrics):
     """An unsuccessful prerequisite stops the next measurement; final readback is always allowed."""
     if key in PRECISION_STAGES:

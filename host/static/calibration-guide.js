@@ -978,7 +978,8 @@ const CalibrationGuide = (() => {
     const headings = {stopped:'Calibration stopped', failed:'Calibration interrupted', rejected:'Calibration rejected',snapshot:'Saved progress'};
     text('guided-outcome', headings[outcome] || (rejected ? 'Finished with a rejected result' : 'Calibration complete'));
     const message = analysis.summary?.decision || result.message || '';
-    const decision = result.profile_decision || result.metrics?.profile_decision || '';
+    const decision = result.guided && outcome === 'completed' && message ? '' :
+      result.profile_decision || result.metrics?.profile_decision || '';
     text('guided-decision', [message, decision && !message.includes(decision) ? decision : '']
       .filter(Boolean).join(' · '));
     const scoped=result.steps?.some(s=>s.id) ? tracker?.stage : null;

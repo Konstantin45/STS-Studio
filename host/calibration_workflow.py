@@ -31,7 +31,7 @@ import measurement_profile
 from guided_calibration import Guide, TEST_PLANS, PRECISION_STAGES, planned_steps, validate_request, working_arc
 import wizard_evidence
 import calibration_step_control as step_control
-from guided_calibration import record_recovery, stage_failure
+from guided_calibration import completion_message, record_recovery, stage_failure
 
 COMMANDS=("calibrate","calibration_status","calibration_stop","calibrate_load_confirm","calibrate_step",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns","fixed_output")
@@ -1443,6 +1443,7 @@ class Run:
                     self.view.update(self.guide.snapshot())
                 self.view.update(state=state,message=message,phase="finished",metrics=self.metrics)
                 if self.guide:
+                    self.view["message"]=completion_message(self.view) or message
                     _add_guided_evidence(self.view,self.metrics,archived=True)
                 if state=="completed" or (state=="rejected" and not self.guide):
                     self.view["progress"]=1.

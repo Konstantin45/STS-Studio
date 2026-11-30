@@ -754,6 +754,18 @@ test('run shows estimated time and stop; partial results keep the recorded failu
   assert.equal(el('guided-result').hidden,true);
 });
 
+test('verified wizard shows its whole-run decision without appending the last map trial', () => {
+  const {el,guide} = fixture();
+  const message='Calibration complete. Verified profile generation 13. Saved controller gains 9/1/7.';
+  const reason='Both returns from above increased RMS drive.';
+  const cal={guided:true, run_id:'done', state:'completed', message, metrics:{profile_decision:reason}};
+  const archive={run_id:'done',outcome:'completed'};
+  guide.renderResult({archive},cal,null);
+  assert.equal(el('guided-decision').textContent,message);
+  guide.renderResult({guided:true, archive, summary:{decision:message}, profile_decision:reason},{},null);
+  assert.equal(el('guided-decision').textContent,message);
+});
+
 test('interrupted runs distinguish a held servo and missing release readback', () => {
   const {el,guide} = fixture();
   const result = {guided:true, archive:{run_id:'stopped',outcome:'failed'},

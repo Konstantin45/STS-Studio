@@ -53,6 +53,34 @@ class ArchiveTests(unittest.TestCase):
     def put(self, file, data):
         (self.path/file).write_text(json.dumps(data),encoding='utf8')
 
+    def test_completed_wizard_reports_changes_across_stages_and_keeps_map_reason_on_its_card(self):
+        reason = "At 356.13 degrees, both returns from above increased RMS drive."
+        steps = [dict(id="rotor", state="retained"), dict(id="controller", state="completed"),
+                 dict(id="output_map", state="retained", detail=reason), dict(id="returns", state="warning"),
+                 dict(id="verify", state="completed")]
+        metrics = dict(device_readback=dict(purpose="final", generation=13, torque=0, lock=1, alarm=0),
+                       commissioning=dict(controller=dict(accepted=True, base_generation=12, generation=13),
+                                          output=dict(accepted=False, base_generation=13, generation=13)),
+                       controller_tuning=dict(stored_gains=dict(position_gain=9, velocity_kp=1, velocity_ki=7)),
+                       controller_planner_velocity=dict(stored=True), profile_decision=reason)
+        result = dict(self.result, guided=True, state="completed", stage="sequence", steps=steps,
+                      current_stage="verify", start_stage="rotor", message=reason, metrics=metrics)
+        self.put("result.json", result)
+        report = read_run(self.root, list_runs(self.root)[0])
+        self.assertEqual(report["summary"]["decision"],
+            "Calibration complete. Verified profile generation 13. Saved controller gains 9/1/7 with planner velocity enabled. "
+            "Kept existing settings for rotor map, output map. Warnings on Returns.")
+        self.assertEqual(next(s["detail"] for s in report["steps"] if s["id"] == "output_map"), reason)
+        self.assertEqual(json.loads((self.path/"result.json").read_bytes())["message"], reason)
+
+        for state, purpose in (("failed", "after_interruption"), ("snapshot", "checkpoint"),
+                               ("completed", "checkpoint")):
+            with self.subTest(state=state, purpose=purpose):
+                result["state"] = state
+                metrics["device_readback"]["purpose"] = purpose
+                self.put("result.json", result)
+                self.assertEqual(read_run(self.root, list_runs(self.root)[0])["summary"]["decision"], reason)
+
     def test_rejected_controller_restores_each_trials_model_range_and_endpoint_evidence(self):
         from wizard_trials import matched
         base="0301061805006401"

@@ -146,6 +146,7 @@ class SelectedStageTests(unittest.TestCase):
         end=self.finish_run(self.launch(start_stage="rotor"))
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(end["start_stage"],"rotor")
+        self.assertEqual(end["message"], "Calibration complete. Verified profile generation 14. Kept existing settings for rotor map.")
         self.assertEqual(self.calls,["preflight","rotor","returns","verify"])
         self.assertEqual([s["id"] for s in end["steps"]],["preflight","rotor","backlash","returns","verify"])
         self.assertEqual(end["metrics"]["backlash"]["state"],"skipped")
