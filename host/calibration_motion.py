@@ -13,6 +13,7 @@ import profile_transactions as profiles
 
 
 POSITION_KEEPALIVE_S = .080
+POSITION_MAX_SPEED = 80  # A5 opcode 2, firmware cal_motion.c::act.
 
 
 class Cancelled(Exception):
@@ -538,7 +539,7 @@ class Motion:
             raise ValueError("The PWM launch interval applies only to preparation within the armed travel.")
         if self.output_comparison:
             precision = getattr(self, 'matched_workload', None)
-            extended = (callable(precision) and type(speed) is int and 1 <= speed <= 4095
+            extended = (callable(precision) and type(speed) is int and 1 <= speed <= POSITION_MAX_SPEED
                         and type(output_comparison_distance) is int and 1 <= output_comparison_distance <= 100
                         and output_comparison_distance/speed+2 <= 8
                         and precision(speed, output_comparison_distance))

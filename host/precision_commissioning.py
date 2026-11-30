@@ -252,7 +252,8 @@ def _pairs(run,key,base,candidate,suffix):
                     returns=run.metrics.get('precision_return_activity',{}).get(source,{})
                     activity[label].update(profile=name,ordinal=i+1,returns=returns,
                         passed=set(returns)=={'above','below'} and all(row['passed'] for row in returns.values()))
-                if key in ('observer','trajectory_feedforward') and run.metrics[key].get('fit_state')=='trial_only':
+                if key in ('observer','trajectory_feedforward') and (
+                        run.metrics[key].get('fit_state')=='trial_only' or getattr(run,'precision_workload',None)):
                     from controller_evidence import assess
                     pair=results[name][-1]
                     health=assess([pair],expected_pairs=1)
@@ -292,15 +293,13 @@ def compare(run,key,candidate):
                 activity={label:row for label,row in report['activity'].items() if label not in prior}
                 assessment=assess_case(run,key,observed,activity)
                 measured=coverage(case,observed) if len(observed.get('candidate',[]))==2 else {}
-                if measured and not all(row['commanded_speed_covered'] for row in measured.values()):
-                    assessment=dict(outcome='inconclusive',reason='The measured planner did not cover the commanded workload speed.',retry_eligible=False,effort_issues=[])
                 matrix['results'].append(dict(case=dict(case),comparisons=observed,activity=activity,
                     coverage=measured,assessment=assessment))
                 if not runs['active']:
                     runs=observed  # Keep the original comparison-shaped diagnostics for existing consumers.
                 matrix['assessment']=aggregate(matrix)
                 _save(run.directory/(key+'-workloads.json'),matrix)
-                if assessment['outcome'] in ('rejected','inconclusive'):
+                if not assessment['continue_safe'] or report.get('trial_stop'):
                     break
         finally:
             matrix['assessment']=aggregate(matrix)

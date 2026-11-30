@@ -1,6 +1,8 @@
 import copy
 import io
 import json
+import math
+import re
 import struct
 import tempfile
 import unittest
@@ -21,13 +23,22 @@ def raw_activity(flags,tick):
     return bytes(raw)
 
 
-def endpoint(side,case,effort=30):
+def endpoint(side,case,effort=30,acceleration=None):
     goal=2000; sign=1 if side=='above' else -1
     amplitude,speed=case['amplitude_counts'],case['speed_counts_s']
     rows=[];angles=[];refs=[]
-    for i in range(int((amplitude/speed+.45)/.004)+1):
+    duration=amplitude/speed+(speed/acceleration if acceleration else 0)
+    for i in range(int((duration+.45)/.004)+1):
         t=i*24000
-        distance=max(0,amplitude-int(i*.004*speed))
+        seconds=i*.004
+        if acceleration:
+            ramp=speed/acceleration
+            if seconds<ramp:travel=.5*acceleration*seconds**2
+            elif seconds<duration-ramp:travel=speed*(seconds-.5*ramp)
+            elif seconds<duration:travel=amplitude-.5*acceleration*(duration-seconds)**2
+            else:travel=amplitude
+            distance=max(0,math.ceil(amplitude-travel))
+        else:distance=max(0,amplitude-int(seconds*speed))
         rows.append(dict(tick=t,output_tick=t,applied_pwm=effort))
         angles.append(goal+sign*distance)
         if i%2==1:
@@ -56,7 +67,7 @@ class PrecisionTrialTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'after validation'):
             Motion.move(guard,2000,60,'trial',output_comparison_distance=48)
         guard.matched_workload=lambda *_:True
-        for speed,distance in ((1,100),(60,101),(4096,48)):
+        for speed,distance in ((1,100),(60,101),(81,48),(4096,48)):
             with self.assertRaises(ValueError):
                 Motion.move(guard,2000,speed,'trial',output_comparison_distance=distance)
 
@@ -64,8 +75,8 @@ class PrecisionTrialTests(unittest.TestCase):
         run=make_run('.')
         params=dict(speed_limit_counts_s=101,pwm_min=45,pwm_max=60)
         plan=trials.plan(run,params)
-        self.assertEqual([(c['speed_counts_s'],c['amplitude_counts']) for c in plan['cases']],[(32,12),(60,48),(90,72)])
-        self.assertEqual(plan['travel_window'],[1924,2076])
+        self.assertEqual([(c['speed_counts_s'],c['amplitude_counts']) for c in plan['cases']],[(32,12),(60,48),(80,64)])
+        self.assertEqual(plan['travel_window'],[1932,2068])
         run.full_turn_bare=lambda:False
         local=trials.plan(run,params)
         self.assertEqual(local['travel_window'],[1968,2032])
@@ -79,13 +90,40 @@ class PrecisionTrialTests(unittest.TestCase):
 
     def test_activity_is_signed_current_return_lease_not_outbound_or_stale_flags(self):
         rows=[dict(motor_tick=0xfffffff0),dict(motor_tick=100)]
-        yes=trials.activity(raw_activity(8,120),rows,'trajectory_feedforward','above',True,7)
+        yes=trials.activity(raw_activity(8,120),rows,'trajectory_feedforward','above',161,7)
         self.assertTrue(yes['passed'])
-        self.assertFalse(trials.activity(raw_activity(4,120),rows,'trajectory_feedforward','above',True,7)['passed'])
-        self.assertFalse(trials.activity(raw_activity(8,120),rows,'trajectory_feedforward','above',False,7)['passed'])
+        self.assertFalse(trials.activity(raw_activity(4,120),rows,'trajectory_feedforward','above',161,7)['passed'])
+        self.assertFalse(trials.activity(raw_activity(8,120),rows,'trajectory_feedforward','above',145,7)['passed'])
         for tick in (0xffffff00,180101):
             with self.assertRaisesRegex(ValueError,'timestamp'):
-                trials.activity(raw_activity(8,tick),rows,'trajectory_feedforward','above',True,7)
+                trials.activity(raw_activity(8,tick),rows,'trajectory_feedforward','above',161,7)
+        for first,last in ((200,100),(100,100)):
+            with self.assertRaisesRegex(ValueError,'acquisition interval'):
+                trials.activity(raw_activity(8,220),[dict(motor_tick=first),dict(motor_tick=last)],
+                                'trajectory_feedforward','above',161,7)
+
+    def test_current_firmware_move_bound_and_inactive_ob_contract(self):
+        root=Path(__file__).resolve().parents[1]
+        motion=(root/'firmware/src/cal_motion.c').read_text()
+        limit=int(re.search(r'if\(p\[0\]==2.*?rate<1\s*\|\|\s*rate>(\d+)',motion,re.S)[1])
+        self.assertEqual(trials.POSITION_MAX_SPEED,limit)
+        for vmax in (81,101,200,4095):
+            matrix=trials.plan(make_run('.'),dict(speed_limit_counts_s=vmax,pwm_min=45,pwm_max=60))
+            self.assertTrue(all(c['speed_counts_s']<=limit for c in matrix['cases']))
+        firmware=(root/'firmware/src/dual_feedback.c').read_text()
+        self.assertIn('if(features&(OBSERVER|MODEL_FF)) {',firmware)
+        self.assertIn('else memset(out,0,len);',firmware)
+        rows=[dict(motor_tick=100),dict(motor_tick=200)]
+        for key in ('observer','trajectory_feedforward'):
+            for features in (129,133):
+                proof=trials.activity(raw_activity(0,0),rows,key,'above',features,3)
+                self.assertTrue(proof['passed'])
+                self.assertEqual(proof['method'],'inactive_profile_v1')
+                with self.assertRaisesRegex(ValueError,'Inactive'):
+                    trials.activity(raw_activity(0,220),rows,key,'above',features,3)
+        for features in (145,161,177):
+            with self.assertRaisesRegex(ValueError,'timestamp'):
+                trials.activity(raw_activity(0,0),rows,'observer','above',features,3)
 
     def test_collector_releases_each_preparation_and_reads_both_scored_leases_before_release(self):
         run=make_run('.');run.stream=io.StringIO();run.precision_workload=dict(id='medium',speed_counts_s=60,amplitude_counts=48)
@@ -113,7 +151,8 @@ class PrecisionTrialTests(unittest.TestCase):
             self.assertLess(events.index(('read',token,0xAC,32)),events.index(('release',token)))
         self.assertTrue(all(e['passed'] for e in run.metrics['precision_return_activity']['case'].values()))
 
-    def exercise(self,*,last_worse=False,activity_missing=False,exception=False):
+    def exercise(self,*,last_worse=False,activity_missing=False,exception=False,short_ambiguous=False,
+                 short_inactive=False,short_unsafe=False,acceleration=None):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         run=make_run(temp.name)
         params=dict(speed_limit_counts_s=101,pwm_min=45,pwm_max=60)
@@ -131,6 +170,7 @@ class PrecisionTrialTests(unittest.TestCase):
             proposed='candidate' in label
             effort=20 if proposed and case['id']=='medium' else 30
             if proposed and case['id']=='fast' and last_worse:effort=50
+            if proposed and case['id']=='short' and short_ambiguous and '-2-' in label:effort=31.1
             run.metrics.setdefault('accepted_return_recordings',{})[label]=label
             flags=3 if proposed else 0
             run.metrics.setdefault('precision_activity',{})[label]=flags
@@ -138,10 +178,13 @@ class PrecisionTrialTests(unittest.TestCase):
             for side in ('above','below'):
                 serial+=1
                 flag=(2 if side=='above' else 1) if proposed else 0
-                if activity_missing and proposed and case['id']=='fast' and side=='below':flag=0
-                proofs[side]=trials.activity(raw_activity(flag,220),[dict(motor_tick=100),dict(motor_tick=200)],'observer',side,proposed,serial)
+                if proposed and side=='below' and ((activity_missing and case['id']=='fast') or (short_inactive and case['id']=='short')):flag=0
+                proofs[side]=trials.activity(raw_activity(flag,220 if proposed else 0),[dict(motor_tick=100),dict(motor_tick=200)],'observer',side,(candidate if proposed else base)[7],serial)
             run.metrics.setdefault('precision_return_activity',{})[label]=proofs
-            return {side:endpoint(side,case,effort) for side in ('above','below')}
+            pair={side:endpoint(side,case,effort,acceleration) for side in ('above','below')}
+            if short_unsafe and case['id']=='short' and proposed:
+                pair['above']['settled']=False
+            return pair
         run.recorded_returns=returns
         with patch.object(precision_commissioning.measurement_profile,'using',side_effect=using):
             if exception:
@@ -177,6 +220,31 @@ class PrecisionTrialTests(unittest.TestCase):
                 self.assertNotEqual(matrix['assessment']['outcome'],'accepted')
                 event=dict(base=base.hex(),proposed=candidate.hex(),comparisons=runs,workload_matrix=matrix)
                 self.assertFalse(trials.verified_receipt(event,report,'observer'))
+
+    def test_short_measurement_ambiguity_collects_remaining_cases_but_cannot_save(self):
+        for kwargs in ({'short_ambiguous':True},{'short_inactive':True}):
+            with self.subTest(**kwargs):
+                _,report,*_=self.exercise(**kwargs)
+                matrix=report['workload_matrix']
+                self.assertEqual(len(matrix['results']),3)
+                self.assertEqual(matrix['results'][0]['assessment']['outcome'],'inconclusive')
+                self.assertTrue(matrix['results'][0]['assessment']['continue_safe'])
+                self.assertEqual(matrix['results'][1]['assessment']['outcome'],'accepted')
+                self.assertEqual(matrix['assessment']['outcome'],'inconclusive')
+        _,report,_,_,_,scopes=self.exercise(short_unsafe=True)
+        self.assertEqual(len(report['workload_matrix']['results']),1)
+        self.assertFalse(report['workload_matrix']['results'][0]['assessment']['continue_safe'])
+        self.assertEqual(len(scopes),2)  # Stop at the first unhealthy B pair, before another B or later speed.
+
+    def test_native_acceleration_and_braking_mean_speed_is_diagnostic_not_a_gate(self):
+        # A5 sets native acceleration=5; its 1 ms fixed-point planner gives 500 counts/s².
+        _,report,base,candidate,runs,_=self.exercise(acceleration=500)
+        matrix=report['workload_matrix']
+        self.assertEqual(matrix['assessment']['outcome'],'accepted')
+        for row in matrix['results'][1:]:
+            self.assertTrue(all(not v['commanded_speed_in_mean_interval'] for v in row['coverage'].values()))
+        event=dict(base=base.hex(),proposed=candidate.hex(),comparisons=runs,workload_matrix=matrix)
+        self.assertTrue(trials.verified_receipt(event,report,'observer'))
 
     def test_replay_rejects_deleted_last_case_changed_geometry_and_cross_lease_proof(self):
         self.test_all_cases_matched_no_benefit_short_but_repeatable_medium_benefit_is_accepted()

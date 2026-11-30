@@ -4,7 +4,7 @@ import math
 import struct
 
 import device
-from calibration_motion import ReturnSampleGap
+from calibration_motion import POSITION_MAX_SPEED, ReturnSampleGap
 from feedback_return import FeedbackReturnMotion
 
 
@@ -26,14 +26,14 @@ def plan(run, parameters):
     full = run.full_turn_bare()
     limits = run.native_limits if full else (run.lo, run.hi)
     room = min(100, run.center-limits[0]-4, limits[1]-run.center-4)
-    speed = min(32, vmax)
+    speed = min(32, vmax, POSITION_MAX_SPEED)
     short = min(12, run.amplitude, room)
     if short < 6:
         raise ValueError('The approved travel does not cover a precision return.')
     cases = [dict(id='short', speed_counts_s=speed, amplitude_counts=short)]
     for name, fraction in (('medium', .60), ('fast', .90)):
         # At least 0.8 s commanded travel leaves 0.4 s in the common scoring half.
-        speed = min(math.floor(fraction*vmax), math.floor(room/.8))
+        speed = min(math.floor(fraction*vmax), POSITION_MAX_SPEED, math.floor(room/.8))
         amplitude = math.ceil(.8*speed)
         if speed <= cases[-1]['speed_counts_s'] or amplitude <= short:
             continue
@@ -64,22 +64,30 @@ def workload(run, matrix, case):
         run.lo, run.hi, run.cap, run.precision_workload = previous
 
 
-def activity(raw, rows, key, side, enabled, token):
+def activity(raw, rows, key, side, features, token):
     """OB is read before releasing a fresh lease containing this one return only."""
     if len(raw) != 32 or raw[:3] != b'OB\1':
         raise ValueError('Missing precision activity for the measured return lease.')
+    enabled=bool(features&FEATURE[key])
+    instrumented=bool(features&(16|32))
     flags, tick = raw[3], struct.unpack_from('<I', raw, 24)[0]
     start, end = rows[0]['motor_tick'], rows[-1]['motor_tick']
-    if not 0 <= ((tick-start)&device.MASK) < 1 << 31 or ((tick-end)&device.MASK) > 180000:
+    if not 0 < ((end-start)&device.MASK) < 1 << 31:
+        raise ReturnSampleGap('Precision activity has a reversed or stationary acquisition interval.')
+    if not instrumented and raw!=b'OB\1'+bytes(29):
+        raise ValueError('Inactive precision telemetry differs from the verified disabled profile.')
+    if instrumented and (not 0 <= ((tick-start)&device.MASK) < 1 << 31 or ((tick-end)&device.MASK) > 180000):
         raise ReturnSampleGap('Precision activity timestamp is outside the measured return lease.')
     positive, negative = ACTIVITY[key]
     wanted = (negative if side == 'above' else positive) if enabled else 0
     mask = positive|negative
     passed = flags&wanted == wanted if enabled else flags&mask == 0
-    return dict(method='fresh_return_lease_v1', token=token, first_motor_tick=start,
+    return dict(method='fresh_return_lease_v1' if instrumented else 'inactive_profile_v1',
+                token=token, first_motor_tick=start,
                 last_motor_tick=end, observer_tick=tick, flags=flags, required=wanted,
-                feature_enabled=enabled, passed=passed,
-                scope='This return only; latched activity proves occurrence, not duration.')
+                live_features=features, observer_hex=raw.hex(), feature_enabled=enabled, passed=passed,
+                scope=('This return only; latched activity proves occurrence, not duration.' if instrumented else
+                       'Correction disabled; the live profile was verified after ARM and OB is inactive.'))
 
 
 class PrecisionReturnMotion(FeedbackReturnMotion):
@@ -118,7 +126,7 @@ def collect(run, speed, reverse, label, amplitude):
             if reference:
                 rows[-1]['planner_reads'] = reference.reads
                 evidence[side] = activity(guard.read(0xAC,32),rows,key,side,
-                                          bool(expected[7]&FEATURE[key]),guard.token)
+                                          expected[7],guard.token)
             legs.append(rows)
     run.metrics.setdefault('precision_return_activity', {})[label] = evidence
     run.metrics.setdefault('precision_activity', {})[label] = evidence['above']['flags']|evidence['below']['flags']
@@ -128,17 +136,21 @@ def collect(run, speed, reverse, label, amplitude):
 def assess_case(run, key, comparisons, records):
     from calibration_workflow import matched_assessment
     from controller_evidence import assess
-    if (any(len(comparisons.get(name,[]))!=2 for name in ('active','candidate')) or
-            len(records)!=4 or not all(record['passed'] for record in records.values())):
-        return dict(outcome='inconclusive', reason='The correction was not observed on every measured return.',
-                    retry_eligible=False, effort_issues=[])
+    if any(len(comparisons.get(name,[]))!=2 for name in ('active','candidate')):
+        return dict(outcome='inconclusive', reason='The matched precision capture is incomplete.',
+                    retry_eligible=False, effort_issues=[],continue_safe=False)
     for name,pairs in comparisons.items():
         health=assess(pairs,expected_pairs=2)
         if health['state']!='clear':
             return dict(outcome='rejected',reason=f"{name.title()} controller: {health['reason']}",
-                        retry_eligible=False,effort_issues=[])
+                        retry_eligible=False,effort_issues=[],continue_safe=False)
     verdict = matched_assessment(run, comparisons, key)
-    return verdict.record()
+    if verdict.outcome=='rejected':
+        return dict(verdict.record(),continue_safe=False)
+    if len(records)!=4 or not all(record['passed'] for record in records.values()):
+        return dict(outcome='inconclusive', reason='The correction was not observed on every measured return.',
+                    retry_eligible=False, effort_issues=[],continue_safe=True)
+    return dict(verdict.record(),continue_safe=True)
 
 
 def aggregate(matrix):
@@ -146,7 +158,8 @@ def aggregate(matrix):
     problems = [f"{row['case']['id']}: {row['assessment']['reason']}" for row in cases
                 if row['assessment']['outcome'] not in ('accepted','no_benefit')]
     if problems:
-        return dict(outcome='rejected', reason=' '.join(problems))
+        return dict(outcome='rejected' if any(r['assessment']['outcome']=='rejected' for r in cases) else 'inconclusive',
+                    reason=' '.join(problems))
     if len(cases) != len(matrix['cases']):
         return dict(outcome='inconclusive', reason='The precision workload matrix is incomplete.')
     if not any(row['assessment']['outcome'] == 'accepted' for row in cases):
@@ -155,7 +168,7 @@ def aggregate(matrix):
 
 
 def coverage(case, comparisons):
-    """Publish the measured common-section speed, rather than only its command."""
+    """Publish mean-speed bounds; acceleration/braking need not attain the rate ceiling."""
     result = {}
     for profile, pairs in comparisons.items():
         for index, pair in enumerate(pairs,1):
@@ -167,7 +180,7 @@ def coverage(case, comparisons):
                 bounds=[1000*distance/hi,1000*distance/lo] if 0<lo<=hi and distance else None
                 result[f'{profile}-{index}-{side}']=dict(common_distance_counts=distance,
                     duration_bounds_ms=[lo,hi],speed_bounds_counts_s=bounds,
-                    commanded_speed_covered=bool(bounds and bounds[0]<=case['speed_counts_s']<=bounds[1]),
+                    commanded_speed_in_mean_interval=bool(bounds and bounds[0]<=case['speed_counts_s']<=bounds[1]),
                     pwm_samples=endpoint.get('model_pwm_samples'))
     return result
 
@@ -196,18 +209,18 @@ def verified_receipt(event, qualification, key):
         previous_speed=0
         for case,row in zip(matrix['cases'],matrix['results']):
             speed,amplitude=case['speed_counts_s'],case['amplitude_counts']
-            if (row['case']!=case or type(speed) is not int or not previous_speed<speed<=matrix['qualified_speed_counts_s']
+            if (row['case']!=case or type(speed) is not int or not previous_speed<speed<=min(matrix['qualified_speed_counts_s'],POSITION_MAX_SPEED)
                     or type(amplitude) is not int or not 6<=amplitude<=100 or amplitude/speed+2>8
                     or not matrix['travel_window'][0]<=fake.center-amplitude<fake.center+amplitude<=matrix['travel_window'][1]
                     or set(row['comparisons'])!={'active','candidate'} or len(row['activity'])!=4):
                 return False
             previous_speed=speed
-            if coverage(case,row['comparisons'])!=row['coverage'] or not all(v['commanded_speed_covered'] for v in row['coverage'].values()):
+            if coverage(case,row['comparisons'])!=row['coverage']:
                 return False
             activities=sorted(row['activity'].values(),key=lambda r:r['ordinal'])
             for ordinal,record in enumerate(activities,1):
                 profile='active' if ordinal in (1,4) else 'candidate'
-                enabled=bool((base if profile=='active' else candidate)[7]&FEATURE[key])
+                features=(base if profile=='active' else candidate)[7]
                 if record['ordinal']!=ordinal or record['profile']!=profile or set(record['returns'])!={'above','below'}:
                     return False
                 for side,proof in record['returns'].items():
@@ -215,9 +228,8 @@ def verified_receipt(event, qualification, key):
                     if type(token) is not int or not 0<token<=device.MASK or token in tokens:
                         return False
                     tokens.add(token)
-                    raw=bytearray(32);raw[:3]=b'OB\1';raw[3]=proof['flags']
-                    struct.pack_into('<I',raw,24,proof['observer_tick'])
-                    expected=activity(raw,[{'motor_tick':proof['first_motor_tick']},{'motor_tick':proof['last_motor_tick']}],key,side,enabled,token)
+                    raw=bytes.fromhex(proof['observer_hex'])
+                    expected=activity(raw,[{'motor_tick':proof['first_motor_tick']},{'motor_tick':proof['last_motor_tick']}],key,side,features,token)
                     if expected!=proof or not proof['passed']:
                         return False
             for pairs in row['comparisons'].values():
