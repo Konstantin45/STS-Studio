@@ -457,6 +457,8 @@ class Motion:
     def __exit__(self, *exc):
         from acquisition_recovery import AcquisitionInterrupted
         self.acquisition_interruption=exc[1] if len(exc)>1 and isinstance(exc[1],AcquisitionInterrupted) else None
+        if self.acquisition_interruption is not None:
+            self.check_stop_owner=True
         try:
             self.release()
             if len(exc)>1 and isinstance(exc[1],AcquisitionInterrupted):

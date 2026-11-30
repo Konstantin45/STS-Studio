@@ -51,6 +51,7 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         def read(address,size):
             if address==0:return bytes(self.regs[:size])
             if address==40:return bytes(self.regs[40:40+size])
+            if address==0xA5:return getattr(self,'owner_status',stop(self.guard.token))
             return self.replies[(address,size)]
         self.read=read
         self.run.arm=lambda:SimpleNamespace(read=read)
@@ -63,6 +64,7 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         with self.assertRaises(recovery.AcquisitionInterrupted) as caught:
             self.guard.record(snapshot(1_024_000,mc=1008,oc=504,**kwargs),'capture',2048,0)
         error=caught.exception;error.release_proof=stop(self.guard.token,reason)
+        self.owner_status=error.release_proof
         return error
 
     def rows(self,error):
@@ -113,7 +115,7 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         self.assertEqual((self.run.lo,self.run.hi),(2000,2010))
 
     def test_profile_frame_alarm_clock_counter_and_nonstationary_windows_fail_closed(self):
-        for defect in ('profile','uid','settings','alarm','counter','clock','moving','stale','release','manual'):
+        for defect in ('profile','uid','settings','alarm','counter','clock','moving','stale','release','manual','cap','center','amplitude'):
             with self.subTest(defect=defect):
                 self.setUp();exc=self.interrupted();rows=self.rows(exc)
                 if defect=='profile':self.run.active['generation']+=1
@@ -126,8 +128,30 @@ class AcquisitionRecoveryTests(unittest.TestCase):
                 if defect=='stale':rows[20]['motor_tick']=rows[20]['tick']-100_000
                 if defect=='release':exc.release_proof=None
                 if defect=='manual':self.run.fixture='constant_torque'
+                if defect in ('cap','center','amplitude'):setattr(self.run,defect,999)
                 with self.assertRaises(ValueError):self.recover(exc,rows)
                 self.assertFalse(any(e['verified'] for e in self.run.metrics.get('acquisition_epochs',[])))
+
+    def test_foreign_owner_is_never_stopped_or_accepted_as_released_epoch(self):
+        exc=self.interrupted()
+        foreign=stop((self.guard.token+1)&device.MASK)
+        self.guard.armed=True
+        with patch('calibration_motion.device.read_registers',return_value=foreign), \
+             patch.object(self.guard,'_exchange_guard') as command:
+            self.guard.__exit__(type(exc),exc,None)
+        command.assert_not_called()
+        self.assertIsNone(exc.release_proof)
+        self.setUp();exc=self.interrupted();self.owner_status=stop((self.guard.token+1)&device.MASK)
+        with self.assertRaisesRegex(ValueError,'owner'):self.recover(exc)
+        self.setUp();exc=self.interrupted()
+        def replace_owner(run,label,seconds,observe=None,reader=None):
+            self.owner_status=stop((self.guard.token+1)&device.MASK)
+            return self.rows(exc)
+        with patch('encoder_health.rest_frames',side_effect=replace_owner),self.assertRaisesRegex(ValueError,'owner'):
+            recovery.recover(self.run,exc,'foreign-during-rest')
+        self.setUp();exc=self.interrupted();owned=bytearray(exc.release_proof);owned[3]=6
+        self.owner_status=bytes(owned)  # Last rejected command result is not ownership.
+        self.assertTrue(self.recover(exc)['verified'])
 
     def test_as_i2c_alarm_across_stop_is_read_only_and_must_self_clear(self):
         exc=self.interrupted('output',reason=5)

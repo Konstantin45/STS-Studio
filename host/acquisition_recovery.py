@@ -50,7 +50,12 @@ def context(guard,label):
     return dict(run_id=run.id,uid=run.uid,node=run.node,segment=label,token=guard.token,
                 generation=run.active['generation'],base_crc32=zlib.crc32(base),payload_hex=bytes(payload).hex(),
                 tx=getattr(run,'tx',None),output_zero=run.output_zero,travel=[run.lo,run.hi],
+                geometry=geometry(run),
                 basis=deepcopy(run.metrics.get('commissioning_basis')))
+
+
+def geometry(run):
+    return {key:deepcopy(getattr(run,key,None)) for key in ('cap','center','amplitude','radius','precision_workload')}
 
 
 def counter_error(guard,before,after,label):
@@ -134,6 +139,7 @@ def _validate_context(run,error,expected_profile):
     if (c['run_id']!=run.id or c['uid']!=run.uid or c['node']!=run.node
             or c['generation']!=run.active['generation'] or c['base_crc32']!=zlib.crc32(base)
             or c['output_zero']!=run.output_zero or c['basis']!=run.metrics.get('commissioning_basis')
+            or c.get('geometry')!=geometry(run)
             or c['tx']!=getattr(run,'tx',None) or not c['basis']
             or (expected_profile is not None and bytes(expected_profile).hex()!=c['payload_hex'])):
         raise ValueError('The interrupted measurement identity, profile or coordinate frame changed.')
@@ -176,7 +182,12 @@ def _released_identity(run,error,base,*,final=False):
                 or len(build)!=32 or build[:4]!=b'SF\1\0' or build[16:].hex()!=c['basis']['build']):
             raise ValueError('Native settings or firmware changed after the interrupted acquisition.')
         _released_status(regs[40:67],error,final=final)
-        return dict(native_settings=bytes(regs[9:40]+regs[48:54]).hex(),build=build[16:].hex())
+        owned=reader.read(0xA5,32)
+        proof=error.release_proof
+        if (len(owned)!=32 or owned[:3]!=b'SM\1' or owned[4:12]!=proof[4:12]
+                or owned[24:32]!=proof[24:32]):
+            raise ValueError('The interrupted motion guard owner or released STOP changed during recovery.')
+        return dict(native_settings=bytes(regs[9:40]+regs[48:54]).hex(),build=build[16:].hex(),guard_hex=owned.hex())
 
 
 def _recovery_reader(run,error):
@@ -253,7 +264,8 @@ def recover(run,error,label,*,expected_profile=None):
                 or max(positions)-min(positions)>1
                 or not run.lo<=min(positions)<=max(positions)<=run.hi):
             raise ValueError('Both released shafts did not establish a fresh 400 ms stationary acquisition epoch.')
-        _released_identity(run,error,base,final=True)
+        _validate_context(run,error,expected_profile)
+        record['final_identity']=_released_identity(run,error,base,final=True)
         stop=int.from_bytes(error.release_proof[24:28],'little')
         if any(delta(row[axis+'_tick'],stop)>=1<<31 for row in rows for axis in checks):
             raise ValueError('Recovery observations predate the interrupted lease STOP.')
