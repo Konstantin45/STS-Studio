@@ -60,7 +60,8 @@ class ArchiveTests(unittest.TestCase):
                  dict(id="verify", state="completed")]
         metrics = dict(device_readback=dict(purpose="final", generation=13, torque=0, lock=1, alarm=0),
                        commissioning=dict(controller=dict(accepted=True, base_generation=12, generation=13),
-                                          output=dict(accepted=False, base_generation=13, generation=13)),
+                                          output=dict(accepted=False, base_generation=13, generation=13,
+                                                      effort_warnings=[{"reason": reason}])),
                        controller_tuning=dict(stored_gains=dict(position_gain=9, velocity_kp=1, velocity_ki=7)),
                        controller_planner_velocity=dict(stored=True), profile_decision=reason)
         result = dict(self.result, guided=True, state="completed", stage="sequence", steps=steps,
@@ -69,7 +70,7 @@ class ArchiveTests(unittest.TestCase):
         report = read_run(self.root, list_runs(self.root)[0])
         self.assertEqual(report["summary"]["decision"],
             "Calibration complete. Verified profile generation 13. Saved controller gains 9/1/7 with planner velocity enabled. "
-            "Kept existing settings for rotor map, output map. Warnings on Returns.")
+            "Kept existing settings for rotor map, output map. Warnings on Output map, Returns.")
         self.assertEqual(next(s["detail"] for s in report["steps"] if s["id"] == "output_map"), reason)
         self.assertEqual(json.loads((self.path/"result.json").read_bytes())["message"], reason)
 

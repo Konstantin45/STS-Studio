@@ -158,7 +158,7 @@ def completion_message(result):
     for key, row in steps.items():
         label = STAGES[key][0].lower()
         trial = trials.get("output" if key == "output_map" else key) or {}
-        if row.get("warnings") or row.get("state") == "warning":
+        if row.get("warnings") or row.get("state") == "warning" or trial.get("effort_warnings"):
             warnings.append(STAGES[key][0])
         if row.get("state") == "retained":
             kept.append(label)
