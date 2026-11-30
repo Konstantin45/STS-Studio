@@ -361,6 +361,27 @@ def nearby_working_preparation(history,stalled,rest,noise):
     return min(matches,key=lambda t:phase_separation(t["start_motor_raw"],phase),default=None)
 
 
+def encoder_excursion_bounds(pulse):
+    """Bound both directions through powered travel and the complete released coast."""
+    try:
+        zero=pulse["start_frame"]["zero"]
+        stop=pulse["released_stop"]
+        ends=(delta(pulse["motor_ticks"],zero["rotor"]),pulse["lease_native"]-zero["native"])
+        negative=positive=0.
+        for axis,end,scale in zip(("motor","output"),ends,(MOTOR_COUNTS_PER_OUTPUT_COUNT,1)):
+            powered=pulse["powered_"+axis]
+            coast=stop["peak_coast_"+axis]
+            values=(powered["min_counts"],powered["max_counts"],end,coast)
+            if (any(not isinstance(v,(int,float)) or not math.isfinite(v) for v in values) or coast<0
+                    or not powered["min_counts"]<=0<=powered["max_counts"]):
+                return None
+            negative=max(negative,-min(0,powered["min_counts"],end-coast)/scale)
+            positive=max(positive,max(0,powered["max_counts"],end+coast)/scale)
+        return dict(negative=negative,positive=positive)
+    except (KeyError,TypeError):
+        return None
+
+
 def encoder_preparation(run,direction,previous_level):
     """Choose one stronger, fully observed signed pulse from this run's encoder check."""
     health=run.metrics.get("encoder_health",{})
@@ -381,6 +402,7 @@ def encoder_preparation(run,direction,previous_level):
     for (level,width),trials in sorted(groups.items()):
         peak=0
         source=None
+        signed=[]
         for p in trials:
             excursion=p.get("peak_excursion_counts")
             actual=p.get("actual_pwm_ms")
@@ -393,6 +415,7 @@ def encoder_preparation(run,direction,previous_level):
                     or not 0<=excursion<=health["excursion_limit_counts"]):
                 break
             peak=max(peak,excursion)
+            signed.append(encoder_excursion_bounds(p))
             bound="max_counts" if direction>0 else "min_counts"
             if (direction*p["released_pulse_motor_ticks"]>=MOTOR_COUNTS_PER_OUTPUT_COUNT
                     and direction*p["released_pulse_output_counts"]>=2
@@ -401,12 +424,16 @@ def encoder_preparation(run,direction,previous_level):
                 source=p
         else:
             if source is not None:
-                return dict(level=level,width_ms=width,physical_sign=direction,
+                result=dict(level=level,width_ms=width,physical_sign=direction,
                             source_segment=source["segment"],source_run_id=run.id,source_uid=run.uid,
                             source_crc32=epoch["crc32"],source_generation=epoch["generation"],
                             released_motor_ticks=source["released_pulse_motor_ticks"],
                             released_output_counts=source["released_pulse_output_counts"],
                             peak_excursion_counts=peak,observed_pulses=len(trials))
+                if all(value is not None for value in signed):
+                    result["directional_excursion_counts"]={side:max(value[side] for value in signed)
+                                                            for side in ("negative","positive")}
+                return result
     return None
 
 
@@ -457,7 +484,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                 accepted=allowed
         if in_launch(arrival,accepted,previous,noise):
             return rows,noise,rest["native"]
-        phase_only=previous is not None and low<=observed_low<=observed_high<=high
+        phase_only=previous is not None and accepted[0]<=observed_low<=observed_high<=accepted[1]
         if phase_only and (slow_phase_pulses>=2 or index==12):
             separation=phase_separation(rest["motor_phase"],previous["start_motor_raw"])
             raise PhaseUnavailable(f"The released positions are {separation} motor counts apart; "
@@ -495,6 +522,21 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                     raise PhaseUnavailable("Neither measured preparation direction provided an independent rotor phase.")
                 direction=-direction
                 preferred_direction=direction
+            # A phase offset has either sign. Avoid a known outward excursion
+            # that would create a new positioning task; use an already measured
+            # inward pulse and still require the resulting independent MT phase.
+            def phase_room(sign):
+                known=[p for p in probes if p["working"] and p["physical_sign"]==sign
+                       and p.get("displacement_motor_counts",0)>0]
+                if not known:
+                    return -math.inf
+                level=phase_level if any(p["level"]==phase_level for p in known) else min(p["level"] for p in known)
+                excursion=max(p["start_excursion_counts"] for p in known if p["level"]==level)
+                room=allowed[1]-observed_high if sign>0 else observed_low-allowed[0]
+                return room-1-excursion
+            if not reverse_phase and phase_room(direction)<0<=phase_room(-direction):
+                direction=-direction
+                preferred_direction=direction
         # Within an approved interval a separately verified motor displacement can
         # shift rotor phase even below one output count. Reserve space on both sides.
         # For output repositioning require measured output motion in the intended direction.
@@ -526,17 +568,34 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                  and a.get("level")==level and "released_excursion_counts" in a]
         excursion=max([excursion,*earlier])
         reserve=2+2*excursion
+        if encoder_form:
+            reserve=math.ceil(reserve)
+        directional=encoder_form.get("directional_excursion_counts") if encoder_form else None
+        if not directional:
+            completed=[a for a in attempts if a.get("physical_sign")==direction and a.get("level")==level
+                       and a.get("width_ms")==PULSE_MS and a.get("directional_excursion_counts")]
+            if completed:
+                directional={side:max(a["directional_excursion_counts"][side] for a in completed)
+                             for side in ("negative","positive")}
+        if directional:
+            reserve=max(reserve,math.ceil(2+2*directional["positive" if direction>0 else "negative"]))
+        # Preserve the established full forward allowance. A complete signed
+        # coast record can independently bound the opposite side instead of
+        # charging the same forward travel against both boundaries.
+        reverse_reserve=(math.ceil(2+2*directional["negative" if direction>0 else "positive"])
+                         if directional else reserve if phase_only or shifting or encoder_form else 0)
+        margins=(reverse_reserve,reserve) if direction>0 else (reserve,reverse_reserve)
         room=run.hi-observed_high if direction>0 else observed_low-run.lo
         if encoder_form:
             bracket=rest["native_bracket"]
             positions=[observed_low,observed_high,bracket["register_native"],*bracket["canonical"]]
-            room=min(min(positions)-run.lo,run.hi-max(positions))
-            reserve=math.ceil(reserve)
-        elif phase_only or shifting:
-            room=min(observed_low-run.lo,run.hi-observed_high)
-        if room<reserve:
+            observed_low,observed_high=min(positions),max(positions)
+        rooms=(observed_low-run.lo,run.hi-observed_high)
+        limiting=min(range(2),key=lambda side:rooms[side]-margins[side])
+        room=rooms[limiting]
+        if room<margins[limiting]:
             raise RangeRejected(f"Only {room} counts of approved travel from {pos} for preparation; "
-                                f"the measured direct pulse needs {reserve}.")
+                                f"the measured direct pulse needs {margins[0]:g} below and {margins[1]:g} above.")
         target_distance=max(1,abs((low+high)/2-pos))
         width=max(20,min(PULSE_MS,math.ceil(PULSE_MS*min(1.,target_distance/max(1,excursion)))))
         if phase_only or stationary_approaches or shifting:
@@ -547,6 +606,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                    released_start_counts=pos,start_motor_raw=rest["motor_phase"],accepted_interval_counts=list(allowed),
                    preferred_interval_counts=list(bounds),observed_start_range=[observed_low,observed_high],
                    required_preparation_room_counts=reserve)
+        trial["required_directional_room_counts"]=list(margins)
         if shifting:
             trial["purpose"]="change_released_rotor_phase"
         if encoder_form:
@@ -563,10 +623,10 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                         or abs(zero["native"]-pos)>1 or abs(guard.origin-pos)>1):
                     raise RangeRejected("Shaft moved between the released observation and the direct preparation pulse.")
                 origins=[guard.origin,zero["native"]]
-            available=run.hi-max(origins) if direction>0 else min(origins)-run.lo
-            if phase_only or shifting or encoder_form:
-                available=min(run.hi-max(origins),min(origins)-run.lo)
-            if available<reserve:
+            rooms=(min(origins)-run.lo,run.hi-max(origins))
+            limiting=min(range(2),key=lambda side:rooms[side]-margins[side])
+            available=rooms[limiting]
+            if available<margins[limiting]:
                 reason=f"New ARM origin {guard.origin} has only {available} counts for direct preparation (needs {reserve})."
                 if direct_native_frame(run):
                     run.metrics["last_pwm_start_check"].update(state="rejected",reason=reason)
@@ -594,6 +654,11 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         trial.update(released_end_counts=rest["native"],end_motor_raw=rest["motor_phase"],
                      **response,stop_tick=int.from_bytes(status[24:28],"little"),
                      released_excursion_counts=preparation_excursion(samples,rows,guard,zero,direct_native_frame(run)))
+        if direct_native_frame(run):
+            values=[encoder_health.difference(r["output_raw"],anchor,4096)
+                    for r in (*samples,*rows) for anchor in (zero["output_raw"],guard.raw_origin)]
+            values.extend(delta(r["rotor"],zero["rotor"])/MOTOR_COUNTS_PER_OUTPUT_COUNT for r in (*samples,*rows))
+            trial["directional_excursion_counts"]=dict(negative=max(0,-min(values)),positive=max(0,max(values)))
         if shifting:
             margin=max(8,4*noise+4)
             separated=min(phase_separation(rest["motor_phase"],ref) for ref in shift_from)
