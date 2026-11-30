@@ -51,6 +51,14 @@ class PositionLeaseExpired(ValueError):
         self.event = event
 
 
+class ArmUnhealthy(ValueError):
+    """A definite rejected ARM; no new lease or measurement was accepted."""
+
+    def __init__(self, message, event):
+        super().__init__(message)
+        self.event = event
+
+
 class ReturnSampleGap(ValueError):
     """A gap in the acquired waveform prevents scoring this return pair."""
 
@@ -317,8 +325,13 @@ class Motion:
                         f"Native alarm at the trip was 0x{dual[3]:02x}. "
                         "Check the drive and supply before restarting calibration."
                     )
-                raise ValueError(f"Servo rejected ARM as UNHEALTHY (6), state {state}, previous stop reason {reason}. "
-                                 "Inspect fresh encoder samples, alarms and pending native motion.")
+                message=(f"Servo rejected ARM as UNHEALTHY (6), state {state}, previous stop reason {reason}. "
+                         "Inspect fresh encoder samples, alarms and pending native motion.")
+                if (packet[:1] in (b"\1",b"\6") and token!=self.token and self.seq==0 and
+                        self.last_guard_ack is None and self.segment is None and
+                        (state,reason) in ((0,0),(4,1))):
+                    raise ArmUnhealthy(message,event)
+                raise ValueError(message)
             raise ValueError(f"Servo rejected calibration command ({detail})")
         if expected_state==1:
             self.arm_deadline=int.from_bytes(status[16:20],"little")
@@ -354,8 +367,23 @@ class Motion:
         self.armed=True
         self.archive_deferred=True
         try:
-            status=self._command(struct.pack("<BI12sHHB",1,self.token,bytes.fromhex(self.run.uid),
-                                             self.run.lo,self.run.hi,self.run.cap),1)
+            packet=struct.pack("<BI12sHHB",1,self.token,bytes.fromhex(self.run.uid),
+                               self.run.lo,self.run.hi,self.run.cap)
+            try:
+                status=self._command(packet,1)
+            except ArmUnhealthy as exc:
+                from arm_preparation import reprepare
+                proof=reprepare(self,exc)
+                if pending:
+                    start_rows=calibration_center.before_first_arm(self,pending)
+                # Only one new ARM, after an independent released proof. A
+                # second refusal propagates; no motion has yet been requested.
+                try:
+                    status=self._command(packet,1)
+                except (ValueError,OSError) as error:
+                    proof.update(state="failed",reason=str(error))
+                    raise
+                proof.update(state="armed",arm_status_hex=status.hex())
             self.origin,self.raw_origin=struct.unpack_from("<HH",status,20)
             self.arm_status_tick=int.from_bytes(status[12:16],"little")
             if direct_native_frame(self.run) and struct.unpack_from("<HH",status,28)!=(self.run.lo,self.run.hi):
