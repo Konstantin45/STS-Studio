@@ -84,6 +84,47 @@ class DriveLaunchTests(unittest.TestCase):
                 drive_range.prepare_launch(run,(115,120),"pwm-prepare-x",initial=rest(121,6000))
         run.recenter.assert_not_called()
 
+    def test_8c8a_quiet_quantized_arrival_uses_actual_clearance_and_directional_drive(self):
+        probes=[dict(level=level,working=True,physical_sign=-1,displacement_motor_counts=2000,
+                     signed_output_travel_counts=move,start_excursion_counts=move)
+                for level,move in ((40,2),(60,4))]
+        run=SimpleNamespace(lo=4005,hi=4095,cap=60,metrics={"drive_range":{"probes":probes,
+                            "threshold_window":{"low":3683}}})
+        def rest(pos,span,rotor,fixed=None):
+            row=dict(native=pos,output_raw=(pos+85)%4096,rotor=rotor,pwm_tick=90,pwm_seq=1)
+            bracket=dict(verified=True,register_native=pos if fixed is None else fixed,canonical=list(span))
+            return [row],dict(native=pos,motor_phase=rotor%16384,released_output_counts=list(span),
+                              native_bracket=bracket),0
+        # Real second -6% preparation. Following release the quiet measured AS
+        # alternated between 4054 and 4055, with MT standing still at 469162.
+        initial=rest(4062,(4061,4062),478466)
+        stopped=rest(4054,(4054,4055),469162)
+        pref,required=(4046,4054),(4044,4056)
+        def pulse(run,level,sign,width,label,*,before):
+            self.assertEqual((level,sign,width),(60,-1,50))
+            zero=initial[0][-1]
+            guard=Mock(origin=4062,errors=dict(motor_errors=0,output_errors=0))
+            before(guard,zero)
+            rows=[dict(zero,applied_pwm=-60,motor_tick=i*60000,rotor=zero["rotor"]-delta)
+                  for i,delta in enumerate((0,800,3000,5630))]
+            return guard,zero,rows,bytes(32)
+        with patch.object(drive_range,"released_pulse",side_effect=pulse) as drive, \
+             patch.object(drive_range,"measured_rest",return_value=stopped):
+            _,_,achieved=drive_range.prepare_launch(run,pref,"8c8a",initial=initial,required_bounds=required)
+            self.assertEqual((drive.call_count,achieved),(1,4054))
+            self.assertEqual(run.metrics["pwm_preparation"][-1]["released_excursion_counts"],8)
+            # A fresh initial bracket with full one-count reserve needs no pulse either.
+            drive.reset_mock()
+            drive_range.prepare_launch(run,pref,"quiet",initial=stopped,required_bounds=required)
+            drive.assert_not_called()
+        # If independently read native clearance really is insufficient, start
+        # with the measured inward level and recheck even if the AS median is 4054.
+        initial=rest(4054,(4054,4055),469162,fixed=4056)
+        with patch.object(drive_range,"released_pulse",side_effect=RuntimeError("before PULSE")) as drive:
+            with self.assertRaisesRegex(RuntimeError,"before PULSE"):
+                drive_range.prepare_launch(run,pref,"edge",initial=initial,required_bounds=(4044,4055))
+            self.assertEqual(drive.call_args.args[1:4],(60,-1,25))
+
     def test_two_ineffective_released_phase_pulses_end_one_candidate_before_a_third(self):
         # Observed MT sequence of the first two preparatory pulses in 4967696.
         positions=[10363,10350,10350]
@@ -367,7 +408,7 @@ class DriveLaunchTests(unittest.TestCase):
         with patch.object(drive_range,"prepare_launch") as prepare:
             self.assertEqual(Run.drive_level(run,59,[1,-1],"block",3,84),["new run"])
         run.check_drive_release.assert_called_once_with(1605,1687)
-        prepare.assert_called_once_with(run,(1640,1652),"pwm-prepare-block-attempt-1")
+        prepare.assert_called_once_with(run,(1640,1652),"pwm-prepare-block-attempt-1",required_bounds=(1638,1654))
         self.assertEqual([c[0] for c in guard.method_calls],["excitation","excitation"])
         self.assertEqual(guard.excitation.call_args.kwargs["launch_interval"],(1638,1654))
         self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1649)

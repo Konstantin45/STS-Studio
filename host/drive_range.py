@@ -249,10 +249,11 @@ def in_launch(rest,bounds,previous,noise):
             >=ROTOR_PHASE_SECTOR+noise+previous["noise_counts"])
 
 
-def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=None):
+def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=None,required_bounds=None):
     """Use the achieved released pose, then bounded, independently recorded direct pulses only if needed."""
     low,high=bounds
-    if not run.lo<=low<=high<=run.hi:
+    allowed=required_bounds if required_bounds is not None else bounds
+    if not run.lo<=allowed[0]<=low<=high<=allowed[1]<=run.hi:
         raise RangeRejected("The released launch interval lies outside the approved working arc.")
     rows,rest,noise=initial or measured_rest(run,label+"-rest")
     attempts=run.metrics.setdefault("pwm_preparation",[])
@@ -262,10 +263,24 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
     preferred_direction=0
     stationary_approaches=0
     free_phase=bool(run.metrics["drive_range"].get("threshold_window"))
+    def observed_start(rest):
+        positions=[*rest["released_output_counts"],rest["native"]]
+        frame=rest.get("native_bracket",{})
+        if required_bounds is not None and frame.get("verified"):
+            positions.extend([frame["register_native"],*frame["canonical"]])
+        return dict(rest,released_output_counts=[min(positions),max(positions)])
     for index in range(13):
-        if in_launch(rest,bounds,previous,noise):
+        arrival=observed_start(rest)
+        observed_low,observed_high=arrival["released_output_counts"]
+        # An inset is an aiming point. After a preparation, an independently
+        # bracketed, quiet pose in the actual safe interval can go back to ARM,
+        # where the complete waveform clearance is measured again before PWM.
+        accepted=bounds
+        if required_bounds is not None and rest.get("native_bracket",{}).get("verified"):
+            if index or allowed[0]<observed_low<=observed_high<allowed[1]:
+                accepted=allowed
+        if in_launch(arrival,accepted,previous,noise):
             return rows,noise,rest["native"]
-        observed_low,observed_high=rest["released_output_counts"]
         phase_only=previous is not None and low<=observed_low<=observed_high<=high
         if phase_only and (slow_phase_pulses>=2 or index==12):
             separation=phase_separation(rest["motor_phase"],previous["start_motor_raw"])
@@ -277,7 +292,12 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         pos=rest["native"]
         # Favor a movement into the middle. If only phase separation is needed,
         # use the side with available native room. The phase is measured again afterwards.
-        direction=1 if pos<(low+high)/2 else -1
+        if observed_low<low and observed_high<=high:
+            direction=1
+        elif observed_high>high and observed_low>=low:
+            direction=-1
+        else:
+            direction=1 if pos<(low+high)/2 else -1
         if phase_only and free_phase:
             # Move away from the previous measured MT phase. If both phases
             # coincide use the side with more room, then try the opposite
@@ -309,7 +329,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         strongest=max(p["level"] for p in choices)
         # A phase change needs only a fraction of a motor turn. For a larger transit,
         # use the strongest recorded working pulse; within the interval use the smallest.
-        level=strongest if pos<low or pos>high else min(p["level"] for p in choices)
+        level=min(p["level"] for p in choices) if phase_only else strongest
         if phase_only and any(p["level"]==phase_level for p in choices):
             # Use the current candidate, already sustained in this direction.
             level=phase_level
@@ -317,19 +337,22 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         excursion=max(p["start_excursion_counts"] for p in matched)
         earlier=[a["released_excursion_counts"] for a in attempts if a.get("physical_sign")==direction
                  and a.get("level")==level and "released_excursion_counts" in a]
-        reserve=2+2*max([excursion,*earlier])
-        room=run.hi-pos if direction>0 else pos-run.lo
+        excursion=max([excursion,*earlier])
+        reserve=2+2*excursion
+        room=run.hi-observed_high if direction>0 else observed_low-run.lo
         if phase_only:
-            room=min(pos-run.lo,run.hi-pos)
+            room=min(observed_low-run.lo,run.hi-observed_high)
         if room<reserve:
             raise RangeRejected(f"Only {room} counts of approved travel from {pos} for preparation; "
                                 f"the measured direct pulse needs {reserve}.")
-        target_distance=max(1,abs((low+high)/2-pos)) if not low<=pos<=high else 1
+        target_distance=max(1,abs((low+high)/2-pos))
         width=max(20,min(PULSE_MS,math.ceil(PULSE_MS*min(1.,target_distance/max(1,excursion)))))
-        if phase_only:
+        if phase_only or stationary_approaches:
             width=PULSE_MS
         trial=dict(series=label,attempt=index+1,level=level,physical_sign=direction,width_ms=width,
-                   released_start_counts=pos,start_motor_raw=rest["motor_phase"],accepted_interval_counts=list(bounds))
+                   released_start_counts=pos,start_motor_raw=rest["motor_phase"],accepted_interval_counts=list(allowed),
+                   preferred_interval_counts=list(bounds),observed_start_range=[observed_low,observed_high],
+                   required_preparation_room_counts=reserve)
         attempts.append(trial)
         def before(guard,zero):
             check_errors(run,guard.errors)
@@ -367,8 +390,12 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
             slow_phase_pulses=0
         trial.update(released_end_counts=rest["native"],end_motor_raw=rest["motor_phase"],
                      **response,stop_tick=int.from_bytes(status[24:28],"little"),
-                     released_excursion_counts=max([abs(r["native"]-guard.origin) for r in samples+rows]))
-        if free_phase and not phase_only and not in_launch(rest,bounds,previous,noise):
+                     released_excursion_counts=max(
+                         max(abs(r["native"]-guard.origin),
+                             abs(encoder_health.difference(r["output_raw"],zero["output_raw"],4096)),
+                             math.ceil(abs(delta(r["rotor"],zero["rotor"]))/MOTOR_COUNTS_PER_OUTPUT_COUNT))
+                         for r in samples+rows))
+        if free_phase and not phase_only and not in_launch(observed_start(rest),allowed,previous,noise):
             negligible=(not response["output_advanced"] and
                         response["signed_motor_travel"]<=max(8,4*noise+4))
             stationary_approaches=stationary_approaches+1 if negligible else 0

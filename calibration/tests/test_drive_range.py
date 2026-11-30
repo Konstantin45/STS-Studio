@@ -352,7 +352,8 @@ class DriveRangeTests(unittest.TestCase):
                     finally:
                         events.append(("release",guard.origin))
                 run.arm.side_effect=arm
-                patcher=patch.object(drive_range,"prepare_launch",side_effect=lambda *a:events.append(("prepare",a[1])))
+                patcher=patch.object(drive_range,"prepare_launch",
+                                     side_effect=lambda *a,**kw:events.append(("prepare",a[1],kw["required_bounds"])))
                 patcher.start()
                 self.addCleanup(patcher.stop)
                 if should_pass:
@@ -361,7 +362,8 @@ class DriveRangeTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(InsufficientPulseRoom,r"ARM origin 1625 leaves 35 counts of travel.*35\.56"):
                         workflow.Run.drive_level(run,60,[1,-1],"drive-2-60-block-1",33,84)
-                self.assertEqual(events[:4],[("arm",1631),("release",1631),("prepare",(1627,1629)),("arm",second_origin)])
+                self.assertEqual(events[:4],[("arm",1631),("release",1631),("prepare",(1627,1629),(1626,1630)),
+                                             ("arm",second_origin)])
                 self.assertEqual([e for e in events if e[0]=="pwm"],[("pwm",1628)]*6 if should_pass else [])
                 self.assertEqual(events[-1],("release",second_origin))
                 self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1631)

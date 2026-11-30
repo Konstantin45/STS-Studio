@@ -444,7 +444,8 @@ class Run:
                             # Leave room for AS quantization and independent ARM/native anchoring.
                             inset=min(2,max(0,(domain[1]-domain[0]-2)//2))
                             interior=(domain[0]+inset,domain[1]-inset)
-                            drive_range.prepare_launch(self,interior,f"pwm-prepare-{label}-attempt-{attempt}")
+                            drive_range.prepare_launch(self,interior,f"pwm-prepare-{label}-attempt-{attempt}",
+                                                       required_bounds=domain)
                 except drive_range.LaunchPositionMiss:
                     raise
                 except drive_range.UnsettledStart as exc:
