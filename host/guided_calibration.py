@@ -55,6 +55,8 @@ TEST_PLANS = {
 
 # A clamped shaft uses an incompatible fixture and its own pulse test.
 SEQUENCE = tuple(key for key in STAGES if key != "fixed_output")
+ROTOR_FIRST_SEQUENCE=(*SEQUENCE[:SEQUENCE.index("controller")],"rotor",
+                      *(k for k in SEQUENCE[SEQUENCE.index("controller"):] if k!="rotor"))
 
 TEST_HELP = {
     "preflight": ("Checks which servo is connected and how far it may turn.",
@@ -239,35 +241,53 @@ def working_arc(position, minimum, maximum):
     return center, radius
 
 
-def planned_steps(full_turn_output=False,output_only=False,test_stage=None,start_stage=None):
+def planned_steps(full_turn_output=False,output_only=False,test_stage=None,start_stage=None,*,
+                  sequence=SEQUENCE,resume_motor=False):
     if test_stage is not None:
         order=("preflight",*TEST_PLANS[test_stage],"verify")
+        if test_stage=="controller" and not resume_motor:
+            order=("preflight","controller","verify")
     elif output_only:
         order=("preflight","output_map","verify")
     else:
-        sequence=[key for key in SEQUENCE if key!="output_map" or full_turn_output]
+        sequence=[key for key in sequence if key!="output_map" or full_turn_output]
         # Include the measurements the selected stage consumes in this physical run.
         first=start_stage or "preflight"
-        required={"output_filter":"encoders","drive":"range","controller":"range"}.get(first,first)
+        required={"output_filter":"encoders","drive":"range"}.get(first,first)
+        if first=="controller" and resume_motor:
+            # Replay the named motor acquisition without adding unrelated earlier measurements.
+            sequence=["range","drive",*sequence[sequence.index(first):]]
+            required="range"
         order=dict.fromkeys(["preflight",*sequence[sequence.index(required):]])
     return {key:dict(id=key,short=STAGES[key][0],label=STAGES[key][1],criterion=STAGES[key][3],**description(key),
                      state="pending",detail="",fraction=0.) for key in order}
 
 
 class Guide:
-    def __init__(self, max_minutes, full_turn_output=False,output_only=False,test_stage=None,start_stage=None):
+    def __init__(self, max_minutes, full_turn_output=False,output_only=False,test_stage=None,start_stage=None,*,resume_motor=False):
         self.started = time.monotonic()
         self.max_minutes = max_minutes
         self.deadline = self.started + max_minutes * 60 if max_minutes else None
         self.test_stage=test_stage
         self.start_stage=start_stage
-        self.steps = planned_steps(full_turn_output,output_only,test_stage,start_stage)
+        self.plan_args=(full_turn_output,output_only,test_stage,start_stage)
+        self.resume_motor=resume_motor
+        self.sequence=SEQUENCE
+        self.steps = planned_steps(*self.plan_args,resume_motor=resume_motor)
         self.plan = list(self.steps)
         self.index = 0
         self.fraction = 0.0
         self.stage_start = self.started
         self.ended = None
         self.durations = [STAGES[key][2] for key in self.plan]
+
+    def use_rotor_first(self):
+        """Select the motor-only path after reading the servo identity during preflight."""
+        self.sequence=ROTOR_FIRST_SEQUENCE
+        plan=planned_steps(*self.plan_args,sequence=self.sequence,resume_motor=self.resume_motor)
+        self.steps={key:self.steps.get(key,step) for key,step in plan.items()}
+        self.plan=list(self.steps)
+        self.durations=[STAGES[key][2] for key in self.plan]
 
     def begin(self, key):
         self.index = self.plan.index(key)
@@ -375,6 +395,6 @@ class Guide:
         duration = (now - self.stage_start) / self.fraction if self.fraction >= .15 else nominal
         remaining = duration * (1 - self.fraction) + sum(self.durations[self.index+1:])
         return dict(guided=True, test_stage=self.test_stage, start_stage=self.start_stage, max_minutes=self.max_minutes, elapsed_s=round(elapsed),
-                    current_stage=self.plan[self.index],stage_progress=self.fraction,
+                    current_stage=self.plan[self.index],stage_progress=self.fraction,sequence=list(self.sequence),
                     remaining_s=0 if self.ended else round(remaining), progress=done / total,
                     steps=[dict(step) for step in self.steps.values()])

@@ -16,6 +16,74 @@ from guided_calibration import record_recovery
 SWEEP_SPEEDS = (24, 32, 40, 24)
 REFERENCE_SPEEDS = (6, 8, 10, 6)
 
+def supports_prior_measurement(run):
+    """An identified motor-position build can collect rotor data before final gain selection."""
+    old=bytes.fromhex(run.active["payload_hex"])
+    identity=run.metrics.get("rotor_firmware_identity",{})
+    return bool(run.fixture=="bare" and run.active.get("loaded_output_sweep") and old[1]==1 and old[7]&1
+                and identity.get("build_id") in ROTOR_PLANNER_BUILDS and identity.get("uid")==run.uid
+                and identity.get("id")==run.node and identity.get("run_id")==run.id
+                and [identity.get(k) for k in ("board","motor","output","timed","clock")]==[1,1,2,2,device.TICK_HZ])
+
+
+def measurement_gains(run, capture, record):
+    """Stage only the bounded gains calculated for this isolated motor and its live sample periods."""
+    model=getattr(run,"drive_model",None)
+    if model is None and run.args.get("test_stage")=="rotor":
+        record["gain_source"]="Installed gains, standalone motor-only measurement"
+        return
+    if not model or model.get("qualified_for_control") is not True or model.get("status")!="fitted":
+        raise ValueError("Rotor measurement requires the independently verified motor model for this servo.")
+    from calibration.controller import GAIN_NAMES
+    periods=run.sample_periods()
+    tuning=run.tune_candidate(capture,periods=periods)
+    proposed=tuning.get("candidate_gains") if tuning.get("state")=="proposed" else None
+    pole=tuning.get("worst_discrete_pole" if proposed else "baseline_worst_discrete_pole")
+    if not isinstance(pole,(int,float)) or not 0<pole<1:
+        raise ValueError("The measured motor model did not qualify a stable motor-only acquisition controller. "+tuning["reason"])
+    if proposed:
+        gains=[proposed[k] for k in GAIN_NAMES]
+        if not all(type(v) is int and 1<=v<=cap for v,cap in zip(gains,(64,64,120))):
+            raise ValueError("The motor-only acquisition gains exceed the qualified controller ranges.")
+        capture[2:5]=bytes(gains)
+    source=run.metrics.get("prerequisite_source",{})
+    record.update(gain_source="Held-out motor model, temporary acquisition settings",
+                  model_source_run=source.get("model_run_id") or source.get("run_id") or
+                                   run.metrics.get("resumed_drive",{}).get("source_run") or run.id,
+                  motor_period_s=periods[0],output_period_s=periods[1],model_pwm=model["qualified_pwm"],
+                  acquisition_pole=pole,acquisition_gains=list(capture[2:5]))
+
+
+class SweepDriveWatch:
+    """Guard a temporary measurement controller while moving with its real PWM ceiling."""
+    def __init__(self,limit,proof):
+        self.limit=limit
+        self.proof=proof
+        self.rows=[]
+        self.last_check=None
+        self.proof.update(checked_windows=0,limit_pwm=limit)
+
+    def observe(self,row):
+        from controller_evidence import terminal_effort
+        tick=row["tick"]
+        if abs(row["applied_pwm"])>self.limit:
+            raise ValueError("Motor-only rotor measurement exceeded the verified PWM limit.")
+        if self.rows and not 0<((tick-self.rows[-1]["tick"])&device.MASK)<=180_000:
+            raise ValueError("Rotor drive monitoring lost its continuous 30 ms device-time coverage.")
+        self.rows.append(row)
+        while ((tick-self.rows[0]["tick"])&device.MASK)>1_380_000:
+            self.rows.pop(0)
+        if ((tick-self.rows[0]["tick"])&device.MASK)<1_200_000:
+            return
+        if self.last_check is not None and ((tick-self.last_check)&device.MASK)<600_000:
+            return
+        effort=terminal_effort(self.rows,self.limit,row["native"])
+        self.last_check=tick
+        self.proof["checked_windows"]+=1
+        if effort["state"]=="hunting" or all(2*w["at_limit"]>=w["samples"] for w in effort["windows"]):
+            self.proof.update(failed_tick=tick,windows=effort["windows"])
+            raise ValueError("Motor-only rotor measurement stopped after sustained high PWM reversals or clipping across two 100 ms windows.")
+
 def _port(run):
     if run.session.serial is not run.start_port or run.session.selected != run.node:
         raise OSError("Reconnect the original servo to verify the rotor capture profile")
@@ -59,6 +127,11 @@ def _referenced_move(run, guard, goal, speed, label, reference):
     planner_only=run.metrics["rotor_acquisition"]["sample_selection"]==ROTOR_PLANNER_SELECTION
     if planner_only:
         reference["planner_schedule"]=ROTOR_PLANNER_SCHEDULE
+    watch=None
+    acquisition=run.metrics["rotor_acquisition"]
+    if acquisition.get("motor_only_qualification"):
+        reference["drive_watch"]={}
+        watch=SweepDriveWatch(acquisition["analysis_pwm_ceiling"],reference["drive_watch"])
     pending=None
     last=None
     last_planner=None
@@ -66,6 +139,8 @@ def _referenced_move(run, guard, goal, speed, label, reference):
     def observe(row):
         nonlocal pending,last,last_planner,origin
         tick=row["tick"]
+        if watch is not None and origin is not None:
+            watch.observe(row)
         if origin is None:
             origin=row["native"]
             reference["origin"]=origin
@@ -106,6 +181,8 @@ def _referenced_move(run, guard, goal, speed, label, reference):
     rows=guard.move(goal,speed,label,observe=observe,settling_extension_s=.5)
     if origin is None:
         raise ValueError("The rotor recording has no initial shaft observation.")
+    if watch is not None and not watch.proof["checked_windows"]:
+        raise ValueError("The rotor leg did not cover a complete motor-drive observation window.")
     return rows
 
 
@@ -389,12 +466,19 @@ def _acquire(run, old):
                   reference_build=ident.get("build_id"),reference={},capture_flags=1,
                   amplitude_counts=run.amplitude,
                   lease_opcode=6,velocity_feedforward_enabled=False,output_map_enabled=False,drive_model_enabled=False)
+    if getattr(run,"rotor_first",False):
+        if not use_planner or not supports_prior_measurement(run):
+            raise ValueError("The motor-only rotor measurement no longer matches the verified servo and planner.")
+        record["motor_only_qualification"]=True
+        measurement_gains(run,capture,record)
     conf = run.sensor_conf()
     record.update(as5600_conf=conf, attempts=[])
     try:
         passes = _attempt(run, old, capture, record, "rotor", conf)
     except EndpointNotSettled as exc:
         endpoint = exc.observation
+        if record.get("motor_only_qualification"):
+            raise  # The model-selected trial has a single acquisition budget.
         if (not record.get("profile_restored") or not record.get("sensor_settings_verified") or not endpoint
                 or endpoint.get("failure_kind") not in ("shaft_motion", "effort_saturation")):
             raise

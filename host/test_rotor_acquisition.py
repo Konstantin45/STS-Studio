@@ -18,6 +18,72 @@ from calibration_motion import EndpointNotSettled
 
 
 class RotorAcquisitionTests(unittest.TestCase):
+    def test_motor_only_capture_uses_current_sampling_and_temporary_model_gains(self):
+        from guided_calibration import Guide
+        self.setup_run()
+        run=self.run
+        run.id="current-run"
+        build=next(iter(capture.ROTOR_PLANNER_BUILDS))
+        identity=dict(id=run.node,uid=run.uid,run_id=run.id,build_id=build,board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        run.metrics["rotor_firmware_identity"]=identity
+        self.assertTrue(capture.supports_prior_measurement(run))
+        for key,value in (("uid","another servo"),("run_id","historical"),("build_id","unverified")):
+            with patch.dict(identity,{key:value}):
+                self.assertFalse(capture.supports_prior_measurement(run))
+        guide=Guide(None)
+        guide.begin("preflight")
+        guide.use_rotor_first()
+        relevant=lambda g:[k for k in g.plan if k in ("drive","rotor","controller")]
+        self.assertEqual(relevant(guide),["drive","rotor","controller"])
+        self.assertEqual(relevant(Guide(None)),["drive","controller","rotor"])
+        self.assertEqual(guide.steps["preflight"]["state"],"running")
+        run.rotor_first=True
+        run.args=dict(ready=True)
+        run.drive_model=dict(status="fitted",qualified_for_control=True,qualified_pwm=[45,60])
+        run.sample_periods=Mock(return_value=(.0005,.001))
+        run.tune_candidate=Mock(return_value=dict(state="proposed",worst_discrete_pole=.995,
+            candidate_gains=dict(position_gain=9,velocity_kp=4,velocity_ki=7)))
+        def referenced(unit,guard,goal,speed,leg,ref):
+            ref.update(origin=unit.center,planner_observations=[])
+            return [{"label":leg}]
+        with patch.object(capture,"_referenced_move",side_effect=referenced):
+            capture.acquire(run,self.payload)
+        self.assertEqual(run.tune_candidate.call_args.kwargs,dict(periods=(.0005,.001)))
+        self.assertEqual(self.staged_profiles[0][2:8],bytes((9,4,7,7,0,1)))
+        self.assertEqual(self.live,self.payload)
+        self.assertTrue(run.metrics["rotor_acquisition"]["motor_only_qualification"])
+        self.assertEqual(run.metrics["rotor_acquisition"]["acquisition_gains"],[9,4,7])
+        run.drive_model["qualified_for_control"]=False
+        with self.assertRaisesRegex(ValueError,"independently verified"):
+            capture.acquire(run,self.payload)
+        self.assertEqual(len(self.staged_profiles),1)
+
+    def test_temporary_motor_loop_monitors_two_actual_pwm_windows_including_at_timer_wrap(self):
+        def frames(pattern):
+            rows=[]
+            for i,u in enumerate(pattern):
+                tick=(2**32-600000+25000*i)%2**32
+                changed=i==0 or u!=rows[-1]["applied_pwm"]
+                rows.append(dict(tick=tick,native=3035,applied_pwm=u,
+                    pwm_tick=tick if changed else rows[-1]["pwm_tick"],
+                    pwm_seq=0 if not i else rows[-1]["pwm_seq"]+int(changed)))
+            return rows
+        for pattern in ([-120,120]*65,[120]*130):
+            proof={}
+            watch=capture.SweepDriveWatch(120,proof)
+            with self.assertRaisesRegex(ValueError,"sustained"):
+                for row in frames(pattern):
+                    watch.observe(row)
+            self.assertEqual(len(proof["windows"]),2)
+        proof={}
+        watch=capture.SweepDriveWatch(120,proof)
+        rows=frames([120]*3+[44]*127)
+        for row in rows:
+            watch.observe(row)
+        self.assertGreaterEqual(proof["checked_windows"],3)
+        with self.assertRaisesRegex(ValueError,"coverage"):
+            watch.observe(dict(rows[-1],tick=rows[-1]["tick"]+200000))
+
     def test_guarded_slow_planner_release_uses_register_67(self):
         import json
         from calibration.analysis import ROTOR_PLANNER_BUILDS

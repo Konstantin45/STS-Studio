@@ -260,6 +260,25 @@ class MeasurementConditions(unittest.TestCase):
         self.assertEqual(self.live,self.base)
         self.commit.assert_not_called()
 
+    def test_final_gains_use_same_readback_rotor_map_on_all_four_legs(self):
+        run=self.run
+        run.rotor_first=True
+        run.progress=lambda *_:None
+        proposal=bytearray(self.base)
+        proposal[2:5]=bytes((9,1,7))
+        observed=[]
+        def capture(*_):
+            with self.lease():
+                observed.append(self.live)
+        run.recorded_returns=capture
+        measurement.compare_controllers(run,bytes(proposal))
+        self.assertEqual([p[2:5] for p in observed],[self.base[2:5],proposal[2:5],proposal[2:5],self.base[2:5]])
+        self.assertEqual([p[6] for p in observed],[100]*4)
+        self.assertTrue(all(p[8:264]==self.base[8:264] for p in observed))
+        self.assertEqual(run.metrics["controller_rotor_map"]["source"],"Current saved profile")
+        self.assertEqual(self.live,self.base)
+        self.commit.assert_not_called()
+
     def test_only_the_newly_identified_transform_can_act_on_the_candidate(self):
         self.run.metrics['drive_compensation']=dict(state='candidate')
         self.run.progress=lambda *_:None

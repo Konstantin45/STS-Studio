@@ -251,7 +251,8 @@ class Run:
         self.directory=base/"sts-studio"/"calibrations"/uid/f"id-{node}"/self.id
         self.stop=threading.Event()
         self.guide=Guide(args.get("max_minutes"),args.get("full_turn_output",False),
-                         args.get("output_only",False),args.get("test_stage"),args.get("start_stage")) if args.get("guided") else None
+                         args.get("output_only",False),args.get("test_stage"),args.get("start_stage"),
+                         resume_motor=bool(args.get("resume_drive_run"))) if args.get("guided") else None
         self.start_port=getattr(session,"serial",None)
         self.thread=threading.Thread(target=self.worker,daemon=True)
         self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
@@ -324,6 +325,10 @@ class Run:
                 step_control.record_basis(self,regs)
             self.sensor_polarity = -1 if regs[18]&128 else 1
             if regs[33] or regs[65] or regs[55]!=1 or regs[18]!=12:
+            import rotor_acquisition
+            self.rotor_first=rotor_acquisition.supports_prior_measurement(self)
+            if self.guide and self.rotor_first:
+                self.guide.use_rotor_first()
                 raise ValueError("Expected native position mode, locked settings, compatible direction and no alarm")
             if regs[40] and (not self.guide or regs[40]!=1 or self.stage in ("preflight","verify")):
                 raise ValueError("Release servo torque before starting this experiment")
@@ -739,9 +744,9 @@ class Run:
             self.metrics["controller_tuning"]=tuning
             _save(self.directory/"controller-tuning.json",tuning)
 
-    def tune_candidate(self, payload):
+    def tune_candidate(self, payload, *, periods=None):
         import calibration_models
-        motor_dt,output_dt=self.drive_periods or self.sample_periods()
+        motor_dt,output_dt=periods or self.drive_periods or self.sample_periods()
         return controller_gains(self.drive_model,payload,motor_period_s=motor_dt,output_period_s=output_dt,
                                 slope_factors=calibration_models.slope_factors(payload),
                                 velocity_slope_bound=calibration_models.velocity_slope_bound(payload))
@@ -1068,8 +1073,11 @@ class Run:
         from precision_commissioning import qualify as qualify_precision
         for key in PRECISION_STAGES[:2]:
             if key in steps:
+        rotor_first=getattr(self,"rotor_first",False) and "rotor" in steps
+        if rotor_first:
+            self.perform("rotor",lambda:qualify_rotor(self))
                 self.perform(key,lambda:qualify_precision(self,key))
-        if "rotor" in steps:
+        if "rotor" in steps and not rotor_first:
             self.perform("rotor",lambda:qualify_rotor(self))
         if "output_map" in steps:
             self.perform("output_map", self.measure_output if self.stage=="output_map" else lambda:qualify_output(self))

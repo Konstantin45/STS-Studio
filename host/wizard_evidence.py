@@ -164,6 +164,9 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     if first_dual: add("controller","Control comparison","Native versus Dual feedback with motor position")
     drive_compensation=metrics.get("drive_compensation",{})
     add("controller","Drive correction",drive_compensation.get("reason"))
+    common_map=metrics.get("controller_rotor_map",{})
+    if measured(common_map.get("percent")):
+        add("controller","Rotor map on both settings",f"{common_map['percent']}% · {common_map['source']}")
     for field,label in (("baseline_gains","Active P / speed P / I"),("candidate_gains","Candidate P / speed P / I"),
                         ("stored_gains","Stored P / speed P / I")):
         if tuning.get(field): add("controller","Initial Dual P / speed P / I" if first_dual and field=="baseline_gains" else label," / ".join(str(tuning[field].get(k,"—")) for k in ("position_gain","velocity_kp","velocity_ki")))
@@ -207,6 +210,10 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if graph: charts.setdefault("rotor",[]).append(graph)
     acquisition=metrics.get("rotor_acquisition",{})
     if acquisition:
+        if acquisition.get("gain_source"):
+            add("rotor","Measurement controller",acquisition["gain_source"])
+        if acquisition.get("acquisition_gains"):
+            add("rotor","Temporary position P / speed P / I"," / ".join(str(v) for v in acquisition["acquisition_gains"]))
         if "outer_bias_suspended" in acquisition:
             add("rotor","Slow output correction","Paused during capture" if acquisition["outer_bias_suspended"] else "Normal position control")
         if "capture_map_percent" in acquisition: add("rotor","Rotor map during capture",f"{acquisition['capture_map_percent']}%")
@@ -280,7 +287,9 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             add("verify",label,device.get(key))
     enriched=[]
     tasks=observations(metrics)
-    for key in [*STAGES,*(k for k in rows if k not in STAGES)]:
+    # Preserve the executed order, including when the modern motor-only rotor capture precedes gains.
+    order=rows if len(rows)==len(steps) else [*STAGES,*(k for k in rows if k not in STAGES)]
+    for key in order:
         if key not in rows: continue
         step=rows[key]
         step.update(description(key))

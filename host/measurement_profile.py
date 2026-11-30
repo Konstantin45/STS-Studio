@@ -212,6 +212,13 @@ def compare_controllers(run,candidate):
     if not measured_drive and candidate[400:423]!=profiles.convert(starting,candidate[0])[400:423]:
         raise ValueError('The unverified drive coefficients changed before the controller comparison.')
     results={'active':[],'candidate':[]}
+    common_rotor=bool(getattr(run,"rotor_first",False) and not first_dual)
+    if common_rotor:
+        rotor_event=run.metrics.get("commissioning",{}).get("rotor",{})
+        run.metrics["controller_rotor_map"]=dict(percent=base[6],crc32=zlib.crc32(base[8:264]),
+            generation=run.active["generation"],source="Rotor checkpoint in this run"
+            if rotor_event.get("accepted") and rotor_event.get("generation")==run.active["generation"]
+            else "Current saved profile")
     order=enumerate(('active','candidate','candidate','active'))
     previous_cap=run.cap
     try:
@@ -222,6 +229,9 @@ def compare_controllers(run,candidate):
         for name,group in groupby(order,key=lambda entry:entry[1]):
             payload=upstream(candidate if name=='candidate' else base,controller=True,
                              identified_drive=name=='candidate' and measured_drive)
+            if common_rotor:
+                # Compare the two controllers with the same rotor map that will operate after commit.
+                payload=payload[:6]+base[6:7]+payload[7:]
             with using(run,payload,'controller-'+name):
                 for i,_ in group:
                     run.progress('compare',i,4,f'Matched returns with {name} controller')
