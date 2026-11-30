@@ -334,7 +334,8 @@ def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
     single=run.args.get("test_stage")
     order=getattr(run.guide,"sequence",SEQUENCE)
-    start=run.args.get("start_stage") or (single if single in PRECISION_STAGES or single=="controller" else None)
+    model_based_rotor=(single=="rotor" and getattr(run,"rotor_first",False))
+    start=run.args.get("start_stage") or (single if single in PRECISION_STAGES or single=="controller" or model_based_rotor else None)
     resume=run.args.get("resume_drive_run")
     required=[]
     if start:

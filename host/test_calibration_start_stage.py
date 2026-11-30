@@ -285,6 +285,69 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","rotor","verify"])
 
+    def test_individual_modern_rotor_reuses_the_full_run_measurement_controller(self):
+        from calibration.tests.test_controller import measured_motor
+        from rotor_acquisition import measurement_gains
+        from test_profile_schemas import extended
+        model=dict(measured_motor(),status="fitted",qualified_for_control=True,improved=11,levels=11)
+        periods=(.0005,.001)
+        captures=[]
+        def modern_preflight(run):
+            self.preflight(run)
+            payload=extended()
+            run.active.update(payload_hex=payload.hex(),crc32=zlib.crc32(payload))
+            flow._save(run.directory/"active-before.json",run.active)
+            run.rotor_first=True
+            run.guide.use_rotor_first()
+        def record_model(run,*args):
+            self.record_drive_model(run,*args)
+            run.metrics["motor_model"]=run.drive_model=dict(model)
+            run.drive_periods=periods
+        def rotor(run):
+            self.calls.append("rotor")
+            temporary=bytearray.fromhex(run.active["payload_hex"])
+            temporary[6:8]=bytes((0,1))
+            record={}
+            measurement_gains(run,temporary,record)
+            captures.append(record)
+            run.metrics["rotor_coverage"]={"passed":True}
+        self.enterContext(patch.object(flow.Run,"preflight",modern_preflight))
+        self.enterContext(patch.object(flow.Run,"record_drive_model",record_model))
+        self.enterContext(patch.object(flow.Run,"sample_periods",return_value=periods))
+        self.enterContext(patch.object(commissioning,"qualify_rotor",side_effect=rotor))
+        original=self.complete_baseline()
+        # The physical measurements preceding an interrupted rotor capture are reusable.
+        previous=json.loads((original/"result.json").read_bytes())
+        previous.update(state="failed",current_stage="rotor")
+        previous["metrics"]["profile_decision"]="Previous profile retained and verified."
+        next(s for s in previous["steps"] if s["id"]=="rotor")["state"]="failed"
+        flow._save(original/"result.json",previous)
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(model),periods)) as refit:
+            result=self.finish_run(self.launch(test_stage="rotor",request_id="repeat-rotor"))
+        self.assertEqual(result["state"],"completed",result["message"])
+        self.assertEqual(self.calls,["preflight","rotor","verify"])
+        self.assertEqual(refit.call_args.args[1],original)
+        self.assertEqual(captures[0],captures[1])
+        self.assertNotEqual(captures[1]["acquisition_gains"],list(extended()[2:5]))
+        source=result["metrics"]["prerequisite_source"]
+        self.assertEqual(source["stages"],["encoders","output_filter","range","drive"])
+        self.assertEqual(set(source["stage_sources"].values()),{original.name})
+        self.assertEqual(source["model_run_id"],original.name)
+        for case in ("uid","firmware","failed-drive"):
+            with self.subTest(case=case):
+                bad=json.loads(json.dumps(previous))
+                if case=="uid":
+                    bad["uid"]="ff"*12
+                elif case=="firmware":
+                    bad["metrics"]["commissioning_basis"]["build"]="different-build"
+                else:
+                    next(s for s in bad["steps"] if s["id"]=="drive")["state"]="failed"
+                flow._save(original/"result.json",bad)
+                self.calls.clear()
+                result=self.finish_run(self.launch(test_stage="rotor",request_id=case))
+                self.assertEqual(result["state"],"rejected",result["message"])
+                self.assertEqual(self.calls,["preflight","interrupted_readback"])
+
     def test_individual_success_cannot_qualify_a_missing_commissioning_prefix(self):
         self.finish_run(self.launch(test_stage="encoders",request_id="diagnostic"))
         self.calls.clear()
