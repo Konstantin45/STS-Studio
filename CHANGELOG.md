@@ -1,5 +1,12 @@
 # Studio releases
 
+## 0.1.7 — 2026-11-30
+
+- Re-measure the released shaft position and choose a fresh local travel window for every complete motor-model recording retry. Preserve previous attempt windows in the archive; keep the same travel radius, PWM limit and required stopping clearance.
+- Repeat an interrupted Encoder or hysteresis experiment once after verified recovery, retaining the incomplete attempt separately. Restore and verify the original sensor configuration before another hysteresis comparison.
+- Show numeric Observer and Feedforward results for every recorded speed and travel case.
+- Keep optional live graph publication nonblocking, and format trace snapshots and exports outside the serial connection lock. Full calibration recordings retain their original device timestamps.
+
 ## 0.1.6 — 2026-11-30
 
 - Support firmware 0.4.4: bounded next-slot encoder retries, rejection of late results, and a short PREVIEW path using the already verified immutable profile.
