@@ -418,7 +418,7 @@ test('running a historical test uses the displayed stage and physical UID in one
   assert.match(el('wizard-facts').children[1].textContent,/2.885 → 3.579/);
   assert.equal(calls.length,0);
   const running=runTest();
-  assert.deepEqual(calls[0].args,{id:1,uid:'physical-unit',guided:true,ready:true,request_id:'request-1',test_stage:'controller'});
+  assert.deepEqual(calls[0].args,{id:1,uid:'physical-unit',guided:true,ready:true,request_id:'request-1',test_stage:'controller',center_bare_shaft:true});
   complete();await running;
 });
 
@@ -480,6 +480,7 @@ test('mounted returns and clamped pulses validate their fixture inline on the ba
   assert.equal(el('guided-open').hidden,true);
   assert.match(el('wizard-explanation').textContent,/clamp.*both directions/i);
   const fixed=runTest();assert.equal(calls[0].args.test_stage,'fixed_output');complete();await fixed;
+  assert.equal(calls[0].args.center_bare_shaft,undefined);
   selectStage('Returns');
   el('guided-fixture').value='mounted';el('guided-fixture').onchange();
   assert.match(el('wizard-explanation').textContent,/support.*release/i);
@@ -572,6 +573,7 @@ test('the output map offers measured preload and requires a supported fixture', 
   el('guided-load-radius').value='15';
   const started=runTest();
   assert.equal(calls[0].args.loaded_output,true);assert.equal(calls[0].args.load_mass_g,200);
+  assert.equal(calls[0].args.center_bare_shaft,undefined);
   assert.equal(calls[0].args.pulley_radius_mm,15);assert.equal(calls[0].args.release_supported,true);
   complete();await started;
   const pending={uid:device.uid,run_id:'run-1',phase:'positive',token:'load-1',message:'Apply positive torque.'};
@@ -593,6 +595,7 @@ test('a supported backlash test starts its calibrated pulley comparison directly
   const started=runTest();
   assert.equal(calls.length,1);
   assert.equal(calls[0].args.loaded_backlash,true);
+  assert.equal(calls[0].args.center_bare_shaft,undefined);
   assert.equal(calls[0].args.test_stage,'backlash');
   assert.equal(calls[0].args.full_turn_output,undefined);
   assert.equal(calls[0].args.loaded_output,undefined);
@@ -607,6 +610,7 @@ test('a single start is device-bound and double clicking either launch button ca
   assert.equal(calls[0].name,'calibrate');
   assert.equal(calls[0].args.id,1);assert.equal(calls[0].args.uid,'physical-unit');
   assert.equal(calls[0].args.ready,true);assert.equal(calls[0].args.max_minutes,12);
+  assert.equal(calls[0].args.center_bare_shaft,true);
   complete();await running;
 });
 
@@ -677,7 +681,26 @@ test('resume reuses the selected recording only for its physical servo',async()=
     const started=start();
     const args=calls.at(-1).args;
     assert.equal(args.resume_drive_run,uid===device.uid?run:undefined);
+    assert.equal(args.center_bare_shaft,uid===device.uid?undefined:true);
     assert.equal(args.keep_sensor_settings,true);complete();await started;
+  }
+});
+
+test('free-shaft tests explain centering and settling while stationary tests do not request motion',async()=>{
+  const {el,selectStage,runTest,calls,complete}=fixture();
+  for (const stage of ['Encoders','PWM range','Motor model','Gains','Rotor map','Returns']) {
+    selectStage(stage);
+    assert.match(el('wizard-explanation').textContent,/clear a full turn.*middle.*both shafts to settle/i);
+    const running=runTest();
+    assert.equal(calls.at(-1).args.center_bare_shaft,true);
+    if (stage==='Returns') assert.equal(calls.at(-1).args.radius_counts,32);
+    complete();await running;
+  }
+  for (const stage of ['Preflight','Readback']) {
+    selectStage(stage);
+    const running=runTest();
+    assert.equal(calls.at(-1).args.center_bare_shaft,undefined);
+    complete();await running;
   }
 });
 

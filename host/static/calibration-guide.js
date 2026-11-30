@@ -118,8 +118,9 @@ const CalibrationGuide = (() => {
     returns:'The servo approaches the same target from opposite directions three times. Studio compares each pair of settled output angles to show how much the stopping position depends on the direction of approach.',
     verify:'Studio reads the stored profile from the servo and checks that torque is off, settings are locked and no alarm is active.'
   };
-  function describeStage(s, eligible, mounted, loaded, unavailable) {
+  function describeStage(s, eligible, mounted, loaded, unavailable, resume) {
     const current=tracker.active && tracker.stage===tracker.current;
+    const bareSetup='Secure the housing, remove the lever and load, and clear a full turn. Studio prepares a working area near the middle of the permitted range and waits for both shafts to settle. Keep hands clear until motion ends.';
     let setup='';
     if (current) {
       if (s.id==='verify') setup='Leave the servo connected until readback finishes.';
@@ -129,16 +130,17 @@ const CalibrationGuide = (() => {
       else setup='Leave the shaft free and keep your hands clear until motion stops.';
     } else if (!tracker.active) {
       if (s.id==='preflight') setup=eligible && available
-        ? 'Release torque for a stationary test. To start the calibration sequence, remove the lever and load, secure the housing and clear a full turn.'
+        ? 'Release torque for a stationary test. Before starting the calibration sequence: '+bareSetup
         : 'Support any attached load before releasing torque.';
       else if (s.id==='verify') setup='Leave the servo connected with torque released until readback finishes.';
       else if (s.id==='fixed_output') setup='Clamp the output in both directions and keep your hands clear of the shaft.';
       else if (mounted) setup='Support the joint even when torque is released and keep the allowed arc clear.';
       else if (loaded && s.id==='backlash') setup='Start with the pulley unloaded and support it during torque release. Apply, reverse and remove the selected mass when Studio prompts.';
       else if (loaded) setup='Secure the pulley, clear a full turn and support the load whenever torque is released. Start unloaded and change the load only when prompted.';
-      else if (s.id==='encoders') setup='Remove the lever and load, and keep your hands clear during these moves.';
       else if (s.id==='backlash') setup='Record Output map with the constant-torque pulley at two different masses, then select the pulley here to compare reversals.';
-      else setup='Secure the housing, remove the lever and load, and keep the shaft clear through a full turn.';
+      else setup=bareSetup;
+      if (resume && el('guided-resume-drive').checked)
+        setup+=' A continuation from a saved motor recording keeps its recorded working area.';
     }
     if (current && waitingOperator && ['output_map','backlash'].includes(s.id)) setup='';
     if (unavailable) setup=unavailable;
@@ -1041,7 +1043,7 @@ const CalibrationGuide = (() => {
       else if (stage==='output_filter' && !device.as5600_diagnostics) unavailable='AS5600 hysteresis diagnostics are unavailable on this servo.';
       else if (precisionTests.includes(stage) && !device[stage]) unavailable='This servo firmware does not advertise this correction. Other supported stages remain available.';
     }
-    if (s) describeStage(s,eligible,mounted,loaded,unavailable);
+    if (s) describeStage(s,eligible,mounted,loaded,unavailable,resume);
     const plan=el('wizard-launch-plan');
     plan.hidden=!eligible || tracker.active || !testPlans[stage]?.length || Boolean(unavailable);
     if (!plan.hidden) {
@@ -1114,6 +1116,9 @@ const CalibrationGuide = (() => {
     } else if (!single && !el('guided-filter-label').hidden && el('guided-keep-filter').checked) {
       args.keep_sensor_settings=true;
     }
+    if (!loaded && args.fixture!=='mounted' && !args.resume_drive_run &&
+        !['fixed_output','backlash','verify'].includes(stage) && !(single && stage==='preflight'))
+      args.center_bare_shaft=true;
     const gap=el('guided-gap');
     if ((!single || stage==='returns') && !el('guided-gap-label').hidden && gap.value!=='') {
       const value=Number(gap.value);
