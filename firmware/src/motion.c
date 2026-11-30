@@ -77,61 +77,16 @@ void motion_profile_accel(int32_t *s, uint32_t unused,
  * Formula: q = speed / accel
  *   result = (q * (speed*2 - (q*accel + accel))) / 2
  * ================================================================ */
-static inline int32_t __attribute__((always_inline)) brake_formula(int32_t speed, int32_t accel)
-{
-    int32_t q = speed / accel;
-    int32_t tmp = q * accel + accel;
-    int32_t tmp2 = speed * 2 - tmp;
-    int32_t prod = q * tmp2;
-    /* Round toward zero */
-    int32_t rounding = (int32_t)((uint32_t)prod >> 31);
-    return (prod + rounding) >> 1;
-}
-
-
-uint32_t motion_braking_distance(uint32_t unused, int32_t accel, int32_t speed)
+int64_t motion_braking_distance(uint32_t unused, int32_t accel, int32_t speed)
 {
     (void)unused;
-
-    if (accel == 0) return 0;
-
-    if (accel > 0) {
-        if (speed < 0) return 0;
-
-        int32_t q = speed / accel;
-        int32_t tmp = accel;
-        tmp += q * accel;
-        int32_t tmp2 = speed * 2 - tmp;
-        int32_t prod = q * tmp2;
-        int32_t rounding = (int32_t)((uint32_t)prod >> 31);
-        int32_t raw = (prod + rounding) >> 1;
-
-        if (speed >= 1) {
-            raw = (int32_t)((uint32_t)raw & ~((uint32_t)((int32_t)raw >> 31)));
-        }
-        if (speed < 0) {
-            raw = (int32_t)((uint32_t)raw & (uint32_t)((int32_t)raw >> 31));
-        }
-        return (uint32_t)raw;
-    }
-
-    if (speed > 0) return 0;
-
-    int32_t q2 = speed / accel;
-    int32_t tmp2b = accel;
-    tmp2b += q2 * accel;
-    int32_t tmp2c = speed * 2 - tmp2b;
-    int32_t prod2 = q2 * tmp2c;
-    int32_t rounding2 = (int32_t)((uint32_t)prod2 >> 31);
-    int32_t raw2 = (prod2 + rounding2) >> 1;
-
-    if (speed >= 1) {
-        raw2 = (int32_t)((uint32_t)raw2 & ~((uint32_t)((int32_t)raw2 >> 31)));
-    }
-    if (speed < 0) {
-        raw2 = (int32_t)((uint32_t)raw2 & (uint32_t)((int32_t)raw2 >> 31));
-    }
-    return (uint32_t)raw2;
+    if (!accel || (accel > 0 ? speed < 0 : speed > 0)) return 0;
+    int32_t q = speed / accel;
+    /* Native R46 can request more than the routed/A5 speed ceilings. At the
+     * largest R84 cap, 127500 steps and accel=1 need 8128061250 sub-counts.
+     * Widen BEFORE multiplying and retain that width through the comparison;
+     * both the goal and integrator already use signed 1/10000-count units. */
+    return (int64_t)q * (speed * 2 - (q * accel + accel)) / 2;
 }
 
 /* ================================================================
@@ -155,24 +110,11 @@ void motion_profile_reverse(int32_t *s, uint32_t unused,
     } else {
         if ((speed < 1) || (-1 < target_speed)) {
             /* Check braking distance */
-            uint32_t brake = motion_braking_distance((uint32_t)s, accel_step, speed);
-            if ((int32_t)brake < 0) {
-                brake = -brake;
-            }
-            int32_t brake_hi = (int32_t)brake >> 31;
-
-            /* Take abs of distance */
-            uint32_t abs_lo = dist_lo;
-            int32_t abs_hi = dist_hi;
-            if (dist_hi < 0) {
-                uint32_t borrow = (dist_lo != 0) ? 1 : 0;
-                abs_lo = -dist_lo;
-                abs_hi = -dist_hi - borrow;
-            }
-
-            /* 64-bit compare: dist vs brake */
-            if (brake_hi > abs_hi ||
-                (brake_hi == abs_hi && brake > abs_lo)) {
+            int64_t brake = motion_braking_distance((uint32_t)s, accel_step, speed);
+            if (brake < 0) brake = -brake;
+            int64_t distance = (int64_t)dist_hi * 0x100000000LL + dist_lo;
+            if (distance < 0) distance = -distance;
+            if (brake > distance) {
                 /* brake > dist: not enough room */
             } else {
                 /* dist >= brake: set braking flag */
@@ -220,21 +162,12 @@ void motion_profile_forward(int32_t *s, uint32_t unused,
     uint32_t uVar4 = (uint32_t)s[3];
 
     /* Compute braking distance from current speed */
-    uint32_t uVar1 = motion_braking_distance((uint32_t)s, accel, uVar4);
-    if ((int32_t)uVar1 < 0) {
-        uVar1 = -uVar1;
-    }
-    int32_t iVar2 = (int32_t)uVar1 >> 31;
+    int64_t brake = motion_braking_distance((uint32_t)s, accel, (int32_t)uVar4);
+    if (brake < 0) brake = -brake;
+    int64_t distance = (int64_t)dist_hi * 0x100000000LL + dist_lo;
+    if (distance < 0) distance = -distance;
 
-    /* abs(dist) */
-    if (dist_hi < 0) {
-        uint32_t bVar5 = (dist_lo != 0) ? 1 : 0;
-        dist_lo = -dist_lo;
-        dist_hi = -dist_hi - bVar5;
-    }
-
-    /* 64-bit signed comparison: brake >= dist? */
-    if (iVar2 > dist_hi || (iVar2 == dist_hi && uVar1 >= dist_lo)) {
+    if (brake >= distance) {
         /* Brake distance exceeds remaining distance: decelerate */
         s[3] = (int32_t)(uVar4 - (uint32_t)accel);
     } else if (uVar4 != target_speed) {
