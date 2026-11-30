@@ -8,8 +8,8 @@ import numpy as np
 
 import device
 import profile_transactions as profiles
-from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_selected_windows
-from calibration_motion import EndpointNotSettled
+from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SCHEDULE, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_selected_windows
+from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S
 from bare_sweep import BareSweep
 from guided_calibration import record_recovery
 
@@ -56,6 +56,9 @@ def _released(run, old):
 def _referenced_move(run, guard, goal, speed, label, reference):
     observations=reference["observations"]
     planner=reference["planner_observations"]=[]
+    planner_only=run.metrics["rotor_acquisition"]["sample_selection"]==ROTOR_PLANNER_SELECTION
+    if planner_only:
+        reference["planner_schedule"]=ROTOR_PLANNER_SCHEDULE
     pending=None
     last=None
     last_planner=None
@@ -71,26 +74,35 @@ def _referenced_move(run, guard, goal, speed, label, reference):
             if (abs(goal-origin)+1)/speed+1.5>11:
                 raise ValueError(f"Rotor leg from {origin} to {goal} at {speed} counts/s "
                                  "does not fit the 12 s motion lease.")
+            if planner_only:
+                return  # This DS2 precedes MOVE and cannot bracket a moving trajectory.
         if pending is not None:
             destination,before,value=pending
             destination.append([before,value,tick])
             pending=None
-        if last is None or ((tick-last)&device.MASK)>=300_000:
+        if planner_only:
+            # Four observations per count at the fastest qualified speed (10/s).
+            # Guard reads already verify controller health at both ends of the lease.
+            if last_planner is not None and ((tick-last_planner)&device.MASK)<150_000:
+                return
+            if time.monotonic()-guard.last_renewal>=POSITION_KEEPALIVE_S:
+                return
+        elif last is None or ((tick-last)&device.MASK)>=300_000:
             dual=guard.read(0xa0,32)
             if len(dual)!=32 or dual[:3]!=b"DF\1" or dual[4]!=1 or dual[9]:
                 raise ValueError("The inner controller did not report a healthy Dual feedback speed target.")
             target=int.from_bytes(dual[16:20],"little",signed=True) if dual[11] else None
             pending=(observations,tick,target)
             last=tick
-        elif ((last_planner is None or ((tick-last_planner)&device.MASK)>=600_000)
-              and ((tick-last)&device.MASK)<210_000 and time.monotonic()-guard.last_renewal<.060):
-            # At most one optional read between DS2 packets. Leave room for A0
-            # and the next MOVE renewal, even if this reference poll must wait.
-            data=guard.read(67,2)
-            if len(data)!=2 or int.from_bytes(data,"little")>4095:
-                raise ValueError("Invalid native trajectory position at register 67.")
-            pending=(planner,tick,int.from_bytes(data,"little"))
-            last_planner=tick
+            return
+        elif ((last_planner is not None and ((tick-last_planner)&device.MASK)<600_000)
+              or ((tick-last)&device.MASK)>=210_000 or time.monotonic()-guard.last_renewal>=.060):
+            return
+        data=guard.read(67,2)
+        if len(data)!=2 or int.from_bytes(data,"little")>4095:
+            raise ValueError("Invalid native trajectory position at register 67.")
+        pending=(planner,tick,int.from_bytes(data,"little"))
+        last_planner=tick
     rows=guard.move(goal,speed,label,observe=observe,settling_extension_s=.5)
     if origin is None:
         raise ValueError("The rotor recording has no initial shaft observation.")

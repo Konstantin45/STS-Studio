@@ -104,6 +104,23 @@ class WholeTurnDiagnosticTests(unittest.TestCase):
             windows=rotor_reference_windows(anchors[:20]+anchors[31:],1000,1000+23*sign,8)
             self.assertFalse(kept(anchors[25][0]))
 
+    def test_only_an_isolated_late_read_bracketed_by_two_independent_reads_may_be_omitted(self):
+        from calibration.analysis import _bounded_planner_reads
+        def obs(ms,value,width):
+            return ((0xffff0000+ms*6000)%2**32,value,(0xffff0000+(ms+width)*6000)%2**32)
+        for sign in (-1,1):
+            left=obs(0,100,4)
+            middle=obs(26,100+sign,15)
+            right=obs(52,100+2*sign,4)
+            self.assertEqual(list(_bounded_planner_reads([left,middle,right],sign)),[left,right])
+            for invalid in ([left,middle,obs(149,100+2*sign,4)],
+                            [left,middle,obs(52,100+3*sign,4)],
+                            [left,obs(26,100-sign,15),right],
+                            [left,middle,obs(32,100+2*sign,4)],
+                            [left,middle,obs(52,100+sign,12),obs(78,100+2*sign,4)],
+                            [middle,right]):
+                self.assertEqual(list(_bounded_planner_reads(invalid,sign)),invalid)
+
     def test_reference_selection_handles_local_speed_ripple_but_requires_coherent_direction_and_pwm(self):
         rows=legs()[0][1]
         origin,goal=rows[0]["native"],rows[-1]["native"]

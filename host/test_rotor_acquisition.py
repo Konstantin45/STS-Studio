@@ -189,12 +189,64 @@ class RotorAcquisitionTests(unittest.TestCase):
             record=self.run.metrics["rotor_acquisition"]
             self.assertEqual(record["sample_selection"],selection)
             leg=record["reference"]["rotor-1-1"]
-            self.assertEqual(leg["observations"],[[100,0,1000]])
+            expected_speed_reads=[] if selection==ROTOR_PLANNER_SELECTION else [[100,0,1000]]
+            self.assertEqual(leg["observations"],expected_speed_reads)
             self.assertEqual(leg["planner_observations"],[[1000,500,5000]])
             self.assertEqual((leg["state"],leg["windows"]),("incomplete",[]))
             self.assertEqual(self.live,self.payload)
             saved=json.loads((self.run.directory/"rotor-reference.jsonl").read_text().splitlines()[-1])
             self.assertEqual(saved,dict(label="rotor-1-1",**leg))
+
+    def test_dense_planner_schedule_qualifies_two_independent_turns_and_respects_renewal(self):
+        from calibration.analysis import ROTOR_PLANNER_SELECTION, rotor_selected_windows
+        for direction,speed in ((1,6),(-1,10)):
+            with self.subTest(direction=direction,speed=speed):
+                run=SimpleNamespace(metrics={"rotor_acquisition":{"sample_selection":ROTOR_PLANNER_SELECTION}})
+                guard=SimpleNamespace(last_renewal=0.)
+                origin,goal=2058,2058+48*direction
+                count=0
+                elapsed_ms=0
+                def native():
+                    return origin+direction*min(48,speed*elapsed_ms//1000)
+                def read(address,length):
+                    nonlocal elapsed_ms,count
+                    self.assertEqual((address,length),(67,2))
+                    self.assertLess(elapsed_ms/1000-guard.last_renewal,.080)
+                    pos=native()
+                    count+=1
+                    # An occasional late PC read is surrounded by independent timely reads.
+                    elapsed_ms+=12 if count%31==0 else 4
+                    return struct.pack("<H",pos)
+                def move(target,rate,label,observe,**_):
+                    nonlocal elapsed_ms
+                    self.assertEqual((target,rate),(goal,speed))
+                    def snap():
+                        tick=(0xffff0000+6000*elapsed_ms)&0xffffffff
+                        rotor=round(direction*1380*min(48,speed*elapsed_ms/1000))
+                        return dict(tick=tick,motor_tick=tick,native=native(),rotor=rotor)
+                    observe(snap())
+                    rows=[]
+                    while elapsed_ms<48_000/speed:
+                        if elapsed_ms/1000-guard.last_renewal>=.080:
+                            elapsed_ms+=5
+                            guard.last_renewal=elapsed_ms/1000
+                        elapsed_ms+=4
+                        rows.append(snap())
+                        observe(rows[-1])
+                    return rows
+                guard.read=read
+                guard.move=move
+                reference=dict(goal=goal,speed=speed,observations=[])
+                with patch.object(capture.time,"monotonic",side_effect=lambda:elapsed_ms/1000):
+                    rows=capture._referenced_move(run,guard,goal,speed,"rotor",reference)
+                refs=reference["planner_observations"]
+                consecutive=set(zip([r["tick"] for r in rows[:-1]],[r["tick"] for r in rows[1:]]))
+                self.assertTrue(all((a,b) in consecutive for a,_,b in refs))
+                self.assertEqual(reference["observations"],[])
+                self.assertTrue(any((b-a)&0xffffffff>60_000 for a,_,b in refs))
+                _,windows,turns=rotor_selected_windows(reference,rows,ROTOR_PLANNER_SELECTION)
+                self.assertGreaterEqual(len(windows),2)
+                self.assertTrue(all(turn["accepted"] for turn in turns))
 
     def test_active_zero_strength_skips_staging_and_discard(self):
         self.setup_run(percent=0)

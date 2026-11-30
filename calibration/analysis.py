@@ -355,6 +355,7 @@ def rotor_reference_windows(observations, origin, goal, speed):
 
 ROTOR_SPEED_SELECTION = "motor_velocity_target_q4_steady_turns_v2"
 ROTOR_PLANNER_SELECTION = "native_planner_r67_steady_turns_v3"
+ROTOR_PLANNER_SCHEDULE = "r67_only_25ms"
 ROTOR_PLANNER_BUILD = "ead7cff6a4358df6a3994c6085600332"  # 0.3.3 loads MOVE speed into the native planner.
 ROTOR_PLANNER_BUILDS = {
     ROTOR_PLANNER_BUILD,
@@ -364,10 +365,30 @@ ROTOR_PLANNER_BUILDS = {
 }
 
 
+def _bounded_planner_reads(observations, direction):
+    """Omit an isolated broad read only when its two narrow neighbors bound the same step."""
+    for i,obs in enumerate(observations):
+        before,value,after=obs
+        if 0<i<len(observations)-1 and ((after-before)&_TICK_MASK)>60_000:
+            a,left,b=observations[i-1]
+            c,right,e=observations[i+1]
+            # On one device epoch, both trustworthy reads together must span <=150 ms.
+            # The raw intervening value must agree with their direction and step size.
+            offsets=[(t-a)&_TICK_MASK for t in (b,before,after,c,e)]
+            if (offsets==sorted(offsets) and offsets[-1]<=900_000 and offsets[0]<=60_000
+                    and offsets[-1]-offsets[-2]<=60_000
+                    and 0<=direction*(value-left)<=direction*(right-left)<=2):
+                continue
+        yield obs
+
+
 def rotor_selected_windows(reference, leg, selection):
     origin,goal,speed=(reference[key] for key in ("origin","goal","speed"))
     if selection==ROTOR_PLANNER_SELECTION:
-        command=rotor_reference_windows(reference["planner_observations"],origin,goal,speed)
+        observations=reference["planner_observations"]
+        if reference.get("planner_schedule")==ROTOR_PLANNER_SCHEDULE:
+            observations=list(_bounded_planner_reads(observations,int(np.sign(goal-origin))))
+        command=rotor_reference_windows(observations,origin,goal,speed)
     elif selection==ROTOR_SPEED_SELECTION:
         command=rotor_command_windows(reference["observations"],int(np.sign(goal-origin)),speed)
     else:
