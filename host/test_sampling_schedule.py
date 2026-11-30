@@ -137,6 +137,29 @@ class SamplingScheduleTests(unittest.TestCase):
         values=[timing[name] for name in names]
         self.assertEqual(values,sorted(values))
 
+    def test_live_nested_publication_resizing_uses_bounded_snapshot_then_retries(self):
+        class Starts(dict):
+            changed=False
+            def values(self):
+                for item in super().values():
+                    yield item
+                    if not self.changed:
+                        self.changed=True
+                        self["new block"]=dict(qualified=True,first_edge_delay_ms=2)
+        session=SimpleNamespace(lock=threading.RLock())
+        run=flow.Run(session,{},1,"unit","returns","bare",32)
+        session.calibration_run=run
+        run.metrics["motor_start_conditions"]=Starts({"first block":dict(qualified=True,first_edge_delay_ms=1)})
+        pending=flow.status(session)
+        self.assertTrue(pending["evidence_pending"])
+        self.assertEqual(pending["state"],"running")
+        next_poll=flow.status(session)
+        self.assertNotIn("evidence_pending",next_poll)
+        self.assertIn("individual_evidence",next_poll)
+        with patch.object(flow.wizard_evidence,"individual",side_effect=RuntimeError("unrelated fault")):
+            with self.assertRaisesRegex(RuntimeError,"unrelated fault"):
+                flow.status(session)
+
 
 if __name__ == "__main__":
     unittest.main()

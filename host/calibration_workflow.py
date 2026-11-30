@@ -72,10 +72,20 @@ def status(session):
     result.update(test_plans=test_plans, prerequisite_source=calibration_history.reuse_record(metrics),
                   prerequisite_steps=calibration_history.reused_steps(metrics),
                   history_context=calibration_history.context(metrics, result.get("uid"), active))
-    if guided:
-        _add_guided_evidence(result,metrics,archived=result["state"]!="running")
-    else:
-        result.update(wizard_evidence.individual(stage,metrics,archived=result["state"]!="running"))
+    try:
+        if guided:
+            _add_guided_evidence(result,metrics,archived=result["state"]!="running")
+        else:
+            result.update(wizard_evidence.individual(stage,metrics,archived=result["state"]!="running"))
+    except RuntimeError as error:
+        # Nested live evidence can change after the bounded snapshot. Keep the
+        # captured stage/plot for this poll and retry evidence on the next poll;
+        # never hold the serial lock while copying the full measurement tree.
+        if result["state"]!="running" or str(error) not in (
+                "dictionary changed size during iteration", "dictionary keys changed during iteration",
+                "deque mutated during iteration"):
+            raise
+        result["evidence_pending"]=True
     return result
 
 
