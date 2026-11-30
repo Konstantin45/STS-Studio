@@ -24,6 +24,9 @@ let registerKey = '',
   tuningKey = '',
   analysisKey = '';
 let archiveScope = '', archiveData = [];
+let registerVisit = '', registerAttempt = '', registerRead = null, registerError = '';
+const registerDrafts = new Map();
+let registerSaveButtons = [];
 const angleModes = {'fit-y':'fit', 'full-turn':'full'};
 const storedMode = localStorage.getItem('shaft-view');
 let angleMode = Object.values(angleModes).includes(storedMode) ? storedMode : 'fit';
@@ -131,6 +134,91 @@ function fields(el, items) {
     el.append(dt, dd);
   }
 }
+function registerDeviceKey() {
+  const device=state?.devices?.find(d=>d.id===state.selected);
+  return state?.source==='live' && device?.model==='9.3' ? state.port+':'+device.id+':'+device.uid : '';
+}
+function canReadRegisters() {
+  const cal=state?.calibration || {};
+  return Boolean(registerDeviceKey() && !state.scanning && state.maintenance?.state!=='running' &&
+    !cal.running && !cal.active && !['running','recording','fitting','applying','validating'].includes(cal.state));
+}
+async function readRegisters() {
+  const scope=registerDeviceKey();
+  if (!canReadRegisters() || registerRead) return;
+  registerAttempt=scope;
+  const request={scope};
+  registerRead=request;
+  $('read-registers').disabled=true;
+  try {
+    const result=await api('registers',{id:state.selected,keep_view:true});
+    if (registerDeviceKey()!==scope) return;
+    state.registers=result;
+    if (registerError && $('notification').textContent===registerError) notice('');
+    registerError='';
+    // The response is a snapshot. Status polling must not initiate another read.
+    render();
+  } catch (error) {
+    if (registerDeviceKey()===scope) {
+      registerError=error.message;
+      notice(registerError);
+    }
+  } finally {
+    if (registerRead===request) registerRead=null;
+    if (registerVisit===scope && registerDeviceKey()===scope) registerAttempt=scope;
+    if (state) render();
+  }
+}
+function renderRegisters(nk, allow) {
+  const visit=state.view==='devices' ? registerDeviceKey() : '';
+  if (visit!==registerVisit) {
+    registerVisit=visit;
+    registerAttempt='';
+  }
+  const registers=state.registers?.id===state.selected ? state.registers : null;
+  const raw=registers?.raw_hex || '';
+  if (registerKey!==nk+raw) {
+    registerKey=nk+raw;
+    registerSaveButtons=[];
+    const table=$('register-table').tBodies[0];
+    table.replaceChildren();
+    for (const field of registers?.rows || []) {
+      const row=table.insertRow();
+      for (const value of [field.address,field.name,field.value,field.persistence]) row.insertCell().textContent=value;
+      const cell=row.insertCell();
+      if (field.bounds.length) {
+        const input=document.createElement('input'),btn=document.createElement('button');
+        input.type='number';
+        input.value=registerDrafts.get(field.address)?.value ?? field.value;
+        input.min=field.bounds[0];input.max=field.bounds[1];
+        input.setAttribute('aria-label','New '+field.name);
+        input.oninput=()=>{
+          if (String(input.value)===String(field.value)) registerDrafts.delete(field.address);
+          else registerDrafts.set(field.address,{value:input.value,expected:registerDrafts.get(field.address)?.expected ?? field.value});
+        };
+        btn.textContent='Save';btn.className='outline';
+        btn.onclick=async()=>{
+          if (!canReadRegisters() || registerRead || !input.reportValidity()) return;
+          const scope=registerDeviceKey();
+          const result=await action('register_set',{id:state.selected,address:field.address,value:Number(input.value),
+            expected:registerDrafts.get(field.address)?.expected ?? field.value});
+          if (result && registerDeviceKey()===scope) {
+            registerDrafts.delete(field.address);
+            registerKey='';
+            render();
+          }
+        };
+        registerSaveButtons.push(btn);
+        cell.append(input,btn);
+      } else cell.textContent='Read only';
+    }
+    $('hex').textContent=raw.match(/.{2}/g)?.join(' ') || '';
+    $('raw-registers').hidden=!raw;
+  }
+  for (const btn of registerSaveButtons) btn.disabled=!allow || Boolean(registerRead);
+  $('read-registers').disabled=!allow || Boolean(registerRead);
+  if (visit && allow && !registerRead && registerAttempt!==visit) void readRegisters();
+}
 function render() {
   if (state.view && $(state.view).hidden) showTab(state.view);
   const live = state.source === 'live',
@@ -208,6 +296,7 @@ function render() {
     savedGeneration = null;
     adapter = null;
     registerKey = '';
+    registerDrafts.clear();
     deviceKey = nk;
   }
   if (state.profile && state.profile.id === d?.id) report = state.profile;
@@ -331,44 +420,7 @@ function render() {
         $('tune-' + key).value = value;
     }
   }
-  const registers = state.registers,
-    allow = Boolean(d && d.model === '9.3' && !active && !maintenance && !state.scanning);
-  $('read-registers').disabled = !allow;
-  const raw = registers?.raw_hex || '';
-  if (registerKey !== nk + raw) {
-    registerKey = nk + raw;
-    const table = $('register-table').tBodies[0];
-    table.replaceChildren();
-    for (const field of registers?.rows || []) {
-      const row = table.insertRow();
-      for (const value of [field.address, field.name, field.value, field.persistence])
-        row.insertCell().textContent = value;
-      const cell = row.insertCell();
-      if (field.bounds.length) {
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.value = field.value;
-        input.min = field.bounds[0];
-        input.max = field.bounds[1];
-        input.setAttribute('aria-label', 'New ' + field.name);
-        const btn = document.createElement('button');
-        btn.textContent = 'Save';
-        btn.className = 'outline';
-        btn.onclick = async () => {
-          if (input.reportValidity())
-            await action('register_set', {
-              id: state.selected,
-              address: field.address,
-              value: Number(input.value),
-              expected: field.value
-            });
-        };
-        cell.append(input, btn);
-      } else cell.textContent = 'Read only';
-    }
-    $('hex').textContent = raw.match(/.{2}/g)?.join(' ') || '';
-    $('raw-registers').hidden = !raw;
-  }
+  renderRegisters(nk,Boolean(live && d && d.model==='9.3' && !active && !maintenance && !state.scanning));
   const canCal = Boolean(
     motion &&
       capable &&
@@ -912,7 +964,7 @@ $('tune-form').onsubmit = async (e) => {
   });
   ControllerSettings.invalidate();
 };
-$('read-registers').onclick = () => action('registers', { id: state.selected });
+$('read-registers').onclick = readRegisters;
 $('archive-form').onsubmit = async (e) => {
   e.preventDefault();
   const run_id = $('archive-run').value;
