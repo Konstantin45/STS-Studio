@@ -476,6 +476,14 @@ class Run:
                     self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording",retry=True)
 
     def drive(self):
+        if self.guide and "range" not in self.guide.steps:
+            def selected_model():
+                if self.args.get("resume_drive_run"):
+                    prepared=self.prepare_drive_range()  # Read the named recording and verify its clock.
+                else:
+                    prepared=self.plan_drive_capture(self.metrics["drive_range"])
+                return self.record_drive_model(*prepared)
+            return self.perform("drive",selected_model)
         prepared=self.perform("range",self.prepare_drive_range)
         if prepared is not None:
             self.perform("drive",lambda:self.record_drive_model(*prepared))
@@ -519,13 +527,19 @@ class Run:
             levels,long_levels=src["levels"],src["longs"]
             return levels,long_levels,src
         try:
-            levels=drive_range.measure(self,range_report)
+            drive_range.measure(self,range_report)
         except drive_range.RangeRejected as exc:
             report=dict(status="rejected",qualified_for_control=False,reason=str(exc),
                         recorded_levels=0,repeats=0,fit_attempted=False,range_evidence="drive-range.json")
             _save(self.directory/"motor-model.json",report)
             self.metrics["motor_model"]=report
             return
+        return self.plan_drive_capture(self.metrics["drive_range"])
+
+    def plan_drive_capture(self,report):
+        # A selected Motor model uses the measured probe evidence, but only the
+        # current operator-approved travel and today's released starting position.
+        levels=list(reversed(report["levels"]))
         max_radius=self.radius
         if self.guide and self.fixture=="bare" and "radius_counts" not in self.args:
             lower,upper=self.native_limits
@@ -533,11 +547,10 @@ class Run:
         free_travel=self.native_limits if Run.full_turn_bare(self) else None
         if free_travel is not None:
             max_radius=min(100,(free_travel[1]-free_travel[0])//2)
-        report=self.metrics["drive_range"]
         window=drive_range.capture_window(report,self.center,self.radius,max_radius,self.args.get("low_duty_capture","extended"),
                                           released_origins=bool(self.guide and self.fixture=="bare" and "radius_counts" not in self.args),free_travel=free_travel)
         report["capture_window"]=window
-        range_report(report)
+        _save(self.directory/"drive-range.json",report)
         return levels,set(levels) if window["mode"]=="extended" else set(),None
 
     def record_drive_model(self,levels,long_levels,src):

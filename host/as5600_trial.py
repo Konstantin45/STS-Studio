@@ -285,13 +285,14 @@ def measure(run):
                   **{k:base[k] for k in ("status","agc","magnitude")})
     publish(run,"as5600",report)
     if base["status"] & 0x38 != 0x20:
-        sensor = run.metrics["encoder_health"]["sensors"]["output"]
-        sensor.update(state="fault",reason="Magnet detection or field strength is outside its operating range.",
-                      action="Check magnet centering, spacing and polarity.")
-        summarize(run,run.metrics["encoder_health"])
-        report.update(state="fault",reason=sensor["reason"])
+        reason="Magnet detection or field strength is outside its operating range."
+        health=run.metrics.get("encoder_health")
+        if health:
+            health["sensors"]["output"].update(state="fault",reason=reason,action="Check magnet centering, spacing and polarity.")
+            summarize(run,health)
+        report.update(state="fault",reason=reason)
         publish(run,"as5600",report)
-        raise ValueError("AS5600 magnet check failed before PWM identification")
+        raise ValueError("AS5600 magnet check failed before the hysteresis test")
     if candidate==original:
         report.update(state="verified",reason="Read back one count of hysteresis. The requested setting is already active.")
         publish(run,"as5600",report)

@@ -89,6 +89,50 @@ class ResumeTests(unittest.TestCase):
         validate_request(base,self.uid)
         with self.assertRaisesRegex(ValueError,"original sensor"): validate_request(dict(base,keep_sensor_settings=False),self.uid)
 
+    def test_selected_model_replays_with_link_to_separately_measured_range(self):
+        import zlib
+        waves=self.load()
+        self.write("drive-capture-complete",resume.marker(waves["repeats"],self.levels,set()))
+        self.profile["crc32"]=zlib.crc32(bytes.fromhex(self.profile["payload_hex"]))
+        basis=dict(version=2,build="same-build",native_settings="same-controls")
+        low,high=self.measured["working_pwm"]
+        self.measured.update(pwm_ceiling=high,start_method="released_direct_pwm_v1",probes=[
+            dict(level=level,repeat=i+1,physical_sign=sign,working=True,late_increments_motor_counts=[20,25])
+            for level,n in ((low,4),(high,2)) for i in range(n) for sign in (-1,1)])
+        self.write("drive-range",self.measured)
+        experiment=json.loads((self.dir/"experiment.json").read_bytes())
+        self.write("experiment",dict(experiment,stage="drive"))
+        parent=self.root/("e"*32)
+        parent.mkdir()
+        for n in ("active-before","active-after"):
+            self.write(n,self.profile)
+            (parent/(n+".json")).write_text(json.dumps(self.profile))
+        terminal=dict(uid=self.uid,id=1,guided=True,state="completed",fixture="bare")
+        shared=dict(commissioning_basis=basis,selected_stage_sensor_conf=4,drive_range=self.measured,
+                    device_readback=dict(purpose="final",torque=0,lock=1,alarm=0,generation=self.profile["generation"]))
+        src=dict(terminal,run_id=parent.name,test_stage="range",stage="range",metrics=shared,
+                 steps=[dict(id=k,state="completed") for k in ("preflight","range","verify")])
+        (parent/"result.json").write_text(json.dumps(src))
+        (parent/"drive-range.json").write_text(json.dumps(self.measured))
+        link=dict(run_id=parent.name,stage_sources={"range":parent.name},stages=["range"],output_sensor_configuration=4)
+        selected=dict(terminal,run_id=self.key,test_stage="drive",stage="drive",
+            metrics=dict(shared,output_zero_counts=0,prerequisite_source=link,drive_park={"state":"not_required"},
+                         motor_model={"qualified_for_control":True}),
+            steps=[dict(id=k,state="completed") for k in ("preflight","drive","verify")])
+        self.write("result",selected)
+        def replay():
+            return resume.load(self.root,self.key,1,self.uid,self.profile,qualified_model=True)
+        self.assertTrue(replay()["receipt"])
+        (parent/"active-after.json").write_text(json.dumps(dict(self.profile,generation=11)))
+        with self.assertRaisesRegex(ValueError,"same saved profile"):
+            replay()
+        (parent/"active-after.json").write_text(json.dumps(self.profile))
+        changed=dict(self.measured)
+        changed["probes"]=changed["probes"][:-1]
+        (parent/"drive-range.json").write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError,"evidence are incomplete"):
+            replay()
+
     def test_standalone_model_is_reusable_only_with_verified_raw_blocks_and_final_release(self):
         waves=self.load()
         self.write("drive-capture-complete",resume.marker(waves["repeats"],self.levels,set()))

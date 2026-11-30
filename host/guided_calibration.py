@@ -66,8 +66,8 @@ STAGES = {
 
 TEST_PLANS = {
     "preflight": (), "verify": (), "encoders": ("encoders",),
-    "output_filter": ("encoders","output_filter"), "range": ("range",),
-    "drive": ("range","drive"), "controller": ("range","drive","controller"),
+    "output_filter": ("output_filter",), "range": ("range",),
+    "drive": ("drive",), "controller": ("controller",),
     "rotor": ("rotor",), "returns": ("returns",), "fixed_output": ("fixed_output",),
     "observer": ("observer",), "trajectory_feedforward": ("trajectory_feedforward",), "backlash": ("backlash",),
 }
@@ -318,8 +318,9 @@ def planned_steps(full_turn_output=False,output_only=False,test_stage=None,start
                   sequence=SEQUENCE,resume_motor=False):
     if test_stage is not None:
         order=("preflight",*TEST_PLANS[test_stage],"verify")
-        if test_stage=="controller" and not resume_motor:
-            order=("preflight","controller","verify")
+        if test_stage=="controller" and resume_motor:
+            # Explicit recovery replays the named recording before testing gains.
+            order=("preflight","range","drive","controller","verify")
     elif output_only:
         order=("preflight","output_map","verify")
     else:

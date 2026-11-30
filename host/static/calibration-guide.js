@@ -456,7 +456,7 @@ const CalibrationGuide = (() => {
     let recovery='Inspect the recorded checks for this stage before running it again.';
     if (result==='stopped') recovery='Select the stage and use Run test when the fixture is ready.';
     else if (baseline)
-      recovery='Inspect the measured and predicted speeds in Motor model. Remove any lever or load before repeating the test. A new run measures the usable PWM range again.';
+      recovery='Inspect the measured and predicted speeds in Motor model. Remove any lever or load before repeating the test. Run PWM range first if the usable drive interval needs a new measurement.';
     else if (/sweep endpoint|failed to settle|phase coverage|phase bins/i.test(message))
       recovery='Open the shaft and drive recordings for this stage. For the free-shaft test, check that the shaft can turn freely in both directions before retrying.';
     else if (/serial|timed out|timeout|reconnect|no response/i.test(message))
@@ -1121,7 +1121,7 @@ const CalibrationGuide = (() => {
     el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
     el('guided-resume-label').hidden=!resume || !available;
     el('guided-test-gap-label').hidden=!returns;
-    single.title=stage==='compare'?'Run the rotor test and compare matched returns':'Run this test and its required checks';
+    single.title=stage==='compare'?'Run the rotor test and compare matched returns':'Run this test';
   }
 
   async function launch(single) {

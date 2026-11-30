@@ -10,6 +10,7 @@ import time
 
 import device
 import drive_range
+import local_stage_evidence as local_evidence
 
 RUN_ID=re.compile(r"[0-9a-f]{32}")
 FIELDS=("tick","motor_tick","rotor","output_tick","output_raw","motor_raw","pwm_tick","pwm_seq","applied_pwm","native")
@@ -146,7 +147,24 @@ def load(root,key,node,uid,profile,now=None,*,qualified_model=False):
         park=result["metrics"].get("drive_park",{}).get("state")
         released_solo=(park=="not_required" and result.get("test_stage")=="drive" and result["state"]=="completed"
                        and steps.get("verify")=="completed" and readback.get("purpose")=="final")
-        if (not receipt or steps.get("drive")!="completed" or steps.get("range")!="completed" or
+        range_measured=steps.get("range")=="completed"
+        if not range_measured and released_solo and "range" not in steps:
+            link=result["metrics"].get("prerequisite_source",{})
+            parent_id=link.get("run_id")
+            if (isinstance(parent_id,str) and RUN_ID.fullmatch(parent_id) and parent_id!=key
+                    and type(link.get("output_sensor_configuration")) is int
+                    and link["output_sensor_configuration"]==local_evidence.sensor_configuration(result["metrics"])
+                    and link.get("stages")==["range"] and link.get("stage_sources")=={"range":parent_id}):
+                parent=(root/parent_id).resolve(strict=True)
+                if parent.parent!=root or parent.name!=parent_id:
+                    raise ValueError("The linked PWM range lies outside this servo's archive.")
+                prior=local_evidence.read(parent,"result.json")
+                local_evidence.verify_setup(parent,prior,node,profile,result["metrics"].get("commissioning_basis"),
+                                            link.get("output_sensor_configuration"))
+                range_measured=(any(s.get("id")=="range" and s.get("state") in ("completed","verified") for s in prior["steps"])
+                                and local_evidence.measured_range(parent,prior,experiment["pwm_ceiling"])==
+                                {k:v for k,v in measured.items() if k!="capture_window"})
+        if (not receipt or steps.get("drive")!="completed" or not range_measured or
                 result["metrics"].get("motor_model",{}).get("qualified_for_control") is not True or
                 (park!="verified" and not released_solo)):
             raise ValueError("The motor identification, capture receipts and released parking must all be verified.")

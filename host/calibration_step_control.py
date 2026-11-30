@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 
 import device
+import local_stage_evidence as local_evidence
 import profile_transactions as profiles
 from calibration.controller import GAIN_NAMES
 from drive_range import RangeRejected
@@ -41,11 +42,7 @@ def record_basis(run,regs):
             sensors=sensors,native_settings=bytes(regs[9:40]+regs[48:54]).hex())
 
 
-def _read_record(folder,name):
-    file=(folder/name).resolve(strict=True)
-    if file.parent!=folder:
-        raise ValueError("Calibration record lies outside the run.")
-    return json.loads(file.read_bytes())
+_read_record=local_evidence.read
 
 
 def _source(run,folder,result=None):
@@ -137,12 +134,6 @@ def _measured(result,watched):
             and s.get("state") not in (None,"pending","not_run","skipped")]
 
 
-def _diagnostic_conf(metrics):
-    return metrics.get("as5600",{}).get("active_conf",
-        metrics.get("encoder_health",{}).get("sensors",{}).get("output",{}).get("conf",
-        metrics.get("selected_stage_sensor_conf")))
-
-
 def _corroborate(run,folder,result,rows,confirmed,sensor):
     """Verify a newer independent check without importing its samples, model or gains."""
     metrics=result.get("metrics",{})
@@ -154,15 +145,7 @@ def _corroborate(run,folder,result,rows,confirmed,sensor):
         if (row.get("state") not in ("verified","completed","retained") or stage_failure(key,metrics)
                 or (key=="controller" and not _controller_proven(run,folder,metrics))):
             raise ValueError(f"{STAGES[key][0]} did not pass when measured again and supersedes its earlier result.")
-    source=_source(run,folder,result)
-    fields=("uid","generation","payload_hex","crc32")
-    profiles_read=(_read_record(folder,n) for n in ("active-before.json","active-after.json"))
-    if (not source or not source[1] or any(any(p.get(k)!=run.active[k] for k in fields) for p in profiles_read)
-            or zlib.crc32(bytes.fromhex(run.active["payload_hex"]))!=run.active["crc32"]):
-        raise ValueError("The repeated test did not verify the same setup and exact saved profile after release.")
-    conf=_diagnostic_conf(metrics)
-    if type(conf) is not int or conf!=sensor:
-        raise ValueError("The repeated test does not verify the current output sensor settings.")
+    local_evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor)
     for row in checks:
         confirmed[row["id"]]=(folder,metrics)
 
@@ -224,8 +207,8 @@ def _saved_model(run,folders,sensor):
             continue
         _corroborate(run,folder,result,measured,confirmation,sensor)
         if "drive" in {s["id"] for s in measured}:
-            newer_range=confirmation["range"][1]["drive_range"]["working_pwm"]
-            if newer_range!=metrics["drive_range"]["working_pwm"]:
+            latest_range=confirmation.get("range")
+            if latest_range and latest_range[1]["drive_range"]["working_pwm"]!=metrics["drive_range"]["working_pwm"]:
                 raise ValueError("The newer measured PWM range differs from the model. Run Motor model again.")
             model,periods=_refit_model(run,folder)
             return folder,model,periods
@@ -340,6 +323,23 @@ def _resumed_rotor_prefix(run,child,result,candidates,required,confirmed,sensor)
     return sensors+stages,dict(metrics,encoder_health=before["encoder_health"],as5600=sensor),parent.name
 
 
+def _latest_input(run,folders,key,sensor):
+    root=run.directory.parent.resolve()
+    for folder in folders:
+        if folder==run.directory or folder.resolve().parent!=root:
+            continue
+        result=_read_record(folder,"result.json")
+        if (result.get("uid")!=run.uid or result.get("id")!=run.node or result.get("fixture")!="bare"
+                or not result.get("guided") or result.get("metrics",{}).get("prerequisite_rejection")):
+            continue
+        rows=_measured(result,{key})
+        if not rows:
+            continue
+        _corroborate(run,folder,result,rows,{},sensor)
+        return folder,result,rows[0]
+    raise ValueError(f"No verified {STAGES[key][0]} measurement is available for this servo configuration.")
+
+
 def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
     single=run.args.get("test_stage")
@@ -363,16 +363,43 @@ def require_prerequisites(run):
             run.metrics["selected_stage_sensor_conf"]=sensor
         except (OSError,ValueError):
             pass  # Missing evidence cannot confirm an older prerequisite.
-    if not required and not resume:
+    standalone_input=None
+    if single=="drive" and not resume:
+        standalone_input="range"
+    if single=="output_filter" and not run.args.get("keep_sensor_settings"):
+        from as5600_trial import HYST
+        # Reading an already selected one-count setting is a stationary test.
+        if type(sensor) is not int:
+            sensor=run.sensor_conf()
+        if sensor & HYST != 4:
+            standalone_input="encoders"
+    if not required and not resume and not standalone_input:
         return
     def reject(message):
-        run.gui_stage(start or "range")
+        run.gui_stage(single or start or "range")
         run.metrics["prerequisite_rejection"]=message
-        raise RangeRejected(message+" Start calibration from Preflight to measure the required stages in order.")
+        action=(f" Run {STAGES[standalone_input][0]} first, then run {STAGES[single][0]} again." if standalone_input else
+                " Start calibration from Preflight to measure the required stages in order.")
+        raise RangeRejected(message+action)
     root=run.directory.parent.resolve()
     candidates=sorted((path.parent for path in root.glob("*/result.json") if RUN_ID.fullmatch(path.parent.name)),
                       key=lambda p:((p/"result.json").stat().st_mtime_ns,p.name),reverse=True)
     read_error=(KeyError,TypeError,ValueError,OSError)
+    if standalone_input:
+        try:
+            folder,result,_=_latest_input(run,candidates,standalone_input,sensor)
+            if standalone_input=="range":
+                run.metrics["drive_range"]=local_evidence.measured_range(folder,result,run.cap)
+            else:
+                health=result["metrics"]["encoder_health"]
+                if ({m.get("direction") for m in health["moves"]}!={-1,1}
+                        or any(health["sensors"][axis].get("state") not in ("ok","warning") for axis in ("motor","output"))):
+                    raise ValueError("No measured reversals from both encoders are available.")
+            run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=[standalone_input],
+                stage_sources={standalone_input:folder.name},output_sensor_configuration=sensor)
+            return
+        except read_error as exc:
+            reject(f"{STAGES[standalone_input][0]} prerequisite: {exc}")
     imported=None
     original_required=required
     if (not resume and "drive" not in run.guide.steps and
@@ -451,6 +478,22 @@ def require_prerequisites(run):
             if sensor_parent:
                 reject("The live output sensor settings differ from the verified parent recording.")
             continue
+        encoder_parent=None
+        if sensor_source and not any(s.get("id")=="encoders" for s in sequence):
+            # Single Hysteresis either tested a measured Encoders prerequisite or
+            # only read the current configuration. In both cases retain the source
+            # of the actual earlier shaft movements for the subsequent Gains check.
+            try:
+                encoder_parent,parent,row=_latest_input(run,candidates[candidates.index(folder)+1:],"encoders",sensor)
+                link=metrics.get("prerequisite_source",{}).get("stage_sources",{}).get("encoders")
+                trial=metrics.get("as5600",{})
+                read_only=trial.get("state")=="verified" and not trial.get("probes") and not trial.get("runs")
+                if link!=encoder_parent.name and (link or not read_only):
+                    raise ValueError("The hysteresis trial does not verify its original encoder measurement.")
+                sequence=[row,*sequence]
+                metrics={**metrics,"encoder_health":parent["metrics"]["encoder_health"]}
+            except read_error as exc:
+                reject(f"Encoders prerequisite: {exc}")
         ordered=[s.get("id") for s in sequence if isinstance(s,dict) and s.get("id") in required]
         rows={s["id"]:s for s in sequence if isinstance(s,dict) and "id" in s}
         # Use one comparable commissioning run. A diagnostic or an old green result
@@ -469,8 +512,13 @@ def require_prerequisites(run):
         run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=original_required,output_sensor_configuration=conf)
         if imported:
             source,run.drive_model,run.drive_periods=imported
-            run.metrics["prerequisite_source"].update(model_run_id=source.name,
-                stage_sources={k:source.name if k in ("range","drive") else folder.name for k in original_required})
+            stage_sources={k:source.name if k in ("range","drive") else folder.name for k in original_required}
+            model_evidence=_read_record(source,"result.json")["metrics"].get("prerequisite_source",{}).get("stage_sources",{})
+            if "range" in stage_sources and "range" in model_evidence:
+                stage_sources["range"]=model_evidence["range"]
+            run.metrics["prerequisite_source"].update(model_run_id=source.name,stage_sources=stage_sources)
+        if encoder_parent:
+            run.metrics["prerequisite_source"]["stage_sources"]["encoders"]=encoder_parent.name
         if confirmed:
             run.metrics["prerequisite_source"]["confirming_runs"]={k:v[0].name for k,v in confirmed.items()}
         if sensor_parent:

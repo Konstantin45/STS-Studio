@@ -74,11 +74,14 @@ class SelectedStageTests(unittest.TestCase):
         flow._save(run.directory/"active-before.json",run.active)
         run.metrics["commissioning_basis"]=dict(self.basis)
         run.lo, run.center, run.hi = 1968,2000,2032
+        run.native_limits=(0,4095)
+        run.cap=120
 
     def encoders(self,run):
         self.calls.append("encoders")
         run.metrics["encoder_health"]=dict(state="ok",reason="Signed reversals qualified.",
-            sensors={"output":{"conf":self.sensor_conf}})
+            moves=[dict(direction=i,ratio=345) for i in (-1,1)],
+            sensors={"output":{"conf":self.sensor_conf,"state":"ok"},"motor":{"state":"ok"}})
 
     def measure_filter(self,run):
         self.calls.append("output_filter")
@@ -89,12 +92,19 @@ class SelectedStageTests(unittest.TestCase):
         if self.bad_range:
             run.metrics["drive_range"]=dict(state="rejected",reason="No qualified common working interval.")
             return
-        run.metrics["drive_range"]=dict(state="qualified",working_pwm=[45,60])
-        return [60,52,45],set(),None
+        levels=list(range(45,61))
+        probes=[dict(level=n,repeat=i+1,physical_sign=sign,working=True,late_increments_motor_counts=[20,25])
+                for n,count in ((45,4),(60,2)) for i in range(count) for sign in (-1,1)]
+        run.metrics["drive_range"]=dict(state="qualified",working_pwm=[45,60],levels=levels,probes=probes,
+            pwm_ceiling=60,start_method="released_direct_pwm_v1")
+        flow._save(run.directory/"drive-range.json",run.metrics["drive_range"])
+        return levels[::-1],set(),None
 
     def record_drive_model(self,run,levels,longs,source):
         self.calls.append("drive")
-        self.assertEqual(([60,52,45],set(),None),(levels,longs,source))
+        self.assertEqual(levels,list(range(60,44,-1)))
+        self.assertIsNone(source)
+        self.assertEqual(longs,set(levels) if run.metrics["drive_range"].get("capture_window",{}).get("mode")=="extended" else set())
         self.assertEqual("qualified",run.metrics["drive_range"]["state"])
         run.drive_model={"status":"fitted","qualified_for_control":True,"improved":3,"levels":3}
         run.metrics["motor_model"]=run.drive_model
@@ -299,6 +309,79 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["metrics"]["prerequisite_source"]["model_run_id"],separate.id)
         self.assertEqual([s["id"] for s in end["steps"]],["preflight","controller","observer",
                          "trajectory_feedforward","rotor","output_map","backlash","returns","verify"])
+
+    def test_solo_model_imports_actual_range_and_rebuilds_geometry_at_this_servo(self):
+        self.assertEqual(flow.status(self.session)["test_plans"]["drive"],["preflight","drive","verify"])
+        origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="range")
+        self.assertEqual(self.finish_run(origin)["state"],"completed")
+        self.calls.clear()
+        run=self.launch(request_id=str(time.monotonic_ns()),test_stage="drive")
+        end=self.finish_run(run)
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","drive","verify"])
+        self.assertEqual([s["id"] for s in end["steps"]],["preflight","drive","verify"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["stage_sources"],{"range":origin.id})
+        archived=json.loads((run.directory/"drive-range.json").read_bytes())
+        original=json.loads((origin.directory/"drive-range.json").read_bytes())
+        self.assertEqual({k:v for k,v in archived.items() if k!="capture_window"},original)
+        self.assertEqual(archived["capture_window"]["origin_policy"],"released_pose_v1")
+        self.assertEqual((archived["capture_window"]["allowed_low"],archived["capture_window"]["allowed_high"]),(1900,2100))
+        self.assertNotIn("capture_window",original)
+
+    def test_solo_filter_needs_measured_encoders_only_for_a_physical_comparison(self):
+        self.assertEqual(flow.status(self.session)["test_plans"]["output_filter"],["preflight","output_filter","verify"])
+        for conf,keep,expected in ((4,False,"completed"),(0,True,"completed"),(0,False,"rejected")):
+            self.sensor_conf=conf
+            self.calls.clear()
+            end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="output_filter",keep_sensor_settings=keep))
+            self.assertEqual(end["state"],expected,end["message"])
+            self.assertNotIn("encoders",self.calls)
+            if expected=="rejected":
+                self.assertNotIn("output_filter",self.calls)
+                self.assertIn("Run Encoders first",end["message"])
+        origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="encoders")
+        self.assertEqual(self.finish_run(origin)["state"],"completed")
+        self.calls.clear()
+        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="output_filter"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","output_filter","verify"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["stage_sources"],{"encoders":origin.id})
+
+    def test_separate_sensor_range_and_model_tests_supply_their_actual_sources_to_gains(self):
+        self.sensor_conf=0
+        recordings={}
+        for key in ("encoders","output_filter","range","drive"):
+            run=self.launch(test_stage=key,request_id=key)
+            end=self.finish_run(run)
+            self.assertEqual(end["state"],"completed",end["message"])
+            recordings[key]=run.id
+        self.calls.clear()
+        with patch.object(flow.step_control,"_refit_model",return_value=({"qualified_for_control":True},(.0005,.001))):
+            end=self.finish_run(self.launch(test_stage="controller",request_id="gains"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","controller","verify"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["stage_sources"],recordings)
+
+    def test_solo_model_rejects_missing_changed_or_incomplete_evidence_before_motion(self):
+        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="drive"))
+        self.assertIn("Run PWM range first",end["message"])
+        self.assertNotIn("range",self.calls)
+        self.assertNotIn("drive",self.calls)
+        origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="range")
+        self.assertEqual(self.finish_run(origin)["state"],"completed")
+        self.calls.clear()
+        self.sensor_conf=0
+        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="drive"))
+        self.assertIn("sensor settings",end["message"])
+        self.sensor_conf=4
+        path=origin.directory/"drive-range.json"
+        report=json.loads(path.read_bytes())
+        report["probes"].pop()
+        flow._save(path,report)
+        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="drive"))
+        self.assertIn("Run PWM range first",end["message"])
+        self.assertNotIn("range",self.calls)
+        self.assertNotIn("drive",self.calls)
 
     def test_standalone_gains_uses_saved_fit_without_silent_motor_pulses(self):
         origin=self.complete_baseline()
