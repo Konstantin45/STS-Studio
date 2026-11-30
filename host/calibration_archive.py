@@ -860,6 +860,15 @@ def read_run(root, record, level=None, segment=None):
                     directional=(metrics.get(stage) or {}).get("directional_comparisons")
                     compact=wizard_trials.matched(stage,archived,center,directional)
                     if compact:
+                        if stage=="controller" and archived["accepted"] is False:
+                            first=metrics.get("controller_first_trial") or {}
+                            report1=first.get("trial_report") or {}
+                            if report1 and not report1.get("controller_diagnostics"):
+                                original=load("controller-first-trial.json")
+                                gains=original.get("tuning",{}).get("candidate_gains",{})
+                                if (original.get("health")==first.get("health") and original.get("reason")==first.get("reason")
+                                        and [gains.get(k) for k in ("position_gain","velocity_kp","velocity_ki")]==first.get("proposed_gains")):
+                                    report1["controller_diagnostics"]=wizard_trials.controller_diagnostics(original.get("comparison",{}))
                         if recovered:
                             compact["note"]+=" Per-axis times were reconstructed from the archived shaft samples and checked against each original stop."
                         event["trial_report"]=compact

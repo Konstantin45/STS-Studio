@@ -301,7 +301,9 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
                 step.pop(field,None)
         else:
             trial=stage_report(key,metrics)
-            if trial: step["trial_report"]=trial
+            if trial:
+                step["trial_report"]=trial
+                facts[key][:0]=trial.get("trial_findings",[])
             if facts[key]: step["facts"]=facts[key]
             if key in charts: step["plots"]=charts[key]
             if key in tasks: step["tasks"]={**step.get("tasks",{}),**tasks[key]}

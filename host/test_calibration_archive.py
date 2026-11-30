@@ -53,6 +53,49 @@ class ArchiveTests(unittest.TestCase):
     def put(self, file, data):
         (self.path/file).write_text(json.dumps(data),encoding='utf8')
 
+    def test_rejected_controller_restores_each_trials_model_range_and_endpoint_evidence(self):
+        from wizard_trials import matched
+        base="0301061805006401"
+        health={"active":{"state":"hunting"}}
+        gains=dict(position_gain=9,velocity_kp=1,velocity_ki=7)
+        def trial(proposed,counts,hunting):
+            def endpoint(scale):
+                below,inside,above=[x*scale for x in counts]
+                effort=dict(state="clear")
+                first=dict(state="hunting",windows=[dict(reversals=12),dict(reversals=11)]) if hunting else effort
+                return dict(model_pwm_samples=dict(interval=[45,60],below=below,inside=inside,above=above,total=below+inside+above),
+                    terminal_effort=dict(departure=first,**{"return":effort}),
+                    settling_legs=dict(departure=dict(output_span_counts=0,motor_span_ticks=675,motor_span_output_counts=.49),
+                                       return_to_target=dict(settled=False,quiet_ms=112,output_span_counts=1,
+                                                             motor_span_ticks=2665,motor_span_output_counts=1.93)))
+            pairs=[dict(above=endpoint(1),below=endpoint(2)),dict(above=endpoint(3),below=endpoint(4))]
+            return dict(base=base,proposed=proposed,stored=base,accepted=False,base_generation=12,generation=12,
+                        comparisons=dict(active=pairs,candidate=pairs))
+        first=trial("0301090107006401",(2,3,5),True)
+        second=trial("0301090507006401",(7,2,1),False)
+        original=dict(health=health,reason="First comparison",tuning=dict(candidate_gains=gains),comparison=first["comparisons"])
+        self.put("controller-first-trial.json",original)
+        old_report=matched("controller",first,3035)
+        old_report.pop("controller_diagnostics")
+        metrics=dict(controller_first_trial=dict(health=health,reason=original["reason"],proposed_gains=[9,1,7],trial_report=old_report),
+                     commissioning=dict(controller=dict(base_generation=12,generation=12,accepted=False)))
+        self.put("controller-comparison.json",second)
+        self.put("result.json",dict(self.result,guided=True,steps=[dict(id="controller",state="rejected")],metrics=metrics))
+        def step():
+            return next(s for s in read_run(self.root,list_runs(self.root)[0])["steps"] if s["id"]=="controller")
+        s=step()
+        facts=dict(s["facts"])
+        self.assertEqual(s["state"],"rejected")
+        self.assertIn("50/100 samples above (50.0%)",facts["Trial 1 · Installed gains"])
+        self.assertIn("12 and 11 observed high PWM reversals",facts["Trial 1 · Installed gains"])
+        self.assertIn("675 ticks (0.49 output counts)",facts["Trial 1 · Installed gains"])
+        self.assertIn("70/100 samples below (70.0%)",facts["Trial 2 · Proposed gains"])
+        self.assertIn("112 of the required 150 ms",facts["Trial 2 · Proposed gains"])
+        self.assertIn("AS5600 spanned 1 output count",facts["Trial 2 · Proposed gains"])
+        self.assertNotIn("reversals",facts["Trial 2 · Proposed gains"])
+        self.put("controller-first-trial.json",dict(original,reason="Unrelated comparison"))
+        self.assertNotIn("trial_findings",step()["trial_report"])
+
     def test_history_only_lists_recorded_stage_outcomes_for_the_same_physical_servo(self):
         snapshot = dict(self.result, guided=True, state="snapshot", steps=[
             dict(id="preflight", state="completed", detail="Travel verified.", plots=[dict(title="Unused plot")]),

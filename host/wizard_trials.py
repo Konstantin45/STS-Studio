@@ -49,6 +49,60 @@ def _direction(pairs,side,center):
     return [lines[0]," · ".join(lines[1:])] if lines else ["Recorded","No endpoint score recorded"]
 
 
+def controller_diagnostics(pairs):
+    """Summarize four scored returns per setting. Each approach has a separate effort window."""
+    summaries={}
+    for name in ("active","candidate"):
+        group=pairs.get(name,[])
+        if not isinstance(group,list) or len(group)!=2 or not all(isinstance(p,dict) and all(isinstance(p.get(s),dict)
+                                    for s in ("above","below")) for p in group):
+            continue
+        returns=[(i,side,p[side]) for i,p in enumerate(group,1) for side in ("above","below")]
+        bins=[r.get("model_pwm_samples",{}) for _,_,r in returns]
+        if not all(isinstance(b,dict) for b in bins):
+            continue
+        interval=bins[0].get("interval")
+        fields=("below","inside","above")
+        if (not isinstance(interval,(list,tuple)) or len(interval)!=2 or
+                not all(_number(n) for n in interval) or not 0<=interval[0]<=interval[1] or
+                not all(b.get("interval")==interval and all(type(b.get(k)) is int and b[k]>=0 for k in fields)
+                        and sum(b[k] for k in fields)==b.get("total") and b["total"]>0 for b in bins)):
+            continue
+        total=sum(b["total"] for b in bins)
+        counts=[sum(b[k] for b in bins) for k in fields]
+        domain=f"The speed model covers {interval[0]/10:g}–{interval[1]/10:g}% PWM. Scored returns had "+", ".join(
+            f"{n}/{total} samples {label} ({n/total:.1%})" for label,n in zip(("below","within","above"),counts))+"."
+        legs=[]
+        for i,side,r in returns:
+            for key,title,stop in (("departure","approach","departure"),("return","return","return_to_target")):
+                legs.append((f"Pair {i} from {side}, {title}",r.get("terminal_effort",{}).get(key,{}),
+                             r.get("settling_legs",{}).get(stop,{}),title))
+        issues=[leg for leg in legs if leg[1].get("state")=="hunting"]
+        missed=[leg for leg in legs if leg[3]=="return" and leg[2].get("settled") is False
+                and _number(leg[2].get("quiet_ms"))]
+        finding=""
+        sample=None
+        if issues:
+            label,effort,sample,_=issues[0]
+            windows=effort.get("windows",[])
+            if len(windows)==2 and all(type(x.get("reversals")) is int for x in windows):
+                finding=(f" {label} had {windows[0]['reversals']} and {windows[1]['reversals']} observed high PWM reversals "
+                         "in successive 100 ms windows.")
+        elif missed:
+            label,_,sample,_=min(missed,key=lambda leg:leg[2]["quiet_ms"])
+            finding=f" {label} stayed within both shaft motion limits for {sample['quiet_ms']:.0f} of the required 150 ms."
+        elif all(leg[1].get("state")=="clear" for leg in legs):
+            finding=" All eight legs passed the terminal PWM checks."
+        if finding and sample and all(_number(sample.get(k)) for k in
+                                      ("motor_span_ticks","motor_span_output_counts","output_span_counts")):
+            unit="output count" if sample["output_span_counts"]==1 else "output counts"
+            finding+=(f" Over the last 200 ms, the AS5600 spanned {sample['output_span_counts']:g} {unit} "
+                      f"and the MT6701 spanned {sample['motor_span_ticks']:g} ticks "
+                      f"({sample['motor_span_output_counts']:.2f} output counts).")
+        summaries[name]=domain+finding
+    return summaries
+
+
 def matched(stage,receipt,center,directional=None):
     if not isinstance(receipt,dict) or type(receipt.get("accepted")) is not bool:
         return None
@@ -76,7 +130,10 @@ def matched(stage,receipt,center,directional=None):
           "Spans below cover the last 200 ms. Values in the measurements run from installed to trial settings.")
     if stage=="controller":
         note="Gains are position P / speed P / speed I. "+note
-    return dict(title="Settings compared on the servo",note=note,columns=["Setting","From below","From above"],rows=rows)
+    report=dict(title="Settings compared on the servo",note=note,columns=["Setting","From below","From above"],rows=rows)
+    if stage=="controller" and not receipt["accepted"]:
+        report["controller_diagnostics"]=controller_diagnostics(receipt["comparisons"])
+    return report
 
 
 def stage_report(key,metrics):
@@ -143,4 +200,13 @@ def stage_report(key,metrics):
         for setting,*columns in report["rows"]:
             status="Reference" if attempt==1 and setting[1]=="Kept" else setting[1]
             rows.append([[setting[0],f"Trial {attempt} · {status}"],*columns])
-    return dict(latest,rows=rows)
+    combined=dict(latest,rows=rows)
+    if (event.get("accepted") is False and len(first["rows"])==len(latest["rows"])==2 and rows[1][0][0]!=rows[-1][0][0]
+            and first.get("controller_diagnostics") and latest.get("controller_diagnostics")):
+        combined["trial_findings"]=[
+            [f"Trial {attempt} · {role}",report["controller_diagnostics"][name]]
+            for attempt,report in enumerate((first,latest),1)
+            for name,role in (("active","Installed gains"),("candidate","Proposed gains"))
+            if name in report["controller_diagnostics"]]
+        combined["note"]+=" For a free shaft, inspect the last 200 ms of the PWM and both angle traces on the flagged leg. Open Measurement details to see how often each controller used PWM outside the tested model range."
+    return combined
