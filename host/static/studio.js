@@ -417,7 +417,8 @@ function render() {
         $('tune-' + key).value = value;
     }
   }
-  renderRegisters(nk,Boolean(live && d && d.model==='9.3' && !active && !maintenance && !state.scanning));
+  const allow=Boolean(live && d && d.model==='9.3' && !active && !maintenance && !state.scanning);
+  renderRegisters(nk,allow);
   const canCal = Boolean(
     motion &&
       capable &&

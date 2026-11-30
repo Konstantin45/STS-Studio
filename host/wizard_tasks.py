@@ -98,6 +98,10 @@ def observations(metrics):
     filt = metrics.get("as5600", {})
     if type(filt.get("baseline_conf")) is int:
         put("output_filter", "baseline", "completed", hex(filt["baseline_conf"]))
+    elif filt.get("state")=="verified" and type(filt.get("active_conf")) is int:
+        put("output_filter","baseline","verified","Read back sensor configuration "+hex(filt["active_conf"]))
+    if filt.get("state")=="verified" and type(filt.get("active_conf")) is int and not filt.get("runs"):
+        put("output_filter","trial","skipped","Current settings kept; no comparison trial was requested.")
     if filt.get("runs"):
         runs = filt["runs"]
         expected = {(mode, repeat, direction) for mode in ("baseline", "trial") for repeat in (1, 2)
