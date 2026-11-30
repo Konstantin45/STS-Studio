@@ -391,6 +391,97 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(self.calls,["preflight","controller","verify"])
         self.assertEqual(end["metrics"]["prerequisite_source"]["model_run_id"],origin.name)
 
+    def test_local_gains_reuses_direct_model_after_verified_full_run_map_commit(self):
+        folder=self.complete_baseline()
+        recorded=json.loads((folder/"result.json").read_bytes())
+        payload=bytearray.fromhex(PROFILE["payload_hex"])
+        payload[8]=1
+        active=dict(PROFILE,generation=15,payload_hex=payload.hex(),crc32=zlib.crc32(payload))
+        receipt=dict(accepted=True,base_generation=14,generation=15,reason="Verified rotor map")
+        metrics=recorded["metrics"]
+        metrics["commissioning"]={"rotor":receipt}
+        metrics["device_readback"]["generation"]=15
+        metrics["measurement_profiles"]={key:[dict(drive_path="A5 direct PWM with released starts",restored=True,
+            leases=1,generation=14,base_crc32=PROFILE["crc32"],crc32=PROFILE["crc32"])] for key in ("range","drive")}
+        physical=dict(receipt,base=PROFILE["payload_hex"],proposed=payload.hex(),stored=payload.hex())
+        flow._save(folder/"rotor-comparison.json",physical)
+        flow._save(folder/"active-after.json",active)
+        flow._save(folder/"result.json",recorded)
+        def run():
+            return SimpleNamespace(uid=UID,node=1,args={"test_stage":"controller"},guide=flow.Guide(None,test_stage="controller"),
+                directory=folder.parent/("0"*32),metrics={"commissioning_basis":self.basis},active=active,
+                sensor_conf=lambda:self.sensor_conf,gui_stage=lambda key:None)
+        current=run()
+        self.assertTrue(flow.step_control._source(current,folder)[1])
+        with patch.object(flow.step_control,"_refit_model",return_value=({"qualified_for_control":True},(.0005,.001))) as refit:
+            flow.step_control.require_prerequisites(current)
+            self.assertEqual(current.metrics["prerequisite_source"]["model_run_id"],folder.name)
+            refit.assert_called_once()
+            for change in ("direct","receipt","sensor","build","failed"):
+                with self.subTest(change=change):
+                    data=json.loads(json.dumps(recorded))
+                    if change=="direct": data["metrics"]["measurement_profiles"]["drive"][0].pop("drive_path")
+                    if change=="sensor": data["metrics"]["as5600"]["active_conf"]=0
+                    if change=="build": data["metrics"]["commissioning_basis"]["build"]="other"
+                    if change=="failed": next(s for s in data["steps"] if s["id"]=="drive")["state"]="failed"
+                    flow._save(folder/"result.json",data)
+                    flow._save(folder/"rotor-comparison.json",dict(physical,base=payload.hex()) if change=="receipt" else physical)
+                    with self.assertRaises(flow.step_control.RangeRejected):
+                        flow.step_control.require_prerequisites(run())
+
+    def test_applied_filter_links_its_original_encoder_setup_for_local_gains(self):
+        self.sensor_conf=0
+        encoder=self.launch(test_stage="encoders",request_id="encoders-before-filter")
+        self.assertEqual(self.finish_run(encoder)["state"],"completed")
+        trial=self.launch(test_stage="output_filter",request_id="filter-commit")
+        self.assertEqual(self.finish_run(trial)["state"],"completed")
+        folder=trial.directory
+        recorded=json.loads((folder/"result.json").read_bytes())
+        from as5600_trial import with_preference,decision
+        payload=with_preference(bytes.fromhex(PROFILE["payload_hex"]))
+        active=dict(PROFILE,generation=15,payload_hex=payload.hex(),crc32=zlib.crc32(payload))
+        runs=[]
+        for repeat in (1,2):
+            for mode,rms in (("baseline",.5),("trial",.25)):
+                runs.append(dict(mode=mode,kind="rest",direction=0,repeat=repeat,usable=True,
+                    raw_rate_hz=100,angle_rate_hz=100,raw_rms_counts=rms,rotor_center_counts=100,raw_center_counts=100))
+                for sign in (-1,1):
+                    runs.append(dict(mode=mode,kind="reverse",direction=sign,repeat=repeat,usable=True,
+                        settled_error_counts=.1,lag_raw_earliest_ms=0,lag_angle_earliest_ms=0,
+                        lag_raw_latest_ms=1,lag_angle_latest_ms=1))
+        self.assertEqual(decision(runs)[0],"qualified")
+        metrics=recorded["metrics"]
+        metrics["as5600"].update(state="applied",baseline_conf=0,trial_conf=4,active_conf=4,generation=15,runs=runs,
+            filter_commit=dict(tx=1,filter_only=True,before_generation=14,before_crc32=PROFILE["crc32"],crc32=active["crc32"]))
+        metrics["device_readback"]["generation"]=15
+        next(s for s in recorded["steps"] if s["id"]=="output_filter")["state"]="verified"
+        flow._save(folder/"sensor-profile.json",active)
+        flow._save(folder/"active-after.json",active)
+        flow._save(folder/"result.json",recorded)
+        def run():
+            return SimpleNamespace(uid=UID,node=1,args={"test_stage":"controller"},guide=flow.Guide(None,test_stage="controller"),
+                directory=folder.parent/("0"*32),metrics={"commissioning_basis":self.basis},active=active,
+                sensor_conf=lambda:4,gui_stage=lambda key:None)
+        with patch.object(flow.step_control,"_saved_model",return_value=(folder,{"qualified_for_control":True},(.0005,.001))):
+            current=run()
+            flow.step_control.require_prerequisites(current)
+            self.assertEqual(current.metrics["prerequisite_source"]["stage_sources"]["encoders"],encoder.id)
+            for change in ("trial","commit","parent"):
+                with self.subTest(change=change):
+                    data=json.loads(json.dumps(recorded))
+                    if change=="trial": data["metrics"]["as5600"]["runs"][0]["usable"]=False
+                    if change=="commit": data["metrics"]["as5600"]["filter_commit"]["before_crc32"]+=1
+                    if change=="parent": data["metrics"]["prerequisite_source"]["stage_sources"]["encoders"]="f"*32
+                    flow._save(folder/"result.json",data)
+                    with self.assertRaises(flow.step_control.RangeRejected):
+                        flow.step_control.require_prerequisites(run())
+            flow._save(folder/"result.json",recorded)
+            failed=json.loads((encoder.directory/"result.json").read_bytes())
+            next(s for s in failed["steps"] if s["id"]=="encoders")["state"]="failed"
+            flow._save(encoder.directory/"result.json",failed)
+            with self.assertRaisesRegex(flow.step_control.RangeRejected,"did not pass"):
+                flow.step_control.require_prerequisites(run())
+
     def test_sensor_filter_rechecks_both_encoders_before_launching_the_suffix(self):
         end=self.finish_run(self.launch(start_stage="output_filter"))
         self.assertEqual(end["state"],"completed",end["message"])

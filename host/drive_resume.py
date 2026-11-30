@@ -132,10 +132,17 @@ def load(root,key,node,uid,profile,now=None,*,qualified_model=False):
     if ((not qualified_model and not interrupted_motor_stage(result)) or
             [readback.get(k) for k in ("torque","lock","alarm","generation")]!=[0,1,0,profile["generation"]]):
         raise ValueError("The source must confirm healthy encoders, an interrupted motor stage and a released unchanged servo.")
-    for name in ("active-before.json","active-after.json"):
-        snapshot=read(name)
-        if any(snapshot.get(k)!=profile.get(k) for k in ("id","uid","generation","crc32","payload_hex")):
+    snapshots=[read(name) for name in ("active-before.json","active-after.json")]
+    if any(any(snapshot.get(k)!=profile.get(k) for k in ("id","uid")) for snapshot in snapshots):
+        raise ValueError("The recorded motor profile or servo identity differs from the installed profile.")
+    changed=any(any(snapshot.get(k)!=profile.get(k) for k in ("generation","crc32","payload_hex"))
+                for snapshot in snapshots)
+    if changed:
+        if not qualified_model:
             raise ValueError("The recorded motor profile or servo identity differs from the installed profile.")
+        metrics=result["metrics"]
+        local_evidence.verify_setup(source,result,node,profile,metrics.get("commissioning_basis"),
+            local_evidence.sensor_configuration(metrics),chain_stages=("range","drive"))
     measured=read("drive-range.json")
     levels=list(reversed(measured["levels"]))
     if (measured.get("state")!="qualified" or len(levels)<6 or levels!=sorted(set(levels),reverse=True)

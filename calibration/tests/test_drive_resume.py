@@ -160,6 +160,40 @@ class ResumeTests(unittest.TestCase):
         self.samples(self.waves)
         with self.assertRaisesRegex(ValueError,"fingerprint"): model()
 
+    def test_completed_direct_model_survives_its_verified_downstream_commit(self):
+        import zlib
+        waves=self.load()
+        self.write("drive-capture-complete",resume.marker(waves["repeats"],self.levels,set()))
+        payload=bytes((1,1,6,24,5,12,100,0))+bytes(256)
+        before=dict(self.profile,payload_hex=payload.hex(),crc32=zlib.crc32(payload))
+        changed=bytearray(payload)
+        changed[8]=1
+        self.profile=dict(before,generation=10,payload_hex=changed.hex(),crc32=zlib.crc32(changed))
+        self.write("active-before",before)
+        self.write("active-after",self.profile)
+        result=json.loads((self.dir/"result.json").read_bytes())
+        result.update(state="completed",steps=[dict(id=k,state="completed") for k in ("range","drive","rotor","verify")])
+        receipt=dict(accepted=True,base_generation=9,generation=10,reason="Map passed")
+        physical=dict(receipt,base=payload.hex(),proposed=changed.hex(),stored=changed.hex())
+        self.write("rotor-comparison",physical)
+        metrics=result["metrics"]
+        metrics.update(commissioning={"rotor":receipt},commissioning_basis={"build":"same-build"},selected_stage_sensor_conf=4,
+            drive_park={"state":"verified"},motor_model={"qualified_for_control":True},measurement_profiles={
+                key:[dict(drive_path="A5 direct PWM with released starts",restored=True,leases=1,
+                    generation=9,base_crc32=before["crc32"],crc32=before["crc32"])] for key in ("range","drive")})
+        metrics["device_readback"].update(generation=10,purpose="final")
+        self.write("result",result)
+        def model():
+            return resume.load(self.root,self.key,1,self.uid,self.profile,qualified_model=True)
+        self.assertTrue(model()["receipt"])
+        with self.assertRaises(ValueError): self.load()
+        self.write("rotor-comparison",dict(physical,base=changed.hex()))
+        with self.assertRaisesRegex(ValueError,"same saved profile"): model()
+        self.write("rotor-comparison",physical)
+        self.waves[21]["rotor"]+=1
+        self.samples(self.waves)
+        with self.assertRaisesRegex(ValueError,"fingerprint"): model()
+
     def test_legacy_starts_unknown_but_new_capture_keeps_and_rechecks_the_stationary_interval(self):
         legacy=self.load()
         self.assertNotEqual(int(legacy['repeats'][0][self.levels[0]][0]['requested_pwm']),0)

@@ -18,7 +18,30 @@ def sensor_configuration(metrics):
         metrics.get("selected_stage_sensor_conf")))
 
 
-def verify_setup(folder,result,node,profile,basis,sensor):
+def _direct_profile_chain(folder,result,before,after,stages):
+    """Only direct-PWM measurements survive later, receipted profile commits."""
+    from calibration_step_control import _profile_chain
+    if not stages or set(stages)-{"encoders","range","drive"}:
+        return False
+    metrics=result["metrics"]
+    if not _profile_chain(folder,metrics,before,after,result):
+        return False
+    sensor=read(folder,"sensor-profile.json") if (folder/"sensor-profile.json").is_file() else before
+    for stage in stages:
+        # Encoders precede a filter change; range and plant must have been
+        # measured under the selected sensor setting, after that commit.
+        condition=before if stage=="encoders" else sensor
+        records=metrics.get("measurement_profiles",{}).get(stage,[])
+        if not records or any(r.get("drive_path")!="A5 direct PWM with released starts"
+                or r.get("restored") is not True or type(r.get("leases")) is not int or r["leases"]<=0
+                or (r.get("generation"),r.get("base_crc32"),r.get("crc32"))!=
+                   (condition["generation"],condition["crc32"],condition["crc32"])
+                for r in records):
+            return False
+    return True
+
+
+def verify_setup(folder,result,node,profile,basis,sensor,*,chain_stages=()):
     metrics=result["metrics"]
     if (result.get("run_id")!=folder.name or result.get("uid")!=profile["uid"] or result.get("id")!=node
             or result.get("fixture")!="bare" or result.get("guided") is not True
@@ -27,11 +50,13 @@ def verify_setup(folder,result,node,profile,basis,sensor):
         raise ValueError("The recording does not verify this servo, firmware and configuration.")
     fields=("uid","generation","crc32","payload_hex")
     readback=metrics.get("device_readback",{})
+    before,after=(read(folder,name) for name in ("active-before.json","active-after.json"))
+    same_before=all(before.get(k)==profile[k] for k in fields)
     if (readback.get("purpose") not in (None,"final","after_interruption")
             or [readback.get(k) for k in ("torque","lock","alarm","generation")]!=[0,1,0,profile["generation"]]
             or zlib.crc32(bytes.fromhex(profile["payload_hex"]))!=profile["crc32"]
-            or any(any(stored.get(k)!=profile[k] for k in fields)
-                   for stored in (read(folder,"active-before.json"),read(folder,"active-after.json")))):
+            or any(after.get(k)!=profile[k] for k in fields)
+            or (not same_before and not _direct_profile_chain(folder,result,before,after,chain_stages))):
         raise ValueError("The recording does not verify release and the same saved profile.")
     if type(sensor) is not int or sensor!=sensor_configuration(metrics):
         raise ValueError("The recording does not verify the current output sensor settings.")

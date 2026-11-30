@@ -145,7 +145,8 @@ def _corroborate(run,folder,result,rows,confirmed,sensor):
         if (row.get("state") not in ("verified","completed","retained") or stage_failure(key,metrics)
                 or (key=="controller" and not _controller_proven(run,folder,metrics))):
             raise ValueError(f"{STAGES[key][0]} did not pass when measured again and supersedes its earlier result.")
-    local_evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor)
+    local_evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor,
+                                chain_stages=[row["id"] for row in checks])
     for row in checks:
         confirmed[row["id"]]=(folder,metrics)
 
@@ -340,6 +341,27 @@ def _latest_input(run,folders,key,sensor):
     raise ValueError(f"No verified {STAGES[key][0]} measurement is available for this servo configuration.")
 
 
+def _filter_encoder_basis(run,folder,metrics,sensor):
+    """Follow a physically qualified filter-only change back to its encoder setup."""
+    trial=metrics.get("as5600",{})
+    if trial.get("state")!="applied":
+        return run,sensor
+    from as5600_trial import HYST,decision
+    before=_read_record(folder,"active-before.json")
+    saved=_read_record(folder,"sensor-profile.json")
+    commit=trial.get("filter_commit",{})
+    baseline=trial.get("baseline_conf")
+    if (type(baseline) is not int or trial.get("trial_conf")!=sensor or sensor!=((baseline & ~HYST)|4)
+            or decision(trial.get("runs",[]))[0]!="qualified" or not commit.get("tx")
+            or commit.get("filter_only") is not True or trial.get("generation")!=saved["generation"]
+            or (commit.get("before_generation"),commit.get("before_crc32"),commit.get("crc32"))!=
+               (before["generation"],before["crc32"],saved["crc32"])):
+        raise ValueError("The changed sensor setting lacks its qualified filter-only comparison and commit.")
+    prior=copy.copy(run)
+    prior.active=before
+    return prior,baseline
+
+
 def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
     single=run.args.get("test_stage")
@@ -484,7 +506,8 @@ def require_prerequisites(run):
             # only read the current configuration. In both cases retain the source
             # of the actual earlier shaft movements for the subsequent Gains check.
             try:
-                encoder_parent,parent,row=_latest_input(run,candidates[candidates.index(folder)+1:],"encoders",sensor)
+                encoder_run,encoder_conf=_filter_encoder_basis(run,folder,metrics,sensor)
+                encoder_parent,parent,row=_latest_input(encoder_run,candidates[candidates.index(folder)+1:],"encoders",encoder_conf)
                 link=metrics.get("prerequisite_source",{}).get("stage_sources",{}).get("encoders")
                 trial=metrics.get("as5600",{})
                 read_only=trial.get("state")=="verified" and not trial.get("probes") and not trial.get("runs")
