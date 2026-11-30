@@ -1,5 +1,12 @@
 # Studio releases
 
+## 0.1.3 — 2026-11-30
+
+- Use measured forward and recoil travel when preparing a direct-PWM test; prefer an inward pulse near an acquisition boundary.
+- Keep original model evidence and use its measured overlap with the latest accepted PWM range for subsequent calculations.
+- Keep fresh calibration results separate from earlier runs and exclude manual load/clamp tests from the automatic sequence.
+- Align Overview controls, fit the angle chart automatically, and place the device control table below the device details.
+
 ## 0.1.2 — 2026-11-30
 
 - Start a new motor model with the latest accepted PWM range, without requiring it to match an older calibration.
