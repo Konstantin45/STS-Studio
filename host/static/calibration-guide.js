@@ -606,6 +606,17 @@ const CalibrationGuide = (() => {
       el('wizard-continue').hidden=item.step_mode!=='manual';
       el('wizard-continue').disabled=!waitingStep.can_continue || submittedStep===waitingStep.token;
     }
+    const prepared=(raw.metrics?.stage_preparation?.[s.id] || []).at(-1);
+    if (prepared) {
+      const failed=prepared.state==='failed' || prepared.first_arm?.state==='failed';
+      measurements.push(['Preparation',failed?'Stopped':prepared.state==='verified'?'Ready':'Preparing']);
+      if (Number.isFinite(prepared.requested_center) && Number.isFinite(prepared.achieved_reference))
+        measurements.push(['Starting angle',(prepared.achieved_reference*360/4096).toFixed(2)+'° · requested '+
+          (prepared.requested_center*360/4096).toFixed(2)+'°']);
+      if (Number.isFinite(prepared.quiet_ms)) measurements.push(['Both shafts at rest',Math.round(prepared.quiet_ms)+' ms']);
+      const reason=prepared.first_arm?.reason || prepared.reason;
+      if (failed && reason) measurements.push(['Preparation stopped',reason]);
+    }
     const list=el('wizard-facts'), facts=[...(s.facts || []),...measurements], factKey=JSON.stringify(facts);
     el('wizard-measurements').hidden=!facts.length;
     if(list.dataset.facts!==factKey) {

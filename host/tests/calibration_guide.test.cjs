@@ -11,6 +11,25 @@ const verifiedChecks=(...keys)=>Object.fromEntries(keys.map(k=>[k,['verified','R
 const preflightChecks=verifiedChecks('identity','range','guard');
 const encoderChecks=verifiedChecks('motor','output','moves');
 
+test('preparation shows the achieved resting angle without claiming the measurement passed',()=>{
+  const {render,el,stageButton,selectStage}=fixture();
+  const metrics={stage_preparation:{encoders:[{state:'verified',requested_center:2048,achieved_reference:2044,quiet_ms:408}]}};
+  const cal={guided:true,run_id:'prepare',current_stage:'encoders',metrics,steps:[
+    {id:'preflight',state:'completed',tasks:preflightChecks},{id:'encoders',state:'running',fraction:0}]};
+  render(cal,true);
+  const facts=()=>el('wizard-facts').children.map(n=>n.textContent).join('|');
+  assert.match(facts(),/Preparation\|Ready/);
+  assert.match(facts(),/179\.65°.*requested 180\.00°/);
+  assert.match(facts(),/Both shafts at rest\|408 ms/);
+  assert.equal(stageButton('Encoders').dataset.tone,'active');
+  assert.match(el('wizard-inspected').textContent,/0%/);
+  metrics.stage_preparation.encoders[0].first_arm={state:'failed',reason:'Motor sample did not advance.'};
+  render(cal,true);
+  assert.match(facts(),/Preparation\|Stopped/);
+  assert.match(facts(),/Motor sample did not advance/);
+  selectStage('Preflight');assert.doesNotMatch(facts(),/Starting angle|Both shafts at rest/);
+});
+
 function fixture() {
   const nodes = new Map(), calls = [];
   const element = () => ({
