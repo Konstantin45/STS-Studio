@@ -94,7 +94,7 @@ static int coefficients_ok(const uint8_t *p,unsigned size)
     if (size==OBSERVER_BYTES) {
         unsigned flags=p[7];
         const struct observer_parameters *o=(const void *)(p+MODEL_BYTES);
-        if(p[0]!=4 || flags>127 || o->reserved0 || o->reserved[0] || o->reserved[1] ||
+        if(p[0]!=4 || ((flags&PLANNER_VELOCITY) && (!p[1] || !(flags&MOTOR_POSITION))) || o->reserved0 || o->reserved[0] || o->reserved[1] ||
            ((flags&BACKLASH) && !(flags&OBSERVER)) ||
            ((flags&(OBSERVER|MODEL_FF)) && (!(flags&MOTOR_POSITION) || !o->damping16 || o->damping16>8192 ||
             !o->gain16 || !o->max_speed || o->max_speed>4095 || !o->low_pwm ||
@@ -206,7 +206,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
         /* Studio 0.2.4 accepts v2 profiles only with the original format tag.
          * Expose the newer writer separately until a v3 profile is active. */
-        out[36]=size==OBSERVER_BYTES?4:size==MODEL_BYTES?3:2;out[37]=127;
+        out[36]=size==OBSERVER_BYTES?4:size==MODEL_BYTES?3:2;out[37]=255;
         out[38]=127; /* Bit 6 advertises the schema-4 writer with a legacy profile active. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;

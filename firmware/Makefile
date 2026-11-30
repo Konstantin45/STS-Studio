@@ -20,7 +20,7 @@ CFLAGS += -fno-schedule-insns2 -fno-tree-sra
 LDFLAGS += -fno-schedule-insns2 -fno-tree-sra
 ELF_ENTRY_POINTS = adc_read_voltage dual_motor_sample dual_output_sample dual_protected_effort dual_watch \
     eeprom_page_load_defaults encoder_bus_init encoder_bus_output_sample encoder_capture_drive encoder_pwm_update encoder_read_complete \
-    encoder_start_read encoder_ticks kinematics_sample kinematics_watch_output overload_protect position_motion_guard \
+    encoder_start_read encoder_ticks kinematics_sample kinematics_watch_output overload_protect pid_output_apply position_motion_guard \
     position_pid_reset profile_poll ring_buf_obj_init servo_apply_baud servo_defaults_init servo_regs_load_eeprom \
     timer_tick_update uart_state_init update_temperature
 comma := ,

@@ -18,11 +18,13 @@ enum { CLOCK_HZ=6000000, MAX_GAP=CLOCK_HZ*3/2000, WARM_SAMPLES=16 };
  * cap in tens of PWM units */
 static uint8_t config[5]={0,6,12,5,12};
 static uint8_t map_percent,boot_percent;
+static uint32_t planner_at;
+static int planner_speed16;
 static const int8_t *rotor_map;
 static int8_t map_pwm;
 static uint8_t warm, fault, alarm_at_trip, have_output, regulating;
 static uint32_t motor_at, output_at, previous_control;
-static int32_t velocity16, target16, integral256, candidate;
+static int32_t velocity16, velocity_remainder, target16, integral256, integral_remainder, candidate;
 /* Relative motor position in MT6701 ticks, anchored to the native output frame. */
 enum { TICKS_PER_OUTPUT_COUNT=4*345 };
 static const uint8_t *options;
@@ -59,6 +61,16 @@ static int limit(int32_t x, int32_t cap)
 static int timed(int rate, uint32_t ticks, unsigned divisor)
 {
     return scaled_divide((int64_t)rate*ticks,divisor);
+}
+/* The planner advances in 1/10000 native output count. Its final
+ * fractional step can be nonzero while its internal speed is already zero. */
+void dual_planner_increment(int32_t increment)
+{
+    if (!(features&PLANNER_VELOCITY)) return;
+    uint32_t now=encoder_ticks(), elapsed=now-planner_at;
+    planner_at=now;
+    planner_speed16=regulating && elapsed>=CLOCK_HZ/4000 && elapsed<=MAX_GAP
+        ? limit(increment,100000)*9600/(int)elapsed : 0;
 }
 static int qualified_sample(void)
 {
@@ -150,8 +162,9 @@ static int preview_ff(uint32_t elapsed)
 static void reset_loop(void)
 {
     regulating=0;
+    planner_speed16=0;
     rotor_gap=reference_error=reference_speed=bias_time=bias_rate256=saturated=velocity_feedforward=0;
-    integral256=0;
+    integral256=integral_remainder=0;
     candidate=0;
     map_pwm=0;
     target16=0;
@@ -173,7 +186,7 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
     uint32_t epoch=profile_epoch;
     motor_at=now;
     if (interval<500 || interval>MAX_GAP || delta<=-7800 || delta>=7800) {
-        velocity16=0;
+        velocity16=velocity_remainder=0;
         warm=0;
         if (config[0] && servo_regs_arr[SR_OPERATING_MODE]==0 &&
             servo_regs_arr[SR_TORQUE_ENABLE]==1) trip(1);
@@ -182,7 +195,9 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
     /* 16 * (4096 / 16384) * 6 MHz / 345 = 69565.2.
      * One eighth per motor sample gives about 4 ms of smoothing at 2 kHz. */
     int32_t instant=delta*69565/(int32_t)interval;
-    velocity16+=(instant-velocity16)/8;
+    int filtered=instant-velocity16+velocity_remainder;
+    velocity16+=filtered/8;
+    velocity_remainder=filtered%8;
     if (warm<WARM_SAMPLES) ++warm;
     if (!regulating || !(features&1)) return;
     if (!dual_active() || servo_regs_arr[SR_TORQUE_ENABLE]!=1) { reset_loop(); return; }
@@ -200,6 +215,7 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
         observer.v=velocity16*16;
         observer.domain=qualified_sample();
     }
+    if(now-planner_at>MAX_GAP)planner_speed16=0;
     int error16=16*reference_error-motor_position16+bias_time/(CLOCK_HZ/16);
     int effort=velocity_effort(error16,interval);
     ++motor_controls;
@@ -425,7 +441,7 @@ static int velocity_effort(int error16,uint32_t elapsed)
     uint32_t speed=(servo_regs_arr[46] | (servo_regs_arr[47]<<8)) & 0x7fff;
     if (!(servo_regs_arr[SR_CONFIG]&4)) speed*=50;
     if (!speed || speed>4095) speed=4095;
-    target16=limit(error16*config[1]+observer.takeup16,(int32_t)speed*16);
+    target16=limit(error16*config[1]+observer.takeup16+planner_speed16,(int32_t)speed*16);
     int polarity=servo_regs_arr[SR_CONFIG]&128 ? -1 : 1;
     int v=polarity*((features&OBSERVER)?observer.v/16:velocity16);
     int speed_error=target16-v;
@@ -453,9 +469,16 @@ static int velocity_effort(int error16,uint32_t elapsed)
     int u=model_effort(proportional+integral256/256,v/16)+feedforward;
     if(features&MODEL_FF)u+=qualified_ff(u,cap);
     if ((u<cap || speed_error<0) && (u>-cap || speed_error>0)) {
-        int32_t di=scaled_divide((int64_t)speed_error*config[3]*elapsed,375000);
+        /* Accumulate fractions below one Q8 PWM step in either direction. */
+        int64_t area=(int64_t)speed_error*config[3]*elapsed+integral_remainder;
+        int32_t di=scaled_divide(area,375000);
         integral256=limit(integral256+di,cap*256);
-    }
+        /* The signed remainder always fits; the low-word subtraction also
+         * works when the numerator spans multiple words. */
+        integral_remainder=(int32_t)((uint32_t)area-(uint32_t)di*375000u);
+        if ((integral256==cap*256 && integral_remainder>0) ||
+            (integral256==-cap*256 && integral_remainder<0)) integral_remainder=0;
+    } else integral_remainder=0;
     int effort=model_effort(proportional+integral256/256,v/16)+feedforward;
     if(features&MODEL_FF) {
         int base=limit(effort,cap);

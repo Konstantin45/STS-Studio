@@ -4,7 +4,7 @@
 
 enum { PROFILE_BYTES = 264, PRECISION_BYTES = 272, MODEL_BYTES = 424, OBSERVER_BYTES = 446, PROFILE_CHUNK = 32 };
 enum { MOTOR_POSITION = 1, DIRECTIONAL_FF = 2, OUTPUT_MAP = 4, DRIVE_MODEL = 8,
-       OBSERVER = 16, MODEL_FF = 32, BACKLASH = 64 };
+       OBSERVER = 16, MODEL_FF = 32, BACKLASH = 64, PLANNER_VELOCITY = 128 };
 struct observer_parameters {
     uint16_t damping16, gain16, max_speed, slack256;
     uint8_t low_pwm, high_pwm, reserved0, ff_limit, threshold, takeup_speed, reserved[2];

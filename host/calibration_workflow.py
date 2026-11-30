@@ -737,7 +737,8 @@ class Run:
         self.drive_model=result
         if any(self.active.get(key) for key in PRECISION_STAGES[:2]):
             from calibration.precision import identify_drive_features
-            proposals=identify_drive_features(result,*repeats,motor_period_s=self.drive_periods[0])
+            proposals=identify_drive_features(result,*repeats,motor_period_s=self.drive_periods[0],
+                carry_velocity_fraction=bool(self.session.devices.get(self.node,{}).get("planner_velocity")))
             self.metrics["precision_identification"]=dict(proposals=proposals,uid=self.uid,run_id=self.id,
                 basis=self.metrics.get("commissioning_basis"),source_generation=self.active["generation"])
             _save(self.directory/"precision-identification.json",self.metrics["precision_identification"])

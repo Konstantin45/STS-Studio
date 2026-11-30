@@ -293,7 +293,7 @@ function render() {
   const model = report?.parameters.observer_model;
   for (const [name, bit, calibrated] of [
     ['observer', 16, model?.kx_q15], ['trajectory', 32, model?.feedforward_limit_pwm],
-    ['backlash', 64, model?.slack_q8]
+    ['backlash', 64, model?.slack_q8], ['planner', 128, report?.parameters.mode===1]
   ]) {
     $('precision-' + name).hidden = !(precisionMask & bit);
     $('tune-' + name).disabled = !calibrated;
@@ -322,7 +322,7 @@ function render() {
         'drive-model': Number(p.drive_compensation || 0),
         observer: Number(p.observer || 0),
         trajectory: Number(p.trajectory_feedforward || 0),
-        backlash: Number(p.backlash || 0)
+        backlash: Number(p.backlash || 0), planner: Number(p.planner_velocity || 0)
       }))
         $('tune-' + key).value = value;
     }
@@ -881,10 +881,14 @@ $('tune-form').onsubmit = async (e) => {
   ].map((k, i) => Number($('tune-' + k).value) / (i === 3 ? 10 : 1));
   if (ControllerSettings.section() === 'precision' && report.precision_mask) {
     const val = (key) => Number($('tune-' + key).value);
+    if ((report.precision_mask & 128) && val('planner') && bytes[0]<4) {
+      bytes.push(...Array(446-bytes.length).fill(0));
+      bytes[0]=4;
+    }
     let flags = val('bias') | (val('ff') << 1);
     if (bytes[0] >= 3) flags |= (val('output-model') << 2) | (val('drive-model') << 3);
     if (bytes[0] === 4)
-      flags |= (val('observer') << 4) | (val('trajectory') << 5) | (val('backlash') << 6);
+      flags |= (val('observer') << 4) | (val('trajectory') << 5) | (val('backlash') << 6) | (val('planner') << 7);
     flags &= report.precision_mask;
     const tail = [val('bias-limit'), val('bias-rate'), val('ff-positive') * 64, val('ff-negative') * 64, val('ff-limit')];
     if (bytes[0] >= 2 || flags || tail.some((n) => n !== 0)) {

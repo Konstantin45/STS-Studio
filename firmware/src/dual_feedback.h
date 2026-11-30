@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 
+void dual_planner_increment(int32_t increment);
 void dual_motor_sample(uint32_t now, int delta, uint32_t interval);
 void dual_output_sample(uint32_t now);
 void dual_watch(uint32_t now);

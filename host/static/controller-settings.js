@@ -70,7 +70,7 @@ const ControllerSettings = (() => {
       for (const [bit,label,key] of [[1,'Motor position and output bias','motor_position'],[2,'Velocity feedforward','velocity_feedforward'],
         [4,'Output-angle correction','output_correction'],[8,'Motor drive model','drive_compensation'],
         [16,'Motion observer','observer'],[32,'Trajectory feedforward','trajectory_feedforward'],
-        [64,'Reversal compensation','backlash']]) {
+        [64,'Reversal compensation','backlash'],[128,'Planner velocity in speed target','planner_velocity']]) {
         const val=!(supported&bit) ? 'Unavailable on this firmware' : !p ? 'Status unavailable' :
           p.active_flags&bit ? 'Regulating' : p.configured_flags&bit ? 'Enabled · inactive' : 'Off';
         rows.push([label,val]);

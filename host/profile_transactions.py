@@ -12,7 +12,8 @@ EXTENDED_SIZE = SIZE + 8
 MODEL_SIZE = 424
 OBSERVER_MODEL = struct.Struct("<4H8B3H")
 SIZES = {1: SIZE, 2: EXTENDED_SIZE, 3: MODEL_SIZE, 4: MODEL_SIZE + OBSERVER_MODEL.size}
-FEATURE_MASKS = {1: 0, 2: 3, 3: 15, 4: 127}
+PLANNER_VELOCITY = 128
+FEATURE_MASKS = {1: 0, 2: 3, 3: 15, 4: 255}
 MODEL_FIELDS = ("decay_q4", "input_gain_q4", "speed_limit_counts_s", "slack_q8", "pwm_min",
                 "pwm_max", "reserved_gain", "feedforward_limit_pwm", "force_threshold_pwm",
                 "takeup_rate_counts_s", "reserved0", "reserved1", "kx_q15", "kv_q8", "kd_q1")
@@ -71,6 +72,8 @@ def validate(payload):
 
 def validate_precision_model(payload):
     flags = payload[7]
+    if flags & PLANNER_VELOCITY and (not payload[1] or not flags & 1):
+        raise ValueError("Planner velocity requires the Dual motor-position controller.")
     decay, gain, speed, slack, low, high, unused, ff_limit, threshold, rate, r0, r1, kx, kv, kd = OBSERVER_MODEL.unpack_from(payload, MODEL_SIZE)
     if r0 or r1 or unused:
         raise ValueError("Reserved observer profile bytes must be zero.")
@@ -84,6 +87,19 @@ def validate_precision_model(payload):
         raise ValueError("Trajectory feedforward requires a calibrated limit. Disable velocity feedforward first.")
     if flags & 64 and not (1 <= slack <= 2048 and 1 <= threshold <= min(60, high) and 1 <= rate <= 32):
         raise ValueError("Backlash correction requires a measured clearance, effort threshold and take-up rate.")
+
+
+def with_planner_velocity(payload, enabled=True):
+    validate(payload)
+    if not enabled and payload[0]<4:
+        return bytes(payload)
+    result=bytearray(convert(payload,4))
+    if enabled:
+        result[7]|=PLANNER_VELOCITY
+    else:
+        result[7]&=~PLANNER_VELOCITY
+    validate(result)
+    return bytes(result)
 
 
 def with_precision_feature(payload, key, parameters):
@@ -168,6 +184,7 @@ def _parameters(payload):
                       drive_emf_q20=int.from_bytes(payload[418:420], 'little'),
                       drive_speed_limit=int.from_bytes(payload[420:422], 'little'))
     if payload[0] == 4:
+        params["planner_velocity"] = bool(payload[7] & PLANNER_VELOCITY)
         params.update({name: bool(payload[7] & bit) for name, (bit, _) in PRECISION_FEATURES.items()})
         params["observer_model"] = {k: v for k, v in zip(MODEL_FIELDS, OBSERVER_MODEL.unpack_from(payload, MODEL_SIZE))
                                     if not k.startswith("reserved")}

@@ -47,6 +47,27 @@ def read_banks(payload, flags=127, schema=2, mask=3, encoder_support=0):
 
 
 class ProfileSchemaTests(unittest.TestCase):
+    def test_planner_velocity_capability_profile_conversion_and_legacy_rejection(self):
+        baseline=bytearray(extended())
+        baseline[1]=1
+        new=profiles.with_planner_velocity(bytes(baseline))
+        self.assertEqual((new[0],len(new),new[7]),(4,446,baseline[7]|128))
+        self.assertEqual(new[8:272],baseline[8:272])
+        self.assertTrue(profiles._parameters(new)["planner_velocity"])
+        self.assertEqual(profiles.with_planner_velocity(new,False)[7],baseline[7])
+        self.assertEqual(profiles.with_planner_velocity(bytes(baseline),False),baseline)
+        for mode,flags in [(0,1),(1,0)]:
+            invalid=bytearray(new)
+            invalid[1],invalid[7]=mode,flags|128
+            with self.assertRaisesRegex(ValueError,"Dual motor-position"):
+                profiles.validate(invalid)
+        for mask,compatible in [(127,False),(255,True)]:
+            read=read_banks(baseline,127,2,mask,64)
+            with patch.object(profiles,"read_registers",side_effect=read):
+                info=profiles._read(object(),1)
+                self.assertEqual(info["planner_velocity"],compatible)
+                self.assertEqual(bool(info["precision_mask"]&128),compatible)
+
     def test_model_gains_and_independent_feedforward_round_trip(self):
         base = bytearray(extended())
         base[7] = 1

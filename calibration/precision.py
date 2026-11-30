@@ -162,7 +162,7 @@ def _fit_plant(parts):
     return int(aq), int(bq)
 
 
-def _observer(parts, a, b, gains, low, high, vmax, motor_dt):
+def _observer(parts, a, b, gains, low, high, vmax, motor_dt, carry_velocity_fraction=False):
     """Use the GD32 integer update. Only genuine observations apply an innovation."""
     from .kalman import device_step, trunc_div
 
@@ -178,6 +178,7 @@ def _observer(parts, a, b, gains, low, high, vmax, motor_dt):
             mt = np.rint((pos - pos[0]) * 1380).astype(int).tolist()
             state = (0, 0, 0)
             velocity16 = 0
+            remainder = 0
             edge = 0
             for i in range(1, len(t)):
                 start, end = t[i - 1], t[i]
@@ -189,8 +190,12 @@ def _observer(parts, a, b, gains, low, high, vmax, motor_dt):
                 # Combine the stock 1/8 smoothing using the captured mean speed.
                 native = dt <= 1.5 * native_period
                 if native:
-                    velocity16 += trunc_div(instant - velocity16, 8)
+                    residual = instant - velocity16 + remainder
+                    step = trunc_div(residual, 8)
+                    velocity16 += step
+                    remainder = residual - 8 * step if carry_velocity_fraction else 0
                 else:
+                    remainder = 0  # Missing MT updates prevent reconstructing their exact fractional carry.
                     velocity16 += math.trunc(
                         (instant - velocity16) * (-math.expm1(math.log(7 / 8) * dt / native_period))
                     )
@@ -284,7 +289,7 @@ def _measured_speed_limit(segments):
     return min(4095, int(min(max(limits[sign]) for sign in (-1, 1))))
 
 
-def _design_observer(parts, a, b, noise, base, levels, motor_dt, evidence):
+def _design_observer(parts, a, b, noise, base, levels, motor_dt, evidence, carry_velocity_fraction=False):
     # Imperfect acceleration and irregular acquisition also affect the position
     # residual in motion. Keep this training-derived design allowance separate
     # from the stationary sensor variance. Never assign it to sensor noise.
@@ -309,7 +314,7 @@ def _design_observer(parts, a, b, noise, base, levels, motor_dt, evidence):
             stab = stable_intervals(a, gains)
             row["stability"] = stab
             checks = _bands(
-                _observer(parts, a, b, gains, levels[0], levels[-1], base["speed_limit_counts_s"], motor_dt),
+                _observer(parts, a, b, gains, levels[0], levels[-1], base["speed_limit_counts_s"], motor_dt, carry_velocity_fraction),
                 levels,
             )
             worst = max(z["candidate_rmse"] / max(1e-12, z["baseline_rmse"]) for z in checks)
@@ -326,7 +331,7 @@ def _design_observer(parts, a, b, noise, base, levels, motor_dt, evidence):
     return best[1]
 
 
-def identify_drive_features(model, training, validation, *, motor_period_s=0.0005):
+def identify_drive_features(model, training, validation, *, motor_period_s=0.0005, carry_velocity_fraction=False):
     """Calculate quantized candidates without changing the servo. Both still require physical comparison."""
     try:
         if (
@@ -389,8 +394,8 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
             resid = timed[:, 2] + a * timed[:, 3] - b * timed[:, 1]
             noise = process_noise(train, np.c_[timed[:, 4:6], resid])
             evidence["noise"] = noise
-            gains = _design_observer(train, a, b, noise, base, levels, motor_period_s, evidence)
-            checks = _bands(_observer(test, a, b, gains, levels[0], levels[-1], vmax, motor_period_s), levels)
+            gains = _design_observer(train, a, b, noise, base, levels, motor_period_s, evidence, carry_velocity_fraction)
+            checks = _bands(_observer(test, a, b, gains, levels[0], levels[-1], vmax, motor_period_s, carry_velocity_fraction), levels)
             evidence["bands"] = checks
             if all(r["candidate_rmse"] < r["baseline_rmse"] for r in checks):
                 observer.update(

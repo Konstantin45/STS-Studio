@@ -420,7 +420,7 @@ fill(501,advanced)
 assert request(3,501)[3]==0 and request(4,501)[3]==0
 call('profile_boot')
 caps=bank(0xa2,40)
-assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,127,127))
+assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,255,127))
 assert bank(0xb8,16)==advanced[-16:] and bank(0xa8,24)[:6]==b'MP\x01\x00\x03\x00'
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 
@@ -1425,14 +1425,14 @@ assert start_profile(1560,0,factory)[3]==0
 fill(1560,factory)
 assert request(3,1560)[3]==0 and request(4,1560)[3]==0
 assert prepare_model(1561,models)==0 and request(7,1561)[3]==0
-assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,127,127))
+assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,255,127))
 call('motion_stop')
 assert bank(0xa8,24)[4]==0  # preview unwinds even before commit
 assert request(4,1561)[3]==0
 reset_as_board(False)
 m.mem_write(sr+5,b'\1')
 caps=bank(0xa2,40)
-assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,127,127))
+assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,255,127))
 assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==models
 assert call('reg_read',0xbe,scratch,1)==0xffffffff
 def expect_model(u,v):
@@ -1601,7 +1601,7 @@ call('motion_stop')
 assert bank(0xa8,24)[4]==rotor_incumbent[7] and request(4,1820)[3]==0
 reset_as_board(False)
 m.mem_write(sr+5,b'\1')
-assert bank(0xa2,40)[32:34]==struct.pack('<H',446) and bank(0xa2,40)[36:39]==bytes((4,127,127))
+assert bank(0xa2,40)[32:34]==struct.pack('<H',446) and bank(0xa2,40)[36:39]==bytes((4,255,127))
 assert b''.join(bank(0xb0+o//32,min(32,446-o)) for o in range(0,446,32))==observed
 
 def observation():
@@ -1743,3 +1743,97 @@ call('pwm_apply_output',symbols['timer_ctrl_arr'],75,1)
 assert getword(0x48000018)==0 and getword(0x48000028)==0x40
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 print('Compiled schema 4 passed signed observer, predicted acceleration/braking, gradual backlash reversals, domain exit, PWM caps, preview/reboot/rollback and legacy preservation.')
+
+# Exercise the shipped ARM controller at a constant one-count/s velocity error.
+output=observe_output
+# Integer area remains measurable even when one sample is below a Q8 PWM step.
+def signed_reg(address):
+    return struct.unpack('<i',m.mem_read(address,4))[0]
+
+def numeric_start(kp=1,ki=7):
+    setup_precision(500)
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+    m.mem_write(scratch,bytes((68,1,1,kp,1,ki,12,0)))
+    assert call('reg_write',0xa0,scratch,8)==8
+    m.mem_write(sr+40,b'\1')
+    output(500,500)
+
+# Use an existing ordinary motor-position profile; no observer feedback or PWM FF.
+plain=bytearray(observed);plain[7]=1
+assert prepare_model(1900,plain)==0 and request(7,1900)[3]==0
+for direction in (1,-1):
+    numeric_start()
+    word(pid+12,100)                         # Pause slow output trim during the isolated test.
+    for i in range(60):
+        output(500,500+direction);acquisition()
+    integral=struct.unpack_from('<i',dual_state(),28)[0]
+    assert integral==direction*(60*16*7*3000//375000),(direction,integral)
+    # Equal opposite error cancels both whole and substep contributions.
+    for i in range(60):
+        output(500,500-direction);acquisition()
+    assert struct.unpack_from('<i',dual_state(),28)[0]==0
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+    assert signed_reg(symbols['integral_remainder'])==0
+    # An invalid interval restarts a continuous speed measurement at zero.
+    call('dual_motor_sample',tick,0,300)
+    for delta in [direction]*80+[0]*40:
+        acquisition(delta)
+        if delta: plateau=struct.unpack_from('<i',dual_state(),12)[0]
+    assert plateau==direction*(69565//3000)
+    assert struct.unpack_from('<i',dual_state(),12)[0]==0
+assert request(5,1900)[3]==0
+
+# Feed physical native planner increments into the motor-position speed target.
+# The motor/output position errors are held at zero to isolate the reference.
+for chunk,flags in enumerate((1,129,129|32)):
+    image=bytearray(observed);image[7]=flags;tx=1901+chunk
+    assert prepare_model(tx,image)==0 and request(7,tx)[3]==0
+    for sign in (-1,1):
+        tick=0xffffffff-70*3000-12000
+        numeric_start()
+        # The actual 64-bit native reference crosses zero during the trajectory.
+        start=-sign*500;end=sign*1025
+        word(pc+44,1);word(pc+36,0);im=bytearray(44)
+        struct.pack_into('<i',im,16,375)
+        struct.pack_into('<qq',im,24,start,end)
+        m.mem_write(pid,bytes(im));m.mem_write(sr+46,struct.pack('<H',256))
+        sequence=[]
+        for n in range(8):
+            dt=(6000,4500,7500,6000)[n%4]
+            previous_tick=tick
+            tick=(tick+dt)&0xffffffff
+            if n==2: assert tick<previous_tick
+            word(symbols['cycles'],tick);word(symbols['origin_counter'],0);set_time(tick)
+            before=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+            call('position_motion_guard',pid)
+            after=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+            output(500,500);call('dual_motor_sample',tick,0,3000)
+            actual=struct.unpack_from('<i',dual_state(),16)[0]
+            expected=0 if flags==1 or n==0 else int((after-before)*9600/dt)
+            assert actual==expected,(sign,flags,n,before,after,actual,expected)
+            sequence.append(after-before)
+        assert sequence==[sign*375]*4+[sign*25,0,0,0],sequence
+        # Restart the actual native trapezoidal planner and compare every slope,
+        # including acceleration and the clamp on the *total* speed request.
+        m.mem_write(sr+46,struct.pack('<H',5))
+        im=bytearray(44);struct.pack_into('<iii',im,8,20,0,300)
+        struct.pack_into('<qq',im,24,0,sign*10000)
+        m.mem_write(pid,bytes(im));increments=[]
+        for n in range(8):
+            tick=(tick+6000)&0xffffffff
+            word(symbols['cycles'],tick);set_time(tick)
+            before=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+            call('position_motion_guard',pid)
+            increment=struct.unpack('<q',m.mem_read(pid+24,8))[0]-before
+            increments.append(increment);output(500,500);call('dual_motor_sample',tick,0,3000)
+            want=0 if flags==1 else max(-80,min(80,int(increment*9600/6000)))
+            assert struct.unpack_from('<i',dual_state(),16)[0]==want
+        assert len(set(increments))>=3 and max(map(abs,increments))>50,increments
+        # Fresh shaft observations alone cannot revive a stale planner update.
+        for _ in range(3): acquisition();output(500,500)
+        acquisition()
+        assert struct.unpack_from('<i',dual_state(),16)[0]==0 and dual_state()[9]==0
+        m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+        assert struct.unpack_from('<i',dual_state(),16)[0]==0
+    assert request(5,tx)[3]==0
+print('Compiled ARM preserved signed substep PI area, converged velocity IIR to zero, and added the signed native planner increment once at reversals, fractional endpoints and rest.')

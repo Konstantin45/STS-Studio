@@ -391,160 +391,37 @@ clear_stall:
     }
 }
 
-void pid_output_apply(uint8_t *param)
+static uint16_t telemetry_word(int32_t value)
 {
-    int32_t *p = (int32_t *)param;
-
-    /* === Present Load (servo_regs_arr[0x3A]) === */
-    /* Check sign by calling pid_scale_output */
-    volatile int32_t check = pid_scale_output(p, (int32_t)(int16_t)p[1]);
-    uint16_t load;
-    if (check >= 0) {
-        /* Positive: call again, just truncate */
-        volatile int32_t val = pid_scale_output(p, (int32_t)(int16_t)p[1]);
-        load = (uint16_t)val;
-    } else {
-        /* Negative: call again, apply sign-magnitude */
-        volatile int32_t val = pid_scale_output(p, (int32_t)(int16_t)p[1]);
-        int32_t neg = -val;
-        uint32_t tmp = ~((uint32_t)neg << 17);
-        tmp = ~(tmp >> 17);
-        load = (uint16_t)tmp;
-    }
-    *(uint16_t *)(servo_regs_arr + SR_PRESENT_LOAD_LO) = load;
-
-    /* === Present Speed (servo_regs_arr[0x3C]) === */
-    int16_t spd_raw = *(int16_t *)((uint8_t *)p + 6);
-    uint16_t speed;
-    if (spd_raw < 0) {
-        speed = ((uint16_t)(-spd_raw)) | PWM_GOAL_SIGN_BIT;
-    } else {
-        speed = (uint16_t)spd_raw;
-    }
-    *(uint16_t *)(servo_regs_arr + SR_PRESENT_SPD_LO) = speed;
-
-    /* Initialize punch divisor if zero */
-    if (servo_regs_arr[SR_PUNCH_DIVISOR] == 0) {
-        servo_regs_arr[SR_PUNCH_DIVISOR] = 1;
-    }
-
-    /* === Present Position (servo_regs_arr[0x38]) === */
-    uint8_t mode = servo_regs_arr[SR_OPERATING_MODE];
-    if (mode == 3) {
-        /* Multi-turn mode: (p[0] - p[2]) / divisor */
-        int32_t diff = p[0] - p[2];
-        int32_t val = diff / (int32_t)(uint32_t)servo_regs_arr[SR_PUNCH_DIVISOR];
-        if (val >= (int32_t)0x7FFE) val = (int32_t)0x7FFE;
-        int32_t min_val = (int32_t)0xFFFF8002;
-        if (val < min_val) val = min_val;
-        if (val < 0) {
-            uint32_t uval = (uint32_t)(-val);
-            uval = ~(uval << 17);
-            uval = ~(uval >> 17);
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_POS_LO) = (uint16_t)uval;
-        } else {
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_POS_LO) = (uint16_t)val;
-        }
-    } else {
-        uint8_t config = servo_regs_arr[SR_CONFIG];
-        if ((config & 0x10) == 0) {
-            /* 12-bit position mode */
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_POS_LO) = position_to_12bit(encoder_ctrl_arr, p[2]);
-        } else {
-            /* Extended mode: p[2] / divisor with sign-magnitude */
-            int32_t val2 = p[2];
-            /* Check sign first via initial divide, then divide again */
-            volatile int32_t quotient = val2 / (int32_t)(uint32_t)servo_regs_arr[SR_PUNCH_DIVISOR];
-            int32_t divided = quotient;
-            if (divided < 0) {
-                uint32_t uval = (uint32_t)(-divided);
-                uval = ~(uval << 17);
-                uval = ~(uval >> 17);
-                *(uint16_t *)(servo_regs_arr + SR_PRESENT_POS_LO) = (uint16_t)uval;
-            } else {
-                *(uint16_t *)(servo_regs_arr + SR_PRESENT_POS_LO) = (uint16_t)divided;
-            }
-        }
-    }
-
-    /* === Present Velocity (servo_regs_arr[0x45]) === */
-    {
-        int32_t vel_val = (int32_t)(int16_t)p[5];
-        if (vel_val < 0) {
-            uint32_t uval = (uint32_t)(-vel_val);
-            uval = ~(uval << 17);
-            uval = ~(uval >> 17);
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_VEL_LO) = (uint16_t)uval;
-        } else {
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_VEL_LO) = (uint16_t)vel_val;
-        }
-    }
-
-    /* === Present Goal (servo_regs_arr[0x43]) === */
-    mode = servo_regs_arr[SR_OPERATING_MODE];
-    if (mode == 3) {
-        /* Multi-turn mode: 3 separate divides for clamp checks. */
-        int32_t raw = p[3];
-        int32_t div1 = raw / (int32_t)(uint32_t)servo_regs_arr[SR_PUNCH_DIVISOR];
-        int32_t min_val = (int32_t)0xFFFF8002;
-        if (div1 < min_val) {
-            uint32_t uval = (uint32_t)(-min_val);
-            uval = ~(uval << 17);
-            uval = ~(uval >> 17);
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = (uint16_t)uval;
-        } else {
-            int32_t div2 = raw / (int32_t)(uint32_t)servo_regs_arr[SR_PUNCH_DIVISOR];
-            if (div2 > (int32_t)0x7FFE) {
-                *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = 0x7FFE;
-            } else {
-                int32_t div3 = raw / (int32_t)(uint32_t)servo_regs_arr[SR_PUNCH_DIVISOR];
-                if (div3 < 0) {
-                    uint32_t uval = (uint32_t)(-div3);
-                    uval = ~(uval << 17);
-                    uval = ~(uval >> 17);
-                    *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = (uint16_t)uval;
-                } else {
-                    *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = (uint16_t)div3;
-                }
-            }
-        }
-    } else {
-        uint8_t config = servo_regs_arr[SR_CONFIG];
-        if ((config & 0x10) == 0) {
-            /* 12-bit mode */
-            *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = position_to_12bit(encoder_ctrl_arr, p[3]);
-        } else {
-            /* Extended mode: p[3] / divisor with sign-magnitude */
-            int32_t val = p[3];
-            volatile int32_t quotient = val / (int32_t)(uint32_t)servo_regs_arr[SR_PUNCH_DIVISOR];
-            int32_t divided = quotient;
-            if (divided < 0) {
-                uint32_t uval = (uint32_t)(-divided);
-                uval = ~(uval << 17);
-                uval = ~(uval >> 17);
-                *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = (uint16_t)uval;
-            } else {
-                *(uint16_t *)(servo_regs_arr + SR_PRESENT_GOAL_LO) = (uint16_t)divided;
-            }
-        }
-    }
-
-    /* === Present Output (servo_regs_arr[0x47]) === */
-    volatile int32_t out_check = pid_scale_output(p, (int32_t)(int16_t)p[4]);
-    uint16_t out;
-    if (out_check >= 0) {
-        volatile int32_t oval = pid_scale_output(p, (int32_t)(int16_t)p[4]);
-        out = (uint16_t)oval;
-    } else {
-        volatile int32_t oval = pid_scale_output(p, (int32_t)(int16_t)p[4]);
-        int32_t neg = -oval;
-        uint32_t tmp = ~((uint32_t)neg << 17);
-        tmp = ~(tmp >> 17);
-        out = (uint16_t)tmp;
-    }
-    *(uint16_t *)(servo_regs_arr + SR_PRESENT_OUT_LO) = out;
+    return value<0 ? (uint16_t)(0x8000u | (0u-(uint32_t)value)) : (uint16_t)value;
 }
 
+static uint16_t telemetry_position(int32_t value, int32_t zero, int divisor)
+{
+    if (servo_regs_arr[SR_OPERATING_MODE]==3) {
+        value=(int32_t)((uint32_t)value-(uint32_t)zero)/divisor;
+        if (value < -32766) value=-32766;
+        if (value > 32766) value=32766;
+    } else if (servo_regs_arr[SR_CONFIG]&0x10) {
+        value/=divisor;
+    } else return position_to_12bit(encoder_ctrl_arr,value);
+    return telemetry_word(value);
+}
+
+void pid_output_apply(uint8_t *param)
+{
+    int32_t *p=(int32_t *)param;
+    int divisor=servo_regs_arr[SR_PUNCH_DIVISOR];
+    if (!divisor) servo_regs_arr[SR_PUNCH_DIVISOR]=divisor=1;
+    *(uint16_t *)(servo_regs_arr+SR_PRESENT_LOAD_LO)=telemetry_word(pid_scale_output(p,(int16_t)p[1]));
+    int speed=*(int16_t *)(param+6);
+    *(uint16_t *)(servo_regs_arr+SR_PRESENT_SPD_LO)=speed<0 ? -speed | PWM_GOAL_SIGN_BIT : speed;
+    int multi=servo_regs_arr[SR_OPERATING_MODE]==3;
+    *(uint16_t *)(servo_regs_arr+SR_PRESENT_POS_LO)=telemetry_position(multi?p[0]:p[2],multi?p[2]:0,divisor);
+    *(uint16_t *)(servo_regs_arr+SR_PRESENT_VEL_LO)=telemetry_word((int16_t)p[5]);
+    *(uint16_t *)(servo_regs_arr+SR_PRESENT_GOAL_LO)=telemetry_position(p[3],0,divisor);
+    *(uint16_t *)(servo_regs_arr+SR_PRESENT_OUT_LO)=telemetry_word(pid_scale_output(p,(int16_t)p[4]));
+}
 
 /* ================================================================
  * Position motion profile guard (original at 0x08003178).
@@ -575,7 +452,9 @@ void position_motion_guard(uint8_t *state)
 {
     if (servo_regs[SR_TORQUE_ENABLE] != 1) return;
     int32_t *s = (int32_t *)state;
+    uint32_t before=(uint32_t)s[6];
     int64_t delta=position_planner_step(s), integrator;
+    dual_planner_increment((int32_t)((uint32_t)s[6]-before));
 
     /* Compute output position from integrator (64-bit divide) */
     int32_t punch_div = *(int32_t *)(pwm_ctrl_arr + PWM_PUNCH_DIV);

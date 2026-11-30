@@ -135,10 +135,10 @@ def profile_support(description):
         schema = 4
     elif schema == 2 and description[38] & 16:
         schema = 3
-    mask = description[37] & {1: 0, 2: 3, 3: 15, 4: 127}[schema]
+    mask = description[37] & {1: 0, 2: 3, 3: 15, 4: 255}[schema]
     return dict(profile_bytes=size, max_profile_schema=schema, precision_mask=mask,
                 output_correction=bool(mask & 4), drive_compensation=bool(mask & 8),
-                observer=bool(mask & 16), trajectory_feedforward=bool(mask & 32), backlash=bool(mask & 64),
+                planner_velocity=bool(mask & 128), observer=bool(mask & 16), trajectory_feedforward=bool(mask & 32), backlash=bool(mask & 64),
                 as5600_diagnostics=bool(description[38] & 8), loaded_output_sweep=bool(description[38] & 32))
 
 
