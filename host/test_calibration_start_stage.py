@@ -701,6 +701,10 @@ class SelectedStageTests(unittest.TestCase):
         from rotor_acquisition import measurement_gains
         from test_profile_schemas import extended
         model=dict(measured_motor(),status="fitted",qualified_for_control=True,improved=11,levels=11)
+        # This mocked fit must cover the same duties as prepare_drive_range;
+        # the real fit rejects validation levels outside its measured schedule.
+        model["qualified_pwm"]=[45,60]
+        model["validation"]=[dict(model["validation"][0],level=level) for level in range(45,61)]
         periods=(.0005,.001)
         captures=[]
         def modern_preflight(run):
