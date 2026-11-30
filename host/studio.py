@@ -244,7 +244,58 @@ class Session:
         self.updater.start()
         return {"job": job}
 
+    def state(self, args):
+        flow = calibration()
+        run = flow.status(self) if flow else {"state":"unavailable"}
+        with self.lock:
+            finished = run.get("state") in ("completed","rejected","failed","stopped")
+            if (finished and self.view=="calibration" and run.get("run_id") and
+                    not (flow and flow.busy(self)) and
+                    self.last_charted_run!=run["run_id"] and self.analysis.get("state")!="running" and
+                    (self.selected is None or self.devices.get(self.selected,{}).get("uid")==run.get("uid"))):
+                import calibration_replay
+                try:
+                    calibration_replay.execute(self,"archive_open",{"run_id":run["run_id"]},session_file().parent/"calibrations")
+                except ValueError:
+                    pass  # A run that stopped before writing a result has no archive.
+                self.last_charted_run=run["run_id"]
+            analysis = self.analysis
+            token = [analysis.get("run_id"), analysis.get("state")]
+            live = self.view=="calibration" and flow and flow.busy(self)
+            if analysis and (args.get("known_analysis")==token or (live and not args.get("include_analysis"))):
+                analysis = {k:analysis[k] for k in ("run_id","state","method","error","archive") if k in analysis}
+                analysis["deferred"] = True
+            if live and args.get("compact"):
+                run = {k:v for k,v in run.items() if k!="metrics"}
+            return dict(
+                source=self.source,
+                routed_moves=True,
+                actual_output_turns=self.actual_output_turns(),
+                relative_turn_moves=True,
+                name=self.name,
+                view=self.view,
+                port=self.port_name,
+                baud=self.baud,
+                devices=list(self.devices.values()),
+                selected=self.selected,
+                scanning=len(self.scanning),
+                error=self.error,
+                details=self.details,
+                revision=self.revision,
+                profile=self.profile,
+                registers=self.registers,
+                overview=self.overview if self.overview.get("id")==self.selected else {},
+                joint=self.joint,
+                maintenance=self.maintenance,
+                analysis=analysis,
+                calibration=run,
+                trace=self.trace.view(0 if live and args.get("compact") else 2048,
+                                      last_seconds=30 if args.get("chart_window") else None),
+            )
+
     def run(self, command, args):
+        if command == "state":
+            return self.state(args)
         if command == "ports":
             # Opening the workspace refreshes OS discovery even during calibration.
             # Listing port names does not use the selected serial connection.
@@ -265,51 +316,6 @@ class Session:
                                       include_stage_results=True)}
         with self.lock:
             flow = calibration()
-            if command == "state":
-                run = flow.status(self) if flow else {"state":"unavailable"}
-                finished = run.get("state") in ("completed","rejected","failed","stopped")
-                if (finished and self.view=="calibration" and run.get("run_id") and
-                        self.last_charted_run!=run["run_id"] and self.analysis.get("state")!="running" and
-                        (self.selected is None or self.devices.get(self.selected,{}).get("uid")==run.get("uid"))):
-                    import calibration_replay
-                    try:
-                        calibration_replay.execute(self,"archive_open",{"run_id":run["run_id"]},session_file().parent/"calibrations")
-                    except ValueError:
-                        pass  # A run that stopped before writing a result has no archive.
-                    self.last_charted_run=run["run_id"]
-                analysis = self.analysis
-                token = [analysis.get("run_id"), analysis.get("state")]
-                live = self.view=="calibration" and flow and flow.busy(self)
-                if analysis and (args.get("known_analysis")==token or (live and not args.get("include_analysis"))):
-                    analysis = {k:analysis[k] for k in ("run_id","state","method","error","archive") if k in analysis}
-                    analysis["deferred"] = True
-                if live and args.get("compact"):
-                    run = {k:v for k,v in run.items() if k!="metrics"}
-                return dict(
-                    source=self.source,
-                    routed_moves=True,
-                    actual_output_turns=self.actual_output_turns(),
-                    relative_turn_moves=True,
-                    name=self.name,
-                    view=self.view,
-                    port=self.port_name,
-                    baud=self.baud,
-                    devices=list(self.devices.values()),
-                    selected=self.selected,
-                    scanning=len(self.scanning),
-                    error=self.error,
-                    details=self.details,
-                    revision=self.revision,
-                    profile=self.profile,
-                    registers=self.registers,
-                    overview=self.overview if self.overview.get("id")==self.selected else {},
-                    joint=self.joint,
-                    maintenance=self.maintenance,
-                    analysis=analysis,
-                    calibration=run,
-                    trace=self.trace.view(0 if live and args.get("compact") else 2048,
-                                          last_seconds=30 if args.get("chart_window") else None),
-                )
             if command == "view":
                 name = args.get("name")
                 if name == "control":

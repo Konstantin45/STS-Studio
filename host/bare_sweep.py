@@ -95,6 +95,7 @@ def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_lim
 
 
 class BareSweep(LoadedOutputSweep):
+    defer_sample_archive = True
     # Read the bias override along with token, sequence and state in one A5.
     position_status_size = 33
     next_start = None
@@ -198,6 +199,7 @@ class BareSweep(LoadedOutputSweep):
                 self.endpoint.update(accepted=False,error=str(error))
             raise
         finally:
+            self.flush_samples()
             if self.endpoint is not None:
                 if exc[1] is not None:
                     self.endpoint.update(accepted=False,error=str(exc[1]))

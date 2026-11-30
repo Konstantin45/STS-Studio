@@ -55,20 +55,27 @@ def status(session):
         return {"state":"idle","wizard_plan":list(planned_steps(True).values()),"test_plans":test_plans}
     with session.lock:
         result=run.view.copy()
-        result.update(test_plans=test_plans, prerequisite_source=calibration_history.reuse_record(run.metrics),
-                      history_context=calibration_history.context(run.metrics, result.get("uid"), getattr(run, "active", None)))
-        if run.guide:
+        # Capture only references and bounded live buffers while the serial
+        # owner is excluded. Evidence formatting can import analysis modules.
+        metrics=run.metrics.copy()
+        active=getattr(run,"active",None)
+        guided=bool(run.guide)
+        stage=run.stage
+        if guided:
             result.update(run.guide.snapshot())
-            _add_guided_evidence(result,run.metrics,archived=result["state"]!="running")
             if result.get("waiting_operator") or result.get("waiting_step"):
                 result["remaining_s"]=None
-        else:
-            result.update(wizard_evidence.individual(run.stage,run.metrics,archived=result["state"]!="running"))
         if result["state"]=="running" and run.plot_points:
             result["live_plot"]=dict(run_id=run.id,stage=run.view["phase"],label=run.plot_label,
                 clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
                 points=list(run.plot_points))
-        return result
+    result.update(test_plans=test_plans, prerequisite_source=calibration_history.reuse_record(metrics),
+                  history_context=calibration_history.context(metrics, result.get("uid"), active))
+    if guided:
+        _add_guided_evidence(result,metrics,archived=result["state"]!="running")
+    else:
+        result.update(wizard_evidence.individual(stage,metrics,archived=result["state"]!="running"))
+    return result
 
 
 def busy(session):

@@ -1,5 +1,6 @@
 """Serial owner for one addressed, servo-timed and travel-bounded calibration session."""
 import csv
+from collections import deque
 import secrets
 import struct
 import time
@@ -42,6 +43,10 @@ class InsufficientPulseRoom(ValueError):
 class PositionLeaseExpired(ValueError):
     """The device's own position lease expired; another run must use a fresh ARM."""
 
+    def __init__(self, message, event=None):
+        super().__init__(message)
+        self.event = event
+
 
 class ReturnSampleGap(ValueError):
     """A gap in the acquired waveform prevents scoring this return pair."""
@@ -56,6 +61,7 @@ class EndpointNotSettled(ValueError):
 class Motion:
     position_status_size = 32
     release_on_entry = False
+    defer_sample_archive = False
 
     def __init__(self, run, stream):
         self.run = run
@@ -66,6 +72,11 @@ class Motion:
         self.seq = 0
         self.armed = False
         self.writer = csv.writer(stream)
+        self.sample_rows = []
+        self.archive_deferred = False
+        self.sample_timings = deque(maxlen=16)
+        self.last_observe_timing = None
+        self.read_lock_timing = None
         self.errors = None
         self.last_renewal = 0
         self.snapshot_host_times = None
@@ -121,6 +132,9 @@ class Motion:
             self.check_stop_owner=True
         if self.last_snapshot is not None:
             event["last_sample"]=self.last_snapshot.copy()
+        event["recent_sample_host_timings"]=list(self.sample_timings)
+        if self.last_observe_timing is not None:
+            event["last_observe_host_timing"]=self.last_observe_timing.copy()
         if hasattr(self.run,"metrics"):
             self.run.metrics.setdefault("motion_guard_events",[]).append(event)
         return summary,event
@@ -133,9 +147,12 @@ class Motion:
             raise Cancelled("Calibration was stopped")
 
     def read(self, address, length):
+        requested=perf_counter_ns()
         with self.session.lock:
+            acquired=perf_counter_ns()
             self.check()
             if address == 0xA1 and length == 70:
+                self.read_lock_timing=dict(read_lock_requested_ns=requested,read_lock_acquired_ns=acquired)
                 sent = perf_counter_ns()
                 raw = device.read_calibration_snapshot(self.port, self.node)
                 self.snapshot_host_times = (sent, perf_counter_ns())
@@ -266,10 +283,16 @@ class Motion:
                                               lease_ms=lease,**timing,status_hex=status.hex(),error=error))
 
     def _command(self, packet, expected_state):
+        lock_requested=perf_counter_ns()
         with self.session.lock:
+            lock_acquired=perf_counter_ns()
             self.check()
             issued=time.monotonic()
-            status=self._exchange_guard(packet)
+            try:
+                status=self._exchange_guard(packet)
+            finally:
+                if self.guard_io is not None:
+                    self.guard_io.update(command_lock_requested_ns=lock_requested,command_lock_acquired_ns=lock_acquired)
             request_ns=self.guard_io["host_write_start_ns"]
         if len(status)!=32:
             detail,_=self._guard_event(status,"command",packet=packet,request_ns=request_ns)
@@ -282,7 +305,7 @@ class Motion:
                 if expected_state == 3 and event.get("deadline_kind")=="command":
                     raise PulseExpired(f"The servo released the motor at the PWM pulse deadline ({detail}).")
                 if expected_state == 2 and packet[:1] == b"\x04" and event.get("deadline_kind")=="command":
-                    raise PositionLeaseExpired(f"The position keepalive expired ({detail}).")
+                    raise PositionLeaseExpired(f"The position keepalive expired ({detail}).",event)
             if magic==b"SM\x01" and expected_state==1 and result==6:
                 dual = self.read(0xA0, 40)
                 if dual[:3] == b"DF\x01" and dual[9]:
@@ -322,6 +345,7 @@ class Motion:
             pending=None
         # An ARM acknowledgement can be lost after the servo accepts it.
         self.armed=True
+        self.archive_deferred=True
         try:
             status=self._command(struct.pack("<BI12sHHB",1,self.token,bytes.fromhex(self.run.uid),
                                              self.run.lo,self.run.hi,self.run.cap),1)
@@ -339,12 +363,16 @@ class Motion:
         except BaseException:
             # A rejected ARM can belong to another caller. STOP is a device-wide
             # emergency release, so resolve ambiguous acceptance by token first.
-            with self.session.lock:
-                if self.port is self.session.serial:
-                    current=device.read_registers(self.port,self.node,0xa5,32)
-                    self.armed=(current[:3]==b"SM\1" and int.from_bytes(current[4:8],"little")==self.token)
-                    if self.armed:
-                        self.release()
+            try:
+                with self.session.lock:
+                    if self.port is self.session.serial:
+                        current=device.read_registers(self.port,self.node,0xa5,32)
+                        self.armed=(current[:3]==b"SM\1" and int.from_bytes(current[4:8],"little")==self.token)
+                        if self.armed:
+                            self.release()
+            finally:
+                # Python does not call __exit__ when __enter__ raises.
+                self.flush_samples()
             raise
 
     def release(self):
@@ -370,6 +398,8 @@ class Motion:
         try:
             self.release()
         finally:
+            if not self.defer_sample_archive:
+                self.flush_samples()
             if self.pulse_timings and getattr(self.run,"directory",None):
                 path=self.run.directory/"a5-pulse-timing.csv"
                 # A physical lease has ended. Keep disk writes out of the sampling window.
@@ -380,11 +410,25 @@ class Motion:
                     writer.writerows(self.pulse_timings)
                 self.pulse_timings.clear()
 
-    def sample(self, label, goal, duty):
-        raw=self.read(0xa1,70)
-        return self.record(raw,label,goal,duty)
+    def flush_samples(self):
+        """Persist the complete lease after its time-sensitive observations end."""
+        self.archive_deferred=False
+        if not self.sample_rows:
+            return
+        started=perf_counter_ns()
+        self.writer.writerows(self.sample_rows)
+        count=len(self.sample_rows)
+        self.sample_rows.clear()
+        self.run.metrics.setdefault("sample_archive_writes",[]).append(dict(
+            segment=self.segment,rows=count,host_start_ns=started,host_end_ns=perf_counter_ns()))
 
-    def record(self, raw, label, goal, duty, passive=False):
+    def sample(self, label, goal, duty):
+        sample_start=perf_counter_ns()
+        raw=self.read(0xa1,70)
+        return self.record(raw,label,goal,duty,sample_started_ns=sample_start)
+
+    def record(self, raw, label, goal, duty, passive=False, *, sample_started_ns=None):
+        sample_start=perf_counter_ns() if sample_started_ns is None else sample_started_ns
         row,errors=device.decode_snapshot(raw)
         if raw[:4]!=b"DS\2\0" or (not passive and any((row[0]-t)&0xffffffff > 60_000 for t in (row[1],row[3]))):
             raise ValueError("Stale device-time shaft measurement")
@@ -416,7 +460,15 @@ class Motion:
         rec.update(host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
                    motor_sample_count=motor_sample,output_sample_count=output_sample,
                    motor_errors=errors["motor_errors"],output_errors=errors["output_errors"])
-        self.writer.writerow([label,goal,duty,*rec.values()])
+        # writerow can block when a text buffer reaches the filesystem. Keep
+        # the complete lease in memory, including its immediate released rest.
+        if self.archive_deferred:
+            if len(self.sample_rows)>=32768:
+                raise ValueError("Calibration lease exceeded its bounded sample archive.")
+            self.sample_rows.append([label,goal,duty,*rec.values()])
+        else:
+            self.writer.writerow([label,goal,duty,*rec.values()])
+        buffered=perf_counter_ns()
         if not passive and previous_errors is not None and errors!=previous_errors:
             raise ValueError(f"Encoder acquisition error counters changed during {label} at device tick {tick}: "
                              f"{previous_errors} to {errors}.")
@@ -428,10 +480,16 @@ class Motion:
             self.run.metrics["last_travel_failure"]=detail
             raise ValueError(f"{issue} Measured {native}, canonical {canonical}, local reference {relative}, "
                              f"guard [{self.run.lo}, {self.run.hi}], device tick {tick}.")
+        publish_requested=perf_counter_ns()
         with self.session.lock:
+            publish_acquired=perf_counter_ns()
             self.session.trace.append(row, output_zero=self.run.output_zero if common else (self.raw_origin-self.origin) % 4096)
             self.session.details=errors
             self.run.plot_sample(label,row,native,goal,pwm)
+        self.sample_timings.append(dict(segment=label,tick=tick,host_sample_start_ns=sample_start,
+            **(self.read_lock_timing or {}),host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
+            host_buffered_ns=buffered,publish_lock_requested_ns=publish_requested,
+            publish_lock_acquired_ns=publish_acquired,host_sample_end_ns=perf_counter_ns()))
         return rec
 
     def move(self, goal, speed, label, observe=None, *, settling_extension_s=0, output_comparison_distance=None,
@@ -474,7 +532,11 @@ class Motion:
                 raise ValueError("Output acquisition time reversed during a matched return")
             rows.append(row)
             if observe is not None:
-                observe(row)
+                started=perf_counter_ns()
+                try:
+                    observe(row)
+                finally:
+                    self.last_observe_timing=dict(tick=row["tick"],host_start_ns=started,host_end_ns=perf_counter_ns())
             if self.release_on_entry and self.settled(rows,goal):
                 endpoint_verified=True
                 break
@@ -496,7 +558,7 @@ class Motion:
             detail,event=self._guard_event(status[:32],"position end",request_ns=request_ns)
             if (event.get("token")==self.token and event["sequence"]==self.seq and event["result"]==0
                     and event["state"]==4 and event["reason"]==2 and event.get("deadline_kind")=="command"):
-                raise PositionLeaseExpired(f"The servo released its position lease during {label} ({detail}).")
+                raise PositionLeaseExpired(f"The servo released its position lease during {label} ({detail}).",event)
             raise ValueError(f"Servo stopped before the end of {label} ({detail}).")
         if self.position_status_size==33 and status[32]!=1:
             raise ValueError(f"The motor-position sweep lease was inactive at the end of {label}.")

@@ -470,6 +470,9 @@ class DriveLaunchTests(unittest.TestCase):
         guard.run=run
         guard.session=SimpleNamespace(lock=threading.RLock(),trace=Mock())
         guard.writer=Mock()
+        guard.archive_deferred=False
+        guard.sample_timings=[]
+        guard.read_lock_timing=None
         guard.origin=1727  # earlier R56
         guard.raw_origin=1816  # first DS2, four real counts further along
         guard.snapshot_host_times=None
@@ -494,6 +497,9 @@ class DriveLaunchTests(unittest.TestCase):
         guard.run=SimpleNamespace(lo=0,hi=100,plot_sample=Mock())
         guard.session=SimpleNamespace(lock=threading.RLock(),trace=Mock())
         guard.writer=Mock()
+        guard.archive_deferred=False
+        guard.sample_timings=[]
+        guard.read_lock_timing=None
         guard.origin=guard.raw_origin=20
         guard.snapshot_host_times=None
         guard.errors=None
