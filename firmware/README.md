@@ -20,6 +20,35 @@ The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
 
+## Trajectory-directed rotor friction in 0.4.6
+
+The directional Coulomb term now follows the signed native trajectory speed,
+including when optional planner-velocity or velocity-feedforward features are
+disabled. A stopped trajectory retains phase-dependent force compensation but
+does not switch full friction compensation merely because the inner position
+error crosses zero. The requested/measured direction agreement, PI integrator,
+backlash takeup target, PWM/current limits and release paths are unchanged.
+
+This matches the reference direction in ServoProject: `DCServo.cpp` passes
+trajectory `velRef` to `applyForceCompensations`; a zero `velRef` selects zero
+friction direction. The existing board-specific measured-velocity agreement
+with a one-count/s tolerance remains unchanged. See the pinned
+[upstream call and compensation method](https://github.com/adamb314/ServoProject/blob/7a80c914be54e71f6d608ed3854188e269883d7c/ArduinoSketch/src/Control/DCServo.cpp#L281).
+
+Compiled ARM regressions cover stationary and moving references independently
+of position-error sign, both polarities in the legacy path, sub-count/s native
+reference signs, opposite measured velocity, and release/native reset. Two
+six-second sensor replays include 900 motor ticks of repeated reversal while
+the AS5600 changes only one code, with planner velocity enabled and disabled.
+They verify the compensation algebra; they do not simulate the mechanical
+plant or establish physical holding stability. In particular, fractional
+output-map correction and the slow quantized output-bias loop need their own
+long physical holding check.
+
+Code and initialized data occupy 26,612 of 26,624 application bytes with GCC
+13.2.1. Firmware 0.4.5 remains an immutable release; DS3 compatibility and the
+acquisition/release protections are retained.
+
 ## Timestamped published planner in 0.4.5
 
 READ 0xA1 with length 72 returns `DS 03 00`: the DS2 fields at their original

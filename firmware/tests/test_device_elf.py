@@ -342,9 +342,12 @@ def map_config(percent):
     m.mem_write(scratch,bytes([68,1,1,6,12,5,12,percent]))
     return call('reg_write',0xa0,scratch,8)
 def pwm32(n):return n if n<2**31 else n-2**32
-def mapped_at(angle,goal,polarity=0):
+def mapped_at(angle,goal,polarity=0,trajectory=None):
     m.mem_write(sr+18,bytes([4|polarity]))
     m.mem_write(symbols['previous_motor'],struct.pack('<H',angle))
+    # The moving-map cases provide a real reference direction independently
+    # from position error; trajectory=0 explicitly exercises holding.
+    word(symbols['pid_state_arr']+12,((goal-500)*100 if trajectory is None else trajectory)&0xffffffff)
     got=pwm32(call('dual_position_output',500,goal))
     d=mapped_detail()
     return got, int.from_bytes(d[37:38],'little',signed=True)
@@ -363,6 +366,16 @@ assert mapped_at(0,490)[1]==1
 assert mapped_at(0,500)[1]==-17
 assert abs(mapped_at(16383,510)[1]-mapped_at(0,510)[1])<=1
 assert mapped_at(0,490,128)[1]==35
+assert mapped_at(0,510,trajectory=0)[1]==-17
+assert mapped_at(0,490,trajectory=0)[1]==-17
+assert mapped_at(0,490,trajectory=1)[1]==-35
+assert mapped_at(0,510,trajectory=-1)[1]==1
+assert mapped_at(0,510,128,trajectory=0)[1]==17
+saved_velocity=getword(symbols['velocity16'])
+for planned,velocity,wanted in ((1,-17,-17),(1,-16,-35),(-1,17,-17),(-1,16,1)):
+    word(symbols['velocity16'],velocity&0xffffffff)
+    assert mapped_at(0,500,trajectory=planned)[1]==wanted,(planned,velocity)
+word(symbols['velocity16'],saved_velocity)
 m.mem_write(sr+48,struct.pack('<H',12))
 assert abs(mapped_at(0,510)[0])<=12
 m.mem_write(sr+40,bytes([0])); assert call('dual_position_output',500,510)==0 and mapped_detail()[37]==0
@@ -1881,3 +1894,49 @@ for sign in (-1,1):
     m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
 assert request(5,1960)[3]==0
 print('Both perfect 6-count/s rotor trajectories retained the proper signed velocity through each native goal code and reached zero at the whole-count endpoint.')
+
+# A stationary reference can coexist with real sub-output-count rotor motion
+# and AS changing one code. Replay that measured failure *shape* for six seconds;
+# this is not a simulated mechanical plant or proof of physical stability.
+# Force compensation must remain active while position error crosses zero, and
+# must never switch the complete Coulomb term at a stopped native trajectory.
+import math
+for flags in (1,129):
+    image=bytearray(observed);image[7]=flags;image[6]=100
+    image[8:264]=bytes((3,32))*128
+    tx=2000+flags
+    assert prepare_model(tx,image)==0 and request(7,tx)[3]==0
+    setup_precision(500)
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+    m.mem_write(scratch,bytes((68,1,1,6,12,5,12,100)))
+    assert call('reg_write',0xa0,scratch,8)==8
+    m.mem_write(sr+40,b'\1');output(500,500)
+    word(pid+12,0)
+    previous=0;targets=set();measured=[];outputs=[]
+    for n in range(12000):
+        rotor=round(450*math.sin(2*math.pi*n/2600))
+        if not n%2:
+            actual=500+int(rotor>420)
+            output(actual,500)
+            outputs.append(actual)
+        acquisition(rotor-previous);previous=rotor
+        if not n%40:
+            frame=mapped_detail()
+            assert frame[9]==0 and int.from_bytes(frame[37:38],'little',signed=True)==-3,(flags,n,frame)
+            target=struct.unpack_from('<i',frame,16)[0]
+            targets.add((target>0)-(target<0))
+            measured.append(rotor)
+            assert abs(applied())<=120
+    assert {-1,1}<=targets and max(measured)-min(measured)>850
+    assert max(outputs)-min(outputs)==1
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+    assert mapped_detail()[37]==0
+    # A stale nonzero reference cannot energize a released controller; the
+    # native restart resets its speed before the next regulated trajectory.
+    word(pid+12,100)
+    output(500,501);acquisition()
+    assert mapped_detail()[37]==0 and m.mem_read(sr+40,1)==b'\0'
+    assert call('dual_protected_effort',75)==0
+    word(pc+44,1);call('position_pid_reset',pid)
+    assert getword(pid+12)==0 and request(5,tx)[3]==0
+print('Six-second ARM holds preserved force-only compensation during 900-tick MT reversals and one-code AS changes, with planner velocity both disabled and enabled.')

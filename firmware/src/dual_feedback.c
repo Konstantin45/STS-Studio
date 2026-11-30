@@ -457,9 +457,11 @@ static int velocity_effort(int error16,uint32_t elapsed)
     if (map_percent) {
         /* Match the requested and observed direction. The velocity estimator's
          * residual at rest is below one output count/s. */
-        int direction=0;
-        if (target16>0 && v>=-16) direction=polarity;
-        if (target16<0 && v<=16) direction=-polarity;
+        /* Follow the trajectory sign even without velocity feedforward.
+         * Holding-position corrections must not switch full Coulomb friction. */
+        int direction=0, planned=*(int32_t *)(pid_state_arr+12);
+        if (planned>0 && v>=-16) direction=polarity;
+        if (planned<0 && v<=16) direction=-polarity;
         feedforward=polarity*rotor_effort(encoder_motor_angle(),direction);
     }
     map_pwm=(int8_t)-feedforward;

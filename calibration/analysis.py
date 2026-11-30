@@ -406,6 +406,7 @@ PLANNER_VELOCITY_BUILDS = {
     "33d124aca680155b1b8522965d856895",  # 0.4.3 serializes lease transitions and restoration.
     "a51454e528693b57426664ac25b44935",  # 0.4.4 bounds acquisition recovery and preview work.
     "69996f4fdd7df871f4e5715fcad907c6",  # 0.4.5 adds a timed published-planner snapshot.
+    "6d06e282b8116a2a241d9c503cd715df",  # 0.4.6 directs Coulomb friction by the native trajectory.
 }
 LOW_RATE_PLANNER_BUILDS = {
     "cab22bceb3c260b8e5d4934c8c343fee",  # 0.3.5 honors low rates during a guarded MOVE.
