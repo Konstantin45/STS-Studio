@@ -49,6 +49,14 @@ class TrialReportTests(unittest.TestCase):
             self.assertIsNone(stage_report("drive",dict(motor_model=dict(validation_bands=bands))))
         self.assertIsNone(stage_report("controller",dict(commissioning=None)))
 
+    def test_rejected_range_still_shows_observations_without_naming_a_working_limit(self):
+        probes=[dict(level=level,physical_sign=1,working=level==55) for level in (40,45,50,55)]
+        result=stage_report("range",dict(drive_range=dict(state="rejected",working_pwm=None,probes=probes)))
+        self.assertEqual([r[0] for r in result["rows"]],[[f"{n}% PWM","Tested"] for n in ("4.5","5","5.5")])
+        self.assertEqual(result["rows"][-1][1][0],"No readings")
+        self.assertEqual(result["rows"][-1][2][0],"1/1 sustained")
+        self.assertIn("No working range",result["note"])
+
     def test_fallback_settings_and_latest_outcome_remain_distinct(self):
         first=matched("controller",self.receipt,0)
         latest=matched("controller",dict(self.receipt,accepted=True,stored=self.candidate),0)

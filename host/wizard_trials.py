@@ -80,19 +80,26 @@ def stage_report(key,metrics):
             if isinstance(p,dict) and _number(p.get("level")) and p.get("physical_sign") in (-1,1) and type(p.get("working")) is bool:
                 levels.setdefault(p["level"],{1:[],-1:[]})[p["physical_sign"]].append(p["working"])
         selected=data.get("working_pwm",[])
-        if not isinstance(selected,(list,tuple)) or len(selected)!=2 or not all(_number(n) for n in selected) or not levels:
+        qualified=(isinstance(selected,(list,tuple)) and len(selected)==2 and
+                   all(_number(n) for n in selected))
+        if not levels or (not qualified and data.get("state") not in ("rejected","inconclusive")):
             return None
         rows=[]
-        # Detailed graphs retain the full search. The table shows the qualified range boundaries.
-        for level in dict.fromkeys(selected):
+        # A stopped search still has useful measured starts, but no accepted boundaries.
+        shown=dict.fromkeys(selected) if qualified else sorted(levels)[-3:]
+        for level in shown:
             if level not in levels:
                 continue
-            cells=[[f"{level/10:g}% PWM","Lower limit" if level==selected[0] else "Upper limit"]]
+            label=("Lower limit" if level==selected[0] else "Upper limit") if qualified else "Tested"
+            cells=[[f"{level/10:g}% PWM",label]]
             for sign in (-1,1):
                 starts=levels[level][sign]
                 cells.append([f"{sum(starts)}/{len(starts)} sustained" if starts else "No readings",""])
             rows.append(cells)
-        return dict(title="Usable drive range",note="Starts from rest at the selected limits. The graph shows the tested levels.",
+        title="Usable drive range" if qualified else "Starts recorded before the search stopped"
+        note=("Starts from rest at the selected limits. The graph shows the tested levels." if qualified else
+              "Highest tested levels. The count shows how many starts produced sustained motion. No working range was confirmed.")
+        return dict(title=title,note=note,
                     columns=["Drive level","Decreasing","Increasing"],rows=rows) if rows else None
     if key=="drive":
         bands=(metrics.get("motor_model") or {}).get("validation_bands") or []
