@@ -137,6 +137,10 @@ class ProfileModelsTests(unittest.TestCase):
     def test_every_motion_segment_releases_and_interruption_restores_small_range(self):
         with tempfile.TemporaryDirectory() as folder:
             run=SimpleNamespace(center=2161,lo=2129,hi=2193,directory=Path(folder),check=Mock(),progress=Mock())
+            run.start_port=object()
+            run.node=1
+            run.session=SimpleNamespace(lock=nullcontext(),serial=run.start_port,selected=1)
+            self.enterContext(patch.object(models.device,"read_registers",return_value=bytes(16)+struct.pack("<H",2161)))
             guard=Mock()
             run.arm=lambda:nullcontext(guard)
             def move(goal,speed,label,*,settling_extension_s):
@@ -174,6 +178,49 @@ class ProfileModelsTests(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError,'expired'):
                 models._collect_revolutions(run)
             self.assertEqual((run.lo,run.hi),(2129,2193))
+
+    def test_full_turn_enters_at_released_native_position_and_returns_to_working_center(self):
+        from guided_calibration import working_arc
+
+        for position in (0, 1, 16, 4052, 4080, 4090, 4095):
+            with self.subTest(position=position), tempfile.TemporaryDirectory() as folder:
+                center,radius = working_arc(position,0,4095)
+                port = object()
+                run = SimpleNamespace(center=center, lo=center-radius, hi=center+radius, node=1, start_port=port,
+                    session=SimpleNamespace(serial=port, selected=1, lock=nullcontext()), directory=Path(folder),
+                    check=Mock(), progress=Mock(), stream=object())
+                actual = position
+                goals = []
+                guard = Mock()
+                def move(goal, *args, **kwargs):
+                    nonlocal actual
+                    self.assertLessEqual(run.lo, min(actual, goal))
+                    self.assertGreaterEqual(run.hi, max(actual, goal))
+                    self.assertLessEqual(run.hi-run.lo, 256)
+                    self.assertLessEqual(abs(goal-actual), 224)
+                    actual = goal
+                    goals.append(goal)
+                    return [dict(tick=100, motor_tick=98, rotor=122, output_tick=95, output_raw=goal)]
+                guard.move.side_effect = move
+                with patch("bare_sweep.BareSweep", return_value=nullcontext(guard)), patch.object(
+                        models.device, "read_registers", return_value=bytes(16)+struct.pack("<H",position)) as read:
+                    train, holdout = models._collect_revolutions(run, motor_reference=True)
+                read.assert_called_once_with(port,1,40,18)
+                self.assertEqual(goals[0], next(models._waypoints(position,4))[1])
+                self.assertEqual(actual, center)
+                self.assertEqual((run.lo, run.hi), (center-radius, center+radius))
+                for records in (train, holdout):
+                    self.assertEqual({r["leg"] for r in records}, {"ascending", "descending"})
+
+    def test_full_turn_refuses_unverified_entry_before_arming(self):
+        port = object()
+        run = SimpleNamespace(center=100, lo=68, hi=132, start_port=port, node=1,
+            session=SimpleNamespace(serial=port, selected=1, lock=nullcontext()), check=Mock(), arm=Mock())
+        for reading in (b"", b"\\1"+bytes(15)+struct.pack("<H",100), bytes(16)+struct.pack("<H",133)):
+            with self.subTest(reading=reading), patch.object(models.device, "read_registers", return_value=reading):
+                with self.assertRaisesRegex(ValueError,"released servo|outside the prepared range"):
+                    models._collect_revolutions(run)
+                run.arm.assert_not_called()
 
     def test_output_model_matches_raw_phase_sign_and_quarter_count_quantization(self):
         def capture(repeat):

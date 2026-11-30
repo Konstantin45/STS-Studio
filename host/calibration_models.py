@@ -162,7 +162,18 @@ def _waypoints(start, end):
 
 
 def _collect_revolutions(run, *, motor_reference=False):
-    start = run.center
+    with run.session.lock:
+        run.check()
+        port = run.session.serial
+        if port is None or port is not run.start_port or run.session.selected != run.node:
+            raise ValueError("Output mapping lost the prepared servo connection.")
+        # The native position and torque status come from one addressed read.
+        state = device.read_registers(port, run.node, 40, 18)
+        if len(state) != 18 or state[0] != 0:
+            raise ValueError("Output mapping needs a fresh position from the released servo.")
+        start = int.from_bytes(state[16:18], "little")
+        if not run.lo <= start <= run.hi:
+            raise ValueError(f"Released output {start} is outside the prepared range {run.lo} to {run.hi}.")
     train, validation = [], []
     fields = ('repeat','leg','tick','motor_tick','rotor','output_tick','output_raw')
     with (run.directory/'output-map-records.csv').open('x',newline='',encoding='utf8') as file:
@@ -171,7 +182,7 @@ def _collect_revolutions(run, *, motor_reference=False):
         # Both endpoints sit inside the native travel envelope. Four traversals
         # cover >359 degrees, with an independent pair of legs for validation.
         path = ((4,None,None), (4091,train,'ascending'), (4,train,'descending'),
-                (4091,validation,'ascending'), (4,validation,'descending'), (start,None,None))
+                (4091,validation,'ascending'), (4,validation,'descending'), (run.center,None,None))
         old_lo, old_hi = run.lo, run.hi
         previous_errors = None
         try:
