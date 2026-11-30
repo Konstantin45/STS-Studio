@@ -13,7 +13,7 @@ from itertools import groupby
 from statistics import median
 
 from calibration_replay import plot, series
-from guided_calibration import STAGES, completion_message
+from guided_calibration import STAGES, completion_message, stage_warnings
 from profile_transactions import validate
 from wizard_tasks import fixed_tasks, measured, return_pairs
 
@@ -41,7 +41,7 @@ def _stage_results(result, fixed_ceiling=None):
         if key in STAGES and state in ("completed", "verified", "retained", "warning", "rejected",
                                        "inconclusive", "stopped", "failed"):
             rows[key] = dict(state=state, detail=detail[:320] if isinstance(detail, str) else "")
-            warnings=metrics.get("measurement_retries",{}).get(key)
+            warnings=stage_warnings(metrics,key)
             if warnings and state in ("completed","verified","retained","warning"):
                 rows[key]["warnings"]=list(warnings)
 

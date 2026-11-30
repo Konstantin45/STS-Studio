@@ -57,12 +57,12 @@ const CalibrationGuide = (() => {
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
   function visualStatus(step) {
-    if (step.warnings?.length && ['completed','verified','retained'].includes(step.state))
+    if (step.warnings?.some(w=>w?.kind!=='recovered_sampling') && ['completed','verified','retained'].includes(step.state))
       return ['!',step.state==='retained'?'Kept with warning':'Passed with warning','amber'];
     return statuses[step.retry && step.state==='running'?'retry':step.state] || ['·',step.state || 'Waiting','gray'];
   }
   function renderStageReport(step) {
-    const warnings=(step.warnings || []).filter(w=>w?.reason);
+    const warnings=(step.warnings || []).filter(w=>w?.reason && w.kind!=='recovered_sampling');
     const pane=el('wizard-warnings'),list=el('wizard-warning-list'),warningKey=JSON.stringify(warnings);
     pane.hidden=!warnings.length;
     const recovered=warnings.filter(w=>w.recovery).length;
@@ -621,6 +621,9 @@ const CalibrationGuide = (() => {
       'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+' · '+past.run.slice(0,8)+' · '+s.historyBadge.note+
       (past.detail?' '+past.detail:''):'');
     const measurements=drawOperations(s,item,active);
+    for (const entry of s.warnings || []) {
+      if (entry.kind==='recovered_sampling') measurements.push(['Automatic sampling retry',entry.reason+' '+entry.recovery]);
+    }
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
     if (s.criterion) measurements.push(['Acceptance criterion',s.criterion]);

@@ -77,7 +77,7 @@ function fixture(storage=new Map()) {
 
 test('successful recovery remains visible while a later rejection keeps the red outcome',()=>{
   const {render,el,stageButton,selectStage}=fixture();
-  const warnings=[{reason:'The motor sample expired.',recovery:'The independent repeat passed.'}];
+  const warnings=[{reason:'The approach stalled.',recovery:'A new approach with verified trial gains passed.'}];
   const pre={id:'preflight',label:'Verify device',state:'completed',tasks:preflightChecks,warnings};
   const enc={id:'encoders',label:'Check the encoders',state:'running'};
   const cal={guided:true,run_id:'sample',current_stage:'encoders',steps:[pre,enc]};
@@ -444,14 +444,15 @@ test('the c40 motor retries are separate from the rotor stop in current and arch
     const {el,render,guide,selectStage}=fixture();
     const run={guided:true,uid:'physical-unit',run_id:'c40',state:'failed',current_stage:'rotor',final_phase:'rotor',
       message:stop,steps:[{id:'drive',state:'completed',detail:'Model beat the baseline at 16 of 16 PWM levels.',
-        warnings:recoveries.map(recovery=>({reason,recovery})),tasks:verifiedChecks('record','fit','holdout')},
+        warnings:recoveries.map(recovery=>({reason,recovery,kind:"recovered_sampling"})),tasks:verifiedChecks('record','fit','holdout')},
         {id:'rotor',state:'failed',detail:stop},{id:'controller',state:'not_run'}]};
     if(archived) guide.renderResult({...run,archive:{uid:run.uid,run_id:run.run_id,outcome:'failed'}},{},run.uid);
     else render(run);
     selectStage('Motor model');
-    assert.equal(el('wizard-warning-title').textContent,'Automatic retries succeeded');
-    assert.deepEqual(el('wizard-warning-list').children.map(li=>li.children[0].textContent),recoveries);
-    assert.ok(el('wizard-warning-list').children.every(li=>li.children[1].textContent.includes(reason)));
+    assert.equal(el('wizard-warnings').hidden,true);
+    assert.match(el('wizard-inspected').textContent,/complete/i);
+    const facts=el('wizard-facts').children.map(n=>n.textContent);
+    for(const recovered of recoveries) assert.ok(facts.includes(reason+' '+recovered));
     assert.equal(el('wizard-interruption').hidden,false);
     assert.equal(el('wizard-stop-title').textContent,'Calibration stopped at Rotor map · Failed');
     assert.equal(el('wizard-stop-reason').textContent,stop);

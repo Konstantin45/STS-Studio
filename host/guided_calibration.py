@@ -10,8 +10,22 @@ def record_recovery(metrics, stage, reason, recovery):
         dict(reason=str(reason), recovery=recovery))
 
 
+def classify_recovery(entry):
+    """Keep replaced sampling delays as diagnostics, including records made before classification."""
+    if not isinstance(entry, dict) or not entry.get("recovery") or entry.get("kind"):
+        return entry
+    reason = str(entry.get("reason", "")).lower()
+    timing = ("clock did not advance continuously", "acquisition gap", "sample gap", "sample expired",
+              "sample interval from rest", "lost its continuous", "did not cover all three parts",
+              "no advancing output clock", "no distinct output acquisitions", "observations with gaps",
+              "a bounded pair of device-time", "surrounding output observations", "snapshot gap")
+    if ("motor_gap_ms" in entry and "output_gap_ms" in entry) or any(s in reason for s in timing):
+        return dict(entry, kind="recovered_sampling")
+    return entry
+
+
 def stage_warnings(metrics, stage):
-    return [*metrics.get("measurement_retries",{}).get(stage,[]),
+    return [*(classify_recovery(e) for e in metrics.get("measurement_retries",{}).get(stage,[])),
             *metrics.get("map_effort_warnings",{}).get(stage,[])]
 
 # Approximate wall times from the 1 Mbps bench, including the optional map comparison.
@@ -158,7 +172,8 @@ def completion_message(result):
     for key, row in steps.items():
         label = STAGES[key][0].lower()
         trial = trials.get("output" if key == "output_map" else key) or {}
-        if row.get("warnings") or row.get("state") == "warning" or trial.get("effort_warnings"):
+        if (any(classify_recovery(w).get("kind")!="recovered_sampling" for w in row.get("warnings",[]) if isinstance(w,dict))
+                or row.get("state") == "warning" or trial.get("effort_warnings")):
             warnings.append(STAGES[key][0])
         if row.get("state") == "retained":
             kept.append(label)

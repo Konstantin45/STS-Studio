@@ -1,5 +1,5 @@
 """Small stage-specific observations from live measurements or verified run archives."""
-from guided_calibration import STAGES, PRECISION_STAGES, description, stage_warnings
+from guided_calibration import STAGES, PRECISION_STAGES, description, stage_warnings, classify_recovery
 from wizard_tasks import measured, observations, return_pairs
 from wizard_trials import stage_report
 
@@ -306,6 +306,8 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     for key in order:
         if key not in rows: continue
         step=rows[key]
+        if step.get("warnings"):
+            step["warnings"]=[classify_recovery(w) for w in step["warnings"]]
         step.update(description(key))
         if key in STAGES:
             step.setdefault("short",STAGES[key][0])

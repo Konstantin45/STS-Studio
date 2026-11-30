@@ -53,6 +53,24 @@ class ArchiveTests(unittest.TestCase):
     def put(self, file, data):
         (self.path/file).write_text(json.dumps(data),encoding='utf8')
 
+    def test_recovered_sampling_is_technical_across_all_stage_views(self):
+        from guided_calibration import STAGES, completion_message, stage_warnings
+        from wizard_evidence import attach
+        recovery=dict(reason="Motor acquisition clock did not advance continuously before identification.",
+                      recovery="A new released window passed both shaft checks in 79.5 ms.")
+        effort=dict(reason="Both returns required more effort.")
+        steps=[dict(id=k,state="completed",warnings=[recovery]) for k in STAGES]
+        metrics=dict(device_readback=dict(purpose="final",generation=13,torque=0,lock=1,alarm=0),
+                     measurement_retries={k:[recovery] for k in STAGES})
+        run=dict(guided=True,state="completed",stage="sequence",steps=steps,metrics=metrics)
+        self.assertNotIn("Warnings",completion_message(run))
+        for row in attach(steps,metrics,archived=True):
+            self.assertEqual(row["warnings"],[dict(recovery,kind="recovered_sampling")])
+            self.assertEqual(stage_warnings(metrics,row["id"]),row["warnings"])
+        steps[0]["warnings"].append(effort)
+        self.assertIn("Warnings on Preflight.",completion_message(run))
+        self.assertNotIn("kind",recovery)
+
     def test_completed_wizard_reports_changes_across_stages_and_keeps_map_reason_on_its_card(self):
         reason = "At 356.13 degrees, both returns from above increased RMS drive."
         steps = [dict(id="rotor", state="retained"), dict(id="controller", state="completed"),
