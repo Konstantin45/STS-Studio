@@ -2,6 +2,10 @@
 
 ## 0.1.1 — 2026-11-30
 
+- Keep a local calibration on its selected test and preserve compatible earlier results; preparation and finalization are internal operations.
+- Recover bounded rotor timing intervals and automatically collect extra local sweeps when phase coverage is sparse.
+- Use the achieved resting position and measured directional clearance for local PWM range tests.
+- Move Stop to the header, keep Enable beside the setpoints, and label signed drive duty as PWM duty.
 - Keep calibration settings in one collapsible panel.
 - Hide the transition banner and successful retry diagnostics; preserve them in recorded evidence.
 - Display the application version without a Git hash.
