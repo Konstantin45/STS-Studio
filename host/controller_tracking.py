@@ -139,27 +139,77 @@ def workload_issue(runs,center):
     return ""
 
 
-def rejection(runs,center,health,*,independent_benefit=False):
+def verified_rotor_benefit(metrics):
+    folds=metrics.get("rotor",{}).get("folds",[])
+    if metrics.get("rotor_coverage",{}).get("passed") is not True or len(folds)!=4:
+        return False
+    for f in folds:
+        if not all(f.get(flag) for flag in ("improves_both","all_validation_bins_repeated","direction_consistent")):
+            return False
+        active,trial=(f.get(k,{}) for k in ("active_pwm_rmse","candidate_pwm_rmse"))
+        for sign in (-1,1):
+            a,b=(v.get(sign,v.get(str(sign))) for v in (active,trial))
+            if not all(type(x) in (int,float) and math.isfinite(x) for x in (a,b)) or not 0<=b<a:
+                return False
+    return True
+
+
+def rejection(runs,center,health,*,independent_benefit=False,map_effort_warnings=None):
     problem=workload_issue(runs,center)
     if problem:
         return problem
     benefits=[]
+    common_limit=None
     # A/B/B/A records two independent incumbent passes at each approach direction.
     # Use those A observations to establish repeatability before judging either B.
     # A single noisier B is inconclusive; it is not evidence of repeatable regression.
     effort_bounds={}
     for side in ("above","below"):
-        observed=[pair[side]["tracking"]["effort"] for pair in runs["active"]]
+        observed=[pair[side]["tracking"].get("effort",{}) for pair in runs["active"]]
+        trials=[pair[side]["tracking"].get("effort",{}) for pair in runs["candidate"]]
+        if any(not all(type(v.get(k)) in (int,float) and math.isfinite(v[k]) for k in ("hold","lower","upper"))
+               or v["hold"]<0 or not 0<=v["lower"]<=v["upper"] for v in observed+trials):
+            return f"The {side} comparison lacks valid RMS drive evidence."
+        if map_effort_warnings is not None:
+            for pair in (*runs["active"],*runs["candidate"]):
+                for leg in ("departure","return"):
+                    effort=pair[side]["terminal_effort"][leg]
+                    if common_limit is None:
+                        common_limit=effort["limit_pwm"]
+                    elif effort["limit_pwm"]!=common_limit:
+                        return "The map comparison did not use the same PWM ceiling on every departure and return."
+                    if all(w["at_limit"]*2>=w["samples"] for w in effort["windows"]):
+                        return f"On approach from {side}, the drive reached its ceiling in both terminal windows of the {leg}."
+                e=pair[side]["tracking"]["effort"]
+                if max(e["hold"],e["upper"])>pair[side]["terminal_effort"]["return"]["limit_pwm"]+1e-8:
+                    return f"The {side} RMS drive evidence exceeds the verified PWM ceiling."
         bounds=dict(moving_low=min(v["lower"] for v in observed),
                     moving_high=max(v["upper"] for v in observed),
                     hold_low=min(v["hold"] for v in observed),
                     hold_high=max(v["hold"] for v in observed))
         effort_bounds[side]=bounds
-        trials=[pair[side]["tracking"]["effort"] for pair in runs["candidate"]]
         for key,ceiling,label in (("lower",bounds["moving_high"],"moving RMS drive"),
                                    ("hold",bounds["hold_high"],"holding RMS drive")):
             outside=sum(value[key]>ceiling+1 for value in trials)
             if outside:
+                if independent_benefit and map_effort_warnings is not None:
+                    # Use conservative bounds while moving. Only compare the trial's
+                    # lower bound against the incumbent's upper bound on the same section.
+                    baseline_key="upper" if key=="lower" else key
+                    baseline=[v[baseline_key] for v in observed]
+                    candidate=[v[key] for v in trials]
+                    limit=runs["candidate"][0][side]["terminal_effort"]["return"]["limit_pwm"]
+                    metric="moving_rms" if key=="lower" else "holding_rms"
+                    phase="During motion" if key=="lower" else "During holding"
+                    units=" (upper bounds vs lower bounds)" if key=="lower" else ""
+                    format_pwm=lambda pair:" / ".join(f"{x/10:.2f}%" for x in pair)
+                    reason=(f"{phase} after approach from {side}, {outside} of 2 returns exceeded "
+                            f"the baseline RMS PWM range. Baseline {format_pwm(baseline)}, "
+                            f"trial {format_pwm(candidate)}{units}. Drive limit {limit/10:g}%.")
+                    map_effort_warnings.append(dict(side=side,metric=metric,target_counts=center,
+                        baseline_pwm=baseline,candidate_pwm=candidate,envelope_upper_pwm=ceiling,
+                        allowance_pwm=1,limit_pwm=limit,reason=reason))
+                    continue
                 count="Both returns" if outside==len(trials) else "One return"
                 result="increased" if outside==len(trials) else "is inconclusive"
                 return (f"{count} from {side}: {label} {result} beyond the observed spread in two incumbent "
@@ -170,6 +220,9 @@ def rejection(runs,center,health,*,independent_benefit=False):
         for side in ("above","below"):
             active,trial=(runs[profile][index][side] for profile in ("active","candidate"))
             a,b=active.get("tracking",{}),trial.get("tracking",{})
+            if not all(type(t.get(k)) in (int,float) and math.isfinite(t[k]) for t in (a,b)
+                       for k in ("lower","upper","start_error")) or any(not 0<=t["lower"]<=t["upper"] for t in (a,b)):
+                return f"The {side} comparison lacks valid planner tracking error bounds."
             if b["start_error"]>2:
                 return f"Proposed controller missed the {side} starting position by {b['start_error']:g} counts (limit 2)."
             if b["lower"]>a["upper"]:

@@ -201,6 +201,10 @@ def matched_rejection(run,runs,stage):
     settling=settling_evidence(runs)
     run.metrics.setdefault('comparison_settling',{})[stage or run.stage]=settling
     key="backlash" if stage in ("backlash-positive","backlash-negative") else stage
+    warnings=None
+    if key=="rotor":
+        warnings=[]
+        run.metrics.setdefault("map_effort_warnings",{})["rotor"]=warnings
     if key in TRACKING_STAGES:
         from controller_evidence import assess
         health={name:assess(pairs) for name,pairs in runs.items()}
@@ -224,14 +228,18 @@ def matched_rejection(run,runs,stage):
                       'active gap unconfirmed because the baseline was still settling')
             return f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline})."
     if key in TRACKING_STAGES:
-        from controller_tracking import rejection, workload_issue
+        from controller_tracking import rejection, verified_rotor_benefit, workload_issue
         if key=="controller":
             run.metrics["controller_reference_error"]=workload_issue(runs,run.center)
-        folds=run.metrics.get("rotor",{}).get("folds",[]) if key=="rotor" else []
-        verified_map=(len(folds)==4 and run.metrics.get("rotor_coverage",{}).get("passed") is True and
-                      all(f.get("improves_both") and f.get("all_validation_bins_repeated") and
-                          f.get("direction_consistent") for f in folds))
-        return rejection(runs,run.center,health,independent_benefit=verified_map)
+        verified_map=key=="rotor" and verified_rotor_benefit(run.metrics)
+        if key=="rotor" and not verified_map:
+            return "The rotor map lacks complete coverage and a lower PWM prediction error in both directions in all four independent checks."
+        if verified_map:
+            for name,h in health.items():
+                if h["state"]!="clear":
+                    return f"The {name} rotor profile did not establish healthy matched returns. "+h["reason"]
+        return rejection(runs,run.center,health,independent_benefit=verified_map,
+                         map_effort_warnings=warnings)
     for i in (0,1):
         for side in ("above","below"):
             old,new=(runs[which][i][side] for which in ("active","candidate"))

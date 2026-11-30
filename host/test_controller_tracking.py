@@ -219,8 +219,49 @@ class ControllerTrackingTests(unittest.TestCase):
             for pair in pairs:
                 for row in pair.values():
                     row["terminal_effort"]={leg:dict(state="clear",limit_pwm=120,windows=[w,w]) for leg in ("departure","return")}
-        folds=[dict(improves_both=True,direction_consistent=True,all_validation_bins_repeated=True) for _ in range(4)]
+        folds=[dict(improves_both=True,direction_consistent=True,all_validation_bins_repeated=True,
+                    active_pwm_rmse={-1:15.24,1:15.38},candidate_pwm_rmse={-1:6.26,1:7.01}) for _ in range(4)]
         run=SimpleNamespace(center=2000,args={},metrics=dict(rotor=dict(folds=folds),rotor_coverage=dict(passed=True)))
         self.assertEqual(matched_rejection(run,profiles,"rotor"),"")
+        # Recorded holding-effort pairs on return from below in run 4bedc130.
+        for name,values in (("active",(25.5904,24.37)),("candidate",(32.42,36.17))):
+            for pair,value in zip(profiles[name],values):
+                pair["below"]["tracking"]["effort"]["hold"]=value
+        self.assertEqual(matched_rejection(run,profiles,"rotor"),"")
+        warning,=run.metrics["map_effort_warnings"]["rotor"]
+        self.assertEqual((warning["metric"],warning["side"],warning["target_counts"]),("holding_rms","below",2000))
+        self.assertEqual((warning["baseline_pwm"],warning["candidate_pwm"],warning["limit_pwm"]),
+                         ([25.5904,24.37],[32.42,36.17],120))
+        baseline=[dict(v["above"]["tracking"]["effort"],lower=25,upper=30) for v in profiles["active"]]
+        trial=[dict(v["above"]["tracking"]["effort"],lower=40,upper=45) for v in profiles["candidate"]]
+        with patch.dict(profiles["active"][0]["above"]["tracking"],effort=baseline[0]), \
+             patch.dict(profiles["active"][1]["above"]["tracking"],effort=baseline[1]), \
+             patch.dict(profiles["candidate"][0]["above"]["tracking"],effort=trial[0]), \
+             patch.dict(profiles["candidate"][1]["above"]["tracking"],effort=trial[1]):
+            self.assertEqual(matched_rejection(run,profiles,"rotor"),"")
+            first=run.metrics["map_effort_warnings"]["rotor"][0]
+            self.assertEqual((first["metric"],first["baseline_pwm"],first["candidate_pwm"]),("moving_rms",[30,30],[40,40]))
+            self.assertIn("upper bounds vs lower bounds",first["reason"])
+        for stage in ("controller","observer","trajectory_feedforward"):
+            self.assertIn("holding RMS drive increased",matched_rejection(run,profiles,stage))
+        row=profiles["candidate"][0]["below"]
+        for field,value,error in (("final_counts",2003,"final-window"),("settled",False,"evidence")):
+            with patch.dict(row,{field:value}):
+                self.assertIn(error,matched_rejection(run,profiles,"rotor"))
+        with patch.dict(row["terminal_effort"]["return"],state="hunting"):
+            self.assertIn("high PWM",matched_rejection(run,profiles,"rotor"))
+        with patch.dict(profiles["active"][1]["above"]["terminal_effort"]["departure"],state="hunting"):
+            self.assertIn("active rotor profile",matched_rejection(run,profiles,"rotor"))
+        with patch.dict(row["terminal_effort"]["return"],limit_pwm=115):
+            self.assertIn("same PWM ceiling",matched_rejection(run,profiles,"rotor"))
+        with patch.dict(w,at_limit=11):
+            self.assertIn("ceiling",matched_rejection(run,profiles,"rotor"))
+        with patch.dict(row["tracking"],effort={}):
+            self.assertIn("lacks valid RMS",matched_rejection(run,profiles,"rotor"))
+        with patch.dict(row["tracking"],lower=32,upper=34):
+            self.assertIn("tracking error",matched_rejection(run,profiles,"rotor"))
+        with patch.dict(folds[1]["candidate_pwm_rmse"],{-1:16}):
+            self.assertIn("four independent",matched_rejection(run,profiles,"rotor"))
         folds[1]["improves_both"]=False
-        self.assertIn("No resolved improvement",matched_rejection(run,profiles,"rotor"))
+        self.assertIn("four independent",matched_rejection(run,profiles,"rotor"))
+        self.assertEqual(run.metrics["map_effort_warnings"]["rotor"],[])

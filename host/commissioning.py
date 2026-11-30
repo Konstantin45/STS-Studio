@@ -32,6 +32,9 @@ def checkpoint(run, name, candidate):
                     accepted=accepted, reason=run.metrics.get("profile_decision", ""),
                     base=original["payload_hex"], proposed=candidate.hex(), stored=saved["payload_hex"],
                     comparisons=run.metrics.get("comparison", {}))
+    warnings=run.metrics.get("map_effort_warnings",{}).get("output_map" if name=="output" else name)
+    if warnings:
+        evidence["effort_warnings"]=warnings
     planner=run.metrics.get("controller_planner_velocity")
     if name=="controller" and planner:
         planner.update(stored=bool(bytes.fromhex(saved["payload_hex"])[7]&128),generation=saved["generation"])
@@ -39,6 +42,8 @@ def checkpoint(run, name, candidate):
     _save(run.directory / (name + "-comparison.json"), evidence)
     run.metrics.setdefault("commissioning", {})[name] = {
         k: evidence[k] for k in ("base_generation", "generation", "accepted", "reason")}
+    if warnings:
+        run.metrics["commissioning"][name]["effort_warnings"]=warnings
     if name in ("controller","rotor",*PRECISION_STAGES):
         run.metrics["commissioning"][name]["observations"]=comparison_rows(evidence["comparisons"])
         run.metrics["commissioning"][name]["tracking_plot"]=tracking_plot(evidence["comparisons"])
