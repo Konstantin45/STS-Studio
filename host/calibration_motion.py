@@ -15,6 +15,17 @@ class Cancelled(Exception):
     pass
 
 
+def direct_native_frame(run):
+    setup=getattr(run,"measurement_setup",None)
+    if not isinstance(setup,dict) or setup.get("direct_pwm_only") is not True:
+        return False
+    stage=setup.get("label")
+    if stage not in ("range","drive"):
+        return False
+    geometry=run.metrics.get("drive_range",{}).get("threshold_window" if stage=="range" else "capture_window",{})
+    return geometry.get("origin_policy")=="released_native_v2"
+
+
 class PulseExpired(ValueError):
     """The selected servo released an accepted PWM pulse at its own deadline."""
 
@@ -295,9 +306,7 @@ class Motion:
             status=self._command(struct.pack("<BI12sHHB",1,self.token,bytes.fromhex(self.run.uid),
                                              self.run.lo,self.run.hi,self.run.cap),1)
             self.origin,self.raw_origin=struct.unpack_from("<HH",status,20)
-            if (setup and setup.get("label")=="drive" and setup.get("direct_pwm_only") is True and
-                    self.run.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2"
-                    and struct.unpack_from("<HH",status,28)!=(self.run.lo,self.run.hi)):
+            if direct_native_frame(self.run) and struct.unpack_from("<HH",status,28)!=(self.run.lo,self.run.hi):
                 raise ValueError("The firmware did not confirm the requested local direct-PWM travel bounds.")
             if not self.run.lo<=self.origin<=self.run.hi:
                 raise ValueError("Servo reported an origin outside the selected range")
@@ -356,15 +365,11 @@ class Motion:
         row,errors=device.decode_snapshot(raw)
         if raw[:4]!=b"DS\2\0" or (not passive and any((row[0]-t)&0xffffffff > 60_000 for t in (row[1],row[3]))):
             raise ValueError("Stale device-time shaft measurement")
-        if not passive and self.errors is not None and errors!=self.errors:
-            raise ValueError("Encoder acquisition errors increased")
-        self.errors=errors
+        previous_errors=self.errors
         edge,pwm_seq,pwm=struct.unpack_from("<IIh",raw,60)
         tick,mt,rotor,ot,angle=row
         relative=self.origin+((angle-self.raw_origin+2048)%4096-2048)
-        setup=getattr(self.run,"measurement_setup",None)
-        common=(setup and setup.get("label")=="drive" and setup.get("direct_pwm_only") is True and
-                self.run.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2")
+        common=direct_native_frame(self.run)
         canonical=(angle-self.run.output_zero)%4096 if common else None
         # A passive R56 read and the first raw sample can straddle a real coast.
         # Only the device's armed origin may define an independent relative frame.
@@ -386,8 +391,13 @@ class Motion:
         motor_sample, = struct.unpack_from("<I",raw,12)
         output_sample, = struct.unpack_from("<I",raw,28)
         rec.update(host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
-                   motor_sample_count=motor_sample,output_sample_count=output_sample)
+                   motor_sample_count=motor_sample,output_sample_count=output_sample,
+                   motor_errors=errors["motor_errors"],output_errors=errors["output_errors"])
         self.writer.writerow([label,goal,duty,*rec.values()])
+        if not passive and previous_errors is not None and errors!=previous_errors:
+            raise ValueError(f"Encoder acquisition error counters changed during {label} at device tick {tick}: "
+                             f"{previous_errors} to {errors}.")
+        self.errors=errors
         if issue:
             detail=dict(segment=label,passive=passive,canonical=canonical,relative=relative,origin=self.origin,
                         raw_origin=self.raw_origin,output_raw=angle,output_tick=ot,tick=tick,applied_pwm=pwm,
@@ -633,4 +643,4 @@ class Motion:
 
 CSV_FIELDS=("stage","goal","requested_pwm","tick","motor_tick","rotor","output_tick","output_raw","motor_raw",
             "pwm_tick","pwm_seq","applied_pwm","native","host_read_start_ns","host_read_end_ns",
-            "motor_sample_count","output_sample_count")
+            "motor_sample_count","output_sample_count","motor_errors","output_errors")

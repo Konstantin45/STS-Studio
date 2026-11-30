@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import drive_range
-from calibration_motion import EndpointNotSettled, InsufficientPulseRoom, Motion
+from calibration_motion import CSV_FIELDS, EndpointNotSettled, InsufficientPulseRoom, Motion
 
 
 def measured_range():
@@ -167,6 +167,81 @@ class DriveLaunchTests(unittest.TestCase):
         old=drive_range.capture_window(data,1632,32,100,"extended",released_origins=True)
         self.assertEqual((old["allowed_low"],old["allowed_high"]),(1532,1732))
 
+    def test_8056b884_full_turn_range_uses_actual_pose_and_same_width_lease_before_third_repeat(self):
+        # A 64-count preflight arc was centered at 1729. At a verified 1738,
+        # the former range anchor (1730 +/- 6) ordered twelve -5% preparations.
+        # Positive and negative starts have independently measured phases;
+        # 1738 alone cannot prove a fourth offset start for either direction.
+        window=dict(origin_policy="released_native_v2",low=1697,high=1761,allowed_low=0,allowed_high=4095)
+        report=dict(probes=[dict(level=55,physical_sign=1,repeat=3,start_motor_raw=10532,
+                                 start_excursion_counts=6,noise_counts=0,working=True,displacement_motor_counts=1000,
+                                 signed_output_travel_counts=0)],threshold_window=window)
+        run=SimpleNamespace(lo=1697,hi=1761,output_zero=85,metrics={"drive_range":report,
+                            "encoder_health":{"excursion_limit_counts":8}})
+        def rest(run,label):
+            self.assertEqual((run.lo,run.hi),(0,4095))
+            return [dict(native=1738)],dict(native=1738,output_raw=1823,released_output_counts=[1738,1738],
+                                            motor_phase=10532,native_bracket={"verified":True}),0
+        def measure(run,level,sign,repeat,label,initial):
+            self.assertEqual((run.lo,run.hi),(1706,1770))
+            rows,noise,achieved,bounds,previous=drive_range.threshold_start(run,level,sign,repeat,label,initial)
+            self.assertEqual((achieved,bounds,previous),(1738,(1714,1762),None))
+            return {"working":True}
+        with patch.object(drive_range,"measured_rest",side_effect=rest),patch.object(drive_range,"measure_probe",side_effect=measure), \
+                patch.object(drive_range,"released_pulse") as pulse:
+            self.assertTrue(drive_range.probe(run,55,1,3)["working"])
+            pulse.assert_not_called()
+            self.assertEqual((run.lo,run.hi),(1697,1761))
+            self.assertEqual(report["probe_windows"]["threshold-55-+1-3-attempt-1"]["released_motor_phase"],10532)
+        local=drive_range.local_window(window,4088)
+        self.assertEqual(local,(4031,4095))
+        self.assertLess(local[1]-4088,8)
+        for options in ({},{"radius_counts":32,"full_turn_output":True},{"center_counts":1729,"full_turn_output":True},
+                        {"full_turn_output":True,"loaded_output":True}):
+            from calibration_workflow import Run
+            empty=SimpleNamespace(guide=True,fixture="bare",args=options)
+            self.assertFalse(Run.full_turn_bare(empty))
+        # Telltale AS/R56 mismatch prevents any threshold pulse. Restore the original scope.
+        changed=rest(SimpleNamespace(lo=0,hi=4095),"")[1]
+        changed["native_bracket"]["verified"]=False
+        with patch.object(drive_range,"measured_rest",return_value=([],changed,0)),patch.object(drive_range,"measure_probe") as measure:
+            with self.assertRaisesRegex(drive_range.RangeRejected,"verified released native"):
+                drive_range.probe(run,55,1,3)
+            measure.assert_not_called()
+        self.assertEqual((run.lo,run.hi),(1697,1761))
+
+    def test_offset_preparation_can_switch_to_the_other_verified_direction_after_recoil(self):
+        phases=[1030,1032,1030,2400]
+        def rest(phase):
+            row=dict(native=100,rotor=phase,output_raw=185,pwm_seq=5,pwm_tick=100)
+            return [row],dict(native=100,motor_phase=phase,released_output_counts=[100,100]),0
+        probes=[dict(level=55,physical_sign=sign,working=True,displacement_motor_counts=1500,
+                     start_excursion_counts=3,signed_output_travel_counts=1) for sign in (-1,1)]
+        run=SimpleNamespace(lo=68,hi=132,cap=60,metrics={"drive_range":{"probes":probes,"threshold_window":{"low":68}}})
+        signs=[]
+        def pulse(run,level,sign,width,label,*,before):
+            i=len(signs)
+            signs.append(sign)
+            zero=rest(phases[i])[0][0]
+            guard=Mock(origin=100,errors=dict(motor_errors=0,output_errors=0))
+            before(guard,zero)
+            # Both initial positive attempts show real correct-sign motor drive,
+            # but the shaft returns to within two ticks on torque release.
+            if sign<0:
+                phases[-1]=15500  # independent negative phase across angular wrap
+            rows=[dict(zero,rotor=zero["rotor"]+40*j*sign,motor_tick=j*24000,applied_pwm=level*sign) for j in range(4)]
+            return guard,zero,rows,bytes(32)
+        def after(run,label):
+            out=rest(phases[len(signs)])
+            if len(signs)==3:
+                out[0][0]["rotor"]=phases[3]-16384
+            return out
+        with patch.object(drive_range,"released_pulse",side_effect=pulse),patch.object(drive_range,"measured_rest",side_effect=after):
+            rows,_,pos=drive_range.prepare_launch(run,(76,124),"phase",previous={"start_motor_raw":1000,"noise_counts":0},
+                                                  initial=rest(phases[0]),phase_level=55)
+        self.assertEqual((signs,pos),([1,1,-1],100))
+        self.assertGreaterEqual(drive_range.phase_separation(15500,1000),drive_range.ROTOR_PHASE_SECTOR)
+
     def test_18c7519f_passive_coast_does_not_pair_a_later_raw_with_earlier_r56(self):
         import threading
         from types import SimpleNamespace
@@ -194,6 +269,27 @@ class DriveLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"exceeds"):
             guard.record(wire(1855,1_048_000),"free","",0,passive=True)
         self.assertTrue(run.metrics["last_travel_failure"]["passive"])
+
+    def test_archived_frame_preserves_same_snapshot_errors_including_the_failed_record(self):
+        import threading
+        guard=Motion.__new__(Motion)
+        guard.run=SimpleNamespace(lo=0,hi=100,plot_sample=Mock())
+        guard.session=SimpleNamespace(lock=threading.RLock(),trace=Mock())
+        guard.writer=Mock()
+        guard.origin=guard.raw_origin=20
+        guard.snapshot_host_times=None
+        guard.errors=None
+        def wire(t,motor_errors,output_errors):
+            return b"DS\2\0"+struct.pack("<14IIIh",6_000_000,t,100,motor_errors,t-10,0,50,output_errors,
+                                         t-5,0,100,20*65536+100,0,0,0,0,0)
+        guard.record(wire(1_000_000,2,4),"baseline","",0)
+        with self.assertRaisesRegex(ValueError,"1008000"):
+            guard.record(wire(1_008_000,3,4),"wave","",60)
+        archived=[dict(zip(CSV_FIELDS,call.args[0],strict=True)) for call in guard.writer.writerow.call_args_list]
+        self.assertEqual([(r["stage"],r["tick"],r["motor_errors"],r["output_errors"]) for r in archived],
+                         [("baseline",1_000_000,2,4),("wave",1_008_000,3,4)])
+        self.assertEqual(guard.errors,dict(motor_errors=2,output_errors=4))
+        guard.session.trace.append.assert_called_once()
 
     def test_released_r56_read_needs_fresh_bracketing_motor_and_output_and_idle_drive(self):
         last=dict(tick=100000,motor_tick=99500,output_tick=99700,rotor=5000,output_raw=1816,

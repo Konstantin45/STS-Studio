@@ -59,7 +59,7 @@ class DriveRangeTests(unittest.TestCase):
         def probe(run,pwm,sign,repeat,attempt=1):
             minimum=45 if sign>0 else 40
             return dict(level=pwm,physical_sign=sign,repeat=repeat,moved=pwm>=25,working=pwm>=minimum,
-                        late_increments_motor_counts=[450,450])
+                        late_increments_motor_counts=[450,450],motor_midpoints_ms_counts=[[16,0],[30,450],[44,900]])
         with patch("drive_range.probe",side_effect=probe):
             self.assertEqual(drive_range.measure(run,Mock()),list(range(60,44,-1)))
         info=run.metrics["drive_range"]
@@ -77,6 +77,99 @@ class DriveRangeTests(unittest.TestCase):
             drive_range.measure(run,Mock())
         self.assertEqual(run.metrics["drive_range"]["state"],"rejected")
         self.assertTrue(all(r["level"]<=46 for r in run.metrics["drive_range"]["probes"]))
+
+    def test_18c7519f_uses_observed_motor_intervals_for_the_plateau_reserve(self):
+        # Third (middle) observation and first/last window centers of the four
+        # physical ceiling probes, expressed relative to each probe's first MT.
+        points=[[(16.0983333,703),(30.1078333,1763),(42.0968333,3566)],
+                [(15.9770833,341.5),(29.9731667,794),(41.9688333,1272)],
+                [(15.4201667,500),(29.4261667,1293),(41.4191667,2854)],
+                [(15.8709167,613.5),(29.8765,1851),(42.8693333,3927)]]
+        probes=[dict(level=60,working=True,late_increments_motor_counts=[b[1]-a[1] for a,b in zip(p,p[1:])],
+                     motor_midpoints_ms_counts=p) for p in points]
+        old=dict(state="qualified",levels=[55,60],probes=probes)
+        report=dict(old,speed_timebase="motor_midpoints_v1")
+        self.assertAlmostEqual(drive_range.required_plateau_room(report)-drive_range.required_plateau_room(old),2.399,places=3)
+        self.assertIsNone(drive_range.launch_interval(report,60,100,66,134))
+        self.assertIsNotNone(drive_range.launch_interval(old,60,100,66,134))
+        # A new report with incomplete timestamps cannot approve a long pulse.
+        del probes[-1]["motor_midpoints_ms_counts"]
+        self.assertIsNone(drive_range.required_plateau_room(report))
+        self.assertIsNotNone(drive_range.required_plateau_room(old))
+
+    def test_assess_pairs_time_and_displacement_even_under_irregular_polling(self):
+        rest,_=frames(60,1,lambda ms:ms)
+        origin=rest[-1]["rotor"]
+        edge=25000
+        samples=[dict(applied_pwm=60,pwm_tick=edge,motor_tick=edge+ms*6000,rotor=origin+x)
+                 for ms,x in ((10,610),(12,730),(16,799),(19,706),(23,1200),(26,1500),(38,2050),(40,2140))]
+        result=drive_range.assess(rest,samples,60,1)
+        self.assertEqual(result["motor_midpoints_ms_counts"],[[14,764.5],[24.5,1350],[39,2095]])
+        self.assertTrue(result["working"])
+
+    def test_offgrid_ceiling_can_qualify_its_last_feasible_lower_limit(self):
+        run=SimpleNamespace(cap=57,metrics={},progress=Mock())
+        def probe(run,level,sign,repeat,attempt=1):
+            works=level>=52
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=works,working=works)
+        with patch.object(drive_range,"probe",side_effect=probe):
+            self.assertEqual(drive_range.measure(run,Mock()),[57,56,55,54,53,52])
+        decisions={r["level"]:r for r in run.metrics["drive_range"]["level_decisions"]}
+        self.assertEqual(decisions[52]["completed"],dict(positive=4,negative=4))
+        self.assertEqual(decisions[57]["completed"],dict(positive=2,negative=2))
+
+    def test_only_the_cleared_bare_direct_mode_gets_pose_relative_threshold_windows(self):
+        def fake(run,level,sign,repeat,attempt=1):
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=level>=55,working=level>=55)
+        for cleared,direct,allocate in ((True,True,True),(True,False,False),(False,True,False)):
+            with self.subTest(cleared=cleared,direct=direct):
+                run=SimpleNamespace(cap=60,lo=1697,hi=1761,native_limits=(0,4095),metrics={},progress=Mock(),
+                    full_turn_bare=lambda:cleared,measurement_setup=dict(label="range",direct_pwm_only=direct))
+                with patch.object(drive_range,"probe",side_effect=fake):
+                    self.assertEqual(min(drive_range.measure(run,Mock())),55)
+                report=run.metrics["drive_range"]
+                self.assertEqual("threshold_window" in report,allocate)
+                if allocate:
+                    self.assertEqual(report["threshold_window"],dict(low=1697,high=1761,allowed_low=0,
+                                     allowed_high=4095,origin_policy="released_native_v2"))
+
+    def test_successful_range_reacquisition_publishes_only_replaced_observations(self):
+        run=SimpleNamespace(cap=60,metrics={},progress=Mock())
+        def probe(run,level,sign,repeat,attempt=1):
+            if (level,sign,repeat,attempt)==(45,1,1,1):
+                raise drive_range.SparseProbe("Two late motor snapshots were missing.")
+            if (level,sign,repeat,attempt)==(45,-1,2,1):
+                raise drive_range.PulseExpired("The device released at its deadline.")
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=level>=45,working=level>=45)
+        with patch.object(drive_range,"probe",side_effect=probe):
+            self.assertEqual(min(drive_range.measure(run,Mock())),45)
+        retries=run.metrics["measurement_retries"]["range"]
+        self.assertEqual([r["reason"] for r in retries],["Two late motor snapshots were missing.","The device released at its deadline."])
+        self.assertIn("4.5% PWM negative",retries[1]["recovery"])
+        with patch.object(drive_range,"probe",side_effect=drive_range.SparseProbe("Missing snapshots.")):
+            run.metrics={}
+            with self.assertRaises(drive_range.SparseProbe):
+                drive_range.measure(run,Mock())
+        self.assertNotIn("measurement_retries",run.metrics)
+
+    def test_rest_recheck_is_visible_in_its_current_stage_and_keeps_the_pwm_epoch(self):
+        def rest(start,positions,seq=1):
+            return [dict(tick=start+dt,motor_tick=start+dt-100,output_tick=start+dt-200,
+                         rotor=100,motor_raw=100,native=10,output_raw=10,pwm_tick=1,pwm_seq=seq,
+                         applied_pwm=0,motor_errors=0,output_errors=0) for dt in positions]
+        first=rest(800000,[0,180000,330000,390000,450000])
+        fresh=rest(1700000,range(0,450001,30000))
+        guide=SimpleNamespace(plan=["range","drive"],index=1)
+        run=SimpleNamespace(guide=guide,lo=0,hi=100,metrics={})
+        with patch.object(drive_range.encoder_health,"rest_frames",side_effect=[first,fresh]):
+            drive_range.measured_rest(run,"block-1")
+        self.assertIn("clock did not advance",run.metrics["measurement_retries"]["drive"][0]["reason"])
+        self.assertIn("75.0 ms",run.metrics["measurement_retries"]["drive"][0]["recovery"])
+        for new in (rest(1700000,range(0,450001,30000),seq=2),rest(100,range(0,450001,30000))):
+            run.metrics={}
+            with patch.object(drive_range.encoder_health,"rest_frames",side_effect=[first,new]),self.assertRaisesRegex(drive_range.RangeRejected,"changed epoch"):
+                drive_range.measured_rest(run,"block-1")
+            self.assertNotIn("measurement_retries",run.metrics)
 
     def test_offset_start_can_disqualify_an_apparent_lower_bound(self):
         run=SimpleNamespace(cap=60,metrics={},progress=Mock())
