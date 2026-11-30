@@ -5,6 +5,21 @@ import statistics
 import device
 
 
+def resolved_effort_gap(previous, row, limit):
+    """A 30–50 ms interval whose entire PWM history is known and below half the cap."""
+    span = (row["tick"] - previous["tick"]) & device.MASK
+    if not device.TICK_HZ * 30 // 1000 < span <= device.TICK_HZ // 20:
+        return False
+    before, after = previous["applied_pwm"], row["applied_pwm"]
+    if 2 * max(abs(before), abs(after)) >= limit:
+        return False
+    edges = (row["pwm_seq"] - previous["pwm_seq"]) & device.MASK
+    if edges == 0:
+        return before == after and previous["pwm_tick"] == row["pwm_tick"]
+    edge = (row["pwm_tick"] - previous["tick"]) & device.MASK
+    return edges == 1 and before != after and 0 < edge <= span
+
+
 def terminal_effort(rows, limit, goal, *, angles=None):
     """Two adjoining 100 ms windows. Count observed PWM reversals, not inferred PWM edges."""
     if not rows or limit < 1:

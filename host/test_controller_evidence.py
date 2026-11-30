@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import commissioning
-from controller_evidence import assess, terminal_effort
+from controller_evidence import assess, resolved_effort_gap, terminal_effort
 from drive_range import RangeRejected
 
 
@@ -31,6 +31,25 @@ def health(state):
 
 
 class ControllerEvidenceTests(unittest.TestCase):
+    def test_resolved_30_to_50_ms_device_intervals(self):
+        from released_condition import resolved_rest_gap
+        first=dict(tick=0xffff0000,applied_pwm=0,pwm_seq=0xffffffff,pwm_tick=500_000,
+                   motor_tick=0xfffefff0,output_tick=0xfffeffe0,motor_sample_count=0xfffffff0,
+                   output_sample_count=0xfffffff0,motor_errors=2,output_errors=0)
+        span=180_912  # 30.152 ms, observed during the c22 positioning leg.
+        nxt=dict(first,tick=(first["tick"]+span)&0xffffffff,motor_tick=(first["motor_tick"]+span)&0xffffffff,
+                 output_tick=(first["output_tick"]+span)&0xffffffff,motor_sample_count=45,output_sample_count=20)
+        self.assertTrue(resolved_effort_gap(first,nxt,120))
+        self.assertTrue(resolved_rest_gap(first,nxt))
+        changed=dict(nxt,pwm_seq=0,applied_pwm=-7,pwm_tick=nxt["tick"])
+        self.assertTrue(resolved_effort_gap(first,changed,120))
+        for override in (dict(pwm_seq=1),dict(applied_pwm=0),dict(pwm_tick=first["tick"]),
+                         dict(applied_pwm=60),dict(tick=(first["tick"]+300001)&0xffffffff)):
+            self.assertFalse(resolved_effort_gap(first,dict(changed,**override),120))
+        for override in (dict(motor_errors=3),dict(output_sample_count=first["output_sample_count"]),
+                         dict(pwm_seq=1),dict(applied_pwm=-1),dict(motor_tick=first["motor_tick"])):
+            self.assertFalse(resolved_rest_gap(first,dict(nxt,**override)))
+
     def test_bench_aac736_separates_baseline_hunting_from_candidate_settling(self):
         from calibration_workflow import matched_rejection
         from calibration.controller import controller_gains

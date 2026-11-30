@@ -4,6 +4,27 @@ import encoder_health
 import encoder_positioning as entry
 
 
+def resolved_rest_gap(previous, row):
+    """Check a transport interval during an already released observation of both shafts."""
+    delta=drive_range.delta
+    if not 0 < delta(row["tick"],previous["tick"]) <= 300_000:
+        return False
+    if previous["applied_pwm"] or row["applied_pwm"] or any(
+            previous[k]!=row[k] for k in ("pwm_seq","pwm_tick")):
+        return False
+    for axis in ("motor","output"):
+        stamp=axis+"_tick"
+        counter=axis+"_sample_count"
+        errors=axis+"_errors"
+        if (counter not in previous or counter not in row or errors not in previous or errors not in row
+                or previous[errors]!=row[errors]
+                or not 0<delta(row[stamp],previous[stamp])<=300_000
+                or delta(row[counter],previous[counter])<=0
+                or any(not 0<=delta(r["tick"],r[stamp])<=60_000 for r in (previous,row))):
+            return False
+    return True
+
+
 def stationary_window(run,label,detail,noise,previous=None,*,arrival=None):
     # Long coast may need more than one observation; no commands are sent while waiting.
     observations=detail.setdefault("rest_windows",[])
