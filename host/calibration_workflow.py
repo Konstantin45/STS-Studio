@@ -877,6 +877,9 @@ class Run:
 
     def sweep(self, speed, reverse, label, amplitude=None, *, output_comparison=False, feedback_return=False,
               measure_settled=False):
+        if feedback_return and getattr(self,"precision_workload",None) is not None:
+            from precision_trials import collect
+            return collect(self,speed,reverse,label,amplitude)
         a=self.amplitude if amplitude is None else amplitude
         a=-a if reverse else a
         legs=[]
@@ -1010,8 +1013,10 @@ class Run:
                 tuning.update(state="retained",reason=self.metrics["profile_decision"])
 
     def returns(self, label, reverse=False, *, endpoints_only=False):
-        a=min(12,self.amplitude)
-        legs=self.sweep(32,reverse,label,a,feedback_return=True,measure_settled=endpoints_only)
+        case=getattr(self,"precision_workload",None)
+        a=case['amplitude_counts'] if case else min(12,self.amplitude)
+        speed=case['speed_counts_s'] if case else 32
+        legs=self.sweep(speed,reverse,label,a,feedback_return=True,measure_settled=endpoints_only)
         scoring_stage=getattr(self,"comparison_stage","")
         if scoring_stage in TRACKING_STAGES:
             # Motion has released the lease. Preserve raw bracketing even if scoring requests a new pair.
@@ -1337,7 +1342,9 @@ class Run:
         if stage in PRECISION_STAGES and self.metrics[stage].get("activity_passed") is not True:
             self.metrics["profile_decision"]=self.metrics[stage].get("trial_stop") or "Existing profile retained. The trial did not exercise the correction in both directions on every candidate pair."
             return
-        failure=(assessment.reason if stage=='controller' else
+        matrix=self.metrics.get(stage,{}).get('workload_matrix') if stage in ('observer','trajectory_feedforward') else None
+        failure=(matrix['assessment']['reason'] if matrix and matrix['assessment']['outcome']!='accepted' else '' if matrix else
+                 assessment.reason if stage=='controller' else
                  self.metrics.get(stage,{}).get("load_comparison_issue","") if stage=="backlash" else
                  matched_rejection(self,runs,stage))
         if failure:

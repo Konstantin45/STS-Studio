@@ -93,6 +93,8 @@ def checkpoint(run, name, candidate):
     if name=='controller' and run.metrics.get('controller_comparison_assessment'):
         evidence['assessment']=run.metrics['controller_comparison_assessment']
         evidence['comparison_batches']=run.metrics['controller_comparison_batches']
+    if name in ('observer','trajectory_feedforward') and run.metrics.get(name,{}).get('workload_matrix'):
+        evidence['workload_matrix']=run.metrics[name]['workload_matrix']
     warnings=run.metrics.get("map_effort_warnings",{}).get("output_map" if name=="output" else name)
     if warnings:
         evidence["effort_warnings"]=warnings

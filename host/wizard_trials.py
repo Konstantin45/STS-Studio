@@ -113,6 +113,13 @@ def matched(stage,receipt,center,directional=None):
     if not all(labels):
         return None
     groups=(("",receipt.get("comparisons")),)
+    matrix=receipt.get('workload_matrix')
+    if stage in ('observer','trajectory_feedforward') and isinstance(matrix,dict):
+        outcomes={'accepted':'Repeated benefit','no_benefit':'No resolved benefit',
+                  'rejected':'Not accepted','inconclusive':'Inconclusive'}
+        groups=[(f"{r['case']['speed_counts_s']} counts/s / {r['case']['amplitude_counts']} counts "
+                 f"({outcomes.get(r['assessment']['outcome'],'Incomplete')}) · ",r['comparisons'])
+                for r in matrix.get('results',[]) if all(len(r.get('comparisons',{}).get(k,[]))==2 for k in ('active','candidate'))]
     if stage=="backlash":
         if not isinstance(directional,dict):
             return None
@@ -130,6 +137,9 @@ def matched(stage,receipt,center,directional=None):
           "Spans below cover the last 200 ms. Values in the measurements run from installed to trial settings.")
     if stage=="controller":
         note="Gains are position P / speed P / speed I. "+note
+    if stage in ('observer','trajectory_feedforward') and isinstance(matrix,dict):
+        note=(matrix.get('assessment',{}).get('reason','')+' Each workload uses its own A/B/B/A comparison. '
+              'Feature activity is checked on each return lease; the flag proves occurrence, not duration. '+note)
     report=dict(title="Settings compared on the servo",note=note,columns=["Setting","From below","From above"],rows=rows)
     if stage=="controller" and not receipt["accepted"]:
         report["controller_diagnostics"]=controller_diagnostics(receipt["comparisons"])

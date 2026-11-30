@@ -141,7 +141,9 @@ def _accepted_observer(run,base):
                 previous_basis=basis
             event=_read_record(folder,'observer-comparison.json')
             current=bytes.fromhex(event['stored'])
+            from precision_trials import verified_receipt
             if (previous_basis==basis and fit.get('state')=='verified' and fit.get('activity_passed') is True
+                    and verified_receipt(event,fit,'observer')
                     and event.get('accepted') is True and event['stored']==event['proposed']
                     and current[7]&16 and current[1:6]==base[1:6]
                     and all(current[part]==base[part] for part in (slice(424,430),slice(432,434),slice(440,446)))):
@@ -208,6 +210,13 @@ def qualify(run,key):
         if base==candidate:
             report.update(state='retained',reason='The saved profile already has these measured parameters.')
             return
+        if key in ('observer','trajectory_feedforward'):
+            from precision_trials import plan
+            try:
+                report['workload_matrix']=plan(run,report['parameters'])
+            except ValueError as exc:
+                report.update(state='retained',reason=str(exc))
+                return
         from calibration_center import prepare_stage
         prepare_stage(run,key)
         accepted=checkpoint(run,key,candidate)
@@ -227,13 +236,22 @@ def _pairs(run,key,base,candidate,suffix):
         payload=candidate if name=='candidate' else base
         with measurement_profile.using(run,payload,f'{key}-{suffix}{name}'):
             for i,_ in group:
-                run.progress('compare',i,4,f'{name.title()} profile: return pair {i+1}')
+                case=getattr(run,'precision_workload',None)
+                matrix=run.metrics[key].get('workload_matrix')
+                offset=4*matrix['cases'].index(case) if case and matrix else 0
+                total=4*len(matrix['cases']) if case and matrix else 4
+                context=f"{case['speed_counts_s']} counts/s, {case['amplitude_counts']} counts: " if case else ''
+                run.progress('compare',offset+i,total,f'{context}{name.title()} profile: return pair {i+1}')
                 label=f'compare-{key}-{suffix}{i+1}-{name}'
                 results[name].append(run.recorded_returns(label,i>=2,False))
                 source=run.metrics['accepted_return_recordings'][label]
                 flags=run.metrics['precision_activity'][source]
                 wanted=ACTIVITY[key] if payload[7]&FEATURE_BITS[key] else 0
                 activity[label]=dict(recording=source,flags=flags,required=wanted,passed=flags&ACTIVITY[key]==wanted)
+                if getattr(run,'precision_workload',None) is not None:
+                    returns=run.metrics.get('precision_return_activity',{}).get(source,{})
+                    activity[label].update(profile=name,ordinal=i+1,returns=returns,
+                        passed=set(returns)=={'above','below'} and all(row['passed'] for row in returns.values()))
                 if key in ('observer','trajectory_feedforward') and run.metrics[key].get('fit_state')=='trial_only':
                     from controller_evidence import assess
                     pair=results[name][-1]
@@ -260,7 +278,34 @@ def _load_effort(comparisons):
 def compare(run,key,candidate):
     base=bytes.fromhex(run.active['payload_hex'])
     report=run.metrics[key]
-    if key!='backlash':
+    if key!='backlash' and report.get('workload_matrix'):
+        from calibration_workflow import _save
+        from precision_trials import workload,assess_case,aggregate,coverage
+        matrix=report['workload_matrix']
+        matrix['results']=[]
+        runs={'active':[],'candidate':[]}
+        try:
+            for case in matrix['cases']:
+                prior=set(report.get('activity',{}))
+                with workload(run,matrix,case):
+                    observed=_pairs(run,key,base,candidate,case['id']+'-')
+                activity={label:row for label,row in report['activity'].items() if label not in prior}
+                assessment=assess_case(run,key,observed,activity)
+                measured=coverage(case,observed) if len(observed.get('candidate',[]))==2 else {}
+                if measured and not all(row['commanded_speed_covered'] for row in measured.values()):
+                    assessment=dict(outcome='inconclusive',reason='The measured planner did not cover the commanded workload speed.',retry_eligible=False,effort_issues=[])
+                matrix['results'].append(dict(case=dict(case),comparisons=observed,activity=activity,
+                    coverage=measured,assessment=assessment))
+                if not runs['active']:
+                    runs=observed  # Keep the original comparison-shaped diagnostics for existing consumers.
+                matrix['assessment']=aggregate(matrix)
+                _save(run.directory/(key+'-workloads.json'),matrix)
+                if assessment['outcome'] in ('rejected','inconclusive'):
+                    break
+        finally:
+            matrix['assessment']=aggregate(matrix)
+            _save(run.directory/(key+'-workloads.json'),matrix)
+    elif key!='backlash':
         runs=_pairs(run,key,base,candidate,'')
     else:
         from loaded_output import wait_load

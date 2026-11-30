@@ -31,6 +31,11 @@ def model():
 
 class PrecisionCommissioningTests(unittest.TestCase):
     def setUp(self):
+        # These qualification/legacy-receipt cases isolate model admission. The
+        # multi-workload acquisition and receipt lifecycle have their own suite.
+        self.plan_patch=patch('precision_trials.plan',return_value={})
+        self.plan_patch.start()
+        self.addCleanup(self.plan_patch.stop)
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base=profile()

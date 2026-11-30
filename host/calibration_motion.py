@@ -536,8 +536,14 @@ class Motion:
         if launch_interval is not None and (label!="recenter" or self.output_comparison or settling_extension_s
                 or not self.run.lo<=launch_interval[0]<=goal<=launch_interval[1]<=self.run.hi):
             raise ValueError("The PWM launch interval applies only to preparation within the armed travel.")
-        if self.output_comparison and (not 1 <= output_comparison_distance <= 12 or speed != 32 or settling_extension_s):
-            raise ValueError("Output comparisons require matched short moves at 32 counts/s")
+        if self.output_comparison:
+            precision = getattr(self, 'matched_workload', None)
+            extended = (callable(precision) and type(speed) is int and 1 <= speed <= 4095
+                        and type(output_comparison_distance) is int and 1 <= output_comparison_distance <= 100
+                        and output_comparison_distance/speed+2 <= 8
+                        and precision(speed, output_comparison_distance))
+            if settling_extension_s or not (extended or (1 <= output_comparison_distance <= 12 and speed == 32)):
+                raise ValueError("Output comparisons require matched short moves or a bounded precision workload")
         if not self.run.lo<=goal<=self.run.hi:
             raise ValueError("Target outside approved calibration travel")
         initial_row=self.sample(label,goal,0)
