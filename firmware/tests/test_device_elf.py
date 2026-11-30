@@ -1783,8 +1783,12 @@ for direction in (1,-1):
     assert struct.unpack_from('<i',dual_state(),12)[0]==0
 assert request(5,1900)[3]==0
 
-# Feed physical native planner increments into the motor-position speed target.
-# The motor/output position errors are held at zero to isolate the reference.
+# Exercise the signed speed increment and the fractional position reference with
+# the integer reference and motor measurements held at the same output angle.
+def planner_error16(position):
+    whole=int(position/10000)
+    return int((position-whole*10000)*16/10000)
+
 for chunk,flags in enumerate((1,129,129|32)):
     image=bytearray(observed);image[7]=flags;tx=1901+chunk
     assert prepare_model(tx,image)==0 and request(7,tx)[3]==0
@@ -1809,7 +1813,7 @@ for chunk,flags in enumerate((1,129,129|32)):
             after=struct.unpack('<q',m.mem_read(pid+24,8))[0]
             output(500,500);call('dual_motor_sample',tick,0,3000)
             actual=struct.unpack_from('<i',dual_state(),16)[0]
-            expected=0 if flags==1 or n==0 else int((after-before)*9600/dt)
+            expected=0 if flags==1 or n==0 else int((after-before)*9600/dt)+planner_error16(after)
             assert actual==expected,(sign,flags,n,before,after,actual,expected)
             sequence.append(after-before)
         assert sequence==[sign*375]*4+[sign*25,0,0,0],sequence
@@ -1826,7 +1830,9 @@ for chunk,flags in enumerate((1,129,129|32)):
             call('position_motion_guard',pid)
             increment=struct.unpack('<q',m.mem_read(pid+24,8))[0]-before
             increments.append(increment);output(500,500);call('dual_motor_sample',tick,0,3000)
-            want=0 if flags==1 else max(-80,min(80,int(increment*9600/6000)))
+            pos=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+            demand=int(increment*9600/6000)+planner_error16(pos)
+            want=0 if flags==1 else max(-80,min(80,demand))
             assert struct.unpack_from('<i',dual_state(),16)[0]==want
         assert len(set(increments))>=3 and max(map(abs,increments))>50,increments
         # Fresh shaft observations alone cannot revive a stale planner update.
@@ -1837,3 +1843,37 @@ for chunk,flags in enumerate((1,129,129|32)):
         assert struct.unpack_from('<i',dual_state(),16)[0]==0
     assert request(5,tx)[3]==0
 print('Compiled ARM preserved signed substep PI area, converged velocity IIR to zero, and added the signed native planner increment once at reversals, fractional endpoints and rest.')
+
+# A rotor following the native planner exactly must receive the same signed
+# speed demand throughout a slow ramp, including the transition at each R67
+# count. Read the actual native register and both A0 values from the shipped ELF.
+ramp=bytearray(observed);ramp[7]=129
+assert prepare_model(1960,ramp)==0 and request(7,1960)[3]==0
+for sign in (-1,1):
+    numeric_start(kp=9,ki=7)
+    m.mem_write(sr+46,struct.pack('<H',6))
+    word(pc+44,1);word(pc+36,0)
+    trajectory=bytearray(44)
+    struct.pack_into('<i',trajectory,16,60)
+    struct.pack_into('<qq',trajectory,24,500*10000,(500+sign*2)*10000)
+    m.mem_write(pid,bytes(trajectory))
+    previous_motor=0
+    for n in range(1,337):
+        tick=(tick+6000)&0xffffffff
+        word(symbols['cycles'],tick);word(symbols['origin_counter'],0);set_time(tick)
+        call('position_motion_guard',pid)
+        travel=sign*min(60*n,20000)
+        assert struct.unpack('<q',m.mem_read(pid+24,8))[0]==500*10000+travel
+        native_goal=signed_reg(pc+12)
+        assert native_goal==(500*10000+travel)//10000
+        motor=round(travel*1380/10000)
+        output(500+round(travel/10000),native_goal)
+        call('dual_motor_sample',tick,motor-previous_motor,6000)
+        previous_motor=motor
+        expected=sign*int((min(n*60,20000)-min((n-1)*60,20000))*9600/6000)
+        if n>1:
+            frame=dual_state()
+            assert frame[9]==0 and struct.unpack_from('<i',frame,16)[0]==expected,(sign,n,frame)
+    m.mem_write(sr+40,bytes(1));call('dual_watch',tick)
+assert request(5,1960)[3]==0
+print('Both perfect 6-count/s rotor trajectories retained the proper signed velocity through each native goal code and reached zero at the whole-count endpoint.')

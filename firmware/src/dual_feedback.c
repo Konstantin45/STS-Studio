@@ -19,7 +19,7 @@ enum { CLOCK_HZ=6000000, MAX_GAP=CLOCK_HZ*3/2000, WARM_SAMPLES=16 };
 static uint8_t config[5]={0,6,12,5,12};
 static uint8_t map_percent,boot_percent;
 static uint32_t planner_at;
-static int planner_speed16;
+static int planner_speed16, planner_fraction; /* Native goal's fractional position, Q16 counts. */
 static const int8_t *rotor_map;
 static int8_t map_pwm;
 static uint8_t warm, fault, alarm_at_trip, have_output, regulating;
@@ -64,13 +64,15 @@ static int timed(int rate, uint32_t ticks, unsigned divisor)
 }
 /* The planner advances in 1/10000 native output count. Its final
  * fractional step can be nonzero while its internal speed is already zero. */
-void dual_planner_increment(int32_t increment)
+void dual_planner_increment(int32_t increment, int32_t fraction)
 {
     if (!(features&PLANNER_VELOCITY)) return;
     uint32_t now=encoder_ticks(), elapsed=now-planner_at;
     planner_at=now;
-    planner_speed16=regulating && elapsed>=CLOCK_HZ/4000 && elapsed<=MAX_GAP
-        ? limit(increment,100000)*9600/(int)elapsed : 0;
+    if (regulating && elapsed>=CLOCK_HZ/4000 && elapsed<=MAX_GAP) {
+        planner_speed16=limit(increment,100000)*9600/(int)elapsed;
+        planner_fraction=fraction*65536/10000;
+    } else planner_speed16=planner_fraction=0;
 }
 static int qualified_sample(void)
 {
@@ -79,9 +81,8 @@ static int qualified_sample(void)
             (low>=-(int)plant->high_pwm && high<=-(int)plant->low_pwm)) &&
            __builtin_abs(velocity16)<=plant->max_speed*16 && !saturated;
 }
-static void observe_motor(uint32_t elapsed,int u)
+static void observe_motor(uint32_t elapsed,int u,int measured)
 {
-    int measured=scaled_divide((int64_t)rotor_gap*65536,TICKS_PER_OUTPUT_COUNT);
     int b=plant->gain16;
     observer.domain=qualified_sample();
     observer.x+=timed(observer.v*2,elapsed,46875);
@@ -162,7 +163,7 @@ static int preview_ff(uint32_t elapsed)
 static void reset_loop(void)
 {
     regulating=0;
-    planner_speed16=0;
+    planner_speed16=planner_fraction=0;
     rotor_gap=reference_error=reference_speed=bias_time=bias_rate256=saturated=velocity_feedforward=0;
     integral256=integral_remainder=0;
     candidate=0;
@@ -206,17 +207,20 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
     rotor_gap+=delta;
     if (rotor_gap<-128*TICKS_PER_OUTPUT_COUNT || rotor_gap>128*TICKS_PER_OUTPUT_COUNT) { trip(4); return; }
     int u=motor_drive.mean;
-    int motor_position16=16*rotor_gap/TICKS_PER_OUTPUT_COUNT;
+    if(now-planner_at>MAX_GAP)planner_speed16=planner_fraction=0;
+    int motor_position=scaled_divide((int64_t)rotor_gap*65536,TICKS_PER_OUTPUT_COUNT);
     if(features&OBSERVER) {
-        observe_motor(interval,u);
-        motor_position16=(observer.x-observer.offset)/4096;
+        observe_motor(interval,u,motor_position);
+        motor_position=observer.x-observer.offset;
     } else if(features&MODEL_FF) {
-        observer.x=scaled_divide((int64_t)rotor_gap*65536,TICKS_PER_OUTPUT_COUNT);
+        observer.x=motor_position;
         observer.v=velocity16*16;
         observer.domain=qualified_sample();
     }
-    if(now-planner_at>MAX_GAP)planner_speed16=0;
-    int error16=16*reference_error-motor_position16+bias_time/(CLOCK_HZ/16);
+    int error16=16*reference_error-motor_position/4096;
+    if(features&PLANNER_VELOCITY)
+        error16=(reference_error*65536+planner_fraction-motor_position)/4096;
+    error16+=bias_time/(CLOCK_HZ/16);
     int effort=velocity_effort(error16,interval);
     ++motor_controls;
     *(int16_t *)(pwm_ctrl_arr+PWM_OUTPUT)=effort;

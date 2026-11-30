@@ -357,7 +357,10 @@ ROTOR_SPEED_SELECTION = "motor_velocity_target_q4_steady_turns_v2"
 ROTOR_PLANNER_SELECTION = "native_planner_r67_steady_turns_v3"
 ROTOR_PLANNER_SCHEDULE = "r67_only_25ms"
 ROTOR_PLANNER_BUILD = "ead7cff6a4358df6a3994c6085600332"  # 0.3.3 loads MOVE speed into the native planner.
-PLANNER_VELOCITY_BUILDS = {"8329aef5be0d28f6b5aa5114cabdb4d3"}  # 0.4.1, signed native reference velocity
+PLANNER_VELOCITY_BUILDS = {
+    "8329aef5be0d28f6b5aa5114cabdb4d3",  # 0.4.1, signed native reference velocity.
+    "09e0809db937c2ba7eab79c17e28ab49",  # 0.4.2 also uses fractional native position.
+}
 LOW_RATE_PLANNER_BUILDS = {
     "cab22bceb3c260b8e5d4934c8c343fee",  # 0.3.5 honors low rates during a guarded MOVE.
     "609d73f00d537925420393dfbfb55a18",  # 0.4.0 retains the same guarded planner.

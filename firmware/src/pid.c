@@ -454,7 +454,6 @@ void position_motion_guard(uint8_t *state)
     int32_t *s = (int32_t *)state;
     uint32_t before=(uint32_t)s[6];
     int64_t delta=position_planner_step(s), integrator;
-    dual_planner_increment((int32_t)((uint32_t)s[6]-before));
 
     /* Compute output position from integrator (64-bit divide) */
     int32_t punch_div = *(int32_t *)(pwm_ctrl_arr + PWM_PUNCH_DIV);
@@ -463,6 +462,10 @@ void position_motion_guard(uint8_t *state)
     memcpy(&integrator, state + PID_INTEG_64, sizeof integrator);
     int32_t position = scaled_divide(integrator,scale);
     *(int32_t *)(pwm_ctrl_arr + PWM_GOAL_POS) = position;
+    /* Subtract in the unsigned low word so signed and multi-turn goals both
+     * recover their exact remainder after the native division. */
+    dual_planner_increment((int32_t)((uint32_t)s[6]-before),
+        (int32_t)((uint32_t)integrator-(uint32_t)position*10000u));
 
     /* Compute velocity from speed and punch divisor */
     *(int32_t *)(pwm_ctrl_arr + PWM_SPEED_PROFILE) = s[3] / (punch_div * 10);
