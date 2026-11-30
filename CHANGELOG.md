@@ -1,5 +1,14 @@
 # Studio releases
 
+## 0.1.5 — 2026-11-30
+
+- Preserve completed calibration steps within the same chain, including local tests and subsequent verified profile updates.
+- Keep an accepted rotor map marked complete when a later stage stops, using its own saved readback.
+- Activate temporary measurement settings after the shaft settles, and recover one refused pre-measurement ARM from a freshly verified released state.
+- Repeat an inconclusive controller effort comparison once and assess both complete ABBA batches together.
+- Show isolated rotor holding-effort differences as measurement notes while retaining repeated increases as warnings.
+- Estimate feedforward uncertainty across independent physical captures; unresolved estimates require a matched movement trial before any profile change.
+
 ## 0.1.4 — 2026-11-30
 
 - Support firmware 0.4.3, which serializes calibration commands, lease expiry, and profile restoration to prevent false motion stops.
