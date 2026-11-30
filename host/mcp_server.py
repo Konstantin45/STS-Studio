@@ -3,7 +3,7 @@
 import json
 import sys
 from urllib.error import HTTPError
-from studio import call_session
+from studio import STUDIO_VERSION, call_session
 from guided_calibration import SEQUENCE, TEST_PLANS
 
 INTEGER = {"type": "integer"}
@@ -214,7 +214,7 @@ def serve(reader, writer):
                 version = params.get("protocolVersion")
                 result = dict(
                     protocolVersion=version if version in supported else supported[0],
-                    serverInfo=dict(name="sts-studio", version="0.1.0"),
+                    serverInfo=dict(name="sts-studio", version=STUDIO_VERSION),
                     capabilities={"tools": {}},
                 )
                 initialized = True

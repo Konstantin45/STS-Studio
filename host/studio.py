@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import secrets
+import subprocess
 import threading
 import time
 import uuid
@@ -20,6 +21,21 @@ import overview
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
+STUDIO_VERSION = "0.1.0"
+
+
+def studio_build_label():
+    if (HOST.parent / ".git").exists():
+        try:
+            git = subprocess.run(["git", "-C", str(HOST.parent), "rev-parse", "--short=8", "HEAD"],
+                                 capture_output=True, text=True, check=True, timeout=1)
+            return f"{STUDIO_VERSION} · {git.stdout.strip()}"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return STUDIO_VERSION
+
+
+STUDIO_BUILD = studio_build_label()
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
 
@@ -542,7 +558,10 @@ class Handler(BaseHTTPRequestHandler):
         item = files.get(urlsplit(self.path).path)
         if not item:
             return self.reply(404, {"error": "Missing resource."})
-        self.reply(200, (HOST / "static" / item[0]).read_bytes(), item[1])
+        content = (HOST / "static" / item[0]).read_bytes()
+        if item[0] == "index.html":
+            content = content.replace(b"{{STUDIO_BUILD}}", STUDIO_BUILD.encode("utf-8"))
+        self.reply(200, content, item[1])
 
     def do_POST(self):
         if (

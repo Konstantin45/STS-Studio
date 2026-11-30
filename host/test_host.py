@@ -605,7 +605,9 @@ class Tests(unittest.TestCase):
             thread.start()
             try:
                 base = f"http://127.0.0.1:{server.server_port}/"
-                self.assertIn(b"<title>STS Studio", urlopen(base).read())
+                html = urlopen(base).read().decode("utf-8")
+                self.assertIn("<title>STS Studio", html)
+                self.assertIn(f'aria-label="Studio version">{studio.STUDIO_BUILD}</small>', html)
                 req = Request(base + "api", data=b"{}", headers={"Origin": "https://external.invalid"})
                 with self.assertRaises(HTTPError) as failed:
                     urlopen(req)
@@ -630,6 +632,7 @@ class Tests(unittest.TestCase):
                 output = io.StringIO()
                 mcp_server.serve(reader, output)
                 results = [json.loads(s)["result"] for s in output.getvalue().splitlines()]
+                self.assertEqual(results[0]["serverInfo"]["version"], studio.STUDIO_VERSION)
                 self.assertTrue(any(t["name"] == "profile_apply" for t in results[1]["tools"]))
                 self.assertEqual(studio.call_session("state")["name"], "from-mcp.csv")
                 self.assertEqual(json.loads(results[-1]["content"][0]["text"])["source"], "file")
