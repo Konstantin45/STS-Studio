@@ -217,7 +217,8 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         event=metrics.get("commissioning",{}).get(k,{})
         if k=="controller" and not event:
             event=standing
-        if k in facts: facts[k].extend(event.get("observations",[]))
+        workload_rows=precision_comparison_rows(metrics.get(k,{})) if k in ('observer','trajectory_feedforward') else []
+        if k in facts: facts[k].extend(workload_rows or event.get("observations",[]))
         workload_plots=precision_tracking_plots(metrics.get(k,{})) if k in ('observer','trajectory_feedforward') else []
         if k in rows and workload_plots:
             charts.setdefault(k,[]).extend(workload_plots)
@@ -388,16 +389,29 @@ def individual(stage,metrics,*,archived=False):
     return dict(individual_evidence=evidence,individual_metrics=data)
 
 
+def precision_workload_label(case):
+    speed=case['speed_counts_s']*360/4096
+    travel=case['amplitude_counts']*360/4096
+    return f"{speed:.2f}°/s · {travel:.2f}° travel"
+
+
+def precision_comparison_rows(report):
+    """Keep numeric tracking and effort evidence attached to its actual workload."""
+    rows=[]
+    for result in (report.get('workload_matrix') or {}).get('results',[]):
+        label=precision_workload_label(result['case'])
+        rows.extend([f"{label} · {name}",detail]
+                    for name,detail in comparison_rows(result.get('comparisons',{})))
+    return rows
+
+
 def precision_tracking_plots(report):
     """Show every recorded workload rather than only the legacy short comparison."""
     plots=[]
     for result in (report.get('workload_matrix') or {}).get('results',[]):
         graph=tracking_plot(result.get('comparisons',{}))
         if graph:
-            case=result['case']
-            speed=case['speed_counts_s']*360/4096
-            travel=case['amplitude_counts']*360/4096
-            graph['title']=f"{speed:.2f}°/s · {travel:.2f}° travel · Tracking"
+            graph['title']=precision_workload_label(result['case'])+' · Tracking'
             plots.append(graph)
     return plots
 
