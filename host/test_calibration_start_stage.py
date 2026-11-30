@@ -329,6 +329,37 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual((archived["capture_window"]["allowed_low"],archived["capture_window"]["allowed_high"]),(1900,2100))
         self.assertNotIn("capture_window",original)
 
+    def test_start_motor_model_consumes_new_range_without_restarting_sensors(self):
+        baseline=self.complete_baseline()
+        measured=self.launch(test_stage="range",request_id="new-range")
+        self.assertEqual(self.finish_run(measured)["state"],"completed")
+        record=json.loads((measured.directory/"result.json").read_bytes())
+        current=record["metrics"]["drive_range"]
+        current.update(working_pwm=[55,60],levels=list(range(55,61)))
+        for probe in current["probes"]:
+            if probe["level"]==45:probe["level"]=55
+        flow._save(measured.directory/"drive-range.json",current)
+        flow._save(measured.directory/"result.json",record)
+        # An old plant must not silently acquire new operating limits.
+        with patch.object(flow.step_control,"_refit_model") as replay:
+            blocked=self.finish_run(self.launch(test_stage="controller",request_id="old-model-new-range"))
+        self.assertEqual(blocked["state"],"rejected")
+        self.assertIn("newer measured PWM range differs",blocked["message"])
+        replay.assert_not_called()
+        self.calls.clear()
+        def record_new(run,levels,longs,source):
+            self.calls.append("drive")
+            self.assertEqual(levels,list(range(60,54,-1)))
+            self.assertEqual(run.metrics["drive_range"]["working_pwm"],[55,60])
+            run.drive_model=dict(status="fitted",qualified_for_control=True,improved=6,levels=6)
+            run.metrics["motor_model"]=run.drive_model
+        with patch.object(flow.Run,"record_drive_model",record_new):
+            ended=self.finish_run(self.launch(start_stage="drive",request_id="new-model-after-range"))
+        self.assertEqual(ended["state"],"completed",ended["message"])
+        self.assertEqual(self.calls,["preflight","drive","controller","rotor","returns","verify"])
+        sources=ended["metrics"]["prerequisite_source"]["stage_sources"]
+        self.assertEqual(sources,{"encoders":baseline.name,"output_filter":baseline.name,"range":measured.id})
+
     def test_local_model_preserves_other_compatible_stage_results_with_details(self):
         source=self.complete_baseline()
         run=self.launch(test_stage="drive",request_id="local-model-with-history")

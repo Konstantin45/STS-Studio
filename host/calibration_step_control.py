@@ -472,6 +472,16 @@ def require_prerequisites(run):
             reject(f"{STAGES[standalone_input][0]} prerequisite: {exc}")
     imported=None
     original_required=required
+    fresh_range=None
+    if start=="drive" and not resume and "range" in required:
+        # A new plant recording consumes the newest qualified range. Its older
+        # encoder/filter provenance does not bind it to an obsolete PWM band.
+        try:
+            folder,result,_=_latest_input(run,candidates,"range",sensor)
+            fresh_range=(folder,local_evidence.measured_range(folder,result,run.cap))
+        except read_error as exc:
+            reject(f"PWM range prerequisite: {exc}")
+        required=[key for key in required if key!="range"]
     if (not resume and "drive" not in run.guide.steps and
             (start=="controller" or (start=="rotor" and getattr(run,"rotor_first",False)))):
         try:
@@ -600,7 +610,12 @@ def require_prerequisites(run):
             run.metrics["prerequisite_source"]["stage_sources"]={k:(sensor_parent if k in ("encoders","output_filter")
                                                                   else folder.name) for k in required}
         if start=="drive" and "range" not in run.guide.steps:
-            run.metrics["drive_range"]=local_evidence.measured_range(folder,result,run.cap)
+            if fresh_range:
+                source,run.metrics["drive_range"]=fresh_range
+                run.metrics["prerequisite_source"]["stage_sources"]={
+                    key:source.name if key=="range" else folder.name for key in original_required}
+            else:
+                run.metrics["drive_range"]=local_evidence.measured_range(folder,result,run.cap)
         if start=="output_filter" and "encoders" not in run.guide.steps:
             run.metrics["encoder_health"]=copy.deepcopy(metrics["encoder_health"])
         if "encoders" in required and not bytes.fromhex(run.active["payload_hex"])[1]:
