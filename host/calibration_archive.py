@@ -480,6 +480,68 @@ def replay_output_sectors(directory, before, candidate, scores):
     return fit
 
 
+def _replay_controller_stops(pairs,metrics,groups,center):
+    """Recover per-axis details only when the selected CSV reproduces every original leg and pair."""
+    from calibration_models import corrected_native
+    from drive_range import delta
+    from feedback_return import terminal_settling
+    chosen=metrics.get("accepted_return_recordings",{})
+    observations=metrics.get("return_observations",{})
+    zero=metrics.get("output_zero_counts")
+    if type(zero) is not int or type(center) is not int:
+        return False
+    counts={"active":0,"candidate":0}
+    updates=[]
+    try:
+        for i,name in enumerate(("active","candidate","candidate","active"),1):
+            base=f"compare-controller-{i}-{name}"
+            recording=chosen[base]
+            if not re.fullmatch(re.escape(base)+r"(?:-fallback)?(?:-attempt-[23])?",recording):
+                return False
+            pair=pairs[name][counts[name]]
+            counts[name]+=1
+            order=("above","below") if i<=2 else ("below","above")
+            for index,side in enumerate(order):
+                legs={}
+                for k,title in enumerate(("departure","return_to_target"),1):
+                    label=f"{recording}-{index*2+k}"
+                    saved=observations[label]
+                    data=groups[label]
+                    end=int(data[-1]["tick"])
+                    tail=[]
+                    for sample in reversed(data):
+                        if not 0<=delta(end,int(sample["tick"]))<=1_200_000: break
+                        tail.append({k:int(sample[k]) for k in ("motor_tick","output_tick","rotor","output_raw","native","goal")})
+                    tail.reverse()
+                    if (not tail or any(s["goal"]!=saved["target_counts"] for s in tail)
+                            or (k==2 and saved["target_counts"]!=center)
+                            or (k==1 and (saved["target_counts"]-center)*(1 if side=="above" else -1)<=0)):
+                        return False
+                    for field in ("motor_tick","output_tick"):
+                        times=[s[field] for s in tail]
+                        gaps=[delta(b,a) for a,b in zip(times,times[1:])]
+                        if len(set(times))<3 or delta(times[-1],times[0])<900_000 or not 0<=min(gaps)<=max(gaps)<=180_000:
+                            return False
+                    angles=[corrected_native(None,s,zero) for s in tail]
+                    score,_=terminal_settling(tail,angles)
+                    if (score["settled"] is not saved["settled"] or not math.isclose(score["quiet_ms"],saved["quiet_ms"],rel_tol=0,abs_tol=1e-6)
+                            or score["output_span_counts"]!=saved["output_span_counts"] or median(angles)!=saved["raw_output_counts"]):
+                        return False
+                    legs[title]=dict(saved,**{key:score[key] for key in score if key not in saved})
+                receipt=pair[side]
+                if "settling_legs" in receipt:
+                    return False
+                if (receipt["settled"] is not all(s["settled"] for s in legs.values())
+                        or not math.isclose(receipt["quiet_ms"],min(s["quiet_ms"] for s in legs.values()),rel_tol=0,abs_tol=1e-6)):
+                    return False
+                updates.append((receipt,legs))
+    except (KeyError,IndexError,ValueError,TypeError):
+        return False
+    for receipt,legs in updates:
+        receipt["settling_legs"]=legs
+    return True
+
+
 def read_run(root, record, level=None, segment=None):
     directory = root / record["uid"] / f"id-{record['id']}" / record["run_id"]
     def load(name):
@@ -782,18 +844,24 @@ def read_run(root, record, level=None, segment=None):
         import wizard_trials
         for stage in ("controller","rotor","observer","trajectory_feedforward","backlash"):
             event=recorded.get(stage,{})
+            recover_stops=(stage=="controller" and bool(accepted_returns) and result.get("run_id")==record["run_id"]
+                           and result.get("uid")==record["uid"] and result.get("id")==record["id"])
             if (type(event.get("base_generation")) is int and type(event.get("generation")) is int
-                    and type(event.get("accepted")) is bool and ("observations" not in event or "trial_report" not in event)):
+                    and type(event.get("accepted")) is bool and ("observations" not in event or "trial_report" not in event or recover_stops)):
                 archived=load(stage+"-comparison.json")
                 if (archived.get("base_generation")==event["base_generation"] and archived.get("generation")==event["generation"]
                         and archived.get("accepted") is event["accepted"]):
-                    if "observations" not in event:
+                    center=(experiment.get("post_drive_window") or {}).get("center",experiment.get("center"))
+                    pairs=archived.get("comparisons",{})
+                    recovered=recover_stops and _replay_controller_stops(pairs,metrics,groups,center)
+                    if recovered or "observations" not in event:
                         event["observations"]=wizard_evidence.comparison_rows(archived.get("comparisons",{}))
                         event["tracking_plot"]=wizard_evidence.tracking_plot(archived.get("comparisons",{}))
-                    center=(experiment.get("post_drive_window") or {}).get("center",experiment.get("center"))
                     directional=(metrics.get(stage) or {}).get("directional_comparisons")
                     compact=wizard_trials.matched(stage,archived,center,directional)
                     if compact:
+                        if recovered:
+                            compact["note"]+=" Per-axis times were reconstructed from the archived shaft samples and checked against each original stop."
                         event["trial_report"]=compact
         report["steps"]=wizard_evidence.attach(report["steps"],metrics,archived=True,
                                               expand_legacy=not (result.get("test_stage") or result.get("start_stage")))

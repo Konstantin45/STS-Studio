@@ -37,7 +37,12 @@ def _direction(pairs,side,center):
     lines=[]
     if len(quiet)==len(records):
         lines.append(f"{sum(r['settled'] for r in records)}/{len(records)} settled")
-        lines.append(f"{min(quiet):.0f} ms minimum")
+        legs=[r.get("settling_legs",{}) for r in records]
+        if all(_number(entry.get(key,{}).get("quiet_ms")) for entry in legs for key in ("departure","return_to_target")):
+            for key,title in (("departure","Approach"),("return_to_target","Return")):
+                lines.append(f"{title} {min(entry[key]['quiet_ms'] for entry in legs):.0f} ms minimum")
+        else:
+            lines.append(f"{min(quiet):.0f} ms minimum")
     error=[abs(r["final_counts"]-center)*360/4096 for r in records if _number(center) and _number(r.get("final_counts"))]
     if len(error)==len(records):
         lines.append(f"{max(error):.2f}° worst final error")
@@ -66,7 +71,9 @@ def matched(stage,receipt,center,directional=None):
             status=(("Previous setting" if receipt["accepted"] else "Kept") if name=="active" else
                     ("Saved and verified" if receipt["accepted"] else "Tested · not saved"))
             rows.append([[load+label,status],*[_direction(pairs[name],s,center) for s in ("below","above")]])
-    note="Each approach needs at least 150 ms of quiet. Final error is measured on the output encoder."
+    note=("Both the approach to the starting point and the return to target need 150 ms within the motion limits. "
+          "AS5600 may span one output count and MT6701 up to 1,380 motor ticks (one output count). "
+          "Spans below cover the last 200 ms. Values in the measurements run from installed to trial settings.")
     if stage=="controller":
         note="Gains are position P / speed P / speed I. "+note
     return dict(title="Settings compared on the servo",note=note,columns=["Setting","From below","From above"],rows=rows)

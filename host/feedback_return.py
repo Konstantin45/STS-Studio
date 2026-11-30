@@ -7,6 +7,29 @@ from calibration_models import corrected_native
 from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
 
 
+def terminal_settling(tail, angles):
+    """Trailing observations inside each encoder's span, on that encoder's clock."""
+    last=tail[-1]
+    motor=[delta(r["rotor"],last["rotor"]) for r in tail]
+    def bounded_start(values,limit):
+        lo=hi=values[-1]
+        for index in range(len(values)-2,-1,-1):
+            lo,hi=min(lo,values[index]),max(hi,values[index])
+            if hi-lo>limit:
+                return index+1
+        return 0
+    m=bounded_start(motor,MOTOR_COUNTS_PER_OUTPUT_COUNT)
+    o=bounded_start(angles,1)
+    joint=max(m,o)
+    def ms(axis,start):
+        return delta(last[axis],tail[start][axis])/6000
+    quiet=min(ms("motor_tick",joint),ms("output_tick",joint))
+    span=max(motor)-min(motor)
+    return dict(quiet_ms=quiet,settled=quiet>=150,output_quiet_ms=ms("output_tick",o),
+                motor_quiet_ms=ms("motor_tick",m),output_span_counts=max(angles)-min(angles),
+                motor_span_ticks=span,motor_span_output_counts=span/MOTOR_COUNTS_PER_OUTPUT_COUNT),joint
+
+
 class FeedbackReturnMotion(Motion):
     compare_at_fixed_time = False
     allow_feedback_settling = False
@@ -45,28 +68,16 @@ class FeedbackReturnMotion(Motion):
             return False
         # A resolved return needs a contiguous settled suffix, including when
         # every position in the window happens to be inside the target band.
-        lower = upper = angles[-1]
-        motor_lo = motor_hi = 0
-        earliest = last
-        for row, position in zip(reversed(tail), reversed(angles)):
-            travel = delta(row["rotor"], last["rotor"])
-            lo, hi = min(lower, position), max(upper, position)
-            mlo, mhi = min(motor_lo, travel), max(motor_hi, travel)
-            if hi-lo > 1 or mhi-mlo > MOTOR_COUNTS_PER_OUTPUT_COUNT:
-                break
-            earliest, lower, upper, motor_lo, motor_hi = row, lo, hi, mlo, mhi
-        quiet_ticks=min(delta(last[k],earliest[k]) for k in ("motor_tick","output_tick"))
-        settled = quiet_ticks >= 900_000
-        self.return_observation = dict(settled=settled, quiet_ms=quiet_ticks/6000,
-                                       within_target_band=within, target_counts=goal,
-                                       raw_output_counts=angle, output_span_counts=max(angles)-min(angles))
-        if quiet_ticks < 900_000:
-            self.settle_failure = (f"Return to {goal} counts settled for {quiet_ticks/6000:.1f} ms. "
+        observation,joint=terminal_settling(tail,angles)
+        self.return_observation = dict(observation,within_target_band=within, target_counts=goal,raw_output_counts=angle)
+        if not observation["settled"]:
+            self.settle_failure = (f"At {goal} counts both shafts stayed within their motion limits for {observation['quiet_ms']:.1f} ms. "
                                    "The measurement requires 150 ms. Check the shaft traces for drift or oscillation.")
             return self.compare_at_fixed_time
         if within:
             return True
+        motor=[delta(r["rotor"],last["rotor"]) for r in tail[joint:]]
         self.run.metrics.setdefault("observed_return_misses", {})[self.segment] = dict(
             self.endpoint, segment=self.segment, measured=True, raw_output_counts=angle,
-            motor_span_ticks=motor_hi-motor_lo, output_span_counts=upper-lower)
+            motor_span_ticks=max(motor)-min(motor), output_span_counts=max(angles[joint:])-min(angles[joint:]))
         return True

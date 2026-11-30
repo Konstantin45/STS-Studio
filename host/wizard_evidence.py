@@ -47,8 +47,19 @@ def comparison_rows(runs):
             if all(type(obs.get("settled")) is bool and measured(obs.get("quiet_ms")) for obs in (a,b)):
                 def endpoint(obs):
                     return f"{obs['quiet_ms']:.1f} ms ({'settled' if obs['settled'] else 'below 150 ms'})"
-                detail+=f" · Quiet time at endpoint: {endpoint(a)} → {endpoint(b)}"
+                detail+=f" · Shorter of approach and return: {endpoint(a)} → {endpoint(b)}"
             rows.append([f"{side.title()} · {i}",detail])
+            for key,title in (("departure","Approach to starting point"),("return_to_target","Return to target")):
+                active,trial=[obs.get("settling_legs",{}).get(key,{}) for obs in (a,b)]
+                fields=("output_quiet_ms","motor_quiet_ms","output_span_counts","motor_span_ticks","motor_span_output_counts")
+                if not all(measured(obs.get(k)) for obs in (active,trial) for k in fields):
+                    continue
+                rows.append([f"{side.title()} · {i} · {title}",
+                             f"AS5600 {active['output_quiet_ms']:.1f} → {trial['output_quiet_ms']:.1f} ms in range, "
+                             f"span {active['output_span_counts']:g} → {trial['output_span_counts']:g} counts. "
+                             f"MT6701 {active['motor_quiet_ms']:.1f} → {trial['motor_quiet_ms']:.1f} ms in range, "
+                             f"span {active['motor_span_ticks']:g} → {trial['motor_span_ticks']:g} ticks "
+                             f"({active['motor_span_output_counts']:.2f} → {trial['motor_span_output_counts']:.2f} output counts)."])
     return rows
 
 

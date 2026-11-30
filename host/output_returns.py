@@ -30,6 +30,14 @@ def settling_evidence(runs):
                 issues.append(dict(pair=number,side=side,quiet_ms=quiet if known else None))
                 if not result['reason'] and (name=='candidate' or not known):
                     detail=(f'{quiet:.1f} ms quiet, 150 ms required' if known else 'settling evidence unavailable')
+                    legs=obs.get('settling_legs',{})
+                    if known and all(type(legs.get(k,{}).get('settled')) is bool for k in ('departure','return_to_target')):
+                        details=[]
+                        for key,title in (('departure','approach to the starting point'),('return_to_target','return to target')):
+                            entry=legs[key]
+                            if type(entry.get('quiet_ms')) in (int,float):
+                                details.append(f"{title} {entry['quiet_ms']:.1f} ms ({'passed' if entry['settled'] else 'below 150 ms'})")
+                        if details: detail=', '.join(details)
                     result['reason']=f'{name.title()} pair {number} from {side} at the fixed deadline ({detail}).'
         result[name]=dict(settled=confirmed,total=4,minimum_quiet_ms=min(durations,default=None),issues=issues)
     return result

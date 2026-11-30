@@ -914,7 +914,8 @@ class Run:
             stops=[leg[-1].get("return_observation") for leg in legs[n-1:n+1]]
             if all(stops):
                 endpoint.update(settled=all(s["settled"] for s in stops),
-                                quiet_ms=min(s["quiet_ms"] for s in stops))
+                                quiet_ms=min(s["quiet_ms"] for s in stops),
+                                settling_legs=dict(departure=stops[0],return_to_target=stops[1]))
             if scoring_stage in TRACKING_STAGES:
                 from controller_evidence import terminal_effort
                 from controller_tracking import coordinate_frame,tracking
