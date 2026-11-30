@@ -18,6 +18,65 @@ def receipt(token,deadline,stop):
 
 
 class DirectCheck(unittest.TestCase):
+    def sparse_start(self):
+        # Exact last 100 ms of f75da2f75f75451d9fa11286bad4a701. The final
+        # gap on both encoder clocks is 96,001 ticks (16.0002 ms).
+        times=((0,0,0,0,0),(30134,33079,30049,11,5),(72387,75032,72043,25,12),
+               (108500,110970,108003,37,18),(132652,135016,132061,45,22),(180919,183003,186073,61,31),
+               (205015,207022,210054,69,35),(229136,231016,234098,77,39),(265297,266993,270029,89,45),
+               (289409,290960,293996,97,49),(319537,320972,324010,107,54),(343662,345002,348039,115,58),
+               (367810,368981,372019,123,62),(391916,392995,396033,131,66),(434127,434996,438034,145,73),
+               (470271,470981,474017,157,79),(494403,495021,498059,165,83),(590865,591022,594060,197,99))
+        baseline=dict(motor_errors=2,output_errors=4)
+        first=[dict(tick=3274707464+t,motor_tick=3274704389+m,output_tick=3274702217+o,
+                    motor_sample_count=6816984+mc,output_sample_count=3408727+oc,
+                    native=1729,output_raw=1815,rotor=146984,motor_raw=15912,pwm_seq=6511,
+                    pwm_tick=1973247708,applied_pwm=0,**baseline) for t,m,o,mc,oc in times]
+        last=first[-1]
+        fresh=[dict(last,**{k:last[k]+i*step for k,step in (
+            ("tick",30_000),("motor_tick",30_000),("output_tick",30_000),
+            ("motor_sample_count",10),("output_sample_count",5))}) for i in range(1,33)]
+        return first,fresh,baseline
+
+    def test_sparse_released_start_is_measured_again_before_arm(self):
+        first,fresh,errors=self.sparse_start()
+        run=SimpleNamespace(lo=1697,hi=1761,metrics={})
+        detail={}
+        with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive:
+            self.assertIs(direct.released_start(run,first,1,8,errors,detail,"encoder-check"),fresh)
+            passive.assert_called_once_with(run,"encoder-check-start-recheck",.16)
+        proof=detail["released_start_retry"]
+        self.assertEqual((proof["first_samples"],proof["state"]),(18,"verified"))
+        self.assertAlmostEqual(proof["motor_gap_ms"],96001/6000)
+        self.assertEqual(len(run.metrics["measurement_retries"]["encoders"]),1)
+        with patch.object(direct.encoder_health,"rest_frames") as passive:
+            self.assertIs(direct.released_start(run,fresh,1,8,errors,{},"encoder-check"),fresh)
+            passive.assert_not_called()
+
+    def test_first_gap_cannot_hide_a_fault_or_bypass_the_fresh_window(self):
+        for period,changes in (("first",dict(applied_pwm=10)),("first",dict(motor_errors=3)),
+                               ("first",dict(native=1698)),("first",dict(output_sample_count=22)),
+                               ("fresh",dict(rotor=146993,motor_raw=15921)),("fresh",dict(pwm_seq=6512)),
+                               ("fresh",dict(output_tick=0)),("fresh",dict(motor_sample_count=3)),
+                               ("fresh",dict(output_errors=5))):
+            with self.subTest(period=period,changes=changes):
+                first,fresh,errors=self.sparse_start()
+                (first if period=="first" else fresh)[-1].update(changes)
+                run=SimpleNamespace(lo=1697,hi=1761,metrics={})
+                with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive,self.assertRaises(ValueError):
+                    direct.released_start(run,first,1,8,errors,{},"check")
+                self.assertEqual(passive.call_count,int(period=="fresh"))
+                self.assertNotIn("measurement_retries",run.metrics)
+        first,fresh,errors=self.sparse_start()
+        fresh=fresh[:-4]+fresh[-1:]
+        detail={}
+        with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive,self.assertRaises(ValueError):
+            direct.released_start(run,first,1,8,errors,detail,"check")
+        self.assertEqual(passive.call_count,1)
+        self.assertEqual(detail["released_start_retry"]["state"],"inconclusive")
+        with patch.object(direct.encoder_health,"rest_frames",side_effect=ValueError("Torque enabled")),self.assertRaisesRegex(ValueError,"Torque"):
+            direct.released_start(run,first,1,8,errors,{},"check")
+
     def test_real_positive_and_negative_pulse_receipts_and_edges(self):
         # First, middle, final live-PWM frames and two frames after the actual
         # off edge. Device deadline comes from the archived A5 command receipt.

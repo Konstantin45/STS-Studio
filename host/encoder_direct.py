@@ -76,6 +76,77 @@ def powered_response(zero,row,sign,duty,detail,sensors,motor_noise):
             raise ValueError(sensors[axis]["reason"])
 
 
+def released_start(run,rows,noise,reserve,errors,detail,label):
+    def recent(frames):
+        return [r for r in frames if 0<=drive_range.delta(frames[-1]["tick"],r["tick"])<=600_000]
+
+    def verify(tail):
+        drive_range.start_evidence(tail,noise)
+        drive_range.released_launch(tail,travel=(run.lo,run.hi),reserve=reserve)
+
+    tail=recent(rows)
+    try:
+        verify(tail)
+        return rows
+    except drive_range.UnsettledStart as exc:
+        gaps={axis:max((drive_range.delta(b[axis+"_tick"],a[axis+"_tick"])
+                        for a,b in zip(tail,tail[1:])),default=0) for axis in ("motor","output")}
+        if max(gaps.values())<=90_000:
+            raise
+        retry=detail["released_start_retry"]=dict(first_error=str(exc),first_samples=len(tail),
+            first_tick=tail[0]["tick"],last_tick=tail[-1]["tick"],motor_gap_ms=gaps["motor"]/6000,
+            output_gap_ms=gaps["output"]/6000,state="pending")
+
+    anchor=tail[0]
+    spans={"rotor":[0,0],"output_raw":[0,0],"native":[0,0]}
+    def validate_frames(frames,previous):
+        for row in frames:
+            # Torque is checked at both ends of rest_frames. The PWM edge and
+            # both clocks/counters also cover the time between the two records.
+            if (row["applied_pwm"] or (row["pwm_seq"],row["pwm_tick"])!=(anchor["pwm_seq"],anchor["pwm_tick"]) or
+                    row["rotor"]%16384!=row["motor_raw"] or any(row.get(k,v)!=v for k,v in errors.items()) or
+                    min(row["native"]-run.lo,run.hi-row["native"])<reserve):
+                raise ValueError("Released position, available travel, encoder errors or PWM changed during the start check.")
+            for key,modulus,tolerance in (("rotor",2**32,noise),("output_raw",4096,1),("native",2**32,1)):
+                movement=encoder_health.difference(row[key],anchor[key],modulus)
+                low,high=spans[key]
+                low,high=min(low,movement),max(high,movement)
+                if high-low>tolerance:
+                    raise ValueError("Shaft moved during the released-start observation.")
+                spans[key]=[low,high]
+            if not 0<=drive_range.delta(row["tick"],previous["tick"])<=device.TICK_HZ:
+                raise ValueError("Device time restarted or the released-start observation expired.")
+            for axis,position in (("motor","rotor"),("output","output_raw")):
+                key,count=axis+"_tick",axis+"_sample_count"
+                elapsed=drive_range.delta(row[key],previous[key])
+                if (not 0<=drive_range.delta(row["tick"],row[key])<=60_000 or elapsed<0 or
+                        (elapsed==0 and row[position]!=previous[position])):
+                    raise ValueError(f"Inconsistent {axis} acquisition while checking the released start.")
+                if count not in row or count not in previous:
+                    raise ValueError(f"No {axis} acquisition counter for the released-start recovery.")
+                advance=drive_range.delta(row[count],previous[count])
+                if advance<0 or (advance==0)!=(elapsed==0):
+                    raise ValueError(f"The {axis} acquisition counter restarted or disagreed with its clock.")
+            previous=row
+
+    try:
+        validate_frames(tail,anchor)
+        # One new passive recording. It never sends ARM or a motion command.
+        fresh=encoder_health.rest_frames(run,label+"-start-recheck",.16)
+        if not fresh or drive_range.delta(fresh[-1]["tick"],tail[-1]["tick"])>device.TICK_HZ:
+            raise ValueError("No fresh released-start window within one second.")
+        validate_frames(fresh,rows[-1])
+        verify(recent(fresh))
+    except (OSError,ValueError) as exc:
+        retry.update(state="inconclusive",reason=str(exc))
+        raise
+    retry.update(state="verified",fresh_samples=len(fresh),fresh_last_tick=fresh[-1]["tick"])
+    run.metrics.setdefault("measurement_retries",{}).setdefault("encoders",[]).append(
+        dict(reason=retry["first_error"],recovery="Verified a fresh stationary window before applying PWM.",
+             segment=label,motor_gap_ms=retry["motor_gap_ms"],output_gap_ms=retry["output_gap_ms"]))
+    return fresh
+
+
 def qualify(run,report,rest):
     from drive_range import released_pulse
     ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
@@ -105,14 +176,17 @@ def qualify(run,report,rest):
             detail=dict(direction=sign,requested_physical_pwm=sign*duty,leg=leg+1,attempt=index+1)
             report["pulses"].append(detail)
             run.progress("encoders",leg+1,3,"Checking both encoder directions with timed direct PWM")
-            base=rest[-1]
             motor_noise=drive_range.start_noise_limit(run.metrics)
+            rest=released_start(run,rest,motor_noise,budget,report["baseline_errors"],detail,
+                                f"{label}-pulse-{index+1}")
+            base=rest[-1]
             zero_sample=None
             def before(guard,zero):
                 nonlocal zero_sample
-                tail=[r for r in rest if 0<=drive_range.delta(base["tick"],r["tick"])<=600_000]
-                drive_range.start_evidence(tail,motor_noise)
-                drive_range.released_launch(tail,travel=(run.lo,run.hi),reserve=budget)
+                if detail.get("released_start_retry"):
+                    if not 0<=drive_range.delta(zero["tick"],base["tick"])<=device.TICK_HZ or any(
+                            drive_range.delta(zero[k],base[k])<0 for k in ("motor_tick","output_tick","motor_sample_count","output_sample_count")):
+                        raise ValueError("Acquisition epoch changed between released-start recovery and the final ARM.")
                 if (zero["applied_pwm"] or (zero["pwm_seq"],zero["pwm_tick"])!=(base["pwm_seq"],base["pwm_tick"]) or
                     abs(drive_range.delta(zero["rotor"],base["rotor"]))>motor_noise or
                     abs(encoder_health.difference(zero["output_raw"],base["output_raw"],4096))>1 or
