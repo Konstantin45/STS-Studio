@@ -152,6 +152,65 @@ class SelectedStageTests(unittest.TestCase):
         self.assertNotIn("motor_model",end["metrics"])
         self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
 
+    def test_selected_stage_verifies_profile_commits_in_the_recorded_topology(self):
+        from guided_calibration import ROTOR_FIRST_SEQUENCE,SEQUENCE
+        folder=self.complete_baseline()
+        recorded=json.loads((folder/"result.json").read_bytes())
+        stages={s["id"]:s for s in recorded["steps"]}
+        guide=flow.Guide(None,start_stage="range")
+        guide.use_rotor_first()
+        run=SimpleNamespace(directory=folder.parent/("0"*32),uid=UID,node=1,args={"start_stage":"range"},
+                            guide=guide,sensor_conf=lambda:self.sensor_conf,gui_stage=lambda key:None)
+        for order in (ROTOR_FIRST_SEQUENCE,SEQUENCE):
+            with self.subTest(order=order):
+                run.metrics={"commissioning_basis":dict(self.basis)}
+                recorded["sequence"]=list(order)
+                recorded["steps"]=[stages[k] for k in order if k in stages]
+                metrics=recorded["metrics"]
+                metrics["commissioning"]={}
+                payload=_PAYLOAD
+                generation=PROFILE["generation"]
+                for key in (k for k in order if k in ("rotor","controller")):
+                    changed=bytearray(payload)
+                    changed[8 if key=="rotor" else 3]+=1
+                    decision=dict(accepted=True,base_generation=generation,generation=generation+1,reason="Passed")
+                    metrics["commissioning"][key]=decision
+                    flow._save(folder/(key+"-comparison.json"),dict(decision,base=payload.hex(),
+                               proposed=changed.hex(),stored=changed.hex()))
+                    payload=bytes(changed)
+                    generation+=1
+                run.active=dict(PROFILE,generation=generation,crc32=zlib.crc32(payload),payload_hex=payload.hex())
+                flow._save(folder/"active-after.json",run.active)
+                metrics["device_readback"]["generation"]=generation
+                flow._save(folder/"result.json",recorded)
+                flow.step_control.require_prerequisites(run)
+                self.assertEqual(run.metrics["prerequisite_source"]["stages"],["encoders","output_filter"])
+                without_manifest={k:v for k,v in recorded.items() if k!="sequence"}
+                self.assertTrue(flow.step_control._profile_chain(folder,metrics,PROFILE,run.active,without_manifest))
+                for mismatch in ("receipt_order","base_bytes","external_change"):
+                    with self.subTest(mismatch=mismatch):
+                        wrong=json.loads(json.dumps(recorded))
+                        candidate=dict(run.active)
+                        receipt=json.loads((folder/"rotor-comparison.json").read_bytes())
+                        if mismatch=="receipt_order":
+                            wrong["sequence"]=list(SEQUENCE if order==ROTOR_FIRST_SEQUENCE else ROTOR_FIRST_SEQUENCE)
+                        elif mismatch=="base_bytes":
+                            flow._save(folder/"rotor-comparison.json",dict(receipt,base=_PAYLOAD[::-1].hex()))
+                        else:
+                            unrelated=bytearray(payload)
+                            unrelated[2]+=1
+                            candidate.update(payload_hex=unrelated.hex(),crc32=zlib.crc32(unrelated))
+                        previous=run.active
+                        try:
+                            run.active=candidate
+                            flow._save(folder/"result.json",wrong)
+                            flow._save(folder/"active-after.json",candidate)
+                            with self.assertRaises(flow.step_control.RangeRejected):
+                                flow.step_control.require_prerequisites(run)
+                        finally:
+                            run.active=previous
+                            flow._save(folder/"rotor-comparison.json",receipt)
+
     def test_resumed_controller_uses_its_own_verified_parent_to_retry_rotor(self):
         import copy
         import shutil

@@ -77,12 +77,12 @@ def _source(run,folder,result=None):
                     and zlib.crc32(then)==after['crc32'])
     verified=(same_final and readback.get("purpose") in (None,"final","after_interruption")
               and [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,after.get("generation")])
-    if any(before.get(k)!=run.active[k] for k in fields) and not (verified and _profile_chain(folder,metrics,before,after)):
+    if any(before.get(k)!=run.active[k] for k in fields) and not (verified and _profile_chain(folder,metrics,before,after,result)):
         return None
     return result,verified
 
 
-def _profile_chain(folder,metrics,before,after):
+def _profile_chain(folder,metrics,before,after,result=None):
     """Verify every calibration commit connecting a capture's initial and final profile."""
     if before['uid']!=after['uid']:
         return False
@@ -98,10 +98,20 @@ def _profile_chain(folder,metrics,before,after):
                 or sensor['generation']!=generation+1):
             return False
         generation,payload=sensor['generation'],updated
-    for key in ('controller','observer','trajectory_feedforward','rotor','output','backlash'):
-        entry=metrics.get('commissioning',{}).get(key)
-        if not entry:
-            continue
+    entries=metrics.get('commissioning',{})
+    recorded=result or {}
+    steps=[s.get('id') for s in recorded.get('steps',[])]
+    receipt_names={key:key for key in ('controller','observer','trajectory_feedforward','rotor','backlash')}
+    receipt_names['output_map']='output'
+    def receipt_order(stages):
+        return [receipt_names[stage] for stage in stages if receipt_names.get(stage) in entries]
+    # Use the actual topology which produced the receipts. Older guided archives
+    # have the performed steps only. Pre-wizard records use the original order.
+    keys=receipt_order(recorded.get('sequence') or steps or SEQUENCE)
+    if len(keys)!=len(entries) or set(keys)!=set(entries) or (steps and receipt_order(steps)!=keys):
+        return False
+    for key in keys:
+        entry=entries[key]
         physical=_read_record(folder,key+'-comparison.json')
         if (not all(entry.get(k)==physical[k] for k in ('accepted','base_generation','generation','reason'))
                 or physical['base_generation']!=generation or physical['base']!=payload.hex()):
