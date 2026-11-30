@@ -259,10 +259,10 @@ def nearby_working_preparation(history,stalled,rest,noise):
              (t["physical_sign"],t["level"],t["width_ms"])==(last["physical_sign"],last["level"],last["width_ms"])
              and t.get("signed_motor_travel",0)>=ROTOR_PHASE_SECTOR+noise
              and t.get("signed_output_travel",0)>0
+             and abs(t["released_start_counts"]-rest["native"])<=1
              and t["physical_sign"]*(t["released_end_counts"]-t["released_start_counts"])>0
              and phase_separation(t["start_motor_raw"],phase)<=radius]
-    return min(matches,key=lambda t:(abs(t["released_start_counts"]-rest["native"])>1,
-                                     phase_separation(t["start_motor_raw"],phase)),default=None)
+    return min(matches,key=lambda t:phase_separation(t["start_motor_raw"],phase),default=None)
 
 
 def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=None,required_bounds=None):

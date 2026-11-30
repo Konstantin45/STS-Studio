@@ -177,6 +177,15 @@ class DriveLaunchTests(unittest.TestCase):
         self.assertEqual(trials[3]["purpose"],"change_released_rotor_phase")
         self.assertGreater(trials[3]["released_phase_separation_counts"],1000)
         self.assertEqual(trials[-1]["accepted_interval_counts"],[4043,4057])
+        # A successful preparation at exactly this rotor phase can belong to
+        # a different output angle many gear turns away.
+        same_phase=dict(trials[1],start_motor_raw=7666,signed_motor_travel=4268,signed_output_travel=3)
+        stopped=dict(motor_phase=7666,native=4076)
+        for native in (4064,4074,4075,4076,4077,4078):
+            with self.subTest(native=native):
+                prior=dict(same_phase,released_start_counts=native,released_end_counts=native-3)
+                selected=drive_range.nearby_working_preparation([prior],trials[:2],stopped,1)
+                self.assertIs(selected,prior if abs(native-4076)<=1 else None)
         with self.assertRaisesRegex(drive_range.RangeRejected,"separation"):
             self.transit_from_4076(iter(recoil+[(45,400,-2,0)]),history=False)
         self.assertEqual(self.transit_commands,[-60,-60,45])
