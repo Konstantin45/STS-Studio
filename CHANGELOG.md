@@ -2,6 +2,7 @@
 
 ## 0.1.6 — 2026-11-30
 
+- Support firmware 0.4.4: bounded next-slot encoder retries, rejection of late results, and a short PREVIEW path using the already verified immutable profile.
 - Collect a new complete released observation window after a transient sensor pause, including Output map preparation. Preserve rejection of clock resets, changing error counters, or unexpected drive activity.
 - Qualify bounded positive controller gains when the unconstrained equal-pole solution requires a negative gain.
 - Show completed physical qualification of unchanged gains, and mark unused rotor capture fallbacks as skipped.
