@@ -618,6 +618,50 @@ class DriveLaunchTests(unittest.TestCase):
         self.assertEqual(guard.excitation.call_args.kwargs["launch_interval"],(1638,1654))
         self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1649)
 
+    def test_expired_block_remeasures_released_origin_before_whole_retry(self):
+        from calibration_workflow import Run
+        from calibration_motion import PulseExpired
+        # 9094de2f: the first block expired after moving from 2559 to 2569.
+        # Keeping its old local window made the retry demand a return to 2553..2565.
+        report=measured_range()
+        report['levels']=[49,60]
+        report['capture_window']=dict(origin_policy='released_native_v2',
+            allowed_low=0,allowed_high=4095,low=2003,high=2093)
+        guard=Mock(origin=2559)
+        run=SimpleNamespace(center=2048,lo=0,hi=4095,output_zero=85,drive_total=64,
+            metrics={'drive_range':report},progress=Mock(),check_drive_release=Mock(),
+            arm=lambda:nullcontext(guard))
+        positions=iter((2559,2569))
+        origins=[]
+        def rest(*_):
+            self.assertEqual((run.lo,run.hi),(0,4095))
+            pos=next(positions)
+            guard.origin=pos
+            return [dict(motor_tick=100+pos,output_tick=90+pos)],dict(
+                native=pos,output_raw=pos+85,motor_phase=10468,
+                native_bracket={'verified':True}),0
+        def excitation(*args,**kwargs):
+            origins.append((guard.origin,run.lo,run.hi,kwargs['launch_interval']))
+            if len(origins)==1:
+                raise PulseExpired()
+            return ['complete fresh waveform']
+        guard.excitation.side_effect=excitation
+        with patch.object(drive_range,'measured_rest',side_effect=rest) as observe, \
+                patch.object(drive_range,'prepare_launch') as prepare:
+            result=Run.drive_level(run,49,[1,-1],'block',22,84)
+        self.assertEqual(result,['complete fresh waveform'])
+        self.assertEqual(observe.call_count,2)
+        prepare.assert_not_called()
+        run.check_drive_release.assert_not_called()
+        self.assertEqual([(p,lo,hi) for p,lo,hi,_ in origins],
+                         [(2559,2514,2604),(2569,2524,2614)])
+        self.assertEqual([b-a for _,_,_,(a,b) in origins],[origins[0][3][1]-origins[0][3][0]]*2)
+        self.assertTrue(all(a<=p<=b for p,_,_,(a,b) in origins))
+        history=run.metrics['drive_capture_attempt_windows']['block']
+        self.assertEqual([w['observed'] for w in history],[2559,2569])
+        self.assertIs(run.metrics['drive_capture_windows']['block'],history[-1])
+        self.assertEqual((run.lo,run.hi),(0,4095))
+
     def test_parking_remeasures_one_code_crossing_but_stops_on_guard_or_encoder_faults(self):
         from calibration_workflow import Run
         from overview import output_zero

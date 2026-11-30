@@ -1206,11 +1206,13 @@ def capture_at_rest(run,label):
             raise UnsettledStart("Canonical AS5600 position and the released native reference differ by more than one count.")
     run.lo,run.hi=local_window(window,observed)
     try:
-        run.metrics.setdefault("drive_capture_windows",{})[label]=dict(observed=observed,released_native=rest["native"],
+        record=dict(observed=observed,released_native=rest["native"],
             motor_phase=rest["motor_phase"],motor_tick=rows[-1]["motor_tick"],output_tick=rows[-1]["output_tick"],
             low=run.lo,high=run.hi)
         if "native_bracket" in rest:
-            run.metrics["drive_capture_windows"][label]["native_bracket"]=rest["native_bracket"]
+            record["native_bracket"]=rest["native_bracket"]
+        run.metrics.setdefault("drive_capture_attempt_windows",{}).setdefault(label,[]).append(record)
+        run.metrics.setdefault("drive_capture_windows",{})[label]=record
         yield (run.lo+run.hi)//2
     finally:
         run.lo,run.hi=permitted

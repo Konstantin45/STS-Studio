@@ -493,14 +493,17 @@ class Run:
                 guard.move(goal,32,"recenter")
 
     def drive_level(self, level, signs, label, step, dwell_ms=28):
-        with drive_range.capture_at_rest(self,label) as center:
-            plateau_ms=drive_range.longest_plateau(signs,dwell_ms)
-            domain=drive_range.launch_interval(self.metrics.get("drive_range"),level,center,self.lo,self.hi,plateau_ms)
-            if domain is None:
-                raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
-            recording=0
-            retry_reasons=[]
-            for attempt in (1, 2):
+        recording=0
+        retry_reasons=[]
+        for attempt in (1, 2):
+            # A discarded waveform may leave the released shaft at a new pose.
+            # Re-measure that pose for every whole-block attempt, using the same
+            # permitted travel and radius rather than driving back to an old origin.
+            with drive_range.capture_at_rest(self,label) as center:
+                plateau_ms=drive_range.longest_plateau(signs,dwell_ms)
+                domain=drive_range.launch_interval(self.metrics.get("drive_range"),level,center,self.lo,self.hi,plateau_ms)
+                if domain is None:
+                    raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
                 try:
                     for positioning in range(2):
                         recording+=1
