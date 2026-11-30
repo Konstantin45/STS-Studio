@@ -49,7 +49,7 @@
           <div id="overview-console" class="card">
             <p id="ov-status" role="status" hidden></p>
             <div class="ov-position-work">
-              <div id="ov-dials">
+              <div id="ov-dials" role="group" aria-label="Motion controls">
                 <div id="ov-angle" class="ov-dial" role="slider" tabindex="-1" aria-label="Target angle" title="With torque enabled, release the dial to move." aria-valuemin="0" aria-valuemax="359" aria-valuenow="0" aria-disabled="true">
                   <span class="ov-face"></span><span class="ov-needle" aria-hidden="true"></span>
                   <span class="ov-handle" aria-hidden="true"></span>
@@ -71,7 +71,7 @@
               </div>
               <div class="ov-fields">
                 <form id="ov-motion" class="overview-commands"><button id="ov-go" class="primary" hidden>Set drive</button></form>
-                <div class="overview-settings">
+                <div class="overview-settings" role="group" aria-label="Controller settings">
                   <label>Position loop (RAM)<select id="ov-loop" disabled><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label>
                   <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option value="41">Acceleration (°/s²)</option></select></label>
                     <label><span class="sr-only">Setting value</span><input id="ov-setting-value" type="number" min="0" max="100" step=".1" required disabled /></label></form>
