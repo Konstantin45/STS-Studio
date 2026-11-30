@@ -3,6 +3,7 @@ const Overview = (() => {
   const el=id=>document.getElementById(id);
   let current=null, device=null, scope='', settingScope='', settingExpected=null, settingEdited=false;
   let sending='', queuedRelease=null, moveFeedbackUntil=0, feedbackPort='';
+  let calibrationRunning=false, calibrationStopRequested=false;
   const queuedMoves=[];
   let routePreference=null, activeRoute=null;
   const text=(id,value)=>{el(id).textContent=value;};
@@ -140,6 +141,8 @@ const Overview = (() => {
     });
   }
   function render(s, selected, calActive, maintaining) {
+    calibrationRunning=calActive;
+    if (!calActive) calibrationStopRequested=false;
     const online=s.source==='live' && selected?.model==='9.3';
     const sameDevice=online && s.port===feedbackPort && selected.id===device?.id && selected.uid===device?.uid;
     if (!sameDevice) {
@@ -182,7 +185,7 @@ const Overview = (() => {
     const duty=s.details?.applied_pwm;
     const drive=Number.isFinite(duty)?duty:current?.load;
     text('ov-output',fresh && Number.isFinite(drive)?fmt(drive/10,1)+'%':'—');
-    el('ov-output').parentElement.title=Number.isFinite(duty)?'Signed PWM duty at the motor driver.':'Signed drive output from register 60.';
+    el('ov-output').parentElement.title='Magnitude is PWM duty from 0 to 100%. The sign indicates motor direction: -2% means 2% duty in the reverse direction. This is not torque.';
     const registerSpeedUnit=nominal?speedTargetUnit():50*degreesPerCount;
     const outputRate=selected?.kinematics?s.details?.kinematics?.output?.speed_deg_s:
       registerSpeedUnit!=null && Number.isFinite(current?.speed)?current.speed*registerSpeedUnit/(current.config&4?50:1):null;
@@ -196,14 +199,15 @@ const Overview = (() => {
     const torqueKnown=Boolean(fresh && [0,1].includes(current.torque));
     const off=torqueKnown && current.torque===0;
     const arming=sending==='hold' || sending==='drive_arm';
-    const releasing=sending==='release' || !!queuedRelease;
+    const releasing=sending==='release' || !!queuedRelease || calibrationStopRequested;
     const canArm=released && safeMode && (position || (current.limit>0 && (mode!==4 || current.current!=null)));
     enable.disabled=!canArm || !!sending;
     enable.dataset.held=String(torqueKnown && !off && !releasing);
     enable.textContent=arming?'Enabling…':enable.dataset.held==='true'?'Enabled':'Enable';
     enable.title=position?'Hold current position':'Enable at zero';
-    stop.disabled=!online || calActive || maintaining || Boolean(s.scanning) || releasing || (off && !sending);
+    stop.disabled=!online || maintaining || Boolean(s.scanning) || releasing || (!calActive && off && !sending);
     stop.textContent=releasing?'Stopping…':'Stop';
+    stop.title=calActive?'Stop calibration and release torque':'Stop and release torque';
     const canRoute=position && s.routed_moves && (selected?.caps & 128) &&
       current?.resolution===1 && !(current.config & 16);
     const fullCircle=canRoute && current.min_position===0 && current.max_position===4095;
@@ -336,6 +340,7 @@ const Overview = (() => {
       }
       notice('');
     } catch (error) {
+      if (name==='calibration_stop') calibrationStopRequested=false;
       cancelDialCommands();
       notice(error.message);
     }
@@ -381,7 +386,10 @@ const Overview = (() => {
   };
   el('ov-stop').onclick=()=>{
     if (el('ov-stop').disabled) return;
-    command('release',{keep_view:true});
+    if (calibrationRunning) {
+      calibrationStopRequested=true;
+      command('calibration_stop',{});
+    } else command('release',{keep_view:true});
     if (state) window.render();
   };
   el('ov-route').onclick=()=>{

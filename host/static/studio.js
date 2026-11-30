@@ -245,7 +245,7 @@ function render() {
       ['recording', 'fitting', 'applying', 'validating'].includes(cal.state)
   );
   const maintenance = maint.state === 'running';
-  if (state.view==='monitor') Overview.render(state, d, active, maintenance);
+  Overview.render(state, d, active, maintenance);
   const motion = Boolean(d && d.caps & 16);
   const trials = Boolean(d && d.caps & 32);
   fields($('cal-detail'), [

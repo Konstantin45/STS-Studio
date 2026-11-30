@@ -35,7 +35,7 @@ function consoleFixture() {
   const window = {render: () => render(), addEventListener() {}};
   const overview = vm.runInNewContext(source + '\nOverview', {document: {getElementById: el, addEventListener() {}},
     window, state, api, fmt: (v,d=2)=>v.toFixed(d), refresh: () => render(), notice() {}, performance, crypto: {randomUUID: () => 'test'}});
-  render = () => overview.render(state, device, false, false);
+  render = () => overview.render(state, device, state.calibration?.state==='running', state.maintenance?.state==='running');
   render();
   return {el, feedback, state, device, calls, render, complete: async () => { unblock(); await new Promise(setImmediate); }};
 }
@@ -102,6 +102,30 @@ test('Stop supersedes queued turns and remains available while enabling or movin
   assert.deepEqual(calls.map(c => c.name), ['hold', 'release', 'move_routed', 'release']);
   assert.equal(calls[2].args.turns, 30);
   await complete();
+});
+
+test('header Stop cancels calibration through its owner even without overview feedback', async () => {
+  const {el,state,calls,render,complete}=consoleFixture();
+  state.view='calibration';
+  state.calibration={state:'running'};
+  state.overview={};
+  render();
+  assert.equal(el('ov-enable').disabled,true);
+  assert.equal(el('ov-stop').disabled,false);
+  el('ov-stop').onclick();
+  assert.equal(calls.at(-1).name,'calibration_stop');
+  assert.equal(calls.at(-1).args.id,1);
+  assert.equal(el('ov-stop').textContent,'Stopping…');
+  assert.equal(el('ov-stop').disabled,true);
+  el('ov-stop').onclick();
+  assert.equal(calls.length,1);
+  await complete();
+  assert.equal(el('ov-stop').disabled,true);
+  state.calibration.state='stopped';
+  state.maintenance={state:'running'};
+  render();
+  assert.equal(el('ov-stop').disabled,true);
+  assert.equal(calls.some(c=>c.name==='release'),false);
 });
 
 test('automatic settings use one write and preserve the observed register during an edit', async () => {

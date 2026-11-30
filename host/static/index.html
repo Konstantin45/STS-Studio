@@ -24,6 +24,7 @@
         <span id="source" class="source">Offline</span>
         <details id="bus-ids" hidden><summary id="bus-count"></summary><span id="bus-list"></span></details>
       </div>
+      <button type="button" id="ov-stop" class="outline" title="Stop and release torque" disabled>Stop</button>
     </header>
     <div class="shell">
       <aside>
@@ -63,6 +64,7 @@
                 <label id="ov-target-field"><span id="ov-target-label">Target (°)</span><input id="ov-target" form="ov-motion" type="number" min="0" max="359" step="1" value="0" required /></label>
                 <label id="ov-turns-field"><span>Turns</span><input id="ov-turns" form="ov-motion" type="number" min="-2047" max="2047" step="1" value="0" required disabled title="Extra output turns per Enter. Positive and negative values choose the direction to the final angle." /></label>
                 <label id="ov-speed-field"><span id="ov-speed-label">Speed (°/s)</span><input id="ov-speed" form="ov-motion" type="number" min="1" max="359" step="1" value="6" required /></label>
+                <button type="button" id="ov-enable" class="outline" disabled>Enable</button>
               </div>
               <div class="ov-fields">
                 <div class="overview-commands">
@@ -74,10 +76,6 @@
                     <option value="0">Position</option><option value="1">Speed</option><option value="2">PWM</option>
                     <option value="3">Multi-turn</option><option value="4">Current</option>
                   </select></label>
-                  <div class="ov-drive-actions" role="group" aria-label="Motor drive">
-                    <button type="button" id="ov-enable" class="outline" disabled>Enable</button>
-                    <button type="button" id="ov-stop" class="outline" title="Stop and release torque" disabled>Stop</button>
-                  </div>
                 </div>
                 <div class="overview-settings">
                   <label>Position loop (RAM)<select id="ov-loop" disabled><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label>
@@ -91,7 +89,7 @@
               <div title="Motor phase current reported by register 69">Motor current <strong id="ov-current">—</strong></div>
               <div>Supply <strong id="ov-voltage">—</strong></div>
               <div>Temperature <strong id="ov-temp">—</strong></div>
-              <div>Drive output <strong id="ov-output">—</strong></div>
+              <div>PWM duty <strong id="ov-output">—</strong></div>
               <div>Output speed <strong id="ov-speed-feedback">—</strong></div>
               <div>Drive limit <strong id="ov-limit-value">—</strong></div>
             </div>
