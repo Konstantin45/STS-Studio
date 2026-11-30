@@ -16,6 +16,7 @@ from bare_sweep import BareSweep, verify_released_rest
 from drive_range import delta, start_noise_limit
 from guided_calibration import record_recovery
 from released_condition import stationary_window
+from acquisition_recovery import AcquisitionInterrupted, recover
 
 SWEEP_SPEEDS = (24, 32, 40, 24)
 REFERENCE_SPEEDS = (6, 8, 10, 6)
@@ -390,6 +391,7 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
     motion=BareSweep(run,run.stream)
     motion.capture_profile=capture_profile
     with _archive_partial(run,leg,reference), motion as guard:
+        reference["origin"]=guard.origin
         with run.session.lock:
             _settings(_port(run), run.node, capture_profile)
         if capture_profile[7]&128:
@@ -610,14 +612,27 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                 replacement=None
                 options={}
                 replacements=0
+                acquisition_recovered=False
                 while True:
                     try:
                         part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,leg_index=n,**options)
-                    except (RotorMonitoringGap,PositionLeaseExpired) as gap:
-                        interrupted=record["reference"][leg]
+                    except (RotorMonitoringGap,PositionLeaseExpired,AcquisitionInterrupted) as gap:
+                        interrupted=record.get("reference",{}).get(leg,{})
                         retries=attempt.setdefault("leg_recaptures",[])
-                        if (len(retries)>=MAX_RECOVERIES_PER_SERIES or replacements>=MAX_RETRIES_PER_MOVE or "released_stop" not in gap.proof
-                                or interrupted["state"]!="incomplete"):
+                        if (len(retries)>=MAX_RECOVERIES_PER_SERIES or replacements>=MAX_RETRIES_PER_MOVE
+                                or interrupted.get("state")!="incomplete"):
+                            raise
+                        if isinstance(gap,AcquisitionInterrupted):
+                            if acquisition_recovered or run.fixture!='bare':
+                                gap.args=(f"Rotor leg {leg} stopped after an acquisition fault; no further automatic retry. {gap}",)
+                                raise
+                            epoch=recover(run,gap,leg+"-acquisition-recovery",expected_profile=bytes(capture))
+                            acquisition_recovered=True
+                            gap.proof=dict(kind="acquisition_interrupted",acquisition_epoch=epoch,
+                                released_stop=epoch["released_stop"],encoder_errors=epoch["errors"],
+                                released_counts=epoch["released_counts"],released_tick=epoch["released_tick"])
+                            previous_errors=epoch["errors"]
+                        if "released_stop" not in gap.proof:
                             raise
                         run.check()
                         with run.session.lock:

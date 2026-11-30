@@ -10,6 +10,10 @@ import profile_transactions as profiles
 from calibration import output_map
 from calibration._servoproject import SystemIdentificationObject
 from calibration.controller import model_operating_pwm
+from acquisition_recovery import AcquisitionInterrupted, recover
+from guided_calibration import record_recovery
+
+OUTPUT_DIRECTION_ATTEMPTS = 2  # One whole-pass retry after a verified released recovery.
 
 
 def corrected_native(payload, row, output_zero):
@@ -191,47 +195,84 @@ def _collect_revolutions(run, *, motor_reference=False):
                 (4091,validation,'ascending'), (4,validation,'descending'), (run.center,None,None))
         old_lo, old_hi = run.lo, run.hi
         previous_errors = None
+        def traverse(origin,end,index,recording,leg,samples,suffix=""):
+            nonlocal previous_errors
+            for low,goal in _waypoints(origin,end):
+                run.check()
+                run.lo,run.hi = max(0,min(low,goal)-16),min(4095,max(low,goal)+16)
+                run.progress('output_map',index,6,'Measuring output angle across the verified bare-shaft range')
+                if motor_reference:
+                    from bare_sweep import BareSweep
+                    lease = BareSweep(run,run.stream)
+                    lease.stage = "output_map"
+                else:
+                    lease = run.arm()
+                with lease as guard:
+                    if previous_errors is not None:
+                        guard.errors = previous_errors
+                    if motor_reference:
+                        # Adjacent guarded waypoints overlap by 16 counts.
+                        # Both ends must still allow a measured 359° traversal,
+                        # and the actual full-turn and sector coverage are scored separately.
+                        lo,hi=max(run.lo,goal-16),min(run.hi,goal+16)
+                        if goal==end and index<5:
+                            minimum=math.ceil(359*4096/360)
+                            if end==4:
+                                hi=min(hi,4095-minimum)
+                            else:
+                                lo=max(lo,minimum)
+                        if goal==end and index==5:
+                            lo,hi=max(lo,old_lo),min(hi,old_hi)
+                        guard.next_start=lo,hi
+                    label = f"output-map-{index}{suffix}-{goal}"
+                    rows = guard.move(goal,80,label,settling_extension_s=2)
+                    if previous_errors is not None and guard.errors != previous_errors:
+                        raise ValueError("Encoder acquisition errors changed between output-map segments.")
+                    previous_errors = guard.errors
+                if samples is not None:
+                    for row in rows:
+                        sample = {k:row[k] for k in fields[2:]}
+                        sample.update(leg=leg,repeat=int(recording is validation))
+                        samples.append(sample)
         try:
             for index,(end,recording,leg) in enumerate(path):
-                for low,goal in _waypoints(start,end):
-                    run.check()
-                    run.lo,run.hi = max(0,min(low,goal)-16),min(4095,max(low,goal)+16)
-                    run.progress('output_map',index,6,'Measuring output angle across the verified bare-shaft range')
-                    if motor_reference:
-                        from bare_sweep import BareSweep
-                        lease = BareSweep(run,run.stream)
-                        lease.stage = "output_map"
-                    else:
-                        lease = run.arm()
-                    with lease as guard:
-                        if previous_errors is not None:
-                            guard.errors = previous_errors
-                        if motor_reference:
-                            # Adjacent guarded waypoints overlap by 16 counts.
-                            # Both ends must still allow a measured 359° traversal,
-                            # and the actual full-turn and sector coverage are scored separately.
-                            lo,hi=max(run.lo,goal-16),min(run.hi,goal+16)
-                            if goal==end and index<5:
-                                minimum=math.ceil(359*4096/360)
-                                if end==4:
-                                    hi=min(hi,4095-minimum)
-                                else:
-                                    lo=max(lo,minimum)
-                            if goal==end and index==5:
-                                lo,hi=max(lo,old_lo),min(hi,old_hi)
-                            guard.next_start=lo,hi
-                        label = f"output-map-{index}-{goal}"
-                        rows = guard.move(goal,80,label,settling_extension_s=2)
-                        if previous_errors is not None and guard.errors != previous_errors:
-                            raise ValueError("Encoder acquisition errors changed between output-map segments.")
-                        previous_errors = guard.errors
+                attempts=OUTPUT_DIRECTION_ATTEMPTS if recording is not None else 1
+                for number in range(1,attempts+1):
+                    pending=[]
+                    suffix="" if number==1 else f"-attempt-{number}"
+                    try:
+                        traverse(start,end,index,recording,leg,pending if recording is not None else None,suffix)
+                    except AcquisitionInterrupted as exc:
+                        event=dict(leg=leg,repeat=int(recording is validation),attempt=number,
+                            recording_prefix=f"output-map-{index}{suffix}-",state="discarded",
+                            discarded_samples=len(pending),reason=str(exc),max_attempts=attempts,
+                            raw_samples="samples.csv")
+                        run.metrics.setdefault("output_directional_attempts",[]).append(event)
+                        if recording is None or number==attempts or run.fixture!='bare':
+                            exc.args=(f"Output {leg or 'positioning'} stopped after acquisition failure "
+                                      f"on attempt {number} of {attempts}. No partial pass was fitted. {exc}",)
+                            raise
+                        setup=getattr(run,"measurement_setup",None)
+                        if not setup:
+                            raise ValueError("Output acquisition recovery requires its frozen measurement profile.") from exc
+                        epoch=recover(run,exc,f"output-map-{index}-acquisition-recovery",expected_profile=setup["payload"])
+                        previous_errors=epoch["errors"]
+                        event["acquisition_epoch"]=epoch
+                        # Returning to the original directional start is preparation.
+                        # A fault here propagates; it does not receive another retry.
+                        current=round(sum(epoch["released_counts"])/2)
+                        traverse(current,start,index,None,None,None,"-retry-positioning")
+                        event["state"]="retry_prepared"
+                        continue
                     if recording is not None:
-                        for row in rows:
-                            sample = {k:row[k] for k in fields[2:]}
-                            sample.update(leg=leg,repeat=int(recording is validation))
-                            recording.append(sample)
-                            writer.writerow(sample)
-                    file.flush()
+                        recording.extend(pending)
+                        writer.writerows(pending)
+                        file.flush()
+                        if number>1:
+                            event["state"]="recaptured"
+                            record_recovery(run.metrics,"output_map",event["reason"],
+                                f"Recorded the complete {leg} pass again after verified released sensor recovery.")
+                    break
                 start = end
         finally:
             run.lo,run.hi = old_lo,old_hi

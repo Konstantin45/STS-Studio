@@ -18,6 +18,105 @@ from calibration_motion import EndpointNotSettled, PositionLeaseExpired
 
 
 class RotorAcquisitionTests(unittest.TestCase):
+    def acquisition_fault(self):
+        return capture.AcquisitionInterrupted("one decoded sensor error",kind="counter_changed",
+            before={"motor_errors":self.sensor_errors,"output_errors":0},
+            after={"motor_errors":self.sensor_errors+1,"output_errors":0},context={})
+
+    def recovered_acquisition(self,run,error,label,*,expected_profile):
+        # The shared recovery barrier is tested separately. This verifies that
+        # the handler invokes it only after the interrupted lease has released.
+        self.assertFalse(self.preview)
+        self.assertEqual(self.live,self.payload)
+        self.assertEqual(expected_profile,self.staged)
+        self.sensor_errors=error.after["motor_errors"]
+        return dict(id=1,verified=True,errors=dict(error.after),released_counts=[510,510],
+            released_tick=3000000,released_stop=dict(stop_tick=10000,window_ms=420,
+                first_tick=480000,last_tick=3000000))
+
+    def test_sensor_fault_discards_whole_rotor_leg_and_recaptures_with_new_counter_epoch(self):
+        import json
+        self.setup_run()
+        self.run.lo,self.run.hi=480,520
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            if label=="rotor-1-1":
+                raise self.acquisition_fault()
+            self.assertEqual(guard.errors["motor_errors"],1)
+            return [dict(label=label)]
+        with patch.object(capture,"_referenced_move",side_effect=movement) as moves,patch.object(
+                capture,"recover",side_effect=self.recovered_acquisition) as recover:
+            capture.acquire(self.run,self.payload)
+        recover.assert_called_once()
+        labels=[call.args[4] for call in moves.call_args_list]
+        self.assertEqual(labels[:4],["rotor-1-1","rotor-1-1-reposition","rotor-1-1-recapture","rotor-1-2"])
+        scored=[row["label"] for call in self.convert.call_args_list for leg in call.args[0] for row in leg]
+        self.assertNotIn("rotor-1-1",scored)
+        self.assertEqual(scored.count("rotor-1-1-recapture"),1)
+        refs=[json.loads(line) for line in (self.run.directory/"rotor-reference.jsonl").read_text().splitlines()]
+        self.assertEqual(refs[0]["state"],"incomplete")
+        event=self.run.metrics["rotor_acquisition"]["attempts"][0]["leg_recaptures"][0]
+        self.assertEqual(event["state"],"captured")
+        self.assertEqual(event["evidence"]["released_stop"]["window_ms"],420)
+        self.assertEqual(event["evidence"]["acquisition_epoch"]["errors"]["motor_errors"],1)
+
+    def test_second_sensor_fault_in_same_rotor_leg_stops_without_another_recovery(self):
+        self.setup_run()
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            raise self.acquisition_fault()
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(
+                capture,"recover",side_effect=self.recovered_acquisition) as recover:
+            with self.assertRaisesRegex(capture.AcquisitionInterrupted,"no further automatic retry"):
+                capture.acquire(self.run,self.payload)
+        recover.assert_called_once()
+        self.convert.assert_not_called()
+        self.assertEqual(self.arm_count,2)
+        self.assertEqual(self.live,self.payload)
+
+    def test_sensor_fault_during_reposition_does_not_recursively_recover(self):
+        self.setup_run()
+        self.run.lo,self.run.hi=480,520
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            raise self.acquisition_fault()
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(
+                capture,"recover",side_effect=self.recovered_acquisition) as recover:
+            with self.assertRaises(capture.AcquisitionInterrupted):
+                capture.acquire(self.run,self.payload)
+        recover.assert_called_once()
+        self.convert.assert_not_called()
+        self.assertEqual(self.arm_count,2)
+
+    def test_failed_sensor_recovery_does_not_arm_or_score_another_rotor_leg(self):
+        self.setup_run()
+        with patch.object(capture,"_referenced_move",side_effect=self.acquisition_fault()),patch.object(
+                capture,"recover",side_effect=ValueError("another acquisition during rest")) as recover:
+            with self.assertRaisesRegex(ValueError,"another acquisition during rest"):
+                capture.acquire(self.run,self.payload)
+        recover.assert_called_once()
+        self.assertEqual(self.arm_count,1)
+        self.convert.assert_not_called()
+
+    def test_sensor_retries_share_the_existing_six_leg_series_budget(self):
+        self.setup_run()
+        missing={f"rotor-{sweep}-{n}" for sweep in ("1","1-repeat") for n in (1,2,3,4)}
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            if label in missing:
+                raise self.acquisition_fault()
+            return [dict(label=label)]
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(
+                capture,"recover",side_effect=self.recovered_acquisition) as recover:
+            with self.assertRaises(capture.AcquisitionInterrupted):
+                capture.acquire(self.run,self.payload)
+        self.assertEqual(recover.call_count,6)
+        events=self.run.metrics["rotor_acquisition"]["attempts"][0]["leg_recaptures"]
+        self.assertEqual(len(events),6)
+        self.assertTrue(all(event["state"]=="captured" for event in events))
+        self.assertEqual(self.arm_count,13)
+        self.assertEqual(self.live,self.payload)
+
     def test_motor_only_capture_uses_current_sampling_and_temporary_model_gains(self):
         from guided_calibration import Guide
         self.setup_run()
