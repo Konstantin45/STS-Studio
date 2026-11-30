@@ -891,8 +891,9 @@ class Run:
             native=[corrected_native(reference if use_map else None,s,self.output_zero) for s in rows]
             side=("below" if reverse else "above") if n==1 else ("above" if reverse else "below")
             intervals=[b-a for a,b in zip(acquired,acquired[1:])]
-            if any(dt<0 or (dt==0 and native[i]!=native[i+1]) for i,dt in enumerate(intervals)):
-                raise ReturnSampleGap("Output acquisition time reversed or the angle changed at the same time.")
+            if any(t>=2**31/device.TICK_HZ for t in acquired) or any(dt<0 or
+                    (dt==0 and rows[i]["output_raw"]!=rows[i+1]["output_raw"]) for i,dt in enumerate(intervals)):
+                raise ValueError("Output acquisition time reversed or the angle changed at the same timestamp.")
             indices=[i for i,t in enumerate(acquired) if acquired[-1]-t<=.2 and (i==0 or t>acquired[i-1])]
             if not indices:
                 raise ReturnSampleGap("No distinct output acquisitions in the settled window.")

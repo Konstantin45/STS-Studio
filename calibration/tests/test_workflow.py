@@ -161,6 +161,13 @@ class WorkflowTests(unittest.TestCase):
         run.sweep.return_value=[bad]*4
         with self.assertRaises(workflow.ReturnSampleGap):
             workflow.Run.returns(run,"returns-1",endpoints_only=True)
+        for times in ([10,9,20,30], [10,20,20,30]):
+            inconsistent=trajectory(times)
+            inconsistent[2]["output_raw"]+=1
+            run.sweep.return_value=[inconsistent]*4
+            with self.assertRaisesRegex(ValueError,"same timestamp") as error:
+                workflow.Run.returns(run,"returns-1",endpoints_only=True)
+            self.assertNotIsInstance(error.exception,workflow.ReturnSampleGap)
 
     def test_guided_requires_confirmation_identity_and_a_valid_budget_before_start(self):
         servo=Servo()
