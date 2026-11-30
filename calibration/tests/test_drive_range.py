@@ -297,7 +297,8 @@ class DriveRangeTests(unittest.TestCase):
                 (1000,(967,1033),{},(968,1032,"standard")),
                 (1000,(0,4095),{"radius_counts":32},(968,1032,"standard")),
                 (1000,(0,4095),{"low_duty_capture":"standard"},(968,1032,"standard"))):
-            run=SimpleNamespace(args=args,guide=True,fixture="bare",center=center,radius=32,
+            run=object.__new__(workflow.Run)
+            run.__dict__.update(args=args,guide=True,fixture="bare",center=center,radius=32,
                 lo=center-32,hi=center+32,native_limits=limits,metrics={"drive_range":dict(data)},
                 directory=Path("."),session=SimpleNamespace(lock=threading.RLock()),view={})
             with self.subTest(center=center,limits=limits,args=args), patch.object(drive_range,"measure",return_value=levels),patch("calibration_workflow._save"):

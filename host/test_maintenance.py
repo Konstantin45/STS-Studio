@@ -182,7 +182,7 @@ class MaintenanceTests(unittest.TestCase):
     def test_host_profile_transaction_against_arm_device(self):
         build=Path(os.environ["STS_STUDIO_TEST_ELF"]).resolve()
         test=Path(__file__).resolve().parents[1]/'firmware/tests/test_device_elf.py'
-        with patch.object(sys,'argv',[str(test),str(build)]),contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(sys,'argv',[str(test),str(build.parent if build.is_file() else build)]),contextlib.redirect_stdout(io.StringIO()):
             machine=runpy.run_path(str(test))
         emu,call,symbols=machine['m'],machine['call'],machine['symbols']
         # Start the host transaction with its own released servo at address 1.
