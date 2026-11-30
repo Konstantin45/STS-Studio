@@ -4,6 +4,7 @@
 #include "dual_feedback.h"
 #include "profile.h"
 #include "servo_types.h"
+#include "critical.h"
 #include <string.h>
 
 extern uint8_t servo_regs_arr[],pid_state_arr[],timer_ctrl_arr[];
@@ -25,8 +26,6 @@ static uint16_t u16(const uint8_t *p){uint16_t n;memcpy(&n,p,2);return n;}
 static uint32_t u32(const uint8_t *p){uint32_t n;memcpy(&n,p,4);return n;}
 static void set16(uint8_t *p,uint16_t n){memcpy(p,&n,2);}
 static int due(uint32_t now,uint32_t end){return (int32_t)(now-end)>=0;}
-static uint32_t disable_irq(void){uint32_t mask;__asm volatile("mrs %0,primask\ncpsid i":"=r"(mask)::"memory");return mask;}
-static void restore_irq(uint32_t mask){__asm volatile("msr primask,%0"::"r"(mask):"memory");}
 int motion_exclusive(void){return (state>=ARMED && state<=PULSING) || cleanup;}
 int motion_gate_off(void){return cleanup || state==ARMED;}
 int motion_bias_paused(void){return loaded_sweep && state==MOVING && servo_regs_arr[40]==1;}
@@ -57,6 +56,7 @@ static void load_motion_rates(void)
 }
 static void restore(void)
 {
+    /* Caller holds the motion lock until all old-lease writes have finished. */
     if(!cleanup)return;
     servo_regs_arr[40]=0;
     pwm_apply_output(timer_ctrl_arr,0,0,0);
@@ -76,14 +76,17 @@ void motion_stop(void)
 {
     uint32_t mask=disable_irq();
     if(state>=ARMED && state<=PULSING)trip(EXPLICIT,encoder_ticks());
-    restore_irq(mask);
     restore();
     profile_end_trial();
+    restore_irq(mask);
 }
-void motion_poll(uint32_t now)
+void motion_poll(void)
 {
-    if(cleanup){restore();return;}
-    if(state<ARMED || state>PULSING)return;
+    /* UART can ARM, MOVE or STOP at any foreground instruction. The health
+     * tuple, lease frame, state/torque comparison and cleanup are one bounded
+     * transaction. Resample time inside it: the caller may have been delayed. */
+    uint32_t mask=disable_irq(),now=encoder_ticks();
+    if(!cleanup && state>=ARMED && state<=PULSING){
     uint32_t m,o,oldest;uint16_t raw;
     int healthy=encoder_health(now,&raw,&m,&o,&oldest);
     uint8_t why=0;
@@ -92,13 +95,11 @@ void motion_poll(uint32_t now)
     else if(servo_regs_arr[65] || dual_faulted())why=ALARM;
     else if(current()<low || current()>high)why=TRAVEL;
     else if(servo_regs_arr[33]!=(state==PULSING?2:0) || servo_regs_arr[40]!=(state==ARMED?0:1))why=CHANGED;
-    uint32_t mask=disable_irq();
-    if(state>=ARMED && state<=PULSING){
-        if(why)trip(why,now);
-        else health_due=oldest+2*MS;
+    if(why)trip(why,now);
+    else health_due=oldest+2*MS;
     }
-    restore_irq(mask);
     restore();
+    restore_irq(mask);
 }
 static int arm(const uint8_t *p,unsigned len,uint32_t now)
 {
@@ -122,15 +123,15 @@ static int arm(const uint8_t *p,unsigned len,uint32_t now)
     deadline=now+250*MS;hard_end=now+12000*MS;health_due=oldest+2*MS;
     state=ARMED;return OK;
 }
-static int act(const uint8_t *p,unsigned len,uint32_t now)
+static int act(const uint8_t *p,unsigned len)
 {
     if(!len)return INVALID;
     if(p[0]==5){
         if(len!=5)return INVALID;
         motion_stop();return OK;
     }
-    motion_poll(now);
-    if(p[0]==1 || p[0]==6)return arm(p,len,now);
+    motion_poll();
+    if(p[0]==1 || p[0]==6)return arm(p,len,encoder_ticks());
     if(len<7 || !motion_exclusive() || cleanup || u32(p+1)!=token)return WRONG_STATE;
     if(u16(p+5)!=seq+1u)return SEQUENCE;
     if(p[0]<2 || p[0]>4 || (p[0]==4?len!=7:len!=11))return INVALID;
@@ -141,10 +142,9 @@ static int act(const uint8_t *p,unsigned len,uint32_t now)
     if(p[0]==3 && (loaded_sweep || (state!=ARMED && state!=PULSING) || value < -60 || value>60 ||
         value<-(int)cap || value>cap || rate<1 || rate>60))return OUT_OF_RANGE;
     if(p[0]==4 && state!=MOVING)return WRONG_STATE;
-    uint32_t mask=disable_irq();
-    now=encoder_ticks();
+    uint32_t now=encoder_ticks();
     motion_deadline_irq(now);
-    if(state==FINISHED){restore_irq(mask);return WRONG_STATE;}
+    if(state==FINISHED)return WRONG_STATE;
     if(p[0]==2){
         servo_regs_arr[41]=5;set16(servo_regs_arr+46,rate);
         set16(servo_regs_arr+48,cap);set16(servo_regs_arr+42,origin+value);
@@ -153,18 +153,21 @@ static int act(const uint8_t *p,unsigned len,uint32_t now)
         pid_state_arr[0]=1;
     }else if(p[0]==3){
         if(state==ARMED)pulse_end=now+1800*MS;
-        if(due(now+rate*MS,pulse_end+1)){trip(LIMIT,now);restore_irq(mask);return OUT_OF_RANGE;}
+        if(due(now+rate*MS,pulse_end+1)){trip(LIMIT,now);return OUT_OF_RANGE;}
         set16(servo_regs_arr+48,cap);set16(servo_regs_arr+44,value<0 ? 1024-value : value);
         servo_regs_arr[33]=2;state=PULSING;
     }
     deadline=now+(p[0]==3?rate:250)*MS;
     servo_regs_arr[40]=1;++seq;
-    restore_irq(mask);
     return OK;
 }
 int motion_command(const uint8_t *p,unsigned len)
 {
-    result=act(p,len,encoder_ticks());
+    /* ARM snapshots native/raw position, encoder counters and a fresh clock
+     * under the same lock as publication. All other A5 transitions share it. */
+    uint32_t mask=disable_irq();
+    result=act(p,len);
+    restore_irq(mask);
     return result==OK?(int)len:-1;
 }
 int motion_status(uint8_t *out,unsigned len)

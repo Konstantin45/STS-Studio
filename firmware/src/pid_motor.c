@@ -3,6 +3,8 @@
 #include "gd32f1x0.h"
 #include "servo_types.h"
 #include "profile.h"
+#include "critical.h"
+#include "cal_motion.h"
 #include <stdint.h>
 
 /* Peripheral bases (some already in servo_types.h, keep local for DMA channels) */
@@ -392,6 +394,11 @@ int route_position(unsigned target, unsigned speed, unsigned kind, int turns, in
 
 void pid_compute(uint8_t *state)
 {
+    /* Consuming a pending native command and enabling its torque must finish
+     * before a UART STOP can release it; no stale continuation after STOP. */
+    uint32_t mask=disable_irq();
+    /* The deadline IRQ may already have cancelled a not-yet-consumed goal. */
+    if(motion_gate_off())*(uint32_t *)state=0;
     /* Flag [0]: position update */
     if (state[0] != 0) {
         state[0] = 0;
@@ -446,4 +453,5 @@ void pid_compute(uint8_t *state)
         state[3] = 0;
         pid_update_speed(state);
     }
+    restore_irq(mask);
 }

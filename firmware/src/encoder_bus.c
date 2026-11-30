@@ -159,8 +159,8 @@ int encoder_bus_tick(void)
 {
     uint32_t now = clock_now();
     kinematics_watch_output(now);
-    motion_poll(now);
-    profile_poll(now);
+    motion_poll();
+    profile_poll();
     dual_watch(now);
     if (stock_pending) {
         volatile uint8_t *state = encoder_i2c_arr;

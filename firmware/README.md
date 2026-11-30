@@ -9,6 +9,7 @@ Use Linux or WSL with Bash, GNU Make, Arm GNU embedded GCC, binutils and newlib-
 ```sh
 bash firmware/build.sh
 python3 firmware/tests/test_device_elf.py build/firmware
+python3 firmware/tests/test_motion_interleaving.py build/firmware
 ```
 
 The complete build inputs live in this directory. After installing the toolchain and Python dependencies, a checkout builds offline. The [native UART implementation](src/uart_protocol.c), [register map](src/servo_regs.c), [controller](src/dual_feedback.c), [linker and startup files](linker/), [vendor headers](lib/) and [image packager](tools/encrypt.py) can be inspected directly. The original authors and source revisions are listed in [Sources and attribution](../THIRD_PARTY.md).
@@ -16,6 +17,32 @@ The complete build inputs live in this directory. After installing the toolchain
 The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and manifest to `build/firmware/`. Set `PYTHON` to choose the interpreter containing PyCryptodome. The manifest records the compiler version and a normalized source-tree digest. Matching release sources and compiler reproduce the published identity and both image SHA-256 digests. Other source/compiler combinations get their own identity. Verify the manifest against a trusted release and connect only the individual target servo for installation.
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
+
+## Atomic calibration transitions in 0.4.3
+
+Firmware 0.4.3 serializes A5 lease health checks, command publication, cleanup,
+preview expiration and pending native command consumption against UART and timer
+interrupts. Each check takes its device clock inside the critical section. A
+foreground check can no longer combine ARMED with the torque enabled by a newer
+MOVE, nor restore an older lease over a new ARM. The profile format, R67 units,
+250 ms position lease, 2 ms sensor cutoff and 12 s absolute motion limit are unchanged.
+
+`test_motion_interleaving.py` injects the compiled UART path at every interruptible
+instruction of the tested foreground operations. It reproduces the prior 0.4.2
+defect with `--expect-race`. The 0.4.3 paths retain real changed-mode/torque, alarm
+and stale-sensor stops. Recorded longest masked paths are 110 instructions for a
+healthy poll, 226 for cleanup with a preview, 119 for preview timeout, 137 for all
+pending native flags, and 299 for A5 MOVE. These sections contain no flash writes,
+I2C transactions, waits or unbounded loops. Unicorn counts instructions, not wall
+time: a deliberately conservative budgeting allowance of 32 core cycles per
+instruction gives 200 microseconds for the longest tested path at 48 MHz, below
+the 500 microsecond motor acquisition period. This is a static latency budget;
+physical encoder gaps must still be checked after installation.
+
+The 0.4.3 application occupies all 26,624 bytes below the two profile slots. The
+32 KiB layout still reserves 2 KiB for profiles, 2 KiB for native settings and
+2 KiB for the loader. `_ebss` is `0x20000a14`, leaving 1,516 bytes to the top of
+the 4 KiB SRAM, including the linker's 1,280-byte reserved stack area.
 
 ## Optional precision controller
 

@@ -304,7 +304,10 @@ assert request(3,101)[3]==0
 assert active_bytes()==factory
 assert request(7,101)[22]&8 and dual_state()[4]==1
 assert int.from_bytes(bank(0xa7,16)[4:8],'little')==zlib.crc32(candidate)
-call('profile_poll',(call('encoder_ticks')+12000001)&0xffffffff)
+before_profile_timeout=call('encoder_ticks')
+set_time((before_profile_timeout+12000001)&0xffffffff)
+call('profile_poll')
+set_time(before_profile_timeout)
 assert not (bank(0xa3,32)[22]&8) and dual_state()[4]==0
 assert request(4,101)[3]==0 and request(4,101)[3]==0
 call('profile_boot')

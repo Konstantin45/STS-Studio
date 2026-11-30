@@ -22,4 +22,4 @@ void dual_settings(uint8_t bytes[6],int restore);
 int dual_precision_status(uint8_t *out,unsigned length);
 int profile_preview(void);
 void profile_end_trial(void);
-void profile_poll(uint32_t now);
+void profile_poll(void);

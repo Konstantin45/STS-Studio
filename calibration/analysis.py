@@ -403,6 +403,7 @@ ROTOR_PLANNER_BUILD = "ead7cff6a4358df6a3994c6085600332"  # 0.3.3 loads MOVE spe
 PLANNER_VELOCITY_BUILDS = {
     "8329aef5be0d28f6b5aa5114cabdb4d3",  # 0.4.1, signed native reference velocity.
     "09e0809db937c2ba7eab79c17e28ab49",  # 0.4.2 also uses fractional native position.
+    "33d124aca680155b1b8522965d856895",  # 0.4.3 serializes lease transitions and restoration.
 }
 LOW_RATE_PLANNER_BUILDS = {
     "cab22bceb3c260b8e5d4934c8c343fee",  # 0.3.5 honors low rates during a guarded MOVE.

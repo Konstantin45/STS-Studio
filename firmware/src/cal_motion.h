@@ -3,7 +3,7 @@
 #include <stdint.h>
 int motion_command(const uint8_t *p,unsigned len);
 int motion_status(uint8_t *out,unsigned len);
-void motion_poll(uint32_t now);
+void motion_poll(void);
 void motion_deadline_irq(uint32_t now);
 int motion_exclusive(void);
 int motion_gate_off(void);

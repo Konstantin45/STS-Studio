@@ -6,6 +6,7 @@
 #include "cal_motion.h"
 #include "dual_feedback.h"
 #include "build_identity.h"
+#include "critical.h"
 #include <string.h>
 
 enum { PAGE_BYTES=1024, BODY=36, VALID=0x5a3c };
@@ -143,9 +144,12 @@ void profile_end_trial(void)
     if(!trial)return;
     dual_load_profile(payload());dual_settings(prior_settings,1);trial=0;
 }
-void __attribute__((noinline)) profile_poll(uint32_t now)
+void __attribute__((noinline)) profile_poll(void)
 {
+    /* No ARM may start between the exclusivity check and profile restoration. */
+    uint32_t mask=disable_irq(),now=encoder_ticks();
     if(trial && !motion_exclusive() && (int32_t)(now-arm_by)>=0)profile_end_trial();
+    restore_irq(mask);
 }
 
 /* Keep the caller's FMC lock state and touch only the chosen profile page. */
