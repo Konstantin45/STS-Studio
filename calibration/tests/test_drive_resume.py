@@ -133,6 +133,50 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"outside the recorded"):
             self.load()
 
+    def test_local_capture_rechecks_every_block_against_its_own_released_origin(self):
+        levels=self.measured["levels"]
+        measured=dict(self.measured,probes=[dict(level=60,working=True,late_increments_motor_counts=[1500,2112])
+                                            for _ in range(4)])
+        window=resume.drive_range.capture_window(measured,1000,32,100,"extended",released_origins=True)
+        measured["capture_window"]=window
+        self.write("drive-range",measured)
+        rows=[]
+        starts={}
+        repeats=[{},{}]
+        clk=seq=0
+        for rep,level,block,label,signs,dwell in resume.schedule(levels[::-1],set(levels)):
+            start=1036+block
+            low,high=resume.drive_range.local_window(window,start)
+            starts[label]=dict(observed=start,low=low,high=high)
+            wave=[]
+            for sign in signs:
+                seq+=1
+                edge=clk
+                for _ in range(dwell//4):
+                    row=dict.fromkeys(self.header,0)
+                    row.update(stage=label+"-attempt-3",requested_pwm=sign*level,applied_pwm=-sign*level,native=start,
+                               pwm_seq=seq,pwm_tick=edge,tick=clk,motor_tick=clk,rotor=clk//20)
+                    clk+=24000
+                    wave.append(row)
+            repeats[rep].setdefault(level,[]).append(wave)
+            rows.extend(wave)
+        self.samples(rows)
+        self.write("drive-capture-complete",resume.marker(repeats,levels[::-1],set(levels)))
+        result=json.loads((self.dir/"result.json").read_bytes())
+        result["metrics"]["drive_capture_windows"]=starts
+        self.write("result",result)
+        self.assertEqual(self.load()["capture_limits"],(900,1100))
+        key=next(iter(starts))
+        starts[key]["high"]+=1
+        self.write("result",result)
+        with self.assertRaisesRegex(ValueError,"local A5 travel"):
+            self.load()
+        run=Mock(args={"resume_drive_run":self.key,"radius_counts":32},lo=968,hi=1032,directory=self.dir)
+        with patch.object(resume,"load",return_value={"experiment":{},"capture_limits":(900,1100)}), \
+             self.assertRaisesRegex(ValueError,"explicitly selected travel"):
+            Run.prepare_drive_range(run)
+        run.check_drive_release.assert_not_called()
+
     def test_current_stepper_preserves_resume_after_motor_capture_only(self):
         result=json.loads((self.dir/"result.json").read_bytes())
         result.update(step=11,total=12)
@@ -172,13 +216,14 @@ class ResumeTests(unittest.TestCase):
 
     def test_recenter_retries_one_transport_failure_only_after_verified_release(self):
         run=Mock(lo=40,hi=80,center=60,metrics={})
-        run.recenter.side_effect=[TimeoutError(),None]
-        with patch('encoder_health.rest_frames'),patch('drive_range.park_evidence',return_value={}):
+        with patch('encoder_health.rest_frames',side_effect=[TimeoutError(),[]]) as rest,patch('drive_range.park_evidence',return_value={}):
             Run.final_drive_recenter(run,(44,76))
-        self.assertEqual(run.recenter.call_count,2)
+        self.assertEqual(rest.call_count,2)
+        run.recenter.assert_not_called()
         self.assertEqual([c.args for c in run.check_drive_release.call_args_list],[(40,80),(45,75)])
         self.assertEqual(run.metrics['drive_park']['state'],'verified')
-        run.recenter.reset_mock();run.recenter.side_effect=[TimeoutError(),None]
         run.check_drive_release.side_effect=ValueError("foreign")
-        with self.assertRaisesRegex(ValueError,"foreign"):Run.final_drive_recenter(run,(44,76))
-        self.assertEqual(run.recenter.call_count,1)
+        with patch('encoder_health.rest_frames',side_effect=TimeoutError()) as rest,self.assertRaisesRegex(ValueError,"foreign"):
+            Run.final_drive_recenter(run,(44,76))
+        self.assertEqual(rest.call_count,1)
+        run.recenter.assert_not_called()

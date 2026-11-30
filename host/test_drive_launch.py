@@ -21,29 +21,101 @@ def measured_range():
 
 class DriveLaunchTests(unittest.TestCase):
     def test_threshold_offsets_qualify_using_measured_rotor_phase_including_wrap(self):
-        prior=dict(level=50,physical_sign=1,repeat=3,start_motor_raw=200,start_excursion_counts=3,noise_counts=0)
+        prior=dict(level=50,physical_sign=1,repeat=3,working=False,start_motor_raw=200,start_excursion_counts=3,noise_counts=0)
         run=Mock(lo=1601,center=1633,hi=1665,metrics={'drive_range':{'probes':[prior]}})
         def rows(raw):
             # The ordinary output can be four counts from the requested 1630.
             return [dict(tick=100000+i*30000,motor_tick=99000+i*30000,output_tick=98000+i*30000,
                        native=1634,rotor=raw,motor_raw=raw,output_raw=1719,pwm_seq=7,pwm_tick=100,
                        applied_pwm=0,motor_errors=0,output_errors=0) for i in range(20)]
-        cases=((15000,True),(16300,False))
-        for phase,qualifies in cases:
-            with self.subTest(phase=phase),patch('encoder_health.rest_frames',side_effect=[rows(16300),rows(phase)]) as rest:
-                run.recenter.reset_mock()
-                if qualifies:
-                    measured,_,target,domain,previous=drive_range.threshold_start(run,50,1,4,'floor')
-                    self.assertEqual((target,domain,previous),(1627,(1627,1639),prior))
-                    self.assertEqual(measured[-1]['native'],1634)
-                    self.assertEqual(drive_range.phase_separation(phase,200),1584)
-                else:
-                    with self.assertRaisesRegex(drive_range.RangeRejected,'22.5'):
-                        drive_range.probe(run,50,1,4)
-                    run.arm.assert_not_called()
-                self.assertEqual([c.args[0] for c in run.recenter.call_args_list],[1630,1627])
-                self.assertTrue(all(c.kwargs['force_move'] for c in run.recenter.call_args_list))
-                self.assertEqual(rest.call_count,2)
+        with patch('encoder_health.rest_frames',return_value=rows(15000)):
+            measured,_,achieved,domain,previous=drive_range.threshold_start(run,50,1,4,'floor')
+            self.assertEqual((achieved,domain,previous),(1634,(1628,1640),prior))
+            self.assertEqual(measured[-1]['native'],1634)
+            self.assertEqual(drive_range.phase_separation(15000,200),1584)
+        with patch('encoder_health.rest_frames',return_value=rows(16300)):
+            with self.assertRaisesRegex(drive_range.RangeRejected,'No measured direct pulse'):
+                drive_range.threshold_start(run,50,1,4,'floor')
+        run.recenter.assert_not_called()
+        run.arm.assert_not_called()
+
+    def test_direct_preparation_uses_measured_direction_and_actual_pose_and_counts_errors(self):
+        def rows(pos,raw,errors=0):
+            return [dict(tick=100000+i*30000,motor_tick=99000+i*30000,output_tick=98000+i*30000,
+                         native=pos,rotor=raw,motor_raw=raw,output_raw=pos+85,pwm_seq=7,pwm_tick=100,
+                         applied_pwm=0,motor_errors=errors,output_errors=0) for i in range(20)]
+        history=[dict(level=50,working=True,physical_sign=-1,displacement_motor_counts=1300,
+                      signed_output_travel_counts=1,start_excursion_counts=2)]
+        run=Mock(lo=1590,hi=1666,cap=120,metrics={"drive_range":{"probes":history}})
+        def pulse(run,level,sign,width,label,*,before):
+            self.assertEqual((level,sign,width),(50,-1,50))
+            self.assertTrue(label.startswith("pwm-prepare-"))
+            zero=rows(1635,5000)[-1]
+            guard=Mock(origin=1635,errors=dict(motor_errors=0,output_errors=0))
+            before(guard,zero)
+            return guard,zero,[dict(zero,applied_pwm=-50,native=1632,rotor=4990-i*300,motor_tick=i*24000) for i in range(4)],bytes(32)
+        with patch("encoder_health.rest_frames",side_effect=[rows(1635,5000),rows(1630,1400)]), \
+             patch.object(drive_range,"released_pulse",side_effect=pulse) as actual:
+            _,noise,achieved=drive_range.prepare_launch(run,(1626,1630),"pwm-prepare-example")
+        self.assertEqual((achieved,noise,actual.call_count),(1630,0,1))
+        self.assertEqual(run.metrics["pwm_preparation"][-1]["signed_motor_travel"],3600)
+        with patch("encoder_health.rest_frames",return_value=rows(1630,1400,1)),patch.object(drive_range,"released_pulse") as command:
+            with self.assertRaisesRegex(drive_range.RangeRejected,"error counters changed"):
+                drive_range.prepare_launch(run,(1626,1630),"pwm-prepare-check")
+            command.assert_not_called()
+        run.recenter.assert_not_called()
+
+    def test_preparation_stops_before_unmeasured_or_outward_drive_and_wrong_direction(self):
+        def rest(pos,raw):
+            return [dict(native=pos,output_raw=pos+85,rotor=raw)],dict(native=pos,motor_phase=raw,released_output_counts=[pos,pos]),0
+        probe=dict(level=45,working=True,physical_sign=-1,displacement_motor_counts=1300,
+                   signed_output_travel_counts=1,start_excursion_counts=2)
+        run=Mock(lo=100,hi=130,cap=60,metrics={"drive_range":{"probes":[probe]}})
+        with patch.object(drive_range,"released_pulse") as pulse:
+            with self.assertRaisesRegex(drive_range.RangeRejected,"Only 3 counts"):
+                drive_range.prepare_launch(run,(100,101),"pwm-prepare-x",initial=rest(103,6000))
+            with self.assertRaisesRegex(drive_range.RangeRejected,"No measured direct pulse"):
+                drive_range.prepare_launch(run,(123,125),"pwm-prepare-x",initial=rest(119,6000))
+            pulse.assert_not_called()
+        guard=Mock(origin=121)
+        with patch.object(drive_range,"released_pulse",return_value=(guard,dict(native=121,rotor=6000,output_raw=206),
+                  [dict(native=122,rotor=6000+i*150,motor_tick=48000*i,applied_pwm=-45) for i in range(4)],bytes(32))),patch.object(drive_range,"measured_rest",return_value=rest(123,8000)):
+            with self.assertRaisesRegex(drive_range.RangeRejected,"opposite"):
+                drive_range.prepare_launch(run,(115,120),"pwm-prepare-x",initial=rest(121,6000))
+        run.recenter.assert_not_called()
+
+    def test_c69d5_powered_direction_is_distinguished_from_torque_off_recoil(self):
+        # MT and raw AS from the two physical attempts at 6% PWM.
+        for origin,motor,final in ((10465,[10461,10376,10282,10220,10198,10198],10330),
+                                  (10330,[10328,10231,10139,10076,10043,9940,9858,9778,9690,9610,9490],10562)):
+            zero=dict(rotor=origin,output_raw=1717)
+            samples=[dict(rotor=r,motor_tick=i*24_000,applied_pwm=-60) for i,r in enumerate(motor)]
+            result=drive_range.preparation_response(zero,samples,dict(rotor=final,output_raw=1717),-1,60,0)
+            self.assertEqual(result["signed_motor_travel"],origin-final)
+            self.assertFalse(result["output_advanced"])
+            self.assertGreater(result["powered_motor_peak_ticks"],0)
+            for disturbed in ([dict(r,rotor=2*origin-r["rotor"]) for r in samples],
+                              samples+[dict(samples[-1],motor_tick=300_000+i*24000,rotor=origin) for i in range(3)]):
+                with self.assertRaisesRegex(drive_range.RangeRejected,"opposite"):
+                    drive_range.preparation_response(zero,disturbed,dict(rotor=final,output_raw=1717),-1,60,0)
+            with self.assertRaisesRegex(drive_range.RangeRejected,"opposite"):
+                drive_range.preparation_response(zero,samples,dict(rotor=origin+1700,output_raw=1719),-1,60,0)
+
+    def test_free_bare_capture_assigns_the_same_local_a5_radius_to_the_actual_start(self):
+        window=dict(origin_policy="released_pose_v1",low=1585,high=1659,allowed_low=1522,allowed_high=1722)
+        run=Mock(lo=1522,hi=1722,metrics={"drive_range":{"capture_window":window}})
+        rest=([dict(motor_tick=1500,output_tick=2000)],dict(native=1632,motor_phase=10330),0)
+        with patch.object(drive_range,"measured_rest",return_value=rest):
+            with drive_range.capture_at_rest(run,"block") as center:
+                self.assertEqual((run.lo,center,run.hi),(1595,1632,1669))
+                self.assertGreaterEqual(min(1632-run.lo,run.hi-1632),31.44)
+        self.assertEqual((run.lo,run.hi),(1522,1722))
+        self.assertEqual(run.metrics["drive_capture_windows"]["block"]["observed"],1632)
+        self.assertEqual(drive_range.local_window(window,1530),(1522,1596))
+        self.assertEqual(drive_range.local_window(window,1716),(1648,1722))
+        with self.assertRaisesRegex(drive_range.RangeRejected,"outside"):
+            drive_range.local_window(window,1723)
+        run.recenter.assert_not_called()
 
     def test_5b6a827_margin_and_motor_rest_are_independent_requirements(self):
         # Archive 5b6a827: the eight floor probes sampled native 1631..1634.
@@ -95,13 +167,15 @@ class DriveLaunchTests(unittest.TestCase):
         guard=Mock(origin=1649)
         run=SimpleNamespace(center=1646,lo=1605,hi=1687,drive_total=44,progress=Mock(),
                             metrics={"drive_range":measured_range()},arm=lambda:nullcontext(guard))
-        run.recenter=lambda **kwargs:Run.recenter(run,**kwargs)
+        run.check_drive_release=Mock()
         guard.excitation.side_effect=[drive_range.LaunchPositionMiss("outside"),["new run"]]
-        self.assertEqual(Run.drive_level(run,59,[1,-1],"block",3,84),["new run"])
-        self.assertEqual([c[0] for c in guard.method_calls],["excitation","move","excitation"])
-        guard.move.assert_called_once_with(1646,32,"recenter",launch_interval=(1638,1654))
+        with patch.object(drive_range,"prepare_launch") as prepare:
+            self.assertEqual(Run.drive_level(run,59,[1,-1],"block",3,84),["new run"])
+        run.check_drive_release.assert_called_once_with(1605,1687)
+        prepare.assert_called_once_with(run,(1638,1654),"pwm-prepare-block-attempt-1")
+        self.assertEqual([c[0] for c in guard.method_calls],["excitation","excitation"])
         self.assertEqual(guard.excitation.call_args.kwargs["launch_interval"],(1638,1654))
-        self.assertEqual(run.metrics["drive_launch_repositions"][0]["target"],1646)
+        self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1649)
 
     def test_start_room_is_set_by_both_physical_bounds_independently_of_sampled_threshold_positions(self):
         data=measured_range()
@@ -130,7 +204,7 @@ class DriveLaunchTests(unittest.TestCase):
         self.assertEqual(drive_range.longest_plateau(signs,28),56)
         Run.drive_level(run,50,signs,'short',0,28)
         interval=drive_range.launch_interval(data,50,1646,1605,1687,56)
-        run.recenter.assert_called_once_with(launch_interval=interval)
+        run.recenter.assert_not_called()
         self.assertEqual(guard.excitation.call_args.kwargs['launch_interval'],interval)
         self.assertLess(drive_range.required_plateau_room(data,56),drive_range.required_plateau_room(data,84))
         # A narrow window cannot support even a short pulse plus its remaining lease.

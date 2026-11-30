@@ -173,26 +173,22 @@ class MotionGuardStatus(unittest.TestCase):
                 else:
                     self.assertEqual(int(row["host_read_end_ns"])-int(row["host_read_start_ns"]),4_000_000)
 
-    def test_drive_recenters_again_only_after_release_check_and_before_pwm(self):
+    def test_open_loop_acquisition_checks_release_before_any_corrective_pulse(self):
+        import drive_range
         self.run.center=1645
         self.run.metrics['drive_range']=dict(state='qualified',levels=[50],
             probes=[dict(level=50,working=True,late_increments_motor_counts=[500]) for _ in range(4)])
-        self.run.recenter=Mock(side_effect=[PositionLeaseExpired("own deadline"),None])
-        self.run.check_drive_release=Mock()
-        guard=Mock()
-        guard.excitation.return_value=["fresh"]
+        self.run.recenter=Mock()
+        self.run.drive_total=2
+        self.run.progress=Mock()
+        self.run.check_drive_release=Mock(side_effect=ValueError("foreign owner"))
+        guard=Mock(origin=1685)
+        guard.excitation.side_effect=drive_range.LaunchPositionMiss("outside")
         self.run.arm=Mock(return_value=nullcontext(guard))
-        self.assertEqual(Run.drive_level(self.run,50,[1],"block",0),["fresh"])
+        with patch.object(drive_range,"prepare_launch") as prepare:
+            with self.assertRaisesRegex(ValueError,"foreign owner"):
+                Run.drive_level(self.run,50,[1],"block",0)
+            prepare.assert_not_called()
         self.run.check_drive_release.assert_called_once_with(1600,1690)
-        guard.excitation.assert_called_once()
-        self.assertEqual(self.run.metrics["drive_position_retries"][0]["series"],"block")
-        self.run.recenter=Mock(side_effect=PositionLeaseExpired("again"))
-        with self.assertRaises(PositionLeaseExpired):
-            Run.drive_level(self.run,50,[1],"next",0)
-        self.assertEqual(self.run.recenter.call_count,2)
-        guard.excitation.assert_called_once()
-        self.run.recenter=Mock(side_effect=ValueError("stale sensor"))
-        self.run.check_drive_release.reset_mock()
-        with self.assertRaisesRegex(ValueError,"stale sensor"):
-            Run.drive_level(self.run,50,[1],"other",0)
-        self.run.check_drive_release.assert_not_called()
+        self.run.recenter.assert_not_called()
+        guard.move.assert_not_called()

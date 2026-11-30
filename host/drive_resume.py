@@ -125,10 +125,14 @@ def load(root,key,node,uid,profile,now=None):
         if (type(limit) is not int or not radius<=limit<=min(100,center,4095-center)
                 or requested not in ("standard","extended")):
             raise ValueError("Invalid PWM capture limits in motor recording.")
-        expected_window=drive_range.capture_window(measured,center,radius,limit,requested)
-        if any(window.get(k)!=v for k,v in expected_window.items()):
+        policy=window.get("origin_policy")
+        if policy not in (None,"released_pose_v1"):
+            raise ValueError("Unknown motor capture origin policy.")
+        expected_window=drive_range.capture_window(measured,center,radius,limit,requested,released_origins=policy is not None)
+        if (any(window.get(k)!=v for k,v in expected_window.items()) or
+                any(k in window and k not in expected_window for k in ("allowed_low","allowed_high","origin_policy"))):
             raise ValueError("Recorded PWM capture limits disagree with the measured travel requirement.")
-        low,high=expected_window["low"],expected_window["high"]
+        low,high=expected_window.get("allowed_low",expected_window["low"]),expected_window.get("allowed_high",expected_window["high"])
         longs=set(levels) if expected_window["mode"]=="extended" else set()
         if receipt and set(receipt["long_levels"])!=longs:
             raise ValueError("PWM capture limits disagree with the recorded plateau schedule.")
@@ -152,7 +156,7 @@ def load(root,key,node,uid,profile,now=None):
         for row in csv.DictReader(stream):
             label=row["stage"]
             if label.startswith("drive-"):
-                match=re.fullmatch(r"(drive-[12]-[0-9]+(?:-block-[12])?)-attempt-([12])",label)
+                match=re.fullmatch(r"(drive-[12]-[0-9]+(?:-block-[12])?)-attempt-([1-4])",label)
                 if not match:
                     raise ValueError("Unrecognized motor block label in archive.")
                 group,attempt=match[1],int(match[2])
@@ -200,6 +204,14 @@ def load(root,key,node,uid,profile,now=None):
             raise ValueError(f"Incomplete or inconsistent independent excitation in {label}.")
         if window is not None and any(not low<=int(r["native"])<=high for r in waveform):
             raise ValueError("Motor samples fall outside the recorded PWM capture window.")
+        if window and window.get("origin_policy")=="released_pose_v1":
+            local=result["metrics"].get("drive_capture_windows",{}).get(label,{})
+            if not receipt or type(local.get("observed")) is not int:
+                raise ValueError(f"Missing released origin or completed capture receipt for {label}.")
+            bounds=drive_range.local_window(window,local["observed"])
+            if ((local.get("low"),local.get("high"))!=bounds or
+                    any(not bounds[0]<=int(r["native"])<=bounds[1] for r in waveform)):
+                raise ValueError(f"The local A5 travel of {label} disagrees with its measured origin.")
         if receipt and receipt["blocks"][label]!=fingerprint(waveform):
             raise ValueError(f"Motor capture fingerprint differs for {label}.")
         if block is None: repeats[rep][level]=waveform

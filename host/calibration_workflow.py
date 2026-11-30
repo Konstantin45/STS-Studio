@@ -373,38 +373,41 @@ class Run:
                 guard.move(goal,32,"recenter")
 
     def drive_level(self, level, signs, label, step, dwell_ms=28):
-        plateau_ms=drive_range.longest_plateau(signs,dwell_ms)
-        domain=drive_range.launch_interval(self.metrics.get("drive_range"),level,self.center,self.lo,self.hi,plateau_ms)
-        if domain is None:
-            raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
-        for attempt in (1, 2):
-            try:
-                for positioning in range(2):
-                    try:
-                        with self.arm() as guard:
-                            return guard.excitation(level,signs,f"{label}-attempt-{attempt}",
-                                                    dwell_ms=dwell_ms,launch_interval=domain)
-                    except (InsufficientPulseRoom,drive_range.LaunchPositionMiss) as exc:
-                        self.metrics.setdefault("off_center_pwm_starts",[]).append(
-                            dict(series=label,origin=guard.origin,reason=str(exc)))
-                        if positioning:
-                            raise
-                        self.check_drive_release(self.lo,self.hi)
-                        self.progress("drive",step,self.drive_total,
-                            f"{exc} Preparing a released start with measured direct PWM.",retry=True)
-                        drive_range.prepare_launch(self,domain,f"pwm-prepare-{label}-attempt-{attempt}")
-            except drive_range.LaunchPositionMiss:
-                raise
-            except drive_range.UnsettledStart as exc:
-                if attempt==2:
+        with drive_range.capture_at_rest(self,label) as center:
+            plateau_ms=drive_range.longest_plateau(signs,dwell_ms)
+            domain=drive_range.launch_interval(self.metrics.get("drive_range"),level,center,self.lo,self.hi,plateau_ms)
+            if domain is None:
+                raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
+            recording=0
+            for attempt in (1, 2):
+                try:
+                    for positioning in range(2):
+                        recording+=1
+                        try:
+                            with self.arm() as guard:
+                                return guard.excitation(level,signs,f"{label}-attempt-{recording}",
+                                                        dwell_ms=dwell_ms,launch_interval=domain)
+                        except (InsufficientPulseRoom,drive_range.LaunchPositionMiss) as exc:
+                            self.metrics.setdefault("off_center_pwm_starts",[]).append(
+                                dict(series=label,origin=guard.origin,reason=str(exc)))
+                            if positioning:
+                                raise
+                            self.check_drive_release(self.lo,self.hi)
+                            self.progress("drive",step,self.drive_total,
+                                f"{exc} Preparing a released start with measured direct PWM.",retry=True)
+                            drive_range.prepare_launch(self,domain,f"pwm-prepare-{label}-attempt-{attempt}")
+                except drive_range.LaunchPositionMiss:
                     raise
-                self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
-            except PulseExpired:
-                # The guard has confirmed torque-off. Restart this level as a separate recording.
-                self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
-                if attempt == 2:
-                    raise PulseExpired(f"PWM {level} expired twice. Motor released. Check the host connection before retrying.")
-                self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording",retry=True)
+                except drive_range.UnsettledStart as exc:
+                    if attempt==2:
+                        raise
+                    self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
+                except PulseExpired:
+                    # The guard has confirmed torque-off. Restart this level as a separate recording.
+                    self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
+                    if attempt == 2:
+                        raise PulseExpired(f"PWM {level} expired twice. Motor released. Check the host connection before retrying.")
+                    self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording",retry=True)
 
     def drive(self):
         prepared=self.perform("range",self.prepare_drive_range)
@@ -422,6 +425,8 @@ class Run:
             src=drive_resume.load(self.directory.parent,key,self.node,self.uid,self.active)
             previous=src["experiment"]
             capture_low,capture_high=src["capture_limits"]
+            if "radius_counts" in self.args and (capture_low<self.lo or capture_high>self.hi):
+                raise ValueError("The saved motor acquisition extends beyond the explicitly selected travel.")
             if (self.radius!=(previous["high"]-previous["low"])//2 or abs(previous["center"]-self.center)>(capture_high-capture_low)//2 or
                     self.cap!=previous["pwm_ceiling"] or self.output_zero!=src["zero"]):
                 raise ValueError("Current bare-shaft position, drive ceiling or native frame is incompatible with the motor recording.")
@@ -455,7 +460,8 @@ class Run:
             lower,upper=self.native_limits
             max_radius=min(100,self.center-lower,upper-self.center)
         report=self.metrics["drive_range"]
-        window=drive_range.capture_window(report,self.center,self.radius,max_radius,self.args.get("low_duty_capture","extended"))
+        window=drive_range.capture_window(report,self.center,self.radius,max_radius,self.args.get("low_duty_capture","extended"),
+                                          released_origins=bool(self.guide and self.fixture=="bare" and "radius_counts" not in self.args))
         report["capture_window"]=window
         range_report(report)
         return levels,set(levels) if window["mode"]=="extended" else set(),None
@@ -474,7 +480,7 @@ class Run:
                 self.metrics["drive_blocks"]=dict(planned=self.drive_total,completed=self.drive_total,
                                                   source="Verified motor recording")
             else:
-                self.lo,self.hi=window.get("low",self.lo),window.get("high",self.hi)
+                self.lo,self.hi=window.get("allowed_low",window.get("low",self.lo)),window.get("allowed_high",window.get("high",self.hi))
                 repeats=self.record_drive_blocks(levels,long_levels)
             capture=self.lo,self.hi
         finally:

@@ -521,6 +521,9 @@ class Motion:
         try:
             while time.monotonic()<end:
                 row=self.sample(label,'',0)
+                if 'pwm_start_errors' in self.run.metrics:
+                    from drive_range import check_errors
+                    check_errors(self.run,self.errors)
                 rows.append(row)
                 if row['applied_pwm']:
                     raise ValueError('The motor received PWM during the released initial measurement.')

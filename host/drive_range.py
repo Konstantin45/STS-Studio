@@ -1,4 +1,5 @@
 """Bare-shaft direct-PWM working range, measured on the addressed servo at rest."""
+from contextlib import contextmanager
 import math
 from itertools import groupby
 import statistics
@@ -140,84 +141,221 @@ def phase_separation(a,b):
     return abs((a-b+MOTOR_CPR//2)%MOTOR_CPR-MOTOR_CPR//2)
 
 
+def check_errors(run,errors):
+    pair=[errors["motor_errors"],errors["output_errors"]]
+    first=run.metrics.setdefault("pwm_start_errors",pair)
+    if first!=pair:
+        raise RangeRejected(f"Encoder error counters changed between released PWM measurements: {first} to {pair}.")
+
+
+def measured_rest(run,label):
+    for attempt in (1,2):
+        rows=encoder_health.rest_frames(run,label if attempt==1 else label+"-recheck",.16)
+        for row in rows:
+            check_errors(run,row)
+        if not rows:
+            raise UnsettledStart("No released encoder observations before PWM.")
+        end=rows[-1]["tick"]
+        tail=[r for r in rows if 0<=delta(end,r["tick"])<=device.TICK_HZ*.080]
+        try:
+            rest=start_evidence(tail,24)
+            lower,upper,_=released_position(tail)
+            if lower<run.lo or upper>run.hi:
+                raise RangeRejected("The released position is outside the approved travel.")
+            rest["released_output_counts"]=[lower,upper]
+            _,noise=stationary(rows)
+            return rows,rest,noise
+        except UnsettledStart:
+            if attempt==2:
+                raise
+
+
+def in_launch(rest,bounds,previous,noise):
+    lower,upper=rest["released_output_counts"]
+    if not bounds[0]<=lower<=upper<=bounds[1]:
+        return False
+    return (previous is None or phase_separation(rest["motor_phase"],previous["start_motor_raw"])
+            >=ROTOR_PHASE_SECTOR+noise+previous["noise_counts"])
+
+
+def prepare_launch(run,bounds,label,*,previous=None,initial=None):
+    """Use the achieved released pose, then bounded, independently recorded direct pulses only if needed."""
+    low,high=bounds
+    if not run.lo<=low<=high<=run.hi:
+        raise RangeRejected("The released launch interval lies outside the approved working arc.")
+    rows,rest,noise=initial or measured_rest(run,label+"-rest")
+    attempts=run.metrics.setdefault("pwm_preparation",[])
+    probes=run.metrics["drive_range"]["probes"]
+    for index in range(13):
+        if in_launch(rest,bounds,previous,noise):
+            return rows,noise,rest["native"]
+        if index==12:
+            raise RangeRejected(f"Direct preparation stopped after 12 pulses at {rest['native']}; "
+                                f"the required launch interval {low} to {high} or independent rotor phase was not reached.")
+        pos=rest["native"]
+        # Favor a movement into the middle. If only phase separation is needed,
+        # use the side with available native room. The phase is measured again afterwards.
+        direction=1 if pos<(low+high)/2 else -1
+        phase_only=low<=pos<=high and previous is not None
+        # Within an approved interval a separately verified motor displacement can
+        # shift rotor phase even below one output count. Reserve space on both sides.
+        # For output repositioning require measured output motion in the intended direction.
+        choices=[p for p in probes if p["working"] and p["physical_sign"]==direction
+                 and p.get("displacement_motor_counts",0)>0
+                 and (p.get("signed_output_travel_counts",0)>0 or phase_only)]
+        if not choices:
+            raise RangeRejected(f"No measured direct pulse in direction {direction:+d} has demonstrated both "
+                                f"motor and output travel for preparation from {pos} into {low} to {high}.")
+        strongest=max(p["level"] for p in choices)
+        # A phase change needs only a fraction of a motor turn. For a larger transit,
+        # use the strongest recorded working pulse; within the interval use the smallest.
+        level=strongest if pos<low or pos>high else min(p["level"] for p in choices)
+        matched=[p for p in choices if p["level"]==level]
+        excursion=max(p["start_excursion_counts"] for p in matched)
+        earlier=[a["released_excursion_counts"] for a in attempts if a.get("physical_sign")==direction
+                 and a.get("level")==level and "released_excursion_counts" in a]
+        reserve=2+2*max([excursion,*earlier])
+        room=run.hi-pos if direction>0 else pos-run.lo
+        if phase_only:
+            room=min(pos-run.lo,run.hi-pos)
+        if room<reserve:
+            raise RangeRejected(f"Only {room} counts of approved travel from {pos} for preparation; "
+                                f"the measured direct pulse needs {reserve}.")
+        target_distance=max(1,abs((low+high)/2-pos)) if not low<=pos<=high else 1
+        width=max(20,min(PULSE_MS,math.ceil(PULSE_MS*min(1.,target_distance/max(1,excursion)))))
+        if phase_only:
+            width=PULSE_MS
+        trial=dict(series=label,attempt=index+1,level=level,physical_sign=direction,width_ms=width,
+                   released_start_counts=pos,start_motor_raw=rest["motor_phase"],accepted_interval_counts=list(bounds))
+        attempts.append(trial)
+        def before(guard,zero):
+            check_errors(run,guard.errors)
+            if ((zero["pwm_seq"],zero["pwm_tick"])!=(rows[-1]["pwm_seq"],rows[-1]["pwm_tick"])
+                    or abs(delta(zero["rotor"],rows[-1]["rotor"]))>max(8,4*noise+4)
+                    or abs(zero["native"]-pos)>1 or abs(guard.origin-pos)>1):
+                raise RangeRejected("Shaft moved between the released observation and the direct preparation pulse.")
+            available=run.hi-max(guard.origin,zero["native"]) if direction>0 else min(guard.origin,zero["native"])-run.lo
+            if phase_only:
+                available=min(available,run.hi-max(guard.origin,zero["native"]),min(guard.origin,zero["native"])-run.lo)
+            if available<reserve:
+                raise RangeRejected(f"New ARM origin {guard.origin} has only {available} counts for direct preparation.")
+        pulse_label=f"{label}-direct-{index+1}"
+        guard,zero,samples,status=released_pulse(run,level,direction,width,pulse_label,before=before)
+        if not any(r["applied_pwm"]==direction*level for r in samples):
+            raise RangeRejected("The preparation pulse had no measured applied drive.")
+        rows,rest,noise=measured_rest(run,pulse_label+"-released")
+        response=preparation_response(zero,samples,rows[-1],direction,level,noise)
+        trial.update(released_end_counts=rest["native"],end_motor_raw=rest["motor_phase"],
+                     **response,stop_tick=int.from_bytes(status[24:28],"little"),
+                     released_excursion_counts=max([abs(r["native"]-guard.origin) for r in samples+rows]))
+
+
+def preparation_response(zero,samples,released,sign,level,noise):
+    """Test polarity under the applied effort separately from recoil after the device deadline."""
+    limit=max(8,4*noise+4)
+    driven={r["motor_tick"]:sign*delta(r["rotor"],zero["rotor"]) for r in samples if r["applied_pwm"]==sign*level}
+    if len(driven)<3:
+        raise RangeRejected("Fewer than three independent motor readings during direct preparation.")
+    peak=0
+    reverse_since=None
+    for tick,travel in driven.items():
+        peak=max(peak,travel)
+        if travel < -limit or peak-travel>limit:
+            if reverse_since is None:
+                reverse_since=tick
+            if delta(tick,reverse_since)>=36_000 or travel < -MOTOR_COUNTS_PER_OUTPUT_COUNT:
+                raise RangeRejected("Motor travelled in the opposite direction while direct PWM was applied.")
+        else:
+            reverse_since=None
+    rest_motor=sign*delta(released["rotor"],zero["rotor"])
+    raw_output=sign*encoder_health.difference(released["output_raw"],zero["output_raw"],4096)
+    if raw_output < -1 or rest_motor < -limit and (peak<=limit or rest_motor < -MOTOR_COUNTS_PER_OUTPUT_COUNT):
+        raise RangeRejected("Released shafts travelled opposite the preparation drive beyond the resolved recoil allowance.")
+    return dict(powered_motor_peak_ticks=peak,signed_motor_travel=rest_motor,signed_output_travel=raw_output,
+                recoil_ticks=max(0,peak-rest_motor),output_advanced=raw_output>0)
+
+
 def threshold_start(run,level,sign,repeat,label):
-    probes=run.metrics['drive_range']['probes']
-    # A central interval one motor turn wide lets either offset select a rotor
-    # phase. Retain clearance for the largest observed pulse plus one output code.
+    report=run.metrics["drive_range"]
+    probes=report["probes"]
+    initial=measured_rest(run,label+"-rest")
+    anchor=report.setdefault("threshold_anchor_counts",initial[1]["native"])
     half_turn=math.ceil(MOTOR_CPR/(2*MOTOR_COUNTS_PER_OUTPUT_COUNT))
-    clearance=1+max((p['start_excursion_counts'] for p in probes),default=0)
-    bounds=max(run.lo+clearance,run.center-half_turn),min(run.hi-clearance,run.center+half_turn)
-    goal=run.center+{3:3,4:-3}.get(repeat,0)
-    if not bounds[0]<=goal<=bounds[1]:
-        raise RangeRejected('The threshold approach has insufficient measured travel clearance.')
+    clearance=1+max((p["start_excursion_counts"] for p in probes),default=0)
+    bounds=max(run.lo+clearance,anchor-half_turn),min(run.hi-clearance,anchor+half_turn)
     previous=None
     if repeat==4:
-        previous=next((p for p in reversed(probes) if (p['level'],p['physical_sign'],p['repeat'])==(level,sign,3)),None)
+        previous=next((p for p in reversed(probes) if (p["level"],p["physical_sign"],p["repeat"])==(level,sign,3)),None)
         if previous is None:
-            raise RangeRejected('The first offset rotor phase is missing for this direction.')
-    for target in dict.fromkeys((goal,bounds[0]) if previous else (goal,)):
-        run.recenter(target,launch_interval=bounds,force_move=repeat>=3)
-        for observation in (1,2):
-            suffix='-rest' if observation==1 else '-rest-recheck'
-            rows=encoder_health.rest_frames(run,label+suffix,.16)
-            end=rows[-1]['tick'] if rows else 0
-            tail=[r for r in rows if 0<=delta(end,r['tick'])<=device.TICK_HZ*.080]
-            try:
-                motor=start_evidence(tail,24)
-                released_launch(tail,travel=(run.lo,run.hi),reserve=clearance)
+            raise RangeRejected("The first offset rotor phase is missing for this direction.")
+    rows,noise,achieved=prepare_launch(run,bounds,"pwm-prepare-"+label,previous=previous,initial=initial)
+    return rows,noise,achieved,bounds,previous
+
+
+def released_pulse(run,level,physical_sign,width_ms,label,*,before=None,observe=None):
+    """One addressed direct PWM interval, followed by verified device expiry and release."""
+    if (type(level) is not int or not 1<=level<=min(run.cap,60) or physical_sign not in (-1,1)
+            or type(width_ms) is not int or not 1<=width_ms<=60):
+        raise ValueError("The direct pulse exceeds its bounded measurement conditions.")
+    command=-physical_sign*level
+    with run.arm() as guard:
+        guard.segment=label
+        zero=guard.sample(label+"-zero","",0)
+        if zero["applied_pwm"]:
+            raise RangeRejected("The motor was driven before the requested direct pulse.")
+        if before:
+            before(guard,zero)
+        guard.seq+=1
+        reply=guard._command(struct.pack("<BIHhH",3,guard.token,guard.seq,command,width_ms),3)
+        guard.pulse_io=guard.guard_io
+        deadline=struct.unpack_from("<I",reply,16)[0]
+        samples=[]
+        stop_by=time.monotonic()+.35
+        while time.monotonic()<stop_by:
+            row=guard.sample(label,"",command)
+            if row["applied_pwm"] not in (0,-command):
+                raise RangeRejected("The applied drive differs from the bounded signed pulse.")
+            samples.append(row)
+            if observe:
+                observe(guard,row)
+            if delta(row["tick"],deadline)>=device.TICK_HZ//100:
                 break
-            except UnsettledStart:
-                if observation==2:
-                    raise
-        _,noise=stationary(rows)
-        if previous is None or phase_separation(motor['motor_phase'],previous['start_motor_raw'])>=ROTOR_PHASE_SECTOR+noise+previous['noise_counts']:
-            return rows,noise,target,bounds,previous
-    raise RangeRejected('The offset approaches did not produce two released rotor phases a full 22.5° sector apart.')
+        end=guard.read(0xa5,32)
+        if (len(end)!=32 or end[:4]!=b"SM\1\0" or struct.unpack_from("<IH",end,4)!=(guard.token,guard.seq)
+                or end[10:12]!=bytes((4,2)) or int.from_bytes(end[16:20],"little")!=deadline
+                or not 0<=delta(int.from_bytes(end[24:28],"little"),deadline)<=12_000
+                or guard.read(40,1)!=b"\0"):
+            raise RangeRejected("The servo did not confirm the expected timed release of this direct pulse.")
+    return guard,zero,samples,end
 
 
 def probe(run,level,sign,repeat,attempt=1):
     label=f"threshold-{level}-{sign:+d}-{repeat}-attempt-{attempt}"
     rest,noise,start_goal,bounds,previous=threshold_start(run,level,sign,repeat,label)
-    # PWM sent through the native A5 direct-drive register has the opposite
-    # sign to the board-1 timer differential and the MT6701 positive direction.
-    command=-sign*level
-    with run.arm() as guard:
-        guard.segment=label
-        check=guard.sample(label+"-zero","",0)
-        if check["applied_pwm"] or abs(delta(check["rotor"],rest[-1]["rotor"]))>max(8,4*noise+4):
+    def before(guard,check):
+        check_errors(run,guard.errors)
+        if ((check["pwm_seq"],check["pwm_tick"])!=(rest[-1]["pwm_seq"],rest[-1]["pwm_tick"])
+                or abs(delta(check["rotor"],rest[-1]["rotor"]))>max(8,4*noise+4)):
             raise RangeRejected("The released rotor moved before the threshold pulse.")
-        if not bounds[0]<=min(guard.origin,check['native'])<=max(guard.origin,check['native'])<=bounds[1]:
-            raise RangeRejected('The released output moved outside the threshold approach interval before PWM.')
-        separation=phase_separation(check['motor_raw'],previous['start_motor_raw']) if previous else None
-        if previous and separation<ROTOR_PHASE_SECTOR+noise+previous['noise_counts']:
-            raise RangeRejected('The final rotor acquisition did not confirm the offset phase separation before PWM.')
-        guard.seq+=1
-        status=guard._command(struct.pack("<BIHhH",3,guard.token,guard.seq,command,PULSE_MS),3)
-        pulse_io=guard.guard_io
-        deadline=struct.unpack_from("<I",status,16)[0]
-        samples=[]
-        stop_by=time.monotonic()+.35
-        while time.monotonic()<stop_by:
-            row=guard.sample(label,"",command)
-            samples.append(row)
-            if delta(row["tick"],deadline)>=device.TICK_HZ//100:
-                break
-        end=guard.read(0xa5,32)
-        if (end[:4]!=b"SM\x01\x00" or int.from_bytes(end[4:8],"little")!=guard.token or
-                end[10:12]!=bytes((4,2)) or guard.read(40,1)!=b"\0"):
-            raise RangeRejected("The servo did not confirm the expected timed release after the threshold pulse.")
+        if not bounds[0]<=min(guard.origin,check["native"])<=max(guard.origin,check["native"])<=bounds[1]:
+            raise RangeRejected("The released output moved outside the threshold approach interval before PWM.")
+        if previous and phase_separation(check["motor_raw"],previous["start_motor_raw"])<ROTOR_PHASE_SECTOR+noise+previous["noise_counts"]:
+            raise RangeRejected("The final rotor acquisition did not confirm the offset phase separation before PWM.")
+    guard,check,samples,_=released_pulse(run,level,sign,PULSE_MS,label,before=before)
+    pulse_io=guard.pulse_io
     result=assess(rest,samples,level,sign)
     # Measure the output excursion from the released origin, including the
     # sampled coast after the 50 ms pulse. Use native counts in the ARM frame.
     result["start_excursion_counts"]=max(abs(row["native"]-guard.origin) for row in samples)
     result["repeat"]=repeat
-    result["start_goal_counts"]=start_goal
+    result["released_start_counts"]=start_goal
+    result["signed_output_travel_counts"]=sign*(samples[-1]["native"]-guard.origin)
     result["start_native_counts"]=check["native"]
     result["start_output_tick"]=check["output_tick"]
     result['start_motor_raw']=check['motor_raw']
     result['start_motor_tick']=check['motor_tick']
     if previous:
-        result['offset_phase_separation_counts']=separation
+        result['offset_phase_separation_counts']=phase_separation(check['motor_raw'],previous['start_motor_raw'])
     if isinstance(pulse_io,dict):
         result["pulse_write_ms"]=(pulse_io["host_write_end_ns"]-pulse_io["host_write_start_ns"])/1e6
         result["status_read_ms"]=(pulse_io["host_read_end_ns"]-pulse_io["host_read_start_ns"])/1e6
@@ -230,7 +368,7 @@ def measure(run,save):
     directions={1:"positive",-1:"negative"}
     onset={v:None for v in directions.values()}
     sustained=dict(onset)
-    report=dict(state="measuring",pwm_ceiling=cap,pulse_ms=PULSE_MS,max_probes=4*len(steps),motor_threshold_pwm=onset,
+    report=dict(state="measuring",start_method="released_direct_pwm_v1",pwm_ceiling=cap,pulse_ms=PULSE_MS,max_probes=4*len(steps),motor_threshold_pwm=onset,
                 working_threshold_pwm=sustained,working_pwm=None,levels=[],probes=[],reason="")
     run.metrics["drive_range"]=report
     save(report)
@@ -249,7 +387,7 @@ def measure(run,save):
                 for sign in ((1,-1) if repeat%2 else (-1,1)):
                     report.update(current_pwm=level,physical_sign=sign,repeat=repeat)
                     run.progress("range",len(report["probes"]),report["max_probes"],
-                                 f"Direct-PWM motion threshold · {level} PWM, {directions[sign]}, repeat {repeat}")
+                                 f"Direct-PWM motion threshold · {level/10:g}% PWM, {directions[sign]}, repeat {repeat}")
                     for attempt in (1,2):
                         try:
                             measured=probe(run,level,sign,repeat,attempt)
@@ -324,8 +462,10 @@ def launch_interval(report,level,center,low,high,plateau_ms=84):
     return (left,right) if left<=center<=right else None
 
 
-def released_launch(rows,*,travel,reserve):
-    """Prove stationary output and travel room in the same released window as motor rest."""
+def released_position(rows):
+    """Observe the two extremes of a quiet, fresh output-encoder window."""
+    if not rows:
+        raise UnsettledStart("The released output encoder has no observations.")
     positions=[r["native"] for r in rows]
     ticks=[delta(r["output_tick"],rows[0]["output_tick"]) for r in rows]
     if (any(not 0<=delta(r["tick"],r["output_tick"])<=60_000 for r in rows)
@@ -336,6 +476,12 @@ def released_launch(rows,*,travel,reserve):
     lower,upper=min(positions),max(positions)
     if upper-lower>1:
         raise UnsettledStart(f"Released output spanned {upper-lower} counts before PWM (limit one).")
+    return lower,upper,ticks
+
+
+def released_launch(rows,*,travel,reserve):
+    """Prove travel room for a qualified waveform at the actual released pose."""
+    lower,upper,ticks=released_position(rows)
     if reserve is None or not math.isfinite(reserve) or reserve<=0:
         raise ValueError("The qualified pulse travel reserve is missing.")
     room=min(lower-travel[0],travel[1]-upper)
@@ -361,7 +507,7 @@ def park_evidence(rows,travel,reserve,motor_noise):
     return evidence
 
 
-def capture_window(report,center,radius,max_radius,requested):
+def capture_window(report,center,radius,max_radius,requested,*,released_origins=False):
     # Centering allows two counts of residual. Device travel checks stay active
     # on every pulse and during the last lease if host communication stops.
     room=required_plateau_room(report)
@@ -379,7 +525,39 @@ def capture_window(report,center,radius,max_radius,requested):
             # is still checked for every long block, even with this allowance.
             chosen=max(chosen,min(max_radius,required+max(offsets)))
             window.update(low=center-chosen,high=center+chosen,probe_excursion_counts=max(offsets))
+    if released_origins and longer and max_radius>chosen:
+        window.update(origin_policy="released_pose_v1",allowed_low=center-max_radius,allowed_high=center+max_radius)
     return window
+
+
+def local_window(window,observed):
+    radius=(window["high"]-window["low"])//2
+    low,high=window["allowed_low"],window["allowed_high"]
+    if not low<=observed<=high:
+        raise RangeRejected(f"Released shaft {observed} lies outside approved travel {low} to {high}.")
+    center=max(low+radius,min(high-radius,observed))
+    return center-radius,center+radius
+
+
+@contextmanager
+def capture_at_rest(run,label):
+    window=run.metrics.get("drive_range",{}).get("capture_window",{})
+    if window.get("origin_policy")!="released_pose_v1":
+        yield run.center
+        return
+    permitted=run.lo,run.hi
+    if permitted!=(window["allowed_low"],window["allowed_high"]):
+        raise RangeRejected("The permitted bare-shaft travel changed before motor acquisition.")
+    rows,rest,_=measured_rest(run,"pwm-prepare-origin-"+label)
+    observed=rest["native"]
+    run.lo,run.hi=local_window(window,observed)
+    try:
+        run.metrics.setdefault("drive_capture_windows",{})[label]=dict(observed=observed,
+            motor_phase=rest["motor_phase"],motor_tick=rows[-1]["motor_tick"],output_tick=rows[-1]["output_tick"],
+            low=run.lo,high=run.hi)
+        yield (run.lo+run.hi)//2
+    finally:
+        run.lo,run.hi=permitted
 
 
 def model_rejection(model,levels,periods):

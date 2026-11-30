@@ -269,7 +269,7 @@ class WorkflowTests(unittest.TestCase):
             raw=bytearray(servo.read(port,node,address,length))
             if address==0:raw[40]=1
             return bytes(raw)
-        with tempfile.TemporaryDirectory() as tmp,patch("device.read_registers",read),patch("profile_transactions._read",return_value={"uid":servo.uid,"generation":11}), \
+        with tempfile.TemporaryDirectory() as tmp,patch("device.read_registers",read),patch("profile_transactions._read",return_value={"uid":servo.uid,"generation":11,"payload_hex":(bytes((1,1,6,24,5,12))+bytes(258)).hex()}), \
              patch("device.send_write") as write,self.assertRaisesRegex(ValueError,"owns this servo"):
             run.directory=Path(tmp)
             run.preflight()
@@ -425,7 +425,7 @@ class WorkflowTests(unittest.TestCase):
     def test_fixed_return_center_preserves_the_travel_guard(self):
         servo=Servo()
         session=SimpleNamespace(serial=servo, lock=threading.RLock())
-        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.profiles,"_read",return_value={"uid":servo.uid,"generation":1}), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.profiles,"_read",return_value={"uid":servo.uid,"generation":1,"payload_hex":(bytes((1,1,6,24,5,12))+bytes(258)).hex()}), \
              patch.object(workflow.device,"read_registers",side_effect=servo.read):
             run=workflow.Run(session,{"center_counts":1010},servo.node,servo.uid,"returns","bare",32)
             run.directory=Path(tmp)
@@ -593,14 +593,14 @@ class WorkflowTests(unittest.TestCase):
             probes=[dict(level=48,working=True,late_increments_motor_counts=[300]) for _ in range(4)])
         with patch.object(run,"recenter") as recenter,patch.object(run,"arm",side_effect=lambda:contextlib.nullcontext(guard)):
             self.assertEqual(run.drive_level(48,[1,-1],"level",0),["fresh"])
-            self.assertEqual(recenter.call_count,2)
+            recenter.assert_not_called()
             self.assertEqual([c.args[2] for c in guard.excitation.call_args_list],["level-attempt-1","level-attempt-2"])
             guard.excitation.side_effect=PulseExpired()
             with self.assertRaisesRegex(PulseExpired,"twice"):run.drive_level(48,[1],"level",0)
-            self.assertEqual(recenter.call_count,4)
+            recenter.assert_not_called()
             guard.excitation.side_effect=ValueError("travel")
             with self.assertRaisesRegex(ValueError,"travel"):run.drive_level(48,[1],"level",0)
-            self.assertEqual(recenter.call_count,5)
+            recenter.assert_not_called()
 
     def test_motor_rest_retry_releases_each_attempt_and_never_reuses_its_waveform(self):
         import contextlib
@@ -627,7 +627,7 @@ class WorkflowTests(unittest.TestCase):
                     workflow.Run.drive_level(run,48,[1],'level',0)
             else:
                 self.assertEqual(workflow.Run.drive_level(run,48,[1],'level',0),['verified'])
-            self.assertEqual(events,['center','arm','release']*2)
+            self.assertEqual(events,['arm','release']*2)
             self.assertEqual([c.args[2] for c in guard.excitation.call_args_list],['level-attempt-1','level-attempt-2'])
 
     def test_retryable_position_expiry_requires_an_owned_keepalive(self):
