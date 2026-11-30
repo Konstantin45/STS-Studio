@@ -197,7 +197,7 @@ class DirectCheck(unittest.TestCase):
             initial_position,initial_rotor=position,rotor
             seq+=1;pwm_tick=now+6000;deadline=now+width*6000
             if trace is not None:
-                signed_duty,expected_width,mt,as_counts,stopped_mt,stopped_as=next(trace)
+                signed_duty,expected_width,mt,as_counts,stopped_mt,stopped_as,*coast_peak=next(trace)
                 self.assertEqual((sign*duty,width),(signed_duty,expected_width))
                 steps=2
             else:
@@ -213,6 +213,10 @@ class DirectCheck(unittest.TestCase):
                 out.append(row(now,sign*duty));observe(g,out[-1])
             seq+=1;pwm_tick=deadline+100;now=deadline+12000
             if trace is not None:
+                if coast_peak:
+                    rotor=initial_rotor+coast_peak[0]
+                    out.append(row(now));observe(g,out[-1])
+                    now+=30000
                 rotor=initial_rotor+stopped_mt;position=initial_position+stopped_as
             if spring=="both" or (spring=="first_side" and sign>0 and initial_position>=1000):
                 position,rotor=initial_position,initial_rotor
@@ -342,6 +346,39 @@ class DirectCheck(unittest.TestCase):
         with patch.object(direct,"monotonic",side_effect=[0,0,13]),self.assertRaisesRegex(ValueError,"12 s time budget"):
             self.run_synthetic(low=967,trace=iter([]))
         self.assertNotIn("applied_pwm",self.last_report["pulses"][0])
+
+    def test_6f34_needs_another_powered_output_observation_after_released_travel(self):
+        # 6f34 measured signed PWM peaks and differences of successive released
+        # medians. Pulse three coasted to -5600 MT before settling at -5298.
+        measured=[(-40,50,-491,0,-111,0),(-50,40,-1593,-1,-2733,-2),
+                  (-60,33,-2840,-2,-5298,-4,-5600),(-60,32,-2161,-1,-2883,-3),
+                  (40,50,424,-1,214,1),(50,40,724,0,-191,0),(60,33,1707,0,2779,2),
+                  (60,33,2261,1,2541,1),(60,33,1671,-1,2947,2)]
+        # Only this tenth pulse is hypothetical. Its +1 is acquired under PWM.
+        report=self.run_synthetic(low=967,trace=iter(measured+[(60,33,2200,1,2760,2)]))
+        ninth=report["pulses"][8]
+        self.assertEqual((ninth["signed_leg_motor_counts"],ninth["signed_leg_output_counts"]),(8290,6))
+        self.assertEqual([p["powered_output"]["resolved_counts"] for p in report["pulses"][4:9]],[0,0,0,1,0])
+        self.assertEqual([a["pulses"] for a in report["direction_attempts"]],[4,6])
+        self.assertEqual(report["direction_attempts"][-1]["powered_output_counts"],2)
+        self.assertIn("during applied PWM",report["pulses"][9]["selection_reason"])
+
+        # Continuing to coast in the correct direction without new powered AS
+        # motion consumes at most the same shared budget and never passes.
+        with self.assertRaisesRegex(ValueError,r"during applied PWM.*output counts: 1.*16 of 16"):
+            self.run_synthetic(low=967,trace=iter(measured+[(60,33,1700,0,1380,1)]*7))
+        self.assertEqual(len(self.last_report["moves"]),1)
+        self.assertEqual(self.last_report["direction_attempts"][-1]["state"],"insufficient_powered_response")
+        with self.assertRaisesRegex(ValueError,"opposite"):
+            self.run_synthetic(low=967,trace=iter(measured+[(60,33,1700,-2,1380,1)]))
+
+    def test_powered_direction_ignores_the_released_code_band_in_both_directions(self):
+        for sign,zero,opposite in [(1,4095,0),(-1,0,4095)]:
+            for step,expected in [(1,0),(2,1)]:
+                counts=dict(samples=2,min_counts=min(0,sign*step),max_counts=max(0,sign*step))
+                self.assertEqual(direct.resolved_powered_counts(counts,sign,zero,[zero,opposite],4096),expected)
+                counts["samples"]=1
+                self.assertEqual(direct.resolved_powered_counts(counts,sign,zero,[zero],4096),0)
 
     def test_late_springback_preserves_attempt_but_cannot_buy_unbounded_repeats(self):
         # Sufficient signed travel on a single shaft or two noisy readings that
