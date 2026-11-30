@@ -279,7 +279,7 @@ def _saved_model(run,folders,sensor):
 
 def _controller_proven(run,folder,metrics):
     from controller_evidence import assess
-    from controller_tracking import workload_issue
+    from controller_tracking import assess_comparison, complete_comparison_batches, workload_issue
     tuning=metrics.get("controller_tuning",{})
     checkpoint=metrics.get("commissioning",{}).get("controller",{})
     accepted=checkpoint.get("accepted") is True
@@ -299,7 +299,25 @@ def _controller_proven(run,folder,metrics):
                     and bytes.fromhex(standing["base"])[1:6]==bytes.fromhex(payload)[1:6]
                     and all(assess(standing["comparisons"][name])["state"]=="clear" for name in ("active","candidate")))
         physical=_read_record(folder,"controller-comparison.json")
-        if assess(physical["comparisons"]["candidate" if accepted else "active"])["state"]!="clear":
+        comparisons=physical['comparisons']
+        count=len(comparisons.get('active',[]))
+        if count not in (2,4) or len(comparisons.get('candidate',[]))!=count:
+            return False
+        if count==4:
+            assessment=physical.get('assessment',{})
+            batches=physical.get('comparison_batches',[])
+            if (not complete_comparison_batches(physical) or
+                    assessment.get('outcome') not in (('accepted',) if accepted else ('rejected','inconclusive','no_benefit'))):
+                return False
+            health={name:assess(comparisons[name],expected_pairs=4) for name in ('active','candidate')}
+            first=batches[0]['comparisons']
+            initial={name:assess(first[name]) for name in ('active','candidate')}
+            center=_controller_center(folder)
+            if (not assess_comparison(first,center,initial,require_common_limit=True).retry_eligible or
+                    (accepted and (any(h['state']!='clear' for h in health.values()) or
+                     assess_comparison(comparisons,center,health,require_common_limit=True).outcome!='accepted'))):
+                return False
+        if assess(comparisons["candidate" if accepted else "active"],expected_pairs=count)["state"]!="clear":
             return False
         if accepted:
             stored=bytes.fromhex(physical['stored'])
@@ -310,7 +328,7 @@ def _controller_proven(run,folder,metrics):
             return (tuning.get('state')=='verified' and stored[1:6]==bytes.fromhex(payload)[1:6]
                     and checkpoint.get('generation')==physical['generation']==physical['base_generation']+1
                     and physical['accepted'] is True and physical['proposed']==physical['stored']
-                    and all(len(physical['comparisons'].get(k,[]))==2 for k in ('active','candidate')))
+                    and all(len(physical['comparisons'].get(k,[]))==count for k in ('active','candidate')))
         generation=physical["generation"]
         return (checkpoint.get("using_baseline") is True and checkpoint.get("accepted") is False and
                 all(checkpoint.get(k)==physical[k] for k in ("base_generation","generation","accepted","reason")) and

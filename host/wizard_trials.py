@@ -54,7 +54,7 @@ def controller_diagnostics(pairs):
     summaries={}
     for name in ("active","candidate"):
         group=pairs.get(name,[])
-        if not isinstance(group,list) or len(group)!=2 or not all(isinstance(p,dict) and all(isinstance(p.get(s),dict)
+        if not isinstance(group,list) or len(group) not in (2,4) or not all(isinstance(p,dict) and all(isinstance(p.get(s),dict)
                                     for s in ("above","below")) for p in group):
             continue
         returns=[(i,side,p[side]) for i,p in enumerate(group,1) for side in ("above","below")]
@@ -92,7 +92,7 @@ def controller_diagnostics(pairs):
             label,_,sample,_=min(missed,key=lambda leg:leg[2]["quiet_ms"])
             finding=f" {label} stayed within both shaft motion limits for {sample['quiet_ms']:.0f} of the required 150 ms."
         elif all(leg[1].get("state")=="clear" for leg in legs):
-            finding=" All eight legs passed the terminal PWM checks."
+            finding=f" All {len(legs)} legs passed the terminal PWM checks."
         if finding and sample and all(_number(sample.get(k)) for k in
                                       ("motor_span_ticks","motor_span_output_counts","output_span_counts")):
             unit="output count" if sample["output_span_counts"]==1 else "output counts"

@@ -91,17 +91,21 @@ def identity(folder,run):
 
 
 def _compare(folder,metrics,comparison,center,cap,require_motor_evidence):
+    count=len(comparison.get('active',[]))
+    if count not in (2,4) or len(comparison.get('candidate',[]))!=count:
+        raise ValueError('The controller receipt needs one or two complete ABBA batches.')
     accepted=metrics["accepted_return_recordings"]
     labels={}
-    for index,condition in enumerate(("active","candidate","candidate","active")):
-        label=f"compare-controller-{index+1}-{condition}"
+    for index,condition in enumerate(("active","candidate","candidate","active")*(count//2)):
+        within=index%4
+        label=f"compare-controller-{within+1}-{condition}"+('-repeat' if index>=4 else '')
         recording=accepted[label]
         if recording!=label and not any(recording==f"{label}-attempt-{i}" for i in (2,3)):
             raise ValueError("Unexpected matched recording identity.")
         for leg,side in ((2,"above"),(4,"below")):
-            if index>=2:
+            if within>=2:
                 side="below" if side=="above" else "above"
-            rep=0 if index<2 else 1
+            rep=index//4*2+(0 if within<2 else 1)
             labels[f"{recording}-{leg}"]=(condition,rep,side)
     measurements={}
     verified_rows=0
@@ -137,10 +141,10 @@ def _compare(folder,metrics,comparison,center,cap,require_motor_evidence):
                 raise ValueError("The archived PWM comparison does not match the physical recording.")
             tail=[u for t,u in zip(ticks,pwm) if ((ticks[-1]-t)&device.MASK)<=device.TICK_HZ//5]
             measurements[key]=(rms,math.sqrt(statistics.mean(u*u for u in tail)))
-    if len(measurements)!=8:
-        raise ValueError("Two repeats in both directions on both profiles are required.")
+    if len(measurements)!=count*4:
+        raise ValueError("Every repeat in both directions on both profiles is required.")
     output={}
-    for rep in (0,1):
+    for rep in range(count):
         for side in ("above","below"):
             active=measurements["active",rep,side][0]
             candidate=measurements["candidate",rep,side][0]
@@ -206,6 +210,10 @@ def _evaluate(run,folder,original,target_version,current=False):
     if [release[k] for k in ("torque","lock","alarm","generation")]!=[0,1,0,generation]:
         return None
     checkpoint=read_json(folder,"controller-comparison.json")
+    if len(checkpoint.get('comparisons',{}).get('active',[]))==4:
+        from controller_tracking import complete_comparison_batches
+        if not complete_comparison_batches(checkpoint):
+            return None
     if (checkpoint["base"]!=original.hex() or checkpoint["stored"]!=original.hex() or
             checkpoint["accepted"] is not False or checkpoint["base_generation"]!=generation or checkpoint["generation"]!=generation):
         return None

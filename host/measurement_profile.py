@@ -252,7 +252,7 @@ def save_encoder_epoch(run,setup):
             crc32=setup["base_crc32"],recovery_tx=run.metrics.get("post_flash_encoders",{}).get("tx"))
 
 
-def compare_controllers(run,candidate):
+def compare_controllers(run,candidate,*,repeat=False):
     """ABBA under identical downstream settings, keeping the same center and direction order."""
     base=bytes.fromhex(run.active['payload_hex'])
     if len(candidate)<len(base):
@@ -305,14 +305,16 @@ def compare_controllers(run,candidate):
                 payload=payload[:6]+base[6:7]+payload[7:]
             with using(run,payload,'controller-'+name):
                 for i,_ in group:
-                    run.progress('compare',i,4,f'Matched returns with {name} controller')
+                    run.progress('compare',i+4 if repeat else i,8 if repeat else 4,
+                                 f'{"Repeated" if repeat else "Matched"} returns with {name} controller')
                     label=f'compare-controller-{i+1}-{name}'
-                    recording=label if not getattr(run,"controller_fallback",False) else f'{label}-fallback'
+                    if getattr(run,"controller_fallback",False): label+='-fallback'
+                    recording=label+'-repeat' if repeat else label
                     results[name].append(run.recorded_returns(recording,i>=2,False))
-                    if recording!=label:
+                    if getattr(run,"controller_fallback",False) and not repeat:
                         # Archive readers use this mapping to locate the final, independently acquired ABBA.
                         aliases=run.metrics["accepted_return_recordings"]
-                        aliases[label]=aliases[recording]
+                        aliases[f'compare-controller-{i+1}-{name}']=aliases[recording]
     finally:
         run.cap=previous_cap
     return results

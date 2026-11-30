@@ -1,5 +1,6 @@
 """Commission and compare profiles under their measured operating conditions."""
 import math
+from copy import deepcopy
 
 import as5600_trial
 import calibration_models
@@ -10,6 +11,63 @@ from wizard_evidence import comparison_rows, tracking_plot
 import wizard_trials
 from calibration.controller import GAIN_NAMES
 from guided_calibration import PRECISION_STAGES
+
+
+def compare_controller(run,candidate):
+    """Repeat one isolated effort outlier once; judge every observation together."""
+    from calibration_workflow import _save, matched_assessment
+    from controller_tracking import ComparisonAssessment
+
+    candidate=bytes(candidate)
+    def conditions():
+        return dict(base={k:run.active.get(k) for k in ('uid','generation','payload_hex')},
+            proposed=candidate.hex(),geometry={k:getattr(run,k,None) for k in
+                ('center','amplitude','output_zero','lo','hi','cap','rotor_first')},
+            drive_state=run.metrics.get('drive_compensation',{}).get('state'))
+    expected=deepcopy(conditions())
+    batches=[]
+    run.metrics['controller_comparison_batches']=batches
+    suffix='-fallback' if getattr(run,'controller_fallback',False) else ''
+    path=run.directory/('controller-comparison-batches'+suffix+'.json')
+
+    def save(assessment,**extra):
+        record=dict(**assessment.record(),batch_count=len(batches),
+                    repeat_requested=bool(batches and batches[0]['assessment']['retry_eligible']),**extra)
+        run.metrics['controller_comparison_assessment']=record
+        _save(path,dict(conditions=expected,assessment=record,comparison_batches=batches))
+
+    runs=measurement_profile.compare_controllers(run,candidate)
+    assessment=matched_assessment(run,runs,'controller')
+    batches.append(dict(batch=1,order=['active','candidate','candidate','active'],
+                        comparisons=runs,assessment=assessment.record()))
+    run.metrics['comparison']=runs
+    save(assessment)
+    if not assessment.retry_eligible:
+        return runs,assessment
+    run.check()
+    if conditions()!=expected:
+        assessment=ComparisonAssessment('rejected','The controller profiles or test geometry changed before the repeat.')
+        save(assessment)
+        return runs,assessment
+    try:
+        repeated=measurement_profile.compare_controllers(run,candidate,repeat=True)
+        repeated_assessment=matched_assessment(run,repeated,'controller')
+        batches.append(dict(batch=2,order=['active','candidate','candidate','active'],
+                            comparisons=repeated,assessment=repeated_assessment.record()))
+        runs={name:[*runs[name],*repeated[name]] for name in ('active','candidate')}
+        run.metrics['comparison']=runs
+        if conditions()!=expected:
+            assessment=ComparisonAssessment('rejected','The controller profiles or test geometry changed during the repeat.')
+        else:
+            # The incumbent envelope includes all four A observations; every original
+            # and repeated B must fit it. A resolved benefit must recur in all four pairs.
+            assessment=matched_assessment(run,runs,'controller')
+        save(assessment)
+        return runs,assessment
+    except Exception as error:
+        # Keep the initial completed batch even if stop, transport or a guard ends the repeat.
+        save(assessment,repeat_error=dict(type=type(error).__name__,reason=str(error)))
+        raise
 
 
 def checkpoint(run, name, candidate):
@@ -32,6 +90,9 @@ def checkpoint(run, name, candidate):
                     accepted=accepted, reason=run.metrics.get("profile_decision", ""),
                     base=original["payload_hex"], proposed=candidate.hex(), stored=saved["payload_hex"],
                     comparisons=run.metrics.get("comparison", {}))
+    if name=='controller' and run.metrics.get('controller_comparison_assessment'):
+        evidence['assessment']=run.metrics['controller_comparison_assessment']
+        evidence['comparison_batches']=run.metrics['controller_comparison_batches']
     warnings=run.metrics.get("map_effort_warnings",{}).get("output_map" if name=="output" else name)
     if warnings:
         evidence["effort_warnings"]=warnings
@@ -42,6 +103,8 @@ def checkpoint(run, name, candidate):
     _save(run.directory / (name + "-comparison.json"), evidence)
     run.metrics.setdefault("commissioning", {})[name] = {
         k: evidence[k] for k in ("base_generation", "generation", "accepted", "reason")}
+    if 'assessment' in evidence:
+        run.metrics['commissioning'][name]['assessment']=evidence['assessment']
     if warnings:
         run.metrics["commissioning"][name]["effort_warnings"]=warnings
     if name in ("controller","rotor",*PRECISION_STAGES):

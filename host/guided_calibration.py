@@ -1,4 +1,5 @@
 """Progress and outcomes for the unloaded STS3215 commissioning sequence."""
+import math
 import time
 
 PRECISION_STAGES=("observer","trajectory_feedforward","backlash")
@@ -24,9 +25,20 @@ def classify_recovery(entry):
     return entry
 
 
+def measurement_note(entry):
+    """One isolated map-effort outlier is a measurement note, including older receipts."""
+    if not isinstance(entry,dict) or entry.get('metric') not in ('moving_rms','holding_rms'):
+        return False
+    values=entry.get('candidate_pwm',[])
+    ceiling,allowance=entry.get('envelope_upper_pwm'),entry.get('allowance_pwm')
+    return (isinstance(values,list) and len(values)==2 and
+            all(type(v) in (int,float) and math.isfinite(v) for v in [*values,ceiling,allowance]) and
+            sum(v>ceiling+allowance for v in values)==1)
+
+
 def stage_warnings(metrics, stage):
     return [*(classify_recovery(e) for e in metrics.get("measurement_retries",{}).get(stage,[])),
-            *metrics.get("map_effort_warnings",{}).get(stage,[])]
+            *(e for e in metrics.get("map_effort_warnings",{}).get(stage,[]) if not measurement_note(e))]
 
 # Approximate wall times from the 1 Mbps bench, including the optional map comparison.
 STAGES = {
@@ -174,8 +186,8 @@ def completion_message(result):
     for key, row in steps.items():
         label = STAGES[key][0].lower()
         trial = trials.get("output" if key == "output_map" else key) or {}
-        if (any(not w.get("recovery") and classify_recovery(w).get("kind")!="recovered_sampling" for w in row.get("warnings",[]) if isinstance(w,dict))
-                or row.get("state") == "warning" or trial.get("effort_warnings")):
+        if (any(not w.get("recovery") and not measurement_note(w) and classify_recovery(w).get("kind")!="recovered_sampling" for w in row.get("warnings",[]) if isinstance(w,dict))
+                or row.get("state") == "warning" or any(not measurement_note(w) for w in trial.get("effort_warnings",[]))):
             warnings.append(STAGES[key][0])
         if row.get("state") == "retained":
             kept.append(label)

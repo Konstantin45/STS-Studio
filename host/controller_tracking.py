@@ -1,6 +1,8 @@
 """Compare both controllers against the measured native planner at identical positions."""
 from bisect import bisect_left, bisect_right
 import math
+from dataclasses import asdict, dataclass, field
+from typing import Literal
 import time
 import zlib
 
@@ -122,8 +124,39 @@ def tracking(reads,rows,angles,goal,departure,frame=None):
                 lower=sum(k["lower"] for k in knots)/len(knots),upper=sum(k["upper"] for k in knots)/len(knots))
 
 
+@dataclass(frozen=True)
+class ComparisonAssessment:
+    outcome: Literal['accepted','rejected','inconclusive','no_benefit']
+    reason: str = ''
+    retry_eligible: bool = False
+    effort_issues: list = field(default_factory=list)
+
+    def record(self):
+        return asdict(self)
+
+
+def complete_comparison_batches(receipt):
+    """The four-pair receipt must retain the exact two ABBA batches that produced it."""
+    assessment=receipt.get('assessment',{})
+    batches=receipt.get('comparison_batches',[])
+    comparisons=receipt.get('comparisons',{})
+    return (assessment.get('batch_count')==2 and assessment.get('repeat_requested') is True and
+            isinstance(batches,list) and len(batches)==2 and
+            all(isinstance(b,dict) for b in batches) and
+            batches[0].get('assessment',{}).get('retry_eligible') is True and
+            all(batch.get('batch')==i and batch.get('order')==['active','candidate','candidate','active'] and
+                all(isinstance(batch.get('comparisons',{}).get(name),list) and
+                    len(batch['comparisons'][name])==2 for name in ('active','candidate'))
+                for i,batch in enumerate(batches,1)) and
+            all(comparisons.get(name)==[p for batch in batches for p in batch['comparisons'][name]]
+                for name in ('active','candidate')))
+
+
 def workload_issue(runs,center):
-    for index in (0,1):
+    count=len(runs.get('active',[]))
+    if count not in (2,4) or len(runs.get('candidate',[]))!=count:
+        return 'The matched comparison needs one or two complete ABBA batches.'
+    for index in range(count):
         for side in ("above","below"):
             a,b=(runs[name][index][side].get("tracking",{}) for name in ("active","candidate"))
             if (a.get("method")!="r67_common_positions_v1" or a["method"]!=b.get("method") or
@@ -131,6 +164,10 @@ def workload_issue(runs,center):
                 a["from_counts"]!=b["from_counts"] or a["to_counts"]!=b["to_counts"] or a["to_counts"]!=center or
                 not a["points"] or [k["planned"] for k in a["points"]]!=[k["planned"] for k in b["points"]]):
                 return "The controller trial lacks a matching measured trajectory reference."
+            first=runs['active'][0][side]['tracking']
+            if any(t.get(k)!=first.get(k) for t in (a,b) for k in ('frame','from_counts','to_counts')) or any(
+                    [k['planned'] for k in t['points']]!=[k['planned'] for k in first['points']] for t in (a,b)):
+                return 'The repeated comparison changed its coordinate frame or test geometry.'
             if not a["outside_section"] or not b["outside_section"]:
                 return f"The {side} start was already inside the common test section. Tracking is inconclusive."
             for x,y in zip(a["points"],b["points"]):
@@ -154,11 +191,13 @@ def verified_rotor_benefit(metrics):
     return True
 
 
-def rejection(runs,center,health,*,independent_benefit=False,map_effort_warnings=None):
+def assess_comparison(runs,center,health,*,independent_benefit=False,map_effort_warnings=None,require_common_limit=False):
+    rejected=lambda reason:ComparisonAssessment('rejected',reason)
     problem=workload_issue(runs,center)
     if problem:
-        return problem
+        return rejected(problem)
     benefits=[]
+    effort_issues=[]
     common_limit=None
     # A/B/B/A records two independent incumbent passes at each approach direction.
     # Use those A observations to establish repeatability before judging either B.
@@ -169,20 +208,20 @@ def rejection(runs,center,health,*,independent_benefit=False,map_effort_warnings
         trials=[pair[side]["tracking"].get("effort",{}) for pair in runs["candidate"]]
         if any(not all(type(v.get(k)) in (int,float) and math.isfinite(v[k]) for k in ("hold","lower","upper"))
                or v["hold"]<0 or not 0<=v["lower"]<=v["upper"] for v in observed+trials):
-            return f"The {side} comparison lacks valid RMS drive evidence."
-        if map_effort_warnings is not None:
+            return rejected(f"The {side} comparison lacks valid RMS drive evidence.")
+        if map_effort_warnings is not None or require_common_limit:
             for pair in (*runs["active"],*runs["candidate"]):
                 for leg in ("departure","return"):
                     effort=pair[side]["terminal_effort"][leg]
                     if common_limit is None:
                         common_limit=effort["limit_pwm"]
                     elif effort["limit_pwm"]!=common_limit:
-                        return "The map comparison did not use the same PWM ceiling on every departure and return."
+                        return rejected("The comparison did not use the same PWM ceiling on every departure and return.")
                     if all(w["at_limit"]*2>=w["samples"] for w in effort["windows"]):
-                        return f"On approach from {side}, the drive reached its ceiling in both terminal windows of the {leg}."
+                        return rejected(f"On approach from {side}, the drive reached its ceiling in both terminal windows of the {leg}.")
                 e=pair[side]["tracking"]["effort"]
                 if max(e["hold"],e["upper"])>pair[side]["terminal_effort"]["return"]["limit_pwm"]+1e-8:
-                    return f"The {side} RMS drive evidence exceeds the verified PWM ceiling."
+                    return rejected(f"The {side} RMS drive evidence exceeds the verified PWM ceiling.")
         bounds=dict(moving_low=min(v["lower"] for v in observed),
                     moving_high=max(v["upper"] for v in observed),
                     hold_low=min(v["hold"] for v in observed),
@@ -203,37 +242,42 @@ def rejection(runs,center,health,*,independent_benefit=False,map_effort_warnings
                     phase="During motion" if key=="lower" else "During holding"
                     units=" (upper bounds vs lower bounds)" if key=="lower" else ""
                     format_pwm=lambda pair:" / ".join(f"{x/10:.2f}%" for x in pair)
-                    reason=(f"{phase} after approach from {side}, {outside} of 2 returns exceeded "
+                    reason=(f"{phase} after approach from {side}, {outside} of {len(trials)} returns exceeded "
                             f"the baseline RMS PWM range. Baseline {format_pwm(baseline)}, "
                             f"trial {format_pwm(candidate)}{units}. Drive limit {limit/10:g}%.")
                     map_effort_warnings.append(dict(side=side,metric=metric,target_counts=center,
+                        severity='note' if outside==1 else 'warning',
                         baseline_pwm=baseline,candidate_pwm=candidate,envelope_upper_pwm=ceiling,
                         allowance_pwm=1,limit_pwm=limit,reason=reason))
                     continue
-                count="Both returns" if outside==len(trials) else "One return"
+                count=("Both returns" if len(trials)==2 else "All returns") if outside==len(trials) else f"{outside} of {len(trials)} returns"
+                if outside==1: count='One return'
                 result="increased" if outside==len(trials) else "is inconclusive"
-                return (f"{count} from {side}: {label} {result} beyond the observed spread in two incumbent "
+                reason=(f"{count} from {side}: {label} {result} beyond the observed spread in {len(observed)} incumbent "
                         f"returns (upper {ceiling:g} native PWM, allowance 1)." +
-                        ("" if outside==len(trials) else " Repeat the matched comparison before applying a change."))
-    for index in (0,1):
+                        ("" if outside==len(trials) else " The effort comparison remains inconclusive."))
+                effort_issues.append(dict(side=side,metric='moving_rms' if key=='lower' else 'holding_rms',
+                    outside=outside,total=len(trials),envelope_upper_pwm=ceiling,allowance_pwm=1,reason=reason))
+    # An effort outlier must never conceal a tracking, start-position or endpoint failure.
+    for index in range(len(runs['active'])):
         improved=set()
         for side in ("above","below"):
             active,trial=(runs[profile][index][side] for profile in ("active","candidate"))
             a,b=active.get("tracking",{}),trial.get("tracking",{})
             if not all(type(t.get(k)) in (int,float) and math.isfinite(t[k]) for t in (a,b)
                        for k in ("lower","upper","start_error")) or any(not 0<=t["lower"]<=t["upper"] for t in (a,b)):
-                return f"The {side} comparison lacks valid planner tracking error bounds."
+                return rejected(f"The {side} comparison lacks valid planner tracking error bounds.")
             if b["start_error"]>2:
-                return f"Proposed controller missed the {side} starting position by {b['start_error']:g} counts (limit 2)."
+                return rejected(f"Proposed controller missed the {side} starting position by {b['start_error']:g} counts (limit 2).")
             if b["lower"]>a["upper"]:
-                return f"On return from {side}, tracking error against the measured planner increased."
+                return rejected(f"On return from {side}, tracking error against the measured planner increased.")
             if b["upper"]>=a["lower"] and any(k.get("shaft_span_counts",0)>2 for obs in (a,b) for k in obs["points"]):
-                return f"On return from {side}, the shaft crossed more than two encoder counts during a planner read bracket; the tracking comparison is unresolved."
+                return rejected(f"On return from {side}, the shaft crossed more than two encoder counts during a planner read bracket; the tracking comparison is unresolved.")
             eb=b["effort"]
             old,new=(abs(v["final_counts"]-center) for v in (active,trial))
             quantum=a["frame"].get("quantum_counts",1.)
             if new>old+quantum:
-                return f"On return from {side}, final-window position error increased beyond the encoder resolution."
+                return rejected(f"On return from {side}, final-window position error increased beyond the encoder resolution.")
             if b["upper"]<a["lower"]: improved.add((side,"tracking"))
             if new+quantum<old: improved.add((side,"endpoint"))
             bounds=effort_bounds[side]
@@ -242,6 +286,19 @@ def rejection(runs,center,health,*,independent_benefit=False,map_effort_warnings
         if any(issue["pair"]==index+1 and issue["state"]=="hunting" for issue in health["active"]["issues"]):
             improved.add(("both","stable effort"))
         benefits.append(improved)
-    if not independent_benefit and not benefits[0]&benefits[1]:
-        return "No resolved improvement repeated in both controller comparisons."
-    return ""
+    repeated=bool(set.intersection(*benefits))
+    if effort_issues:
+        regression=any(issue['outside']==issue['total'] for issue in effort_issues)
+        retry=(not regression and len(runs['active'])==2 and len(effort_issues)==1 and
+               effort_issues[0]['outside']==1 and repeated and
+               all(health.get(name,{}).get('state')=='clear' for name in ('active','candidate')))
+        return ComparisonAssessment('rejected' if regression else 'inconclusive',
+            ' '.join(issue['reason'] for issue in effort_issues),retry,effort_issues)
+    if not independent_benefit and not repeated:
+        return ComparisonAssessment('no_benefit','No resolved improvement repeated in all controller comparisons.')
+    return ComparisonAssessment('accepted')
+
+
+def rejection(runs,center,health,**kwargs):
+    """Compatibility interface for callers that only need the retained-profile reason."""
+    return assess_comparison(runs,center,health,**kwargs).reason

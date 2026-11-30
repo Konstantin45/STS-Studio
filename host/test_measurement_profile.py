@@ -363,6 +363,28 @@ class MeasurementConditions(unittest.TestCase):
         self.assertEqual(self.live,self.base)
         self.commit.assert_not_called()
 
+    def test_effort_repeat_has_distinct_recordings_and_identical_effective_profiles(self):
+        proposal=bytearray(self.base)
+        proposal[2:5]=bytes((9,1,7))
+        self.run.rotor_first=True
+        self.run.progress=Mock()
+        self.run.metrics['accepted_return_recordings']={}
+        recorded=[]
+        def capture(label,reverse,preview):
+            with self.lease(): recorded.append((label,reverse,self.live))
+            self.run.metrics['accepted_return_recordings'][label]=label+'-attempt-2'
+            return label
+        self.run.recorded_returns=capture
+        measurement.compare_controllers(self.run,bytes(proposal))
+        aliases=dict(self.run.metrics['accepted_return_recordings'])
+        measurement.compare_controllers(self.run,bytes(proposal),repeat=True)
+        self.assertEqual(len({row[0] for row in recorded}),8)
+        self.assertEqual([row[1:] for row in recorded[:4]],[row[1:] for row in recorded[4:]])
+        self.assertTrue(all(row[0].endswith('-repeat') for row in recorded[4:]))
+        self.assertTrue(all(self.run.metrics['accepted_return_recordings'][k]==v for k,v in aliases.items()))
+        self.assertEqual(self.live,self.base)
+        self.commit.assert_not_called()
+
     def test_planner_velocity_only_trial_binds_device_and_samples_real_abba_settings(self):
         run=self.run
         run.id="test-run"

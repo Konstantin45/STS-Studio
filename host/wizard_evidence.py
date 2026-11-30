@@ -1,5 +1,5 @@
 """Small stage-specific observations from live measurements or verified run archives."""
-from guided_calibration import STAGES, PRECISION_STAGES, description, stage_warnings, classify_recovery
+from guided_calibration import STAGES, PRECISION_STAGES, description, stage_warnings, classify_recovery, measurement_note
 from wizard_tasks import measured, observations, return_pairs
 from wizard_trials import stage_report
 
@@ -82,6 +82,9 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if k in rows and series: charts.setdefault(k,[]).append(dict(title=title,x_unit=axis,y_unit=unit,series=series))
     def add(k,label,value):
         if k in facts and value is not None: facts[k].append([label,str(value)])
+    for key,entries in metrics.get('map_effort_warnings',{}).items():
+        for entry in entries:
+            if measurement_note(entry): add(key,'Measurement note',entry.get('reason'))
     def conditions(item):
         if all(measured(item.get(k)) for k in ("supply_v","temperature_c","position_counts")):
             return f"{item['supply_v']:.1f} V · {item['temperature_c']} °C · output {item['position_counts'] * 360 / 4096:.2f}°"
@@ -307,7 +310,8 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if key not in rows: continue
         step=rows[key]
         if step.get("warnings"):
-            step["warnings"]=[classify_recovery(w) for w in step["warnings"]]
+            step["warnings"]=[classify_recovery(w) for w in step["warnings"] if not measurement_note(w)]
+            if not step['warnings']: step.pop('warnings')
         step.update(description(key))
         if key in STAGES:
             step.setdefault("short",STAGES[key][0])

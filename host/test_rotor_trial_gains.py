@@ -1,4 +1,5 @@
 import csv
+from copy import deepcopy
 import json
 import os
 import shutil
@@ -75,6 +76,50 @@ class TrialGainTests(unittest.TestCase):
         self.assertEqual(len(evidence["matched_return_pwm_rms"]),4)
         self.comparison["comparisons"]["active"][1]["below"]["rms_pwm"]=44
         self.put(self.source,"controller-comparison",self.comparison)
+        self.assertIsNone(trial.select(self.run,self.original))
+
+    def test_repeat_receipt_checks_every_physical_return_including_worse_last_pair(self):
+        first=deepcopy(self.comparison['comparisons'])
+        second=deepcopy(first)
+        samples=self.source/'samples.csv'
+        with samples.open(newline='') as f: rows=list(csv.DictReader(f))
+        repeated=[]
+        for row in rows:
+            label,leg=row['stage'].rsplit('-',1)
+            self.metrics['accepted_return_recordings'][label+'-repeat']=label+'-repeat'
+            repeated.append(dict(row,stage=label+'-repeat-'+leg))
+        def write():
+            with samples.open('w',newline='') as f:
+                writer=csv.DictWriter(f,list(rows[0]))
+                writer.writeheader()
+                writer.writerows([*rows,*repeated])
+            self.comparison.update(comparisons={name:[*first[name],*second[name]] for name in ('active','candidate')},
+                assessment=dict(batch_count=2,repeat_requested=True,outcome='inconclusive'),
+                comparison_batches=[dict(batch=i,order=['active','candidate','candidate','active'],
+                    comparisons=batch,assessment=dict(retry_eligible=i==1)) for i,batch in enumerate((first,second),1)])
+            self.put(self.source,'controller-comparison',self.comparison)
+            self.put(self.source,'result',self.result)
+        write()
+        evidence=trial.select(self.run,self.original)
+        self.assertEqual(len(evidence['matched_return_pwm_rms']),8)
+        # All first-batch and first repeat-pair values still favor the candidate.
+        # The final candidate pair alone worsens: the optional fallback must see it.
+        second['candidate'][1]['above'].update(rms_pwm=50,peak_pwm=50)
+        for row in repeated:
+            if row['stage']=='compare-controller-3-candidate-repeat-4' and int(row['tick'])>0:
+                row['applied_pwm']='50'
+        write()
+        with self.assertRaisesRegex(trial.EffortNotReduced,'did not decrease on every'):
+            trial._evaluate(self.run,self.source,self.original,'0.3.1')
+        self.assertIsNone(trial.select(self.run,self.original))
+        second['candidate'][1]['above'].update(rms_pwm=28,peak_pwm=28)
+        for row in repeated:
+            if row['stage']=='compare-controller-3-candidate-repeat-4' and int(row['tick'])>0:
+                row['applied_pwm']='28'
+        repeated[:]=[r for r in repeated if r['stage']!='compare-controller-4-active-repeat-4']
+        write()
+        with self.assertRaisesRegex(ValueError,'Every repeat'):
+            trial._evaluate(self.run,self.source,self.original,'0.3.1')
         self.assertIsNone(trial.select(self.run,self.original))
 
     def test_coherent_target_requires_motor_fields_on_all_scored_returns_only(self):

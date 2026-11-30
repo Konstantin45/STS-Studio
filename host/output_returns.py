@@ -7,12 +7,13 @@ from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
 
 
 def settling_evidence(runs):
-    """Four signed A/B returns per profile. Each side includes its departure and return."""
+    """One or two complete ABBA batches, including each departure and return."""
     result=dict(time_basis='fixed_duration',required_quiet_ms=150,reason='')
+    count=len(runs.get('active',[]))
     for name in ('active','candidate'):
         pairs=runs.get(name,[])
-        if len(pairs)!=2 or any(set(pair)!= {'above','below'} for pair in pairs):
-            raise ValueError('The matched comparison needs two complete opposite-order pairs per profile.')
+        if count not in (2,4) or len(pairs)!=count or any(set(pair)!= {'above','below'} for pair in pairs):
+            raise ValueError('The matched comparison needs one or two complete ABBA batches per profile.')
         durations=[]
         issues=[]
         confirmed=0
@@ -39,7 +40,7 @@ def settling_evidence(runs):
                                 details.append(f"{title} {entry['quiet_ms']:.1f} ms ({'passed' if entry['settled'] else 'below 150 ms'})")
                         if details: detail=', '.join(details)
                     result['reason']=f'{name.title()} pair {number} from {side} at the fixed deadline ({detail}).'
-        result[name]=dict(settled=confirmed,total=4,minimum_quiet_ms=min(durations,default=None),issues=issues)
+        result[name]=dict(settled=confirmed,total=2*count,minimum_quiet_ms=min(durations,default=None),issues=issues)
     return result
 
 
@@ -50,7 +51,7 @@ def feedback_goal(runs,target,settling=None):
         gaps[name]=max(abs((r["below"]["final_counts"]-r["above"]["final_counts"]+2048)%4096-2048)
                        for r in runs[name])*360/4096
     settling=settling_evidence(runs) if settling is None else settling
-    baseline_settled=settling['active']['settled']==4
+    baseline_settled=settling['active']['settled']==settling['active']['total']
     return dict(target_deg=target,active_deg=gaps["active"],candidate_deg=gaps["candidate"],
                 baseline_settled=baseline_settled,qualified=not settling['reason'] and
                 (gaps["candidate"]<=target or (baseline_settled and gaps["candidate"]<gaps["active"])))

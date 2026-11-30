@@ -229,7 +229,9 @@ def execute(session, command, args):
     return status(session)
 
 
-def matched_rejection(run,runs,stage):
+def matched_assessment(run,runs,stage):
+    from controller_tracking import ComparisonAssessment, assess_comparison
+    rejected=lambda reason:ComparisonAssessment('rejected',reason)
     from output_returns import feedback_goal,settling_evidence
     settling=settling_evidence(runs)
     run.metrics.setdefault('comparison_settling',{})[stage or run.stage]=settling
@@ -240,18 +242,20 @@ def matched_rejection(run,runs,stage):
         run.metrics.setdefault("map_effort_warnings",{})["rotor"]=warnings
     if key in TRACKING_STAGES:
         from controller_evidence import assess
-        health={name:assess(pairs) for name,pairs in runs.items()}
+        health={name:assess(pairs,expected_pairs=len(runs['active'])) for name,pairs in runs.items()}
         if key=="controller":
             run.metrics["controller_health"]=health
         else:
             run.metrics.setdefault("feature_endpoint_health",{})[stage]=health
         for name in ("active","candidate"):
             if health[name]["state"] in ("unavailable","limited"):
-                return f"{name.title()} controller: "+health[name]["reason"]
+                return rejected(f"{name.title()} controller: "+health[name]["reason"])
         if health["candidate"]["state"]=="hunting":
-            return "Proposed controller: "+health["candidate"]["reason"]
+            return rejected("Proposed controller: "+health["candidate"]["reason"])
+        if key=='controller' and len(runs['active'])==4 and health['active']['state']!='clear':
+            return rejected('The repeated comparison did not retain a healthy incumbent. '+health['active']['reason'])
     if settling['reason']:
-        return 'Active profile retained. '+settling['reason']
+        return rejected('Active profile retained. '+settling['reason'])
     target=getattr(run,"args",{}).get("return_gap_target_deg")
     if target is not None:
         gaps=feedback_goal(runs,target,settling)
@@ -259,20 +263,20 @@ def matched_rejection(run,runs,stage):
         if not gaps["qualified"]:
             baseline=('no improvement over the active gap' if gaps['baseline_settled'] else
                       'active gap unconfirmed because the baseline was still settling')
-            return f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline})."
+            return rejected(f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline}).")
     if key in TRACKING_STAGES:
-        from controller_tracking import rejection, verified_rotor_benefit, workload_issue
+        from controller_tracking import verified_rotor_benefit, workload_issue
         if key=="controller":
             run.metrics["controller_reference_error"]=workload_issue(runs,run.center)
         verified_map=key=="rotor" and verified_rotor_benefit(run.metrics)
         if key=="rotor" and not verified_map:
-            return "The rotor map lacks complete coverage and a lower PWM prediction error in both directions in all four independent checks."
+            return rejected("The rotor map lacks complete coverage and a lower PWM prediction error in both directions in all four independent checks.")
         if verified_map:
             for name,h in health.items():
                 if h["state"]!="clear":
-                    return f"The {name} rotor profile did not establish healthy matched returns. "+h["reason"]
-        return rejection(runs,run.center,health,independent_benefit=verified_map,
-                         map_effort_warnings=warnings)
+                    return rejected(f"The {name} rotor profile did not establish healthy matched returns. "+h["reason"])
+        return assess_comparison(runs,run.center,health,independent_benefit=verified_map,
+                         map_effort_warnings=warnings,require_common_limit=key=='controller')
     for i in (0,1):
         for side in ("above","below"):
             old,new=(runs[which][i][side] for which in ("active","candidate"))
@@ -285,8 +289,12 @@ def matched_rejection(run,runs,stage):
                 differences.append("final-window position error increased")
             if differences:
                 reason=", ".join(differences)
-                return f"Active profile retained. On return from {side}, {reason}."
-    return ""
+                return rejected(f"Active profile retained. On return from {side}, {reason}.")
+    return ComparisonAssessment('accepted')
+
+
+def matched_rejection(run,runs,stage):
+    return matched_assessment(run,runs,stage).reason
 
 
 class Run:
@@ -1319,6 +1327,9 @@ class Run:
         if stage in PRECISION_STAGES:
             from precision_commissioning import compare
             runs=compare(self,stage,candidate)
+        elif stage=='controller':
+            from commissioning import compare_controller
+            runs,assessment=compare_controller(self,candidate)
         else:
             runs=measurement_profile.compare_controllers(self,candidate) if isolated else self.matched_returns(stage)
         _save(self.directory/"matched-comparison.json",runs)
@@ -1326,7 +1337,8 @@ class Run:
         if stage in PRECISION_STAGES and self.metrics[stage].get("activity_passed") is not True:
             self.metrics["profile_decision"]=self.metrics[stage].get("trial_stop") or "Existing profile retained. The trial did not exercise the correction in both directions on every candidate pair."
             return
-        failure=(self.metrics.get(stage,{}).get("load_comparison_issue","") if stage=="backlash" else
+        failure=(assessment.reason if stage=='controller' else
+                 self.metrics.get(stage,{}).get("load_comparison_issue","") if stage=="backlash" else
                  matched_rejection(self,runs,stage))
         if failure:
             self.metrics["profile_decision"]=failure
