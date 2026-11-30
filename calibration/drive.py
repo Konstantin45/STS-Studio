@@ -439,7 +439,7 @@ def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_c
     local = [dict(level=int(level),decay_per_s=float(decay),input_gain=float(gain))
              for level,decay,gain in zip(model.pwmList,model.aList,model.bList)]
     return dict(continuous_a=a, continuous_b=b, friction=friction, emf=emf, curve=curve.tolist(),
-                validation_method="free_running_pwm", transient_fit=transient_fit,
+                fit_method="level_balanced_friction_v1",validation_method="free_running_pwm", transient_fit=transient_fit,
                 qualified_pwm=[int(min(levels)),int(max(levels))], validation=report, examples=traces,
                 segment_coverage=coverage,local_response=local,validation_bands=validation_bands(report),
                 stable_on_levels=all(item["decay_per_s"]>0 for item in local) and

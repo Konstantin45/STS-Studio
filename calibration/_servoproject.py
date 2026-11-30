@@ -3,6 +3,7 @@ See ATTRIBUTION.md for upstream revisions, modifications and file mapping.
 """
 import math
 import random
+import statistics
 import warnings
 
 import numpy as np
@@ -16,11 +17,7 @@ except ImportError:
 def median(vec):
     if len(vec) == 0:
         return math.nan
-    sortedVec = sorted(list(vec))
-    i = len(vec)//2-1
-    if len(vec) % 2 == 1:
-        return sortedVec[i]
-    return sum(sortedVec[i:i+2])/2
+    return statistics.median(vec)
 
 def meanIgnoringNan(x):
     skipNan = [v for v in x if not math.isnan(v)]
@@ -32,7 +29,7 @@ def calcSpikeResistantAvarage(vec, excluded=0.33):
     vec = sorted(vec)
     excludeIndex = int(len(vec) * excluded)
     if excludeIndex > 0:
-        vec = vec[excludeIndex - 1:-excludeIndex]
+        vec = vec[excludeIndex:-excludeIndex]
     return sum(vec) / len(vec)
 
 def fftFilter(tt, yy, freqCut=math.inf, minFreqCut=0, upSampleTt=None):
@@ -682,14 +679,6 @@ def lowPassFilter(v, a):
     out = 0 * v + v[0]
     for i in range(0, len(v) - 1):
         out[i + 1] = a * out[i] + (1.0 - a) * v[i + 1]
-    return out
-
-def calcMedian(vec):
-    vec = sorted(vec)
-    out = vec[len(vec) // 2 - 1]
-    if len(vec) % 2 == 0:
-        out += vec[len(vec) // 2]
-        out = out / 2
     return out
 
 def fitPolynome(x, y, degree):

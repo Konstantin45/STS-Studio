@@ -253,6 +253,7 @@ class DriveSegmentsTests(unittest.TestCase):
                     pwmList=levels,aList=[80.]*4,bList=[15.]*4,getPwmLinearizer=lambda _:LINEAR)
         with patch.object(drive,"SystemIdentificationObject",return_value=fitted):
             result=drive.motor_model(train,test)
+            self.assertEqual(result["fit_method"],"level_balanced_friction_v1")
             for row in result["validation"]:
                 c=next(c for c in result["segment_coverage"]
                        if c["pass_name"]=="validation" and c["level"]==row["level"])

@@ -14,6 +14,18 @@ ROOT=Path(__file__).resolve().parents[2]
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_noise_statistics_are_symmetric_when_motor_polarity_reverses(self):
+        from calibration._servoproject import calcSpikeResistantAvarage, median
+        self.assertEqual(median([12,90,11]),12)
+        self.assertEqual(median([13,20,18,72]),19)
+        self.assertEqual(median([21]),21)
+        self.assertTrue(math.isnan(median([])))
+        for samples in ([-2,-1,0,1,2],[-92,-8,-7,-5,-4,17,20,49,500]):
+            negative=[-u for u in samples]
+            self.assertEqual(median(samples),-median(negative))
+            self.assertAlmostEqual(calcSpikeResistantAvarage(samples,.2),-calcSpikeResistantAvarage(negative,.2))
+        self.assertEqual(calcSpikeResistantAvarage([-2,-1,0,1,2],.2),0)
+
     def test_first_order_fit_reports_all_invalid_discrete_poles(self):
         t=np.arange(100)*.004
         pwm=np.where((np.arange(100)//12)%2,40,-40)
