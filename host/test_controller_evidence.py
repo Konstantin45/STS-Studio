@@ -79,7 +79,8 @@ class ControllerEvidenceTests(unittest.TestCase):
     def test_bench_aac736_separates_baseline_hunting_from_candidate_settling(self):
         from calibration_workflow import matched_rejection
         from calibration.controller import controller_gains
-        folder=Path(os.environ.get("LOCALAPPDATA","."))/"sts-studio/calibrations/564a574c30343107484b3735/id-1/aac73677910b42ee97afc83bcf7883da"
+        archive=Path(os.environ.get("STS_STUDIO_TEST_ARCHIVE",Path(os.environ.get("LOCALAPPDATA","."))/"sts-studio/calibrations"))
+        folder=archive/"564a574c30343107484b3735/id-1/aac73677910b42ee97afc83bcf7883da"
         if not (folder/"samples.csv").is_file():
             self.skipTest("Recorded bare-shaft controller comparison is unavailable on this machine.")
         def archived(name):

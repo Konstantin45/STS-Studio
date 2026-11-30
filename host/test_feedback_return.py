@@ -72,7 +72,8 @@ class ReturnObservationTests(unittest.TestCase):
         from output_returns import settling_evidence
         from wizard_evidence import comparison_rows
         from wizard_trials import matched
-        folder=Path(os.environ.get("LOCALAPPDATA","."))/"sts-studio/calibrations/564a574c30343107484b3735/id-1/2d86152910894d87a548af8b52dcbbc2"
+        archive=Path(os.environ.get("STS_STUDIO_TEST_ARCHIVE",Path(os.environ.get("LOCALAPPDATA","."))/"sts-studio/calibrations"))
+        folder=archive/"564a574c30343107484b3735/id-1/2d86152910894d87a548af8b52dcbbc2"
         if not (folder/"samples.csv").is_file():
             self.skipTest("The recorded 2d86 controller A/B comparison is unavailable.")
         metrics=json.loads((folder/"result.json").read_bytes())["metrics"]
