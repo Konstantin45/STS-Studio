@@ -45,6 +45,37 @@ def pulsed_rows(zero,rows,status,guard,sign,level):
     return driven,released
 
 
+def powered_response(zero,row,sign,duty,detail,sensors,motor_noise):
+    """Score an encoder only when its own acquisition is inside the signed PWM plateau."""
+    if not row["applied_pwm"]:
+        return
+    edge=detail.setdefault("powered_edge",row["pwm_tick"])
+    if (row["applied_pwm"]!=sign*duty or (row["pwm_seq"]-zero["pwm_seq"])&device.MASK!=1
+            or row["pwm_tick"]!=edge):
+        raise ValueError("The signed drive or PWM edge changed during the encoder pulse.")
+    detail["applied_pwm"]=row["applied_pwm"]
+    for axis,key,modulus,noise in (("motor","rotor",2**32,max(8,4*motor_noise)),("output","output_raw",4096,1)):
+        tick=row[axis+"_tick"]
+        if not 0<=drive_range.delta(row["tick"],tick)<=60_000:
+            raise ValueError(f"Stale {axis} acquisition during the encoder pulse.")
+        if drive_range.delta(tick,edge)<0:
+            continue
+        travel=encoder_health.difference(row[key],zero[key],modulus)
+        item=detail.setdefault("powered_"+axis,dict(samples=0,min_counts=0,max_counts=0))
+        if item["samples"]:
+            elapsed=drive_range.delta(tick,item["last_tick"])
+            if elapsed<0 or (elapsed==0 and travel!=item["last_counts"]):
+                raise ValueError(f"Inconsistent {axis} acquisition during the encoder pulse.")
+            if elapsed==0:
+                continue
+        item.update(samples=item["samples"]+1,last_tick=tick,last_counts=travel,
+                    min_counts=min(travel,item["min_counts"]),max_counts=max(travel,item["max_counts"]))
+        sensors[axis].setdefault("observed_by_drive_direction",{})["positive" if sign>0 else "negative"]=travel
+        if sign*travel < -noise:
+            sensors[axis].update(state="fault",reason=f"{axis.title()} encoder moved opposite to the verified drive direction while PWM was applied.")
+            raise ValueError(sensors[axis]["reason"])
+
+
 def qualify(run,report,rest):
     from drive_range import released_pulse
     ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
@@ -60,10 +91,15 @@ def qualify(run,report,rest):
     report.update(method="timed_direct_pwm",pulse_ms=drive_range.PULSE_MS,pwm_ceiling=level,
                   excursion_limit_counts=budget,positions=[],pulses=[],moves=[])
     endpoints=[rest]
-    for leg,sign in enumerate(directions):
+    while len(report["moves"])<2:
+        leg=len(report["moves"])
+        sign=directions[leg]
         label="encoder-health-"+("high" if sign>0 else "low")
+        if report.get("reversed_start"):
+            label+="-retry"
         launch=endpoints[-1]
-        for index in range(4):
+        powered={"motor":0,"output":0}
+        for index in range(min(4,8-len(report["pulses"]))):
             # Start gently and escalate only on a subsequent, separately verified release.
             duty=min(level,40) if index==0 and leg==0 else level
             detail=dict(direction=sign,requested_physical_pwm=sign*duty,leg=leg+1,attempt=index+1)
@@ -71,7 +107,9 @@ def qualify(run,report,rest):
             run.progress("encoders",leg+1,3,"Checking both encoder directions with timed direct PWM")
             base=rest[-1]
             motor_noise=drive_range.start_noise_limit(run.metrics)
+            zero_sample=None
             def before(guard,zero):
+                nonlocal zero_sample
                 tail=[r for r in rest if 0<=drive_range.delta(base["tick"],r["tick"])<=600_000]
                 drive_range.start_evidence(tail,motor_noise)
                 drive_range.released_launch(tail,travel=(run.lo,run.hi),reserve=budget)
@@ -87,25 +125,19 @@ def qualify(run,report,rest):
                 if min(rotor_pose-run.lo,run.hi-rotor_pose)<budget:
                     raise ValueError("Motor travel since the first released pose leaves insufficient pulse reserve.")
                 detail.update(start_native=zero["native"],start_motor_output_counts=rotor_pose)
+                zero_sample=zero
 
             def observe(guard,row):
                 dm=drive_range.delta(row["rotor"],base["rotor"])
                 do=encoder_health.difference(row["output_raw"],base["output_raw"],4096)
                 detail.update(last_motor_ticks=dm,last_output_counts=do)
-                for axis,travel in (("motor",drive_range.delta(row["rotor"],launch[-1]["rotor"])),
-                                    ("output",encoder_health.difference(row["output_raw"],launch[-1]["output_raw"],4096))):
-                    report["sensors"][axis].setdefault("observed_by_drive_direction",{})[
-                        "positive" if sign>0 else "negative"]=travel
                 if row["rotor"]%16384!=row["motor_raw"] or not run.lo<=row["native"]<=run.hi:
                     raise ValueError("Encoder phase or actual output travel was inconsistent during a direct pulse.")
                 if not run.lo<=motor_position(row)<=run.hi:
                     raise ValueError("Motor travel since the first released pose exceeded the armed range.")
                 if abs(dm)>budget*ticks or abs(do)>budget:
                     raise ValueError("Direct encoder pulse exceeded its total travel budget including coast.")
-                for axis,travel,noise in (("motor",dm,max(8,4*motor_noise)),("output",do,1)):
-                    if sign*travel < -noise:
-                        report["sensors"][axis].update(state="fault",reason=f"{axis.title()} encoder moved opposite to the verified drive direction.")
-                        raise ValueError(report["sensors"][axis]["reason"])
+                powered_response(zero_sample,row,sign,duty,detail,report["sensors"],motor_noise)
             segment=f"{label}-pulse-{index+1}"
             guard,zero,rows,status=released_pulse(run,duty,sign,drive_range.PULSE_MS,segment,before=before,observe=observe)
             driven,coast=pulsed_rows(zero,rows,status,guard,sign,duty)
@@ -119,14 +151,29 @@ def qualify(run,report,rest):
             final=encoder_health.measured_move(sign,launch,rest)
             detail.update(stopped_native=encoder_health.endpoint(rest,"native"),stopped_motor=encoder_health.endpoint(rest,"rotor"),
                           signed_leg_motor_counts=final["motor_counts"],signed_leg_output_counts=final["output_counts"])
+            detail["released_pulse_motor_ticks"]=drive_range.delta(rest[-1]["rotor"],zero["rotor"])
+            detail["released_pulse_output_counts"]=encoder_health.difference(rest[-1]["output_raw"],zero["output_raw"],4096)
+            for axis in powered:
+                response=detail.get("powered_"+axis,{})
+                if response.get("samples",0)>=2:
+                    powered[axis]+=sign*response["max_counts" if sign>0 else "min_counts"]
             # Even a one-count error at each AS5600 endpoint is under the
             # board's 40% short-reversal allowance over a six-count leg.
             if sign*final["motor_counts"]>=6*ticks and sign*final["output_counts"]>=6:
+                if powered["motor"]<=max(8,4*motor_noise) or powered["output"]<2:
+                    raise ValueError("The released endpoints moved, but both encoder directions could not be confirmed during applied PWM.")
                 break
             if sign*final["motor_counts"]>budget*ticks and sign*final["output_counts"]<2:
                 raise ValueError("Motor travelled through the expected output range while the output encoder stayed unresolved.")
         else:
-            raise ValueError("Four released encoder pulses did not resolve six output counts on both shafts in this direction.")
+            # A starting phase can spring back after each release. Change the order
+            # once, still within the original eight-pulse total, and use two fresh legs.
+            if leg==0 and not report.get("reversed_start"):
+                report["reversed_start"]=True
+                endpoints=[rest]
+                directions=(-sign,sign)
+                continue
+            raise ValueError("The bounded direct pulses did not produce enough retained travel on both shafts in both directions.")
         endpoints.append(rest)
         report["positions"].append(detail.copy())
         report["moves"].append(final)
