@@ -72,7 +72,7 @@ def record_identity(run):
         identity={k:dev.get(k) for k in ("id","uid","board","motor","output","timed","clock")}
         identity.update(build_id=raw[16:].hex(),run_id=run.id,source="device preflight")
         run.metrics["rotor_firmware_identity"]=identity
-        _save(run.directory/"controller-identity.json",identity)
+        _save(run.directory/"controller-identity.json",identity,retry=False)
 
 
 def read_json(folder,name):

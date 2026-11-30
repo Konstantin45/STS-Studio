@@ -7,6 +7,7 @@ from pathlib import Path
 import statistics
 import sys
 import threading
+import tempfile
 import time
 import uuid
 import zlib
@@ -101,10 +102,29 @@ def cancel(session):
     return run.thread if run else None
 
 
-def _save(path, value):
-    temp=path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value,indent=2,allow_nan=False)+"\n",encoding="utf8")
-    temp.replace(path)
+def _save(path, value, *, retry=True):
+    """Publish complete evidence; retry transient Windows reader sharing only.
+
+    Call at released boundaries. Preflight writes before torque verification
+    explicitly disable waiting. An unpublished complete file is retained on
+    failure, and the original replacement error still reaches the caller.
+    """
+    content=json.dumps(value,indent=2,allow_nan=False)+"\n"
+    fd,name=tempfile.mkstemp(prefix=path.stem+".",suffix=".tmp",dir=path.parent)
+    temp=Path(name)
+    with os.fdopen(fd,"w",encoding="utf8") as stream:
+        stream.write(content)
+    delays=iter((.02,.05,.1,.2) if retry else ())
+    while True:
+        try:
+            temp.replace(path)
+            return
+        except OSError as exc:
+            delay=next(delays,None) if getattr(exc,"winerror",None) in (5,32) else None
+            if delay is None:
+                exc.add_note(f"Unpublished JSON retained at {temp}")
+                raise
+            time.sleep(delay)
 
 
 def execute(session, command, args):
@@ -348,7 +368,7 @@ class Run:
             self.active=profiles._read(self.session.serial,self.node)
             if self.active["uid"]!=self.uid:
                 raise ValueError("The selected servo identity changed")
-            _save(self.directory/"active-before.json",self.active)
+            _save(self.directory/"active-before.json",self.active,retry=False)
             checks = self.metrics["preflight_checks"] = {
                 "identity": f"Servo {self.node}, profile generation {self.active['generation']}."
             }
@@ -396,7 +416,7 @@ class Run:
                 frame=bytes(regs[9:13]+regs[18:19]+regs[31:33]).hex()
                 if not joint or joint["native_frame"]!=frame or self.lo<joint["min_count"] or self.hi>joint["max_count"]:
                     raise ValueError("Capture the mounted joint references and choose an arc inside its usable range")
-                _save(self.directory/"mounted-joint.json",joint)
+                _save(self.directory/"mounted-joint.json",joint,retry=False)
             wizard_limit = 120
             self.cap=min(wizard_limit,word(48),word(16))
             if self.stage=="fixed_output":
@@ -1397,7 +1417,8 @@ class Run:
             _save(self.directory/"wizard-progress.json",dict(self.guide.snapshot(),state="snapshot",
                   id=self.node,uid=self.uid,run_id=self.id,stage=self.stage,metrics=self.metrics,
                   step_mode=self.args.get("step_mode","automatic"),stage_attempts=self.view.get("stage_attempts",{}),
-                  message="Last saved stage boundary. Final servo state requires a fresh readback."))
+                  message="Last saved stage boundary. Final servo state requires a fresh readback."),
+                  retry=self.guide.plan[self.guide.index]!="preflight")
 
     def perform(self,key,operation):
         import calibration_center
