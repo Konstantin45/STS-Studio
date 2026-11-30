@@ -48,7 +48,8 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 .wizard-toolbar button { min-height:32px; padding:5px 12px; }
 #wizard-start-note,#wizard-now { margin:4px 8px; font-size:13px; color:var(--muted); }
 #guided-sequence-options { margin:8px 0 14px; }
-#guided-sequence-options summary { cursor:pointer; }
+#guided-sequence-options h3, #guided-options h3 { font-size:13px; margin:8px 0; }
+#guided-options { margin:8px 0 14px; }
 #wizard-transition { margin:0 4px 5px; padding:3px 6px; min-height:22px; font-size:13px; font-weight:600; color:#3e574d; line-height:1.35; }
 #wizard-transition[data-tone=active] { background:#e0f2e9; color:#125844; border-radius:4px; }
 #wizard-transition[data-tone=red] { color:#8b2d23; background:#fceeea; border-radius:4px; }

@@ -1096,7 +1096,6 @@ const CalibrationGuide = (() => {
       launchContext=context;
       request=null;
       showError('');
-      el('guided-options').open=false;
       for (const id of ['guided-test-limit','guided-test-gap','guided-load-mass','guided-load-radius']) el(id).value='';
       el('guided-arc').value='2.8125';
       el('guided-resume-drive').checked=false;
@@ -1163,7 +1162,7 @@ const CalibrationGuide = (() => {
     else if (stage!=='preflight') args.start_stage=stage;
     if (!single && !el('guided-full-turn-label').hidden && el('guided-full-turn').checked)
       args.full_turn_output=true;
-    const invalid=message=>{ el(single?'guided-options':'guided-sequence-options').open=true; showError(message); };
+    const invalid=message=>{ el('cal-setup-view').open=true; showError(message); };
     if (!single && stage==='output_map' && !args.full_turn_output)
       return invalid('Confirm full-turn clearance to continue from Output map.');
     if (loaded) {
