@@ -12,6 +12,37 @@ const verifiedChecks=(...keys)=>Object.fromEntries(keys.map(k=>[k,['verified','R
 const preflightChecks=verifiedChecks('identity','range','guard');
 const encoderChecks=verifiedChecks('motor','output','moves');
 
+test('actual be404 standing Gains are complete in a fresh MCP-started live chain, and optional Rotor retry is skipped',()=>{
+  const data=JSON.parse(readFileSync(path.join(__dirname,'../testdata/controller_standing_be404.json'),'utf8'));
+  const record=JSON.parse(execFileSync('python',['-c',
+    'import sys,json; from controller_standing import project; from wizard_evidence import attach; d=json.load(sys.stdin); r=d["snapshot"]; m=r["metrics"]; m["controller_standing"]=project(d["standing"],m,d["center"]); r["steps"]=attach(r["steps"],m); print(json.dumps(r))'],
+    {cwd:path.join(__dirname,'../..'),env:{...process.env,PYTHONPATH:path.join(__dirname,'..')},input:JSON.stringify(data),encoding:'utf8'}));
+  const {device,render,stageButton,selectStage,el}=fixture();
+  device.uid=record.uid;
+  render(record); // No UI request or historical tracker seeded this calibration.
+  assert.equal(stageButton('Gains').children[2].textContent,'Complete');
+  assert.equal(stageButton('Gains').dataset.tone,'green');
+  selectStage('Gains');
+  const taskRows=el('wizard-tasks').children;
+  const taskText=taskRows.map(row=>row.textContent || row.children.map(c=>c.textContent).join(' ')).join('|');
+  assert.doesNotMatch(taskText,/Waiting|Not run|Retained/);
+  assert.match(taskText,/Select gains/);
+  selectStage('Rotor map');
+  const rotorText=el('wizard-tasks').children.map(row=>row.textContent || row.children.map(c=>c.textContent).join(' ')).join('|');
+  assert.match(rotorText,/Skipped/);
+  assert.doesNotMatch(rotorText,/Waiting/);
+});
+
+test('Backlash explains calibrated opposing loads and does not offer a bare-shaft run',()=>{
+  const {device,render,selectStage,el}=fixture();
+  device.backlash=true;device.loaded_output_sweep=true;
+  render();selectStage('Backlash');
+  assert.equal(el('wizard-rerun').disabled,true);
+  const description=el('wizard-explanation').textContent;
+  assert.match(description,/calibrated opposing loads/);
+  assert.doesNotMatch(description,/Start with the shaft free|Requires clamped/);
+});
+
 test('actual 41ad rotor checkpoint stays Complete after later output-map failure and readback changes',()=>{
   const snapshot=JSON.parse(readFileSync(path.join(__dirname,'../testdata/rotor_41ad_checkpoint.json'),'utf8'));
   // Exercise the real backend projection and then the UI's required-check gate.

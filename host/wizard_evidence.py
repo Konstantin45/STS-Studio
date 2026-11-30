@@ -102,6 +102,8 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             initial=conditions(profile)
             if initial:
                 label={"controller-active":"Installed gains","controller-candidate":"Trial gains"}.get(stage,"Before motion")
+                if metrics.get("controller_standing",{}).get("state")=="verified" and stage.startswith("controller-"):
+                    label="Installed gains · "+("A" if stage=="controller-active" else "B")
                 add(key,label,initial)
     encoders=metrics.get("encoder_health",{})
     if encoders.get("method")=="timed_direct_pwm":
@@ -163,6 +165,10 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if b.get("pwm") and "relative_rmse" in b:
             add("drive","–".join(f"{v/10:g}" for v in b["pwm"])+"% PWM",f"{b['relative_rmse']:.3f} × baseline RMS (target < 1)")
     tuning=metrics.get("controller_tuning",{})
+    standing=metrics.get("controller_standing",{})
+    if standing.get("state")=="verified":
+        add("controller","Gain selection",tuning.get("reason"))
+        add("controller","Verified installed gains"," / ".join(str(standing["gains"][k]) for k in ("position_gain","velocity_kp","velocity_ki")))
     first_dual=tuning.get("baseline_mode")=="Native"
     if first_dual: add("controller","Control comparison","Native versus Dual feedback with motor position")
     drive_compensation=metrics.get("drive_compensation",{})
@@ -209,6 +215,8 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             for label,detail in comparison_rows(pairs): add(k,direction.title()+" load · "+label,detail)
     for k in ("controller","rotor",*PRECISION_STAGES):
         event=metrics.get("commissioning",{}).get(k,{})
+        if k=="controller" and not event:
+            event=standing
         if k in facts: facts[k].extend(event.get("observations",[]))
         if k in rows and event.get("tracking_plot"): charts.setdefault(k,[]).append(event["tracking_plot"])
     folds=metrics.get("rotor",{}).get("folds",[])
@@ -309,6 +317,8 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     for key in order:
         if key not in rows: continue
         step=rows[key]
+        if key=="controller" and standing.get("state")=="verified" and step.get("state") in ("completed","retained","verified"):
+            step.update(state="completed",detail=standing["reason"])
         if step.get("warnings"):
             step["warnings"]=[classify_recovery(w) for w in step["warnings"] if not measurement_note(w)]
             if not step['warnings']: step.pop('warnings')
@@ -336,6 +346,9 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             if facts[key]: step["facts"]=facts[key]
             if key in charts: step["plots"]=charts[key]
             if key in tasks: step["tasks"]={**step.get("tasks",{}),**tasks[key]}
+            if key=="rotor" and step.get("state") in ("completed","verified","retained","rejected","failed","stopped","inconclusive"):
+                step.setdefault("tasks",{}).setdefault("trial",["skipped","A capture retry with temporary gains was not needed."
+                    if step["state"] in ("completed","verified","retained") else "No capture retry with temporary gains was performed."])
             if archived and step.get("tasks"):
                 step["tasks"]={name:(["partial", detail or "No final outcome recorded."] if state=="running" else [state,detail])
                                for name,(state,detail) in step["tasks"].items()}

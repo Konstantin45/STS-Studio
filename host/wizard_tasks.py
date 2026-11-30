@@ -149,7 +149,7 @@ def observations(metrics):
             for confirmation in result.get("confirmations",[]):
                 if confirmation.get("phase") in ("positive","negative","remove"):
                     put(key,confirmation["phase"],"completed","Operator confirmed setup.")
-        if key=="observer" and result.get("fit_state")=="trial_only":
+        if key in ("observer","trajectory_feedforward") and result.get("fit_state")=="trial_only":
             put(key,"fit","completed","Quantized candidate from the independently qualified motor model.")
             put(key,"holdout","inconclusive",result.get("fit_reason","Native-rate prediction could not be resolved."))
         elif result.get("fit_state") in ("retained","proposed"):
@@ -177,6 +177,11 @@ def observations(metrics):
                     f"Readback generation {event['generation']}.")
     if tuning.get("stored_gains") and tuning.get("state") in ("verified", "retained"):
         put("controller","stored",tuning["state"])
+    standing=metrics.get("controller_standing",{})
+    if standing.get("state")=="verified":
+        put("controller","candidate","completed",tuning.get("reason","Installed gains selected by the model."))
+        put("controller","compare","verified","Four matched return pairs passed with the same installed gains.")
+        put("controller","stored","verified",f"Unchanged profile read back at generation {standing['generation']}.")
     capture=metrics.get("rotor_acquisition",{})
     for a in capture.get("attempts",[]):
         trial=a.get("prefix")=="rotor-trial"

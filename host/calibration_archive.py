@@ -30,6 +30,22 @@ def _recorded_readback(result):
     return reading
 
 
+def _standing_evidence(directory, result):
+    """Project older unchanged-controller receipts without rewriting their recorded decision."""
+    metrics=result.get("metrics",{})
+    if "controller_standing" in metrics or not (directory/"controller-standing.json").is_file():
+        return
+    try:
+        from controller_standing import project
+        experiment=json.loads((directory/"experiment.json").read_bytes())
+        receipt=json.loads((directory/"controller-standing.json").read_bytes())
+        proof=project(receipt,metrics,experiment.get("post_drive_window",experiment).get("center"))
+        if proof:
+            metrics["controller_standing"]=proof
+    except (OSError,ValueError,TypeError,KeyError):
+        pass  # Missing evidence must not upgrade an archived outcome.
+
+
 def _stage_results(result, fixed_ceiling=None):
     """Report recorded outcomes without fitting data or opening motion recordings."""
     rows = {}
@@ -49,6 +65,9 @@ def _stage_results(result, fixed_ceiling=None):
         for step in result.get("steps") or []:
             if isinstance(step, dict) and isinstance(step.get("id"), str):
                 add(step["id"], step.get("state"), step.get("detail"))
+        standing=metrics.get("controller_standing",{})
+        if standing.get("state")=="verified" and rows.get("controller",{}).get("state") in ("completed","verified","retained"):
+            add("controller","completed",standing["reason"])
         return rows
 
     readback = _recorded_readback(result)
@@ -114,6 +133,7 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
             if result.get("chain_id"):
                 record["chain_id"]=result["chain_id"]
             if include_stage_results:
+                _standing_evidence(path.parent,result)
                 try:
                     ceiling=None
                     if result.get("stage")=="fixed_output":
@@ -566,6 +586,7 @@ def read_run(root, record, level=None, segment=None):
     summary = {"run_outcome": result["state"], "decision": completion_message(result) or result["message"]}
     plots, groups, parts = [], defaultdict(list), []
     metrics = result.get("metrics", {})
+    _standing_evidence(directory,result)
     reading=_recorded_readback(result)
     if reading:
         if reading.get("purpose")=="checkpoint":

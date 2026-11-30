@@ -136,6 +136,20 @@ def matched(stage,receipt,center,directional=None):
     return report
 
 
+def standing(receipt,center,*,installed_profile=True):
+    """A and B are repeats of the same installed bytes, not a changed candidate."""
+    label=_profile_label("controller",receipt["base"])
+    return dict(title="Installed gains qualified on the servo",
+                note="Gains are position P / speed P / speed I. A and B used "+
+                     ("the same installed profile" if installed_profile else "the installed gains under the same isolated measurement profile")+" in ABBA order. "
+                     "No changed candidate was calculated. All four return pairs passed the physical checks; "
+                     f"the unchanged profile was read back at generation {receipt['generation']}.",
+                columns=["Setting","From below","From above"],
+                rows=[[[label,f"Installed {name} · verified"],
+                       *[_direction(receipt["comparisons"][key],side,center) for side in ("below","above")]]
+                      for key,name in (("active","A"),("candidate","B"))])
+
+
 def stage_report(key,metrics):
     if key=="range":
         data=metrics.get("drive_range") or {}
@@ -181,6 +195,8 @@ def stage_report(key,metrics):
                     columns=["Drive level","Prediction error","Result"],rows=rows) if rows else None
     event=(metrics.get("commissioning") or {}).get(key) or {}
     latest=event.get("trial_report")
+    if key=="controller" and not latest:
+        latest=(metrics.get("controller_standing") or {}).get("trial_report")
     if key=="rotor" and not latest:
         from rotor_window_report import summarize, table
         acquisition=metrics.get("rotor_acquisition") or {}

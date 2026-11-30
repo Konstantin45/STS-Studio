@@ -147,6 +147,7 @@ def qualify_controller(run):
     from calibration_workflow import _save
     from controller_evidence import assess
     from controller_tracking import workload_issue
+    run.metrics.pop("controller_standing",None)
     stop=("Final controller qualification stopped. " if getattr(run,"rotor_first",False) else
           "Controller comparison stopped before rotor calibration. ")
 
@@ -210,12 +211,16 @@ def qualify_controller(run):
             run.comparison_stage=""
         health={name:assess(pairs) for name,pairs in identical.items()}
         run.metrics["controller_health"]=health
-        _save(run.directory/"controller-standing.json",dict(base=original.hex(),generation=run.active["generation"],
-              comparisons=identical))
+        standing=dict(base=original.hex(),generation=run.active["generation"],comparisons=identical)
+        _save(run.directory/"controller-standing.json",standing)
         workload=workload_issue(identical,run.center)
         if workload:
             raise RangeRejected(stop+workload)
         if all(entry["state"]=="clear" for entry in health.values()):
+            from controller_standing import project
+            evidence=project(standing,run.metrics,run.center)
+            if evidence:
+                run.metrics["controller_standing"]=evidence
             return
         initial=next(entry for entry in health.values() if entry["state"]!="clear")
         if any(entry["state"] in ("limited","unavailable") for entry in health.values()):

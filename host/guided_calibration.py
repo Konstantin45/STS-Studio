@@ -148,7 +148,7 @@ OPERATOR = {
     "controller": "Leave the same bare shaft and load conditions in place for both settings. Keep hands clear.",
     "observer": "Leave the bare shaft free during the comparison.",
     "trajectory_feedforward": "Remove the lever and load before the repeated changes of speed.",
-    "backlash": "Start with the shaft free. A measured pair of opposing loads is needed to identify gear clearance.",
+    "backlash": "Requires calibrated opposing loads at two magnitudes. The output must rotate under each load; do not clamp it. Start unloaded and change the load only when prompted.",
     "rotor": "Remove the lever, clamps and load. Keep hands clear until the back-and-forth movements finish.",
     "compare": "Keep the same fixture and load throughout the comparison. Let each move finish without touching the shaft.",
     "output_map": "For a bare test, remove the lever and clear the full turn. For a preload test, support the fixture and change the load only when prompted.",
@@ -447,6 +447,9 @@ class Guide:
                 tuning=metrics.get("controller_tuning",{}) if key=="controller" else {}
                 state="retained"
                 detail=tuning.get("reason") or metrics.get("profile_decision") or "Active settings retained; no candidate was staged."
+                standing=metrics.get("controller_standing",{}) if key=="controller" else {}
+                if standing.get("state")=="verified":
+                    state,detail="completed",standing["reason"]
         elif key == "output_map":
             fit=metrics["output_correction"]
             state=fit["state"] if fit["state"] in ("skipped","retained","inconclusive","candidate") else "completed"

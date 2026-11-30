@@ -110,7 +110,7 @@ const CalibrationGuide = (() => {
     controller:'The servo repeats the same moves with the saved gains and the proposed gains. Studio compares how closely it follows the target, how it settles and how much drive it uses.',
     observer:'Studio checks whether motor position and applied drive predict speed and disturbances on a separate recording. It then compares both settings on repeated movements.',
     trajectory_feedforward:'The servo can add drive when the target accelerates. Studio compares tracking and motor effort during repeated changes of speed and direction.',
-    backlash:'Studio measures gear clearance from full-turn records at two load magnitudes, each applied in both directions. It tests the proposed correction during repeated reversals.',
+    backlash:'Requires calibrated opposing loads. The output rotates under two known load magnitudes, each applied in both directions. Studio measures gear clearance and tests the proposed correction during repeated reversals.',
     rotor:'Some rotor angles take more motor effort than others. Studio measures that effort in both directions and tests the proposed correction on separate recordings before trying it on the servo.',
     compare:'The servo approaches the same targets from both directions with each profile. Studio compares position error and motor effort to decide which profile to keep.',
     output_map:'The servo turns through a full revolution in both directions. Studio compares the output angle with the geared motor angle, then checks the correction on fresh passes and at several stopping positions.',
@@ -153,7 +153,7 @@ const CalibrationGuide = (() => {
     output_filter:{baseline:'Read sensor configuration',trial:'Compare hysteresis settings',decision:'Select sensor setting'},
     range:{positive:'Positive drive threshold',negative:'Negative drive threshold',interval:'Qualify PWM range'},
     drive:{record:'Record motor response',fit:'Fit drive model',holdout:'Check independent data'},
-    controller:{candidate:'Calculate gains',compare:'Matched controller returns',stored:'Read saved gains'},
+    controller:{candidate:'Select gains',compare:'Matched controller returns',stored:'Read saved gains'},
     ...Object.fromEntries(precisionTests.map(id=>[id,{fit:'Fit correction',holdout:'Check independent data',compare:'Compare both settings',stored:'Verify saved correction'}])),
     backlash:{fit:'Measure clearance',holdout:'Check independent load sweeps',positive:'Apply positive load',
       negative:'Reverse the load',remove:'Remove load',compare:'Compare both settings',stored:'Verify saved correction'},
@@ -1181,6 +1181,7 @@ const CalibrationGuide = (() => {
       else if (!(device.caps & 32) && !basicTests.includes(stage)) unavailable='This test requires temporary profile trials in the servo firmware.';
       else if (stage==='output_map' && !outputMap) unavailable='An individual output map requires output correction and AS5600 diagnostics in the servo firmware.';
       else if (stage==='output_filter' && !device.as5600_diagnostics) unavailable='AS5600 hysteresis diagnostics are unavailable on this servo.';
+      else if (stage==='backlash' && !loaded) unavailable='Requires calibrated opposing loads at two magnitudes, with the output free to rotate.';
       else if (precisionTests.includes(stage) && !device[stage]) unavailable='This servo firmware does not advertise this correction. Other supported stages remain available.';
     }
     if (s) describeStage(s,eligible,mounted,loaded,unavailable,resume);
