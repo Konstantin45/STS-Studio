@@ -118,10 +118,10 @@ class DriveRangeTests(unittest.TestCase):
         self.assertEqual(decisions[52]["completed"],dict(positive=4,negative=4))
         self.assertEqual(decisions[57]["completed"],dict(positive=2,negative=2))
 
-    def test_only_the_cleared_bare_direct_mode_gets_pose_relative_threshold_windows(self):
+    def test_direct_threshold_windows_never_expand_uncleared_local_travel(self):
         def fake(run,level,sign,repeat,attempt=1):
             return dict(level=level,physical_sign=sign,repeat=repeat,moved=level>=55,working=level>=55)
-        for cleared,direct,allocate in ((True,True,True),(True,False,False),(False,True,False)):
+        for cleared,direct,allocate in ((True,True,True),(True,False,False),(False,True,True)):
             with self.subTest(cleared=cleared,direct=direct):
                 run=SimpleNamespace(cap=60,lo=1697,hi=1761,native_limits=(0,4095),metrics={},progress=Mock(),
                     full_turn_bare=lambda:cleared,measurement_setup=dict(label="range",direct_pwm_only=direct))
@@ -130,8 +130,9 @@ class DriveRangeTests(unittest.TestCase):
                 report=run.metrics["drive_range"]
                 self.assertEqual("threshold_window" in report,allocate)
                 if allocate:
-                    self.assertEqual(report["threshold_window"],dict(low=1697,high=1761,allowed_low=0,
-                                     allowed_high=4095,origin_policy="released_native_v2"))
+                    self.assertEqual(report["threshold_window"],dict(low=1697,high=1761,
+                        allowed_low=0 if cleared else 1697,allowed_high=4095 if cleared else 1761,
+                        origin_policy="released_native_v2" if cleared else "released_pose_v1"))
 
     def test_successful_range_reacquisition_publishes_only_replaced_observations(self):
         run=SimpleNamespace(cap=60,metrics={},progress=Mock())

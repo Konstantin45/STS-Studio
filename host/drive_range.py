@@ -453,7 +453,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         # where the complete waveform clearance is measured again before PWM.
         accepted=bounds
         if required_bounds is not None and rest.get("native_bracket",{}).get("verified"):
-            if index or allowed[0]<observed_low<=observed_high<allowed[1]:
+            if index or range_transit or allowed[0]<observed_low<=observed_high<allowed[1]:
                 accepted=allowed
         if in_launch(arrival,accepted,previous,noise):
             return rows,noise,rest["native"]
@@ -694,8 +694,9 @@ def threshold_window_at_rest(run,label):
     if original!=(window["low"],window["high"]):
         raise RangeRejected("The original threshold travel changed between probes.")
     try:
-        # Only passive DS2 and native register reads use the entire cleared turn.
-        # Every preparation and test PULSE receives the original-width local A5 lease.
+        # Passive DS2 and register reads stay within the approved travel. For
+        # local operation this is the unchanged original arc, including every
+        # preparation and test PULSE; full-turn approval permits a shifted arc.
         run.lo,run.hi=window["allowed_low"],window["allowed_high"]
         initial=measured_rest(run,label+"-rest")
         _,rest,_=initial
@@ -710,6 +711,19 @@ def threshold_window_at_rest(run,label):
         run.lo,run.hi=original
 
 
+def threshold_clearance(run,sign):
+    """Reserve the measured pulse envelope and one output code at each boundary."""
+    probes=run.metrics["drive_range"]["probes"]
+    budget=run.metrics.get("encoder_health",{}).get("excursion_limit_counts",0)
+    forward=max(1+max((p["start_excursion_counts"] for p in probes),default=0),budget)
+    opposite="negative" if sign>0 else "positive"
+    # A legacy absolute excursion cannot prove that the opposite side stayed
+    # still. Retain that full reserve until signed measurements are available.
+    backward=max(1+max((p.get("output_excursion_counts",{}).get(opposite,p["start_excursion_counts"])
+                        for p in probes if p["physical_sign"]==sign),default=0),budget)
+    return (backward,forward) if sign>0 else (forward,backward)
+
+
 def threshold_start(run,level,sign,repeat,label,initial=None):
     report=run.metrics["drive_range"]
     probes=report["probes"]
@@ -717,9 +731,8 @@ def threshold_start(run,level,sign,repeat,label,initial=None):
         initial=measured_rest(run,label+"-rest")
     clearance=1+max((p["start_excursion_counts"] for p in probes),default=0)
     if report.get("threshold_window"):
-        budget=run.metrics.get("encoder_health",{}).get("excursion_limit_counts",0)
-        clearance=max(clearance,budget)
-        bounds=run.lo+clearance,run.hi-clearance
+        low_margin,high_margin=threshold_clearance(run,sign)
+        bounds=run.lo+low_margin,run.hi-high_margin
     else:
         anchor=report.setdefault("threshold_anchor_counts",initial[1]["native"])
         half_turn=math.ceil(MOTOR_CPR/(2*MOTOR_COUNTS_PER_OUTPUT_COUNT))
@@ -733,8 +746,14 @@ def threshold_start(run,level,sign,repeat,label,initial=None):
     # window and ARM. The final pre-PWM check still enforces the original bounds.
     inset=1 if bounds[1]-bounds[0]>=2 else 0
     preparation=bounds[0]+inset,bounds[1]-inset
+    # The inset is useful for a pulse that really needs repositioning, but a
+    # verified released pose already inside the waveform's safe interval is a
+    # usable start. ARM independently checks all native/raw origins again.
+    required=bounds if report.get("threshold_window") else None
+    report.setdefault("threshold_launch_intervals",{})[label]=dict(
+        physical_sign=sign,approved_travel=[run.lo,run.hi],required=list(bounds),preferred=list(preparation))
     rows,noise,achieved=prepare_launch(run,preparation,"pwm-prepare-"+label,
-                                     previous=previous,initial=initial,phase_level=level)
+                                     previous=previous,initial=initial,phase_level=level,required_bounds=required)
     return rows,noise,achieved,bounds,previous
 
 
@@ -809,12 +828,14 @@ def measure_probe(run,level,sign,repeat,label,initial):
     # sampled coast after the 50 ms pulse. Reserve against both launch anchors;
     # only motion after the last pre-command sample can establish polarity.
     if direct_native_frame(run):
-        result["start_excursion_counts"]=max(abs(encoder_health.difference(r["output_raw"],anchor,4096))
-                                             for r in samples for anchor in (check["output_raw"],guard.raw_origin))
+        excursions=[encoder_health.difference(r["output_raw"],anchor,4096)
+                    for r in samples for anchor in (check["output_raw"],guard.raw_origin)]
         result["signed_output_travel_counts"]=sign*encoder_health.difference(samples[-1]["output_raw"],check["output_raw"],4096)
     else:
-        result["start_excursion_counts"]=max(abs(row["native"]-guard.origin) for row in samples)
+        excursions=[row["native"]-guard.origin for row in samples]
         result["signed_output_travel_counts"]=sign*(samples[-1]["native"]-guard.origin)
+    result["start_excursion_counts"]=max(abs(value) for value in excursions)
+    result["output_excursion_counts"]=dict(negative=max(0,-min(excursions)),positive=max(0,max(excursions)))
     result["repeat"]=repeat
     result["released_start_counts"]=start_goal
     result["start_native_counts"]=check["native"]
@@ -856,12 +877,12 @@ def measure(run,save):
     report=dict(state="measuring",start_method="released_direct_pwm_v1",speed_timebase="motor_midpoints_v1",pwm_ceiling=cap,pulse_ms=PULSE_MS,max_probes=4*len(steps),motor_threshold_pwm=onset,
                 working_threshold_pwm=sustained,working_pwm=None,levels=[],probes=[],reason="")
     setup=getattr(run,"measurement_setup",None)
-    if (isinstance(setup,dict) and setup.get("label")=="range" and setup.get("direct_pwm_only") is True
-            and run.full_turn_bare() is True):
-        low,high=run.native_limits
+    if isinstance(setup,dict) and setup.get("label")=="range" and setup.get("direct_pwm_only") is True:
+        cleared=run.full_turn_bare() is True
+        low,high=run.native_limits if cleared else (run.lo,run.hi)
         if not 0<=low<=run.lo<run.hi<=high<=4095 or not 24<=run.hi-run.lo<=200:
             raise RangeRejected("The native limits do not contain the verified local threshold travel.")
-        report["threshold_window"]=dict(origin_policy="released_native_v2",low=run.lo,high=run.hi,
+        report["threshold_window"]=dict(origin_policy="released_native_v2" if cleared else "released_pose_v1",low=run.lo,high=run.hi,
                                          allowed_low=low,allowed_high=high)
     run.metrics["drive_range"]=report
     save(report)

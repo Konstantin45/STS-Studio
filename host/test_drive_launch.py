@@ -399,7 +399,8 @@ class DriveLaunchTests(unittest.TestCase):
         def rest(run,label):
             self.assertEqual((run.lo,run.hi),(0,4095))
             return [dict(native=1738)],dict(native=1738,output_raw=1823,released_output_counts=[1738,1738],
-                                            motor_phase=10532,native_bracket={"verified":True}),0
+                                            motor_phase=10532,native_bracket=dict(verified=True,
+                                                register_native=1738,canonical=[1738]*3)),0
         def measure(run,level,sign,repeat,label,initial):
             self.assertEqual((run.lo,run.hi),(1706,1770))
             rows,noise,achieved,bounds,previous=drive_range.threshold_start(run,level,sign,repeat,label,initial)
