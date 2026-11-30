@@ -725,6 +725,41 @@ test('running keeps global controls visible and disabled; reset never sends STOP
   assert.equal(calls.length,0);
 });
 
+test('reset followed by a fresh full run never imports old failures facts or plots into unmeasured stages',()=>{
+  for (const start_stage of [undefined,'preflight']) {
+    const {el,guide,device,render,stageButton,selectStage}=fixture();
+    const uid=device.uid,origin='c'.repeat(32);
+    const ids=['drive','controller','rotor','observer','output_map'];
+    const names=['Motor model','Gains','Rotor map','Observer','Output map'];
+    const old=ids.map(id=>({id,state:'rejected',detail:'OLD failure',facts:[['OLD fact','OLD value']],plots:[{title:'OLD plot'}]}));
+    guide.loadHistory(uid,[{uid,run_id:origin,completed_at:'2026-11-30T09:00:00Z',
+      stage_results:Object.fromEntries(old.map(row=>[row.id,row]))}]);
+    render({uid,guided:true,stage:'sequence',run_id:origin,state:'rejected',current_stage:'rotor',steps:old},false);
+    el('wizard-reset').onclick();assert.equal(guide.isReset(),true);
+    const fresh={uid,guided:true,stage:'sequence',run_id:'fresh-full',start_stage,
+      prerequisite_source:{stages:['output_map'],run_id:origin},
+      prerequisite_steps:[{...old.at(-1),state:'verified',reused:true,source_run:origin}]};
+    for (const terminal of [false,true]) {
+      const later=ids.filter(id=>id!=='output_map').map(id=>({id,state:terminal?'not_run':'pending'}));
+      const result={...fresh,state:terminal?'rejected':'running',current_stage:terminal?'range':'preflight',
+        final_phase:terminal?'range':undefined,message:terminal?'Current range rejected.':'Checking servo.',
+        steps:[{id:'preflight',state:terminal?'completed':'running'},
+          {id:'range',state:terminal?'rejected':'pending'},...later]};
+      render(result,!terminal);
+      if (terminal) guide.renderResult({...result,archive:{uid,run_id:result.run_id,stage:'sequence',outcome:'rejected'}},{},uid);
+      assert.equal(guide.isReset(),false);
+      for (const name of names) {
+        assert.equal(stageButton(name).dataset.tone,'gray',name);
+        assert.equal(stageButton(name).children[3].textContent,'',name);
+        assert.equal(stageButton(name).children[3].hidden,true,name);
+        selectStage(name);
+        assert.equal(guide.stagePlots([],true).length,0,name);
+        assert.doesNotMatch(el('wizard-facts').children.map(n=>n.textContent).join('|'),/OLD/);
+      }
+    }
+  }
+});
+
 test('a rejected launch leaves the warning and retry on the selected stage',async()=>{
   const {el,selectStage,runTest,calls,complete,fail}=fixture();
   selectStage('Rotor map');
@@ -991,7 +1026,7 @@ test('a saved single-test run keeps earlier receipts and does not borrow from it
   const first=rec('original','08',{rotor:{state:'failed'}}),middle=rec('middle','09',{preflight:{state:'verified'}}),
     later=rec('later','10',{rotor:{state:'verified'}});
   guide.loadHistory(uid,[later,middle,first]); guide.inspectArchive('middle');
-  guide.renderResult({guided:true,archive:{...middle,outcome:'completed'},steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]},{},uid);
+  guide.renderResult({guided:true,test_stage:'preflight',archive:{...middle,outcome:'completed'},steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]},{},uid);
   selectStage('Rotor map');
   assert.match(stageButton('Rotor map').children[3].textContent,/prior failed/i);
   assert.equal(el('wizard-previous').textContent,'');

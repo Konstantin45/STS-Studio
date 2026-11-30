@@ -480,6 +480,7 @@ const CalibrationGuide = (() => {
     const oldCompare=recorded.get('compare');
     const selectedStage=raw.start_stage || localStage;
     const continuing=selectedStage && selectedStage!=='preflight';
+    const freshSequence=Boolean(raw.guided && !localStage && (!raw.start_stage || raw.start_stage==='preflight'));
     const checking=Boolean(active && continuing && raw.current_stage==='preflight');
     const internalStage=raw.internal_check || (localStage && raw.current_stage!==localStage?raw.current_stage:null);
     const localInternal=localStage && internalStage;
@@ -520,7 +521,7 @@ const CalibrationGuide = (() => {
       }
     }
     const source=raw.prerequisite_source || raw.metrics?.prerequisite_source;
-    for (const step of raw.prerequisite_steps || raw.metrics?.prerequisite_steps || []) {
+    for (const step of freshSequence ? [] : raw.prerequisite_steps || raw.metrics?.prerequisite_steps || []) {
       const origin=source?.stage_sources?.[step.id] || source?.run_id;
       const historical=step.verified_history===true && source?.history_sources?.[step.id]===step.source_run;
       if (!recorded.has(step.id) && step.reused===true && (historical || source?.stages?.includes(step.id) && step.source_run===origin)) {
@@ -550,7 +551,7 @@ const CalibrationGuide = (() => {
           detail:(internalStage || raw.current_stage)==='verify'?'Verifying saved settings and torque release.':'Checking the servo and saved measurements.'});
       if (!active && localInternal && id===localStage && ['failed','rejected','stopped'].includes(raw.archive?.outcome || raw.state))
         Object.assign(row,{state:raw.archive?.outcome || raw.state,detail:raw.message || raw.summary?.decision || '',fraction:0});
-      const past=preview && resetView ? null : history[id];
+      const past=freshSequence || preview && resetView ? null : history[id];
       if (past && past.run!==key && ['outside','pending','not_run','skipped'].includes(row.state)) {
         row.previousResult=past;
         row.historyBadge=historyBadge(row,raw.history_context || (!archived?liveContext:{}),source);
