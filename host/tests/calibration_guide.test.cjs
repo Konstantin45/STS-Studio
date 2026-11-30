@@ -81,6 +81,20 @@ test('successful recovery remains visible while a later rejection keeps the red 
   assert.equal(el('wizard-warnings').hidden,true);
 });
 
+test('a stored map can pass with a quantified drive effort warning',()=>{
+  const {render,el,stageButton,selectStage}=fixture();
+  const warning={side:'above',metric:'return_rms',reason:'At 356°, the map used 3.06% and 2.79% RMS PWM; the limit was 12%.'};
+  const step={id:'output_map',state:'verified',warnings:[warning],tasks:verifiedChecks('travel','returns','decision')};
+  render({guided:true,state:'completed',run_id:'recorded-map',uid:'physical-unit',current_stage:'verify',steps:[step]},false);
+  selectStage('Output map');
+  assert.equal(stageButton('Output map').dataset.tone,'amber');
+  assert.match(el('wizard-inspected').textContent,/passed with warning/i);
+  assert.equal(el('wizard-warnings').hidden,false);
+  const row=el('wizard-warning-list').children[0];
+  assert.equal(row.children[0].textContent,warning.reason);
+  assert.equal(row.children.length,1);
+});
+
 test('measured settings are visible in the selected card and clear when inspecting another stage',()=>{
   const {render,el,selectStage}=fixture();
   const report={title:'Settings compared on the servo',columns:['Setting','From below','From above'],

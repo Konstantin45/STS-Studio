@@ -9,6 +9,11 @@ def record_recovery(metrics, stage, reason, recovery):
     metrics.setdefault("measurement_retries", {}).setdefault(stage, []).append(
         dict(reason=str(reason), recovery=recovery))
 
+
+def stage_warnings(metrics, stage):
+    return [*metrics.get("measurement_retries",{}).get(stage,[]),
+            *metrics.get("map_effort_warnings",{}).get(stage,[])]
+
 # Approximate wall times from the 1 Mbps bench, including the optional map comparison.
 STAGES = {
     "preflight": ("Preflight", "Verify servo and travel limits", 2,
@@ -371,7 +376,7 @@ class Guide:
                     self.steps[stage].update(state="retained" if decision["state"]=="retained" else "verified",
                                              detail=decision["reason"])
         self.steps[key].update(state=state, detail=detail,fraction=1.,retry=False)
-        warnings = metrics.get("measurement_retries", {}).get(key)
+        warnings = stage_warnings(metrics,key)
         if warnings and state not in ("skipped","rejected","inconclusive"):
             self.steps[key]["warnings"] = list(warnings)
         self.fraction = 1.0

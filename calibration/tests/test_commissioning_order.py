@@ -12,7 +12,7 @@ from output_returns import compare_positions, feedback_goal, local_regression, s
 
 def samples(error, effort=35):
     window=dict(samples=20,at_limit=0,reversals=0,minimum=effort,maximum=effort)
-    return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort,settled=True,quiet_ms=180.,
+    return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort,peak_pwm=effort,settled=True,quiet_ms=180.,
                       tracking=dict(method="r67_common_positions_v1",from_counts=112 if side=="above" else 88,frame=dict(zero_counts=0),
                                     to_counts=100,outside_section=True,start_error=0,
                                     points=[dict(planned=101 if side=="above" else 99,elapsed_min_ms=0,elapsed_max_ms=10)],
@@ -73,6 +73,32 @@ class OrderedCommissioningTests(unittest.TestCase):
         self.assertIn("final-window position error",local_regression(runs,100))
         runs["candidate"]=[samples(0,39),samples(0,38)]
         self.assertIn("RMS drive",local_regression(runs,100))
+        warnings=[]
+        self.assertFalse(local_regression(runs,100,effort_warnings=warnings))
+        self.assertEqual(warnings[0]["baseline_pwm"],[35,35])
+        self.assertEqual(warnings[0]["candidate_pwm"],[39,38])
+        self.assertIn("3.90%",warnings[0]["reason"])
+
+    def test_output_independent_benefit_cannot_override_unsafe_or_unknown_returns(self):
+        for problem in ("missing","hunting","pinned","unsettled","peak","cap","tracking"):
+            for profile in ("active","candidate"):
+                if profile=="active" and problem=="tracking":
+                    continue
+                with self.subTest(problem=problem,profile=profile):
+                    runs=dict(active=[samples(0),samples(0)],candidate=[samples(0,40),samples(0,40)])
+                    endpoint=runs[profile][1]["below"]
+                    effort=endpoint["terminal_effort"]["departure"]
+                    if problem=="missing":del endpoint["terminal_effort"]["departure"]
+                    if problem=="hunting":effort["state"]="hunting"
+                    if problem=="pinned":
+                        for w in effort["windows"]:
+                            w.update(at_limit=w["samples"],minimum=120,maximum=120)
+                    if problem=="unsettled":endpoint.update(settled=False,quiet_ms=125.)
+                    if problem=="peak":endpoint["peak_pwm"]=121
+                    if problem=="cap":effort["limit_pwm"]=100
+                    if problem=="tracking":
+                        for pair in runs[profile]:pair["below"]["mean_abs_counts"]=2
+                    self.assertTrue(local_regression(runs,100,effort_warnings=[]))
 
     def test_a_short_quiet_window_can_never_win_the_output_map_or_settled_gap_trial(self):
         runs=dict(active=[samples(4),samples(4)],candidate=[samples(0),samples(0)])
@@ -124,16 +150,35 @@ class OrderedCommissioningTests(unittest.TestCase):
 
     def test_completed_and_interrupted_map_checks_preserve_the_original_window(self):
         with tempfile.TemporaryDirectory() as folder:
-            run=SimpleNamespace(guide=True, fixture="bare", args=dict(full_turn_output=True),
-                directory=Path(folder), metrics=dict(output_correction={}), center=1200, lo=1168, hi=1232, radius=32)
+            scores={side:dict(active_deg=.09,candidate_deg=.02) for side in ("ascending","descending")}
+            run=SimpleNamespace(guide=True,fixture="bare",args=dict(full_turn_output=True),
+                directory=Path(folder),metrics=dict(output_correction=dict(scores=scores,travel_improves_both=True)),
+                center=1200,lo=1168,hi=1232,radius=32)
             def matched(*args):
-                pair={side:dict(final_counts=run.center,mean_abs_counts=3,rms_pwm=25,settled=True,quiet_ms=180.) for side in ("above","below")}
-                return dict(active=[pair,pair],candidate=[pair,pair])
+                runs=dict(active=[samples(0,25),samples(0,25)],candidate=[samples(0,28),samples(0,29)])
+                for name,pairs in runs.items():
+                    for pair in pairs:
+                        for side,point in pair.items():
+                            point["final_counts"]=run.center+(side=="above" and name=="candidate")
+                return runs
             run.matched_returns=matched
+            with patch("output_returns.visit") as visit:
+                run.metrics["output_correction"]["scores"]["descending"]["candidate_deg"]=.10
+                self.assertFalse(compare_positions(run))
+                visit.assert_not_called()
+                run.metrics["output_correction"]["scores"]["descending"]["candidate_deg"]=.02
             with patch("output_returns.visit") as visit:
                 self.assertTrue(compare_positions(run))
                 self.assertEqual([c.args[1] for c in visit.call_args_list],[1200,2224,3248,176,1200])
             self.assertEqual(len(run.metrics["output_return_positions"]),4)
+            import json
+            archive=json.loads((run.directory/"output-return-positions.json").read_text())
+            self.assertEqual(len(run.metrics["map_effort_warnings"]["output_map"]),8)
+            self.assertEqual(archive[0]["effort_warnings"][0]["limit_pwm"],120)
+            run.args["return_gap_target_deg"]=.05
+            with patch("output_returns.visit"):
+                self.assertFalse(compare_positions(run))
+            self.assertIn("return gap",run.metrics["profile_decision"])
             run.matched_returns=Mock(side_effect=ValueError("Encoder stopped"))
             with patch("output_returns.visit"),self.assertRaisesRegex(ValueError,"Encoder stopped"):
                 compare_positions(run)

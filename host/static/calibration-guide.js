@@ -61,14 +61,18 @@ const CalibrationGuide = (() => {
     return statuses[step.retry && step.state==='running'?'retry':step.state] || ['·',step.state || 'Waiting','gray'];
   }
   function renderStageReport(step) {
-    const warnings=(step.warnings || []).filter(w=>w && w.reason && w.recovery);
+    const warnings=(step.warnings || []).filter(w=>w?.reason);
     const pane=el('wizard-warnings'),list=el('wizard-warning-list'),warningKey=JSON.stringify(warnings);
     pane.hidden=!warnings.length;
     if (list.dataset.key!==warningKey) {
       list.dataset.key=warningKey;
       list.replaceChildren(...warnings.map(w=>{
-        const li=document.createElement('li'),why=document.createElement('strong'),recovery=document.createElement('span');
-        why.textContent=w.reason;recovery.textContent=w.recovery;li.append(why,recovery);return li;
+        const li=document.createElement('li'),why=document.createElement('strong');
+        why.textContent=w.reason;li.append(why);
+        if (w.recovery) {
+          const recovery=document.createElement('span');recovery.textContent=w.recovery;li.append(recovery);
+        }
+        return li;
       }));
     }
     const report=step.trial_report, panel=el('wizard-trials');

@@ -946,15 +946,17 @@ class Run:
                 endpoint.update(settled=all(s["settled"] for s in stops),
                                 quiet_ms=min(s["quiet_ms"] for s in stops),
                                 settling_legs=dict(departure=stops[0],return_to_target=stops[1]))
-            if scoring_stage in TRACKING_STAGES:
+            if scoring_stage in TRACKING_STAGES or scoring_stage=="output" or (
+                    getattr(self,"stage","")=="output_map" and label.startswith("compare-")):
                 from controller_evidence import terminal_effort
-                from controller_tracking import coordinate_frame,tracking
                 limit=min(self.cap,reference[5]*10) if reference[1] else self.cap
                 departure=self.center+(-a if side=="below" else a)
                 departure_angles=[corrected_native(reference if use_map else None,s,self.output_zero) for s in legs[n-1]]
                 endpoint["terminal_effort"]={
                     "departure":terminal_effort(legs[n-1],limit,departure,angles=departure_angles),
                     "return":terminal_effort(rows,limit,self.center,angles=native)}
+            if scoring_stage in TRACKING_STAGES:
+                from controller_tracking import coordinate_frame,tracking
                 try:
                     frame=coordinate_frame(self.output_zero,reference[272:400] if use_map else None)
                     endpoint["tracking"]=tracking(rows[-1]["planner_reads"],rows,native,self.center,departure,frame)

@@ -56,21 +56,53 @@ def feedback_goal(runs,target,settling=None):
                 (gaps["candidate"]<=target or (baseline_settled and gaps["candidate"]<gaps["active"])))
 
 
-def local_regression(runs, center, settling=None):
+def local_regression(runs, center, settling=None, *, effort_warnings=None):
     """Two independent candidate results must both exceed both baseline repeats."""
     settling=settling_evidence(runs) if settling is None else settling
     if settling['reason']:
         return settling['reason']
+    from controller_evidence import assess
+    limits=set()
+    for name in ("active","candidate"):
+        health=assess(runs[name])
+        if health["state"]!="clear":
+            return f"{name.title()} profile. {health['reason']}"
+        for pair in runs[name]:
+            for side,endpoint in pair.items():
+                for leg in ("departure","return"):
+                    effort=endpoint["terminal_effort"][leg]
+                    limits.add(effort["limit_pwm"])
+                    if all(w["at_limit"]*2>=w["samples"] for w in effort["windows"]):
+                        return (f"{name.title()} profile from {side}: the drive reached its ceiling in "
+                                f"both terminal windows of the {leg}.")
+                peak=endpoint.get("peak_pwm")
+                if type(peak) is not int or not 0<=peak<=endpoint["terminal_effort"]["return"]["limit_pwm"]:
+                    return f"{name.title()} return from {side} lacks a measured peak within the drive limit."
+    if len(limits)!=1:
+        return "The two profiles were tested at different drive limits."
+    limit=limits.pop()
     for side in ("above", "below"):
         for field, quantum, description in (("final_counts", 1, "final-window position error"),
                                            ("mean_abs_counts", 1, "tracking error"),
                                            ("rms_pwm", 1, "RMS drive")):
-            def measured(pair):
-                value = pair[side][field]
-                return abs(value - center) if field == "final_counts" else value
-            active = [measured(pair) for pair in runs["active"]]
-            candidate = [measured(pair) for pair in runs["candidate"]]
+            values=[pair[side].get(field) for pair in (*runs["active"],*runs["candidate"])]
+            if any(type(v) not in (float,int) or not math.isfinite(v) for v in values):
+                return f"Missing {description} evidence on the return from {side}."
+            if field=="final_counts":
+                values=[abs(v-center) for v in values]
+            elif min(values)<0 or (field=="rms_pwm" and max(values)>limit+1e-8):
+                return f"Invalid {description} on the return from {side}."
+            active,candidate=values[:2],values[2:]
             if min(candidate) > max(active) + quantum:
+                if field=="rms_pwm" and effort_warnings is not None:
+                    def percent(pair):
+                        return " and ".join(f"{v/10:.2f}%" for v in pair)
+                    effort_warnings.append(dict(side=side,metric="return_rms",target_counts=center,
+                        baseline_pwm=active,candidate_pwm=candidate,limit_pwm=limit,
+                        envelope_upper_pwm=max(active),allowance_pwm=quantum,
+                        reason=(f"At {center*360/4096:.2f}°, returns from {side} used {percent(candidate)} RMS PWM "
+                                f"with the map and {percent(active)} with the active profile. The limit was {limit/10:g}%.")))
+                    continue
                 return f"Both returns from {side} increased {description} beyond the baseline range."
     return ""
 
@@ -132,10 +164,19 @@ def compare_positions(run):
     unloaded=(run.fixture=="constant_torque" and run.metrics.get("loaded_output",{}).get("load_removed") is True)
     if not run.guide or (run.fixture!="bare" and not unloaded) or run.args.get("full_turn_output") is not True:
         raise ValueError("Four-position testing requires verified full-turn clearance.")
+    fit=run.metrics["output_correction"]
+    scores=fit.get("scores",{})
+    def improved(side):
+        before,after=(scores.get(side,{}).get(k) for k in ("active_deg","candidate_deg"))
+        return all(type(v) in (float,int) and math.isfinite(v) for v in (before,after)) and 0<=after<before
+    if fit.get("travel_improves_both") is not True or not all(improved(side) for side in ("ascending","descending")):
+        run.metrics["profile_decision"]="No independently measured full-turn improvement in both directions."
+        return False
     center, lo, hi = run.center, run.lo, run.hi
     targets = [min(4095-run.radius, max(run.radius, (center + offset) % 4096))
                for offset in (0, 1024, 2048, 3072)]
     results = run.metrics["output_return_positions"] = []
+    warnings=run.metrics.setdefault("map_effort_warnings",{})["output_map"]=[]
     local = run.metrics["output_correction"]["local_returns"] = dict(state="incomplete", targets=targets)
     try:
         for index, target in enumerate(targets):
@@ -143,8 +184,19 @@ def compare_positions(run):
             run.center, run.lo, run.hi = target, target-run.radius, target+run.radius
             runs = run.matched_returns(f"output-{target}", index*4, 16)
             settling=settling_evidence(runs)
-            reason = local_regression(runs, target, settling)
-            results.append(dict(center_counts=target, comparison=runs, settling=settling, accepted=not reason, reason=reason))
+            target_warnings=[]
+            reason=local_regression(runs,target,settling,effort_warnings=target_warnings)
+            gap=None
+            if run.args.get("return_gap_target_deg") is not None:
+                gap=feedback_goal(runs,run.args["return_gap_target_deg"],settling)
+                if not reason and not gap["qualified"]:
+                    reason=(f"The proposed return gap of {gap['candidate_deg']:.4f}° exceeded the requested "
+                            f"{gap['target_deg']:g}° without improving the active profile's gap.")
+            warnings.extend(target_warnings)
+            results.append(dict(center_counts=target, comparison=runs, settling=settling, accepted=not reason,
+                                reason=reason, effort_warnings=target_warnings))
+            if gap is not None:
+                results[-1]["feedback_goal"]=gap
             _save(run.directory / "output-return-positions.json", results)
         visit(run, center)
     finally:
@@ -154,7 +206,7 @@ def compare_positions(run):
              for name in ("active","candidate")}
     failure = next((entry for entry in results if not entry["accepted"]), None)
     decision = (f"At {failure['center_counts']*360/4096:.2f}°, {failure['reason']}" if failure else
-                "No repeatable local regression at four targets on matched returns.")
+                "Both full-turn directions improved. Matched returns at all four targets settled without a repeatable accuracy loss.")
     all_settled=all(entry['settling'][name]['settled']==4 for entry in results for name in ('active','candidate'))
     local.update(state="rejected" if failure else "passed", reason=decision, peak_fixed_time_error_counts=worst,
                  all_returns_settled=all_settled)

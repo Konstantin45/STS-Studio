@@ -877,10 +877,10 @@ class WorkflowTests(unittest.TestCase):
         proposed[7]|=4
         proposed[272:400]=bytes([1])*128
         run.staged_payload=bytes(proposed)
-        run.center,run.amplitude,run.output_zero=1000,12,85
+        run.center,run.amplitude,run.output_zero,run.cap=1000,12,85,120
         def legs(origin_shift):
-            samples=[dict(tick=i*60_000,output_tick=(i*60_000-900)&0xffffffff,applied_pwm=3,native=1001+origin_shift,output_raw=1086)
-                     for i in range(15)]
+            samples=[dict(tick=i*60_000,output_tick=(i*60_000-900)&0xffffffff,applied_pwm=3,pwm_tick=0,pwm_seq=1,
+                          native=1001+origin_shift,output_raw=1086) for i in range(24)]
             return [samples]*4
         with patch.object(run,"sweep",side_effect=[legs(0),legs(1)]):
             a=run.returns("compare-1-active")
@@ -888,6 +888,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(a,b)
         self.assertAlmostEqual(a["above"]["mean_abs_counts"],.75)
         self.assertEqual(a["above"]["raw_final_counts"],1001)
+        for side in ("above","below"):
+            self.assertEqual({k:v["state"] for k,v in a[side]["terminal_effort"].items()},
+                             {"departure":"clear","return":"clear"})
         self.assertEqual(run.metrics["center_map_change_counts"],.25)
 
     def test_gain_candidate_holds_caps_and_requires_live_gain_and_feature_readback(self):

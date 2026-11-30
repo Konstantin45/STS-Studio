@@ -1,5 +1,5 @@
 """Small stage-specific observations from live measurements or verified run archives."""
-from guided_calibration import STAGES, PRECISION_STAGES, description
+from guided_calibration import STAGES, PRECISION_STAGES, description, stage_warnings
 from wizard_tasks import measured, observations, return_pairs
 from wizard_trials import stage_report
 
@@ -344,9 +344,10 @@ def individual(stage,metrics,*,archived=False):
     keys=["preflight",*keys,"verify"]
     evidence={s["id"]:s for s in attach([dict(id=key) for key in keys],metrics,
                                         archived=archived,expand_legacy=False)}
-    for key,warnings in metrics.get("measurement_retries",{}).items():
-        if key in evidence and warnings:
-            evidence[key]["warnings"]=list(warnings)
+    for key,step in evidence.items():
+        warnings=stage_warnings(metrics,key)
+        if warnings:
+            step["warnings"]=warnings
     data={key:metrics[key] for key in ("device_readback","profile_decision") if key in metrics}
     if metrics.get("drive_range"): data["drive_range"]={"state":metrics["drive_range"].get("state")}
     comparison=metrics.get("comparison") or {}
