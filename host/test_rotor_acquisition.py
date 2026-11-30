@@ -87,7 +87,7 @@ class RotorAcquisitionTests(unittest.TestCase):
             watch.observe(row)
         self.assertGreaterEqual(proof["checked_windows"],3)
         with self.assertRaisesRegex(ValueError,"coverage"):
-            watch.observe(dict(rows[-1],tick=rows[-1]["tick"]+200000))
+            watch.observe(dict(rows[-1],tick=rows[-1]["tick"]+550000))
 
     def test_motor_only_capture_previews_new_velocity_reference_for_qualified_build_and_restores_schema2(self):
         self.setup_run()
@@ -133,9 +133,10 @@ class RotorAcquisitionTests(unittest.TestCase):
         a=dict(tick=3343403759,native=3716,rotor=2889066,pwm_tick=3343336105,pwm_seq=231280,applied_pwm=37)
         b=dict(a,tick=3343590732,rotor=2889067,pwm_tick=3343510105,pwm_seq=231281,applied_pwm=38)
         watch.observe(a)
-        with self.assertRaises(capture.RotorMonitoringGap) as gap:
-            watch.observe(b)
-        self.assertAlmostEqual(gap.exception.proof["gap_ms"],31.1621667,places=5)
+        watch.observe(b)
+        self.assertAlmostEqual(proof["max_resolved_interval_ms"],31.1621667,places=5)
+        watch=capture.SweepDriveWatch(120,{})
+        watch.observe(a)
         watch.observe(dict(a,tick=a["tick"]+138694))
         watch.observe(b)
         for invalid in (b["tick"],b["tick"]-1):
@@ -156,6 +157,8 @@ class RotorAcquisitionTests(unittest.TestCase):
         def rest(guard,point,label,*,stage):
             self.assertEqual((stage,point["tick"],point["lease_native"]),("rotor",250000,510))
             point["released_stop"]=dict(window_ms=151)
+            return [dict(tick=300000,native=510,output_raw=510)]
+        run.lo,run.hi=480,520
         with patch.object(capture,"_referenced_move",side_effect=movement) as moves,patch.object(
                 capture,"verify_released_rest",side_effect=rest) as settle:
             capture.acquire(run,self.payload)
@@ -188,19 +191,90 @@ class RotorAcquisitionTests(unittest.TestCase):
                 capture._stop_after_gap(guard,"gap",gap)
         self.assertNotIn("released_stop",gap.proof)
 
-    def test_second_monitor_gap_on_same_leg_is_terminal_and_partial_rows_never_score(self):
+    def test_c22f_rotor_effort_and_interrupted_positioning_handoff(self):
+        # Last DS2 observations in the interrupted 2096 -> 2048 leg and
+        # its 2078 -> 2096 positioning leg, c22b8753. Phase/speed fitting
+        # sees only the newly completed 6-count/s recording.
+        keys=("tick","pwm_tick","pwm_seq","applied_pwm","rotor","native","output_raw")
+        record=[dict(zip(keys,v)) for v in [
+            (3604801959,3604742341,638926,-46,-2259158,2077,2163),
+            (3605000943,3604994341,638928,-48,-2259224,2077,2163)]]
+        position=[dict(zip(keys,v)) for v in [
+            (3628954842,3628805317,639294,19,-2233613,2095,2180),
+            (3629135756,3629021317,639295,18,-2233615,2095,2180)]]
+        watch=capture.SweepDriveWatch(120,{})
+        watch.observe(record[0])
+        with self.assertRaises(capture.RotorMonitoringGap):
+            watch.observe(record[1])
+        watch=capture.SweepDriveWatch(120,{})
+        for row in position:watch.observe(row)
+        self.assertEqual(watch.proof["resolved_intervals"],1)
+
+        self.setup_run()
+        self.run.output_zero,self.run.lo,self.run.center,self.run.hi,self.run.amplitude=85,1992,2048,2104,50
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=2078 if label.endswith("-reposition") else 2096,planner_observations=[])
+            if label in ("rotor-4-4","rotor-4-4-reposition"):
+                # Exercise recovery even when monitoring of the positioning
+                # interval is inconclusive (as it was under the archived policy).
+                a,b=record if label=="rotor-4-4" else position
+                exc=capture.RotorMonitoringGap(a,b,b["tick"]-a["tick"])
+                ref["drive_watch"]=dict(gap=exc.proof)
+                raise exc
+            if label=="rotor-4-4-recapture":
+                self.assertEqual(ref["recapture_start"],[2090,2102])
+                self.assertEqual((goal,speed),(2048,6))
+            return [dict(label=label)]
+        def rest(guard,point,label,*,stage):
+            pose=position[1] if label.endswith("-reposition") else record[1]
+            point["released_stop"]=dict(window_ms=194.9795 if label.endswith("-reposition") else 194.0017)
+            return [pose]
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(capture,"verify_released_rest",side_effect=rest):
+            capture.acquire(self.run,self.payload)
+        aq=self.run.metrics["rotor_acquisition"]
+        event,=aq["attempts"][0]["positioning_gaps"]
+        self.assertEqual((event["state"],event["evidence"]["released_counts"]),("released_in_area",[2095,2095]))
+        self.assertEqual(aq["reference"]["rotor-4-4-reposition"]["state"],"incomplete")
+        self.assertEqual(aq["reference"]["rotor-4-4"]["recording"],"rotor-4-4-recapture")
+        sample_labels=[row["label"] for call in self.convert.call_args_list for leg in call.args[0] for row in leg]
+        self.assertEqual(sample_labels.count("rotor-4-4-recapture"),1)
+        self.assertNotIn("rotor-4-4",sample_labels)
+        self.assertFalse(any("reposition" in label for label in sample_labels))
+        self.assertEqual((aq["verified_segments"],self.live,self.tx),(8,self.payload,None))
+
+    def test_reposition_outside_area_retries_only_with_unchanged_errors_and_unchanged_target(self):
+        self.setup_run()
+        moved=[]
+        def movement(unit,guard,goal,speed,label,ref):
+            moved.append((label,goal,speed))
+            ref.update(origin=500,planner_observations=[])
+            if label=="rotor-1-1" or "-reposition" in label:
+                raise capture.RotorMonitoringGap(dict(tick=1000),dict(tick=311000,native=525,rotor=1000),310000)
+            return [dict(label=label)]
+        def rest(guard,point,label,*,stage):
+            point["released_stop"]=dict(window_ms=160)
+            return [dict(tick=1400000,native=525,output_raw=525)]
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(capture,"verify_released_rest",side_effect=rest),self.assertRaises(capture.RotorMonitoringGap):
+            capture.acquire(self.run,self.payload)
+        self.assertEqual(moved,[("rotor-1-1",515,6),("rotor-1-1-reposition",500,6),
+                                ("rotor-1-1-reposition-retry",500,6),("rotor-1-1-reposition-retry-2",500,6)])
+        self.convert.assert_not_called()
+        self.assertEqual((self.live,self.tx),(self.payload,None))
+
+    def test_two_replacements_exhaust_budget_and_partial_rows_never_score(self):
         self.setup_run()
         def move(unit,guard,goal,speed,label,ref):
             ref.update(origin=500,planner_observations=[])
-            if label.endswith("-reposition"):
+            if "-reposition" in label:
                 return [dict(label=label)]
             raise capture.RotorMonitoringGap(dict(tick=1000),dict(tick=191000,native=505,rotor=6500),190000)
         def rest(guard,point,label,*,stage):
             point["released_stop"]=dict(window_ms=155)
+            return [dict(tick=300000,native=505,output_raw=505)]
         with patch.object(capture,"_referenced_move",side_effect=move),patch.object(
                 capture,"verify_released_rest",side_effect=rest),self.assertRaises(capture.RotorMonitoringGap):
             capture.acquire(self.run,self.payload)
-        self.assertEqual(self.arm_count,3)
+        self.assertEqual(self.arm_count,3)  # Released in the legal start area following both gaps.
         self.assertEqual((self.live,self.run.tx),(self.payload,None))
         self.assertNotIn("measurement_retries",self.run.metrics)
         self.convert.assert_not_called()
@@ -231,7 +305,7 @@ class RotorAcquisitionTests(unittest.TestCase):
             fixture="bare", active=dict(uid=self.uid, payload_hex=self.payload.hex(), generation=12, loaded_output_sweep=capable),
             start_port=port, session=SimpleNamespace(serial=port, selected=3, lock=threading.RLock()),
             node=3, uid=self.uid, tx=None, cap=110, amplitude=15, center=500, lo=468, hi=532,
-            metrics={}, stop=threading.Event(),
+            metrics={}, stop=threading.Event(),output_zero=0,
             stream=object(), sensor_conf=Mock(return_value=0x120), check=Mock(), arm=Mock(), progress=Mock(), sweep=Mock())
         self.run.directory=Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.preview_count = self.arm_count = self.moves = 0
@@ -338,7 +412,7 @@ class RotorAcquisitionTests(unittest.TestCase):
                     raw[4]=raw[11]=1
                     return bytes(raw)
                 self.fail(f"Unexpected rotor speed reference {a:#x}/{n}")
-            yield SimpleNamespace(move=move,release=Mock(),origin=504,token=41,seq=1,read=read,last_renewal=time.monotonic(),
+            yield SimpleNamespace(run=run,move=move,release=Mock(),origin=504,token=41,seq=1,read=read,last_renewal=time.monotonic(),
                                   errors={"motor_errors": self.sensor_errors, "output_errors": 0})
         finally:
             self.preview, self.live = False, self.payload

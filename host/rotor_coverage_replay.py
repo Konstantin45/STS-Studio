@@ -113,20 +113,27 @@ def verified_series(result, experiment, active, parts):
     labels = [f"{sweep}-{leg}" for _,_,sweep in sweep_labels(acquisition,prefix) for leg in (1,2,3,4)]
     recordings={}
     recaptures=attempts[0].get("leg_recaptures",[])
-    if len(recaptures)>2 or len({r.get("leg") for r in recaptures})!=len(recaptures):
+    if len(recaptures)>2 or any(r.get("leg") not in labels for r in recaptures):
         raise ValueError("The rotor recapture budget or independent leg order is invalid.")
     parts=list(parts)
     part_labels=[label for label,_ in parts]
     for label in labels:
         ref=acquisition.get("reference",{}).get(label,{})
         recording=ref.get("recording",label)
-        if recording!=label:
-            recovered=[r for r in recaptures if r.get("leg")==label and r.get("state")=="captured"
-                       and r.get("recording")==recording and r.get("evidence",{}).get("released_stop",{}).get("window_ms",0)>=150]
-            if (recording!=label+"-recapture" or len(recovered)!=1 or ref.get("state")!="captured"
-                    or part_labels.count(label)!=1 or part_labels.count(recording)!=1
-                    or part_labels.index(label)>=part_labels.index(recording)):
+        history=[r for r in recaptures if r["leg"]==label]
+        previous=label
+        for number,event in enumerate(history,1):
+            replacement=label+("-recapture" if number==1 else "-recapture-2")
+            if (event.get("interrupted_recording",label)!=previous or event.get("recording")!=replacement
+                    or event.get("state")!=("captured" if number==len(history) else "interrupted")
+                    or (number>1 and (type(event.get("start")) is not int or event["start"]!=history[0].get("start")))
+                    or event.get("evidence",{}).get("released_stop",{}).get("window_ms",0)<150
+                    or part_labels.count(previous)!=1 or part_labels.count(replacement)!=1
+                    or part_labels.index(previous)>=part_labels.index(replacement)):
                 raise ValueError("The repeated rotor recording lacks its verified release and complete replacement.")
+            previous=replacement
+        if recording!=previous or (history and ref.get("state")!="captured"):
+            raise ValueError("The repeated rotor recording lacks its verified release and complete replacement.")
         recordings[recording]=label
     chosen = [(recordings[label],rows) for label,rows in parts if label in recordings]
     if [label for label,_ in chosen] != labels or any(len(rows)<2 for _,rows in chosen):

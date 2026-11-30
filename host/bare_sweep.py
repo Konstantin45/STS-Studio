@@ -11,6 +11,7 @@ from loaded_output_sweep import LoadedOutputSweep, MOTOR_TICKS_PER_OUTPUT_COUNT
 
 
 def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_limit=2, initial=(), observe=None, stage="encoders"):
+    from released_condition import resolved_rest_gap
     status=guard.release_receipt if pulse_status is None else pulse_status
     reason=1 if pulse_status is None else 2
     if (not status or len(status)!=32 or status[:4]!=b"SM\1\0" or struct.unpack_from("<IH",status,4)!=(guard.token,guard.seq)
@@ -19,10 +20,10 @@ def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_lim
     motor_limit=start_noise_limit(guard.run.metrics)
     proof=endpoint["released_stop"]=dict(motor_rest_limit=motor_limit,coast_output_limit=coast_limit,
                                          coast_motor_limit=coast_limit*MOTOR_TICKS_PER_OUTPUT_COUNT)
-    deadline=time.monotonic()+1
+    deadline=time.monotonic()+3
     tail=[]
     pwm=None
-    last_ticks=None
+    previous=None
     stop=int.from_bytes(status[24:28],"little")
     bracket=(endpoint["tick"]+endpoint["bracket_ticks"])&device.MASK if pulse_status is None else stop
     proof.update(stop_tick=stop,arrival_tick=bracket,token=guard.token,sequence=guard.seq,rest_window_restarts=0)
@@ -35,9 +36,9 @@ def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_lim
         if row is None:row=guard.sample(label+"-release","",0)
         if observe is not None:observe(guard,row)
         elapsed=delta(row["tick"],stop)
-        if not 0<=elapsed<=device.TICK_HZ:
+        if not 0<=elapsed<=3*device.TICK_HZ:
             break
-        if last_ticks is None:
+        if previous is None:
             proof["stop_to_first_sample_ms"]=elapsed/6000
             if elapsed>300_000:
                 raise ValueError("The bare-shaft stop was not observed within 50 ms of release.")
@@ -48,15 +49,19 @@ def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_lim
         if (delta(row["tick"],bracket)<=0 or
                 any(not 0<=delta(row["tick"],axis)<=60_000 for axis in ticks)):
             raise ValueError("Stale encoder observation after releasing the bare-shaft leg.")
-        if last_ticks is not None:
-            gaps=[delta(t,p) for t,p in zip(ticks,last_ticks)]
+        if previous is not None:
+            gaps=[delta(t,previous[key]) for t,key in zip(ticks,("motor_tick","output_tick"))]
             if min(gaps)<0:
                 raise ValueError("Encoder clock reversed after releasing the bare-shaft leg.")
             proof["max_sample_gap_ms"]=max(proof.get("max_sample_gap_ms",0),max(gaps)/6000)
             if max(gaps)>90_000:
-                tail.clear()
-                proof["rest_window_restarts"]+=1
-        last_ticks=ticks
+                if resolved_rest_gap(previous,row):
+                    proof["resolved_intervals"]=proof.get("resolved_intervals",0)+1
+                else:
+                    tail.clear()
+                    proof["rest_window_restarts"]+=1
+                    proof["max_unresolved_gap_ms"]=max(proof.get("max_unresolved_gap_ms",0),max(gaps)/6000)
+        previous=row
         output_travel=abs(row["native"]-endpoint["lease_native"])
         motor_travel=abs(delta(row["rotor"],endpoint["motor_ticks"]))
         proof.update(peak_coast_output=max(output_travel,proof.get("peak_coast_output",0)),
@@ -83,10 +88,10 @@ def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_lim
             proof["stop_to_rest_ms"]=elapsed/6000
             if proof["rest_window_restarts"]:
                 record_recovery(guard.run.metrics,stage,
-                    f"{label}: the largest encoder sample gap after release was {proof['max_sample_gap_ms']:.1f} ms (limit 15 ms).",
+                    f"{label}: an encoder interval of {proof['max_unresolved_gap_ms']:.1f} ms lacked continuous released observations.",
                     f"A fresh {duration/6000:.0f} ms window confirmed both shafts at rest with torque off.")
             return tail
-    raise ValueError("Both released shafts did not demonstrate 150 ms of rest within one second.")
+    raise ValueError("Both released shafts did not demonstrate 150 ms of rest within three seconds.")
 
 
 class BareSweep(LoadedOutputSweep):

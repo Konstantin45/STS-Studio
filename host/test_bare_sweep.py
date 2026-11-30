@@ -88,8 +88,8 @@ class BareSweepTests(unittest.TestCase):
             clock[0]+=.008
             index=round(clock[0]/.008)
             t=stop+int(clock[0]*6_000_000)+(400000 if case=="late" else 0)
-            if case=="gap" and index>8: t+=96_000
-            if case=="device_deadline" and index>3: t+=5_700_000
+            if case in ("gap","long_gap") and index>8: t+=96_000 if case=="gap" else 300_000
+            if case=="device_deadline" and index>3: t+=18_000_000
             native=1673+int(index%2==0)
             rotor=185511+min(index*25,175)
             if case=="drift": rotor=185511+10*index
@@ -97,6 +97,8 @@ class BareSweepTests(unittest.TestCase):
             if case=="shaft": rotor=190000
             return dict(tick=t&wrap,motor_tick=(t-100)&wrap,
                         output_tick=(t-(61000 if case=="stale" else 250))&wrap,native=native,rotor=rotor,
+                        output_raw=native,motor_raw=rotor%16384,motor_sample_count=(t-stop)//3000,
+                        output_sample_count=(t-stop)//6000,motor_errors=0,output_errors=0,
                         pwm_seq=7+int(case=="edge" and index>5),pwm_tick=stop,applied_pwm=int(case=="pwm"))
         self.guard.sample=Mock(side_effect=sample)
         with patch("bare_sweep.time.monotonic",side_effect=lambda:clock[0]):
@@ -119,9 +121,12 @@ class BareSweepTests(unittest.TestCase):
         self.assertNotIn("measurement_retries",self.guard.run.metrics)
         self.guard.stage="output_map"
         self.run_release("gap")
+        self.assertEqual(self.guard.endpoint["released_stop"]["resolved_intervals"],1)
+        self.assertNotIn("measurement_retries",self.guard.run.metrics)
+        self.run_release("long_gap")
         warnings=self.guard.run.metrics["measurement_retries"]
         self.assertEqual(list(warnings),["output_map"])
-        self.assertIn("24.0 ms",warnings["output_map"][0]["reason"])
+        self.assertIn("58.0 ms",warnings["output_map"][0]["reason"])
         self.assertEqual(self.guard.endpoint["released_stop"]["output_span"],1)
 
     def test_released_native_and_raw_must_still_be_in_the_next_start_area(self):

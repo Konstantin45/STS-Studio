@@ -18,6 +18,8 @@ from guided_calibration import record_recovery
 SWEEP_SPEEDS = (24, 32, 40, 24)
 REFERENCE_SPEEDS = (6, 8, 10, 6)
 END_MARGIN = 6
+MAX_LEG_RECAPTURES = 2
+MAX_POSITION_RETRIES = 2
 
 
 def automatic_paths(native_limits):
@@ -64,7 +66,8 @@ def measurement_gains(run, capture, record):
 
 class RotorMonitoringGap(ValueError):
     def __init__(self,previous,current,gap):
-        super().__init__(f"Rotor drive monitoring lost its continuous 30 ms device-time coverage ({gap/6000:.3f} ms).")
+        super().__init__(f"Rotor drive monitoring lost PWM coverage for {gap/6000:.3f} ms. "
+                         "Intervals over 30 ms require a fully observed low-effort PWM history and at most 90 ms.")
         self.current=current
         self.proof=dict(previous_tick=previous["tick"],current_tick=current["tick"],gap_ms=gap/6000)
         if previous.get("host_read_end_ns") and current.get("host_read_start_ns") and current.get("host_read_end_ns"):
@@ -82,7 +85,7 @@ class SweepDriveWatch:
         self.proof.update(checked_windows=0,limit_pwm=limit)
 
     def observe(self,row):
-        from controller_evidence import terminal_effort
+        from controller_evidence import resolved_effort_gap, terminal_effort
         tick=row["tick"]
         if abs(row["applied_pwm"])>self.limit:
             raise ValueError("Motor-only rotor measurement exceeded the verified PWM limit.")
@@ -91,9 +94,13 @@ class SweepDriveWatch:
             if not 0<gap<1<<31:
                 raise ValueError("Rotor drive monitoring lost monotonic device time.")
             if gap>180_000:
-                exc=RotorMonitoringGap(self.rows[-1],row,gap)
-                self.proof["gap"]=exc.proof
-                raise exc
+                previous=self.rows[-1]
+                if not resolved_effort_gap(previous,row,self.limit):
+                    exc=RotorMonitoringGap(previous,row,gap)
+                    self.proof["gap"]=exc.proof
+                    raise exc
+                self.proof["resolved_intervals"]=self.proof.get("resolved_intervals",0)+1
+                self.proof["max_resolved_interval_ms"]=max(self.proof.get("max_resolved_interval_ms",0),gap/6000)
         self.rows.append(row)
         while ((tick-self.rows[0]["tick"])&device.MASK)>1_380_000:
             self.rows.pop(0)
@@ -184,6 +191,10 @@ def _referenced_move(run, guard, goal, speed, label, reference):
                                  "does not fit the 12 s motion lease.")
             if planner_only:
                 return  # This DS2 precedes MOVE and cannot bracket a moving trajectory.
+        if reference.get("positioning_only"):
+            # The guarded endpoint reads R67 directly. A positioning leg
+            # contributes no trajectory references or samples to the rotor fit.
+            return
         if pending is not None:
             destination,before,value=pending
             destination.append([before,value,tick])
@@ -274,12 +285,16 @@ def _stop_after_gap(guard,leg,exc):
     guard.release()
     row=exc.current
     endpoint=dict(tick=row["tick"],bracket_ticks=0,lease_native=row["native"],motor_ticks=row["rotor"])
-    verify_released_rest(guard,endpoint,leg,stage="rotor")
-    exc.proof.update(released_stop=endpoint["released_stop"],encoder_errors=dict(guard.errors))
+    tail=verify_released_rest(guard,endpoint,leg,stage="rotor")
+    # The next lease uses a new native anchor. Require both the stopped
+    # lease's coordinates and the persistent output zero to fit its start area.
+    positions=[r["native"] for r in tail]+[(r["output_raw"]-guard.run.output_zero)%4096 for r in tail]
+    exc.proof.update(released_stop=endpoint["released_stop"],encoder_errors=dict(guard.errors),
+                     released_counts=[min(positions),max(positions)],released_tick=tail[-1]["tick"])
 
 
-def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, recenter=False, leg_index=None,
-          retry_start=None, reposition=None):
+def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, leg_index=None,
+          retry_start=None, reposition=None, recapture_number=1):
     with run.session.lock:
         run.check()
         port = _port(run)
@@ -287,18 +302,17 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
             receipt = profiles.preview_candidate(port, run.node, run.tx)
             if receipt != dict(crc32=zlib.crc32(capture_profile), generation=run.active["generation"]):
                 raise ValueError("Rotor capture preview did not match its verified profile and generation")
-    reference=None
     leg=label
     if reposition is not None:
         reference=dict(goal=reposition,speed=speed,observations=[],positioning_only=True)
-    elif not recenter:
+    else:
         amplitude = -run.amplitude if reverse else run.amplitude
         delta=(amplitude,0,-amplitude,0)[leg_index]
         leg=f"{label}-{leg_index+1}"
         reference=dict(goal=run.center+delta,speed=speed,observations=[])
         if retry_start is not None:
-            reference["recording"]=leg+"-recapture"
-    physical=reference.get("recording",leg) if reference else leg
+            reference["recording"]=leg+("-recapture" if recapture_number==1 else f"-recapture-{recapture_number}")
+    physical=reference.get("recording",leg)
     motion=BareSweep(run,run.stream)
     motion.capture_profile=capture_profile
     with _archive_partial(run,leg,reference), motion as guard:
@@ -310,7 +324,7 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
         # leases even if the new lease started after the bus had already recovered.
         if expected_errors is not None:
             guard.errors = expected_errors
-        goal=run.center if recenter else reference["goal"]
+        goal=reference["goal"]
         # The original guard already includes this clearance beyond the measured
         # amplitude; preserve it for the next start instead of retuning holding accuracy.
         margin=min(run.center-run.amplitude-run.lo,run.hi-run.center-run.amplitude)
@@ -319,11 +333,7 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
         guard.next_start=max(run.lo,goal-margin),min(run.hi,goal+margin)
         if retry_start is not None:
             reference["recapture_start"]=[max(run.lo,retry_start-margin),min(run.hi,retry_start+margin)]
-        guard.record_rotor=not recenter and reposition is None
-        if recenter:
-            if guard.origin != run.center:
-                guard.move(run.center, speed, label, settling_extension_s=.5)
-            return [], guard.errors
+        guard.record_rotor=reposition is None
         if reposition is not None and guard.origin==reposition:
             row=guard.sample(physical+"-stationary","",0)
             guard.release()
@@ -456,26 +466,56 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                 continuity = dict(tick=recovered["tick"], encoder_errors=counters)
 
         previous_errors = continuity["encoder_errors"] if continuity else None
+        shifted=record.get("recording_geometry",{}).get("shifted",False)
+        def position(goal,label,speed=max(REFERENCE_SPEEDS),reverse=False):
+            nonlocal previous_errors
+            margin=min(run.center-run.amplitude-run.lo,run.hi-run.center-run.amplitude)
+            low,high=max(run.lo,goal-margin),min(run.hi,goal+margin)
+            physical=label
+            extra=0
+            while True:
+                with run.session.lock:
+                    _released(run,old)
+                try:
+                    _,errors=_legs(run,speed,reverse,physical,capture,
+                                   expected_errors=previous_errors,reposition=goal)
+                except RotorMonitoringGap as gap:
+                    proof=gap.proof
+                    if "released_counts" not in proof or "released_stop" not in proof:
+                        raise
+                    with run.session.lock:
+                        _released(run,old)
+                    errors=proof["encoder_errors"]
+                    if previous_errors is not None and errors!=previous_errors:
+                        raise ValueError("Encoder error counters changed during interrupted rotor positioning.") from gap
+                    previous_errors=errors
+                    points=proof["released_counts"]
+                    event=dict(recording=physical,goal=goal,accepted_counts=[low,high],evidence=proof,reason=str(gap))
+                    repairs=attempt.setdefault("positioning_gaps",[])
+                    repairs.append(event)
+                    if low<=points[0]<=points[1]<=high:
+                        event["state"]="released_in_area"
+                        record_recovery(run.metrics,"rotor",gap,f"Both released shafts settled inside the start area for {label}.")
+                        return
+                    if sum(r.get("state")=="retry_started" for r in repairs)>=MAX_POSITION_RETRIES:
+                        event["state"]="outside_start_area"
+                        raise
+                    event["state"]="retry_started"
+                    extra+=1
+                    physical=label+("-retry" if extra==1 else "-retry-2")
+                    continue
+                if previous_errors is not None and errors!=previous_errors:
+                    raise ValueError("Encoder error counters changed during rotor positioning.")
+                previous_errors=errors
+                with run.session.lock:
+                    _released(run,old)
+                if physical!=label:
+                    record_recovery(run.metrics,"rotor",event["reason"],f"Completed positioning in {physical}.")
+                return
         if prior_failure:
             with run.session.lock:
                 _confirm_sensor_continuity(run, continuity)
-            # An incomplete first series can leave the output at either endpoint.
-            # This positioning lease has its own tag and never contributes fit data.
-            _, errors = _legs(run, 24, False, prefix + "-recenter", capture, expected_errors=previous_errors, recenter=True)
-            if errors is not None and errors != previous_errors:
-                raise ValueError("Encoder acquisition errors changed before the trial-gain recording")
-        shifted=record.get("recording_geometry",{}).get("shifted",False)
-        def position(goal,label):
-            nonlocal previous_errors
-            with run.session.lock:
-                _released(run,old)
-            _,errors=_legs(run,max(REFERENCE_SPEEDS),False,label,capture,
-                          expected_errors=previous_errors,reposition=goal)
-            if previous_errors is not None and errors!=previous_errors:
-                raise ValueError("Encoder error counters changed during rotor positioning.")
-            previous_errors=errors
-            with run.session.lock:
-                _released(run,old)
+            position(run.center,prefix+"-recenter",24)
         if shifted:
             position(run.center,prefix+"-recording-center")
         def record_legs(speed, reverse, label):
@@ -485,33 +525,48 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
             for n in range(4):
                 with run.session.lock:
                     _released(run,old)
-                try:
-                    part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,leg_index=n)
-                except RotorMonitoringGap as gap:
-                    leg=f"{label}-{n+1}"
-                    interrupted=record["reference"][leg]
-                    retries=attempt.setdefault("leg_recaptures",[])
-                    if (len(retries)>=2 or "released_stop" not in gap.proof or interrupted["state"]!="incomplete"):
-                        raise
-                    run.check()
-                    retry=dict(leg=leg,reason=str(gap),evidence=gap.proof,start=interrupted["origin"],state="incomplete")
-                    retries.append(retry)
-                    with run.session.lock:
-                        _released(run,old)
-                    previous_errors=gap.proof["encoder_errors"]
-                    _,position_errors=_legs(run,speed,reverse,leg+"-reposition",capture,
-                                            expected_errors=previous_errors,reposition=retry["start"])
-                    if position_errors!=previous_errors:
-                        raise ValueError("Encoder acquisition errors changed while preparing a rotor recapture.")
-                    with run.session.lock:
-                        _released(run,old)
-                    part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,
-                                      leg_index=n,retry_start=retry["start"])
-                    if errors!=previous_errors:
-                        raise ValueError("Encoder acquisition errors changed during the repeated rotor leg.")
-                    retry.update(state="captured",recording=leg+"-recapture")
-                    record_recovery(run.metrics,"rotor",gap,
-                                    f"Recorded {leg} again from its starting area after confirmed torque-off rest.")
+                leg=f"{label}-{n+1}"
+                replacement=None
+                options={}
+                while True:
+                    try:
+                        part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,leg_index=n,**options)
+                    except RotorMonitoringGap as gap:
+                        interrupted=record["reference"][leg]
+                        retries=attempt.setdefault("leg_recaptures",[])
+                        if (len(retries)>=MAX_LEG_RECAPTURES or "released_stop" not in gap.proof
+                                or interrupted["state"]!="incomplete"):
+                            raise
+                        run.check()
+                        with run.session.lock:
+                            _released(run,old)
+                        error_counts=gap.proof["encoder_errors"]
+                        if previous_errors is not None and error_counts!=previous_errors:
+                            raise ValueError("Encoder errors changed during an interrupted rotor leg.") from gap
+                        previous_errors=error_counts
+                        number=2 if replacement else 1
+                        start=replacement["start"] if replacement else interrupted["origin"]
+                        if replacement:
+                            replacement["state"]="interrupted"
+                        physical=leg+("-recapture" if number==1 else "-recapture-2")
+                        replacement=dict(leg=leg,start=start,recording=physical,interrupted_recording=interrupted.get("recording",leg),
+                                         state="incomplete",reason=str(gap),evidence=gap.proof)
+                        retries.append(replacement)
+                        margin=min(run.center-run.amplitude-run.lo,run.hi-run.center-run.amplitude)
+                        low,high=gap.proof["released_counts"]
+                        if max(run.lo,start-margin)<=low<=high<=min(run.hi,start+margin):
+                            replacement["positioning"]="already_in_start_area"
+                        else:
+                            position(start,leg+("-reposition" if number==1 else "-reposition-2"),speed,reverse)
+                        options=dict(retry_start=start,recapture_number=number)
+                        continue
+                    if replacement:
+                        if errors!=previous_errors:
+                            raise ValueError("Encoder acquisition errors changed during the repeated rotor leg.")
+                        replacement["state"]="captured"
+                        record_recovery(run.metrics,"rotor",replacement["reason"],
+                                        f"Recorded {leg} again from its starting area after confirmed torque-off rest.")
+                    break
                 with run.session.lock:
                     _released(run,old)
                 if previous_errors is not None and errors!=previous_errors:
