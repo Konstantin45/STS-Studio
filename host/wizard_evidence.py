@@ -74,7 +74,16 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             if initial:
                 label={"controller-active":"Installed gains","controller-candidate":"Trial gains"}.get(stage,"Before motion")
                 add(key,label,initial)
-    for name,sensor in metrics.get("encoder_health",{}).get("sensors",{}).items():
+    encoders=metrics.get("encoder_health",{})
+    if encoders.get("method")=="timed_direct_pwm":
+        pulses=[p for p in encoders.get("pulses",[]) if measured(p.get("applied_pwm"))]
+        if pulses:
+            levels=sorted({abs(p["applied_pwm"])/10 for p in pulses})
+            add("encoders","Direct drive",f"{len(pulses)} measured pulses at "+", ".join(f"{v:g}%" for v in levels)+" PWM")
+            stops=[p.get("released_stop",{}).get("window_ms") for p in pulses]
+            if all(measured(ms) for ms in stops):
+                add("encoders","Shortest verified rest",f"{min(stops):.0f} ms with torque released")
+    for name,sensor in encoders.get("sensors",{}).items():
         if measured(sensor.get("stationary_span_counts")):
             detail=f"Rest span {sensor['stationary_span_counts']:g} counts"
             if type(sensor.get("errors_delta")) is int:
