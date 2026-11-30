@@ -88,9 +88,14 @@ def annotate(coverage,acquisition,diagnostic=None):
     elif report["turns"] and not report["qualified"]:
         reason=f"Measured {report['turns']} complete motor turns inside verified planner intervals. No consecutive pair was verified at the requested speed."
     elif missing:
-        reason="No motor phase had a qualifying measurement on "+", ".join(missing)+"."
+        reason=("No motor phase had a qualifying measurement on "+", ".join(missing)+". "
+                "Those directions lacked two consecutive motor turns with verified speed and usable phase samples.")
     else:
+        action="Repeat Rotor with the same clear shaft travel to measure the missing phases."
+        if coverage.get("folds") and not coverage["reason"].endswith(action):
+            coverage["reason"]+=" "+action
         return
+    reason+=" Repeat Rotor with the same clear shaft travel to collect complete measurement windows."
     coverage.setdefault("phase_coverage_reason",coverage.get("reason",""))
     coverage["reason"]=reason
 

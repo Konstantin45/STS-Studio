@@ -396,6 +396,7 @@ def rotor_reference_windows(observations, origin, goal, speed):
 
 ROTOR_SPEED_SELECTION = "motor_velocity_target_q4_steady_turns_v2"
 ROTOR_PLANNER_SELECTION = "native_planner_r67_steady_turns_v3"
+ROTOR_BOUNDED_TURNS = "bounded_motor_crossings_v1"
 ROTOR_PLANNER_SCHEDULE_LEGACY = "r67_only_25ms"
 ROTOR_PLANNER_SCHEDULE = "r67_only_25ms_bounded_runs_v2"
 ROTOR_PLANNER_BUILD = "ead7cff6a4358df6a3994c6085600332"  # 0.3.3 loads MOVE speed into the native planner.
@@ -470,7 +471,11 @@ def rotor_selected_windows(reference, leg, selection):
         command=rotor_command_windows(reference["observations"],int(np.sign(goal-origin)),speed)
     else:
         raise ValueError("Unrecognized rotor speed reference.")
-    windows,turns=rotor_steady_windows(leg,origin,goal,speed,command)
+    turn_method=reference.get("turn_period_method")
+    if turn_method not in (None,ROTOR_BOUNDED_TURNS):
+        raise ValueError("Unrecognized rotor turn-period evidence.")
+    windows,turns=rotor_steady_windows(leg,origin,goal,speed,command,
+                                     bounded_crossings=turn_method==ROTOR_BOUNDED_TURNS)
     return command,windows,turns
 
 
@@ -496,7 +501,7 @@ def rotor_command_windows(observations, direction, speed):
     return [[(base+a)&_TICK_MASK,(base+b)&_TICK_MASK] for a,b in segments if b>a]
 
 
-def rotor_steady_windows(leg, origin, goal, speed, command):
+def rotor_steady_windows(leg, origin, goal, speed, command, *, bounded_crossings=False):
     """Compare adjacent revolution means without censoring repeatable intra-turn speed ripple."""
     windows=[]
     turns=[]
@@ -510,7 +515,13 @@ def rotor_steady_windows(leg, origin, goal, speed, command):
     x=np.r_[0,np.cumsum(direction*((np.diff(raw)+2**31)%2**32-2**31))]
     native=np.array([int(row["native"]) for row in leg])
     central=(direction*(native-origin)>3)&(direction*(goal-native)>3)
-    resolved=np.r_[True,(np.diff(t)>0)&(np.diff(t)<=300_000)&(np.abs(np.diff(x))<=1024)]
+    resolved=np.r_[True,(np.diff(t)>0)&(np.diff(t)<=300_000)]
+    if bounded_crossings:
+        # A skipped local phase bin is unusable for PWM fitting, but need not
+        # erase a full-turn period whose crossing times are still bounded.
+        resolved &= np.array([motor_phase_matches(row) for row in leg])
+    else:
+        resolved &= np.r_[True,np.abs(np.diff(x))<=1024]
     for start,end in command:
         inside=((t+base-start)&_TICK_MASK)<=((end-start)&_TICK_MASK)
         selected=np.flatnonzero(inside&central&resolved)
@@ -528,15 +539,33 @@ def rotor_steady_windows(leg, origin, goal, speed, command):
                 continue
             crossings=np.searchsorted(peak,levels)
             edges=[float(clock[0])]
+            bounds=[(int(clock[0]),int(clock[0]))]
             for i,level in zip(crossings[1:],levels[1:]):
                 edges.append(clock[i-1]+(level-pos[i-1])*(clock[i]-clock[i-1])/(pos[i]-pos[i-1]))
+                bounds.append((int(clock[i] if pos[i]==level else clock[i-1]),int(clock[i])))
             rates=(6_000_000*16384/1380)/np.diff(edges)
-            good=(rates>=.8*speed)&(rates<=1.2*speed)
-            pairs=good[:-1]&good[1:]&(np.abs(np.diff(rates))<=.2*speed)
+            if bounded_crossings:
+                lower,upper=np.array(bounds).T
+                longest=upper[1:]-lower[:-1]
+                shortest=lower[1:]-upper[:-1]
+                slow=(6_000_000*16384/1380)/longest
+                fast=np.full(len(shortest),np.inf)
+                np.divide(6_000_000*16384/1380,shortest,out=fast,where=shortest>0)
+                good=(slow>=.8*speed)&(fast<=1.2*speed)
+                difference=np.maximum(fast[:-1]-slow[1:],fast[1:]-slow[:-1])
+            else:
+                good=(rates>=.8*speed)&(rates<=1.2*speed)
+                difference=np.abs(np.diff(rates))
+            pairs=good[:-1]&good[1:]&(difference<=.2*speed)
             kept=np.r_[False,pairs]|np.r_[pairs,False]
             for i,rate in enumerate(rates):
                 span=[(base+math.ceil(edges[i]))&_TICK_MASK,(base+math.floor(edges[i+1]))&_TICK_MASK]
-                turns.append(dict(ticks=span,mean_counts_s=float(rate),accepted=bool(kept[i])))
+                turn=dict(ticks=span,mean_counts_s=float(rate),accepted=bool(kept[i]))
+                if bounded_crossings:
+                    span=[(base+bounds[i][1])&_TICK_MASK,(base+bounds[i+1][0])&_TICK_MASK]
+                    turn.update(ticks=span,rate_bounds_counts_s=[float(slow[i]),float(fast[i]) if math.isfinite(fast[i]) else None],
+                        crossing_tick_bounds=[[(base+t)&_TICK_MASK for t in bounds[n]] for n in (i,i+1)])
+                turns.append(turn)
                 if kept[i]:
                     windows.append(span)
     return windows,turns

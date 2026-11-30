@@ -612,7 +612,7 @@ class RotorAcquisitionTests(unittest.TestCase):
                     def snap():
                         tick=(0xffff0000+6000*elapsed_ms)&0xffffffff
                         rotor=round(direction*1380*min(48,speed*elapsed_ms/1000))
-                        return dict(tick=tick,motor_tick=tick,native=native(),rotor=rotor)
+                        return dict(tick=tick,motor_tick=tick,native=native(),rotor=rotor,motor_raw=rotor%16384)
                     observe(snap())
                     rows=[]
                     while elapsed_ms<48_000/speed:
@@ -705,10 +705,38 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertEqual(min(manifest[0]["increasing_before"]),2)
         self.assertEqual(min(manifest[0]["increasing_after"]),4)
         self.assertEqual(min(manifest[1]["increasing_after"]),0)
+        from calibration.analysis import rotor_coverage
+        self.assertFalse(rotor_coverage(groups,[6,8,10,6])["passed"])
         manifest[1]["state"]="planned"
         with self.assertRaisesRegex(ValueError,"incomplete"):
             sweep_labels(acquisition,"rotor")
         self.assertEqual(len(sweep_labels(acquisition,"rotor",allow_planned=True)),10)
+
+    def test_local_motor_qualified_capture_enables_bounded_supplement(self):
+        self.setup_run()
+        run=self.run
+        run.id="local-run"
+        run.rotor_first=True
+        run.guide=True
+        run.args=dict(ready=True)
+        run.native_limits=(0,4095)
+        run.full_turn_bare=Mock(return_value=False)
+        run.metrics["rotor_firmware_identity"]=dict(id=run.node,uid=run.uid,run_id=run.id,
+            build_id=next(iter(capture.ROTOR_PLANNER_BUILDS)),board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        run.drive_model=dict(status="fitted",qualified_for_control=True,qualified_pwm=[45,60])
+        run.sample_periods=Mock(return_value=(.0005,.001))
+        run.tune_candidate=Mock(return_value=dict(state="retained",baseline_worst_discrete_pole=.995,reason="Installed"))
+        self.convert.return_value=[dict(motor_raw=i*1024,direction=s) for s in (-1,1) for i in range(16)]*3
+        def referenced(unit,guard,goal,speed,leg,ref):
+            ref.update(origin=unit.center,planner_observations=[])
+            return [{"label":leg}]
+        with patch.object(capture,"_referenced_move",side_effect=referenced):
+            capture.acquire(run,self.payload)
+        record=run.metrics["rotor_acquisition"]
+        self.assertTrue(record["coverage_supplement_enabled"])
+        self.assertEqual(record["coverage_supplement_scope"],"verified_local_or_full_turn_v1")
+        self.assertFalse(record["recording_geometry"]["full_turn_bare"])
+        self.assertEqual((run.lo,run.hi,run.amplitude),(468,532,15))
 
     def test_full_turn_centers_first_then_returns_before_releasing_measurement_profile(self):
         self.setup_run()

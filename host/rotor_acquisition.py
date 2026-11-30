@@ -10,7 +10,7 @@ import numpy as np
 import device
 import measurement_profile
 import profile_transactions as profiles
-from calibration.analysis import ROTOR_MIN_SAMPLES, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SCHEDULE, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_phase_counts, rotor_selected_windows
+from calibration.analysis import ROTOR_BOUNDED_TURNS, ROTOR_MIN_SAMPLES, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SCHEDULE, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_phase_counts, rotor_selected_windows
 from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S, PositionLeaseExpired, ReturnSampleGap
 from bare_sweep import BareSweep, verify_released_rest
 from drive_range import delta, start_noise_limit
@@ -172,6 +172,7 @@ def _referenced_move(run, guard, goal, speed, label, reference):
     planner_only=run.metrics["rotor_acquisition"]["sample_selection"]==ROTOR_PLANNER_SELECTION
     if planner_only:
         reference["planner_schedule"]=ROTOR_PLANNER_SCHEDULE
+        reference["turn_period_method"]=ROTOR_BOUNDED_TURNS
     watch=None
     acquisition=run.metrics["rotor_acquisition"]
     if acquisition.get("motor_only_qualification"):
@@ -760,7 +761,8 @@ def _acquire(run, old):
         record["motor_only_qualification"]=True
         if "rotor_recording_geometry" in run.metrics:
             geometry=run.metrics["rotor_recording_geometry"]
-            record.update(recording_geometry=geometry,coverage_supplement_enabled=geometry["full_turn_bare"])
+            record.update(recording_geometry=geometry,coverage_supplement_enabled=True,
+                          coverage_supplement_scope="verified_local_or_full_turn_v1")
         if measurement_profile.supports_planner_velocity(run):
             capture=bytearray(profiles.with_planner_velocity(capture))
             record.update(capture_flags=capture[7],planner_velocity_enabled=True)

@@ -55,6 +55,25 @@ def verify_independent_legs(chosen):
             previous=reading
 
 
+def verify_supplement_geometry(acquisition, experiment):
+    """Extra sweeps reuse the recorded travel; they never authorize a wider arc."""
+    geometry=acquisition["recording_geometry"]
+    if (not acquisition.get("motor_only_qualification") or acquisition.get("sample_selection")!=ROTOR_PLANNER_SELECTION
+            or not experiment["native_limits"][0]<=geometry["low"]<geometry["center"]<geometry["high"]<=experiment["native_limits"][1]):
+        raise ValueError("Supplemented rotor coverage requires verified motor-only travel and planner evidence.")
+    if geometry.get("full_turn_bare") is True:
+        if experiment.get("full_turn_bare") is not True or (geometry.get("shifted") and not geometry.get("handoff_verified")):
+            raise ValueError("The full-turn rotor geometry or released handoff did not verify.")
+    elif (acquisition.get("coverage_supplement_scope")!="verified_local_or_full_turn_v1"
+            or geometry.get("full_turn_bare") is not False or geometry.get("shifted") is not False
+            or geometry["center"]!=geometry["original_center"] or geometry["center"]!=experiment["center"]
+            or type(geometry["amplitude"]) is not int or not 0<geometry["amplitude"]<=48
+            or (geometry["low"],geometry["high"])!=(geometry["center"]-geometry["amplitude"]-6,
+                                                    geometry["center"]+geometry["amplitude"]+6)):
+        raise ValueError("The local rotor supplement must keep its original center and bounded travel.")
+    return geometry
+
+
 def verified_series(result, experiment, active, parts):
     acquisition = result.get("metrics", {}).get("rotor_acquisition", {})
     if acquisition.get("sample_selection") not in (None,"native_planner_central_travel_v1",ROTOR_SPEED_SELECTION,ROTOR_PLANNER_SELECTION):
@@ -107,9 +126,8 @@ def verified_series(result, experiment, active, parts):
     ceiling = acquisition["analysis_pwm_ceiling"]
     if ceiling != min(experiment["pwm_ceiling"], 10 * old[5]) or not 1 <= ceiling <= 120:
         raise ValueError("The archived effective PWM ceiling does not match the capture profile")
-    if acquisition.get("coverage_supplement_enabled") and (experiment.get("full_turn_bare") is not True
-            or not acquisition.get("motor_only_qualification") or acquisition.get("sample_selection")!=ROTOR_PLANNER_SELECTION):
-        raise ValueError("Supplemented rotor coverage requires a verified full-turn bare measurement.")
+    if acquisition.get("coverage_supplement_enabled"):
+        verify_supplement_geometry(acquisition,experiment)
     labels = [f"{sweep}-{leg}" for _,_,sweep in sweep_labels(acquisition,prefix) for leg in (1,2,3,4)]
     recordings={}
     recaptures=attempts[0].get("leg_recaptures",[])
@@ -144,12 +162,9 @@ def verified_series(result, experiment, active, parts):
         raise ValueError("Coverage needs all 32 distinct legs and every declared supplemental leg in their original order")
     if acquisition.get("coverage_supplement_enabled"):
         geometry=acquisition["recording_geometry"]
-        if (geometry.get("full_turn_bare") is not True or (geometry.get("shifted") and not geometry.get("handoff_verified"))
-                or not experiment["native_limits"][0]<=geometry["low"]<geometry["center"]<geometry["high"]<=experiment["native_limits"][1]):
-            raise ValueError("The full-turn rotor geometry or released handoff did not verify.")
         verify_independent_legs(chosen)
         for (fold,speed,sweep),start in zip(sweep_labels(acquisition,prefix),range(0,len(chosen),4)):
-            length=geometry["lengths_by_speed"][str(speed)]
+            length=geometry["lengths_by_speed"][str(speed)] if geometry["full_turn_bare"] else geometry["amplitude"]
             direction=(-1 if fold%2==0 else 1)*(-1 if sweep.endswith("-supplement") else 1)
             if not 0<length<=min(geometry["amplitude"],(11-1.5)*speed-7):
                 raise ValueError("The rotor sweep geometry exceeds its capture range or motion lease.")
