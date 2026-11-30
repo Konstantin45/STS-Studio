@@ -1,8 +1,58 @@
 """Rebuild coverage only from the complete capture selected for this rotor fit."""
 import zlib
 
-from calibration.analysis import PLANNER_VELOCITY_BUILDS, ROTOR_PWM_TIMING, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_coverage, rotor_pass, rotor_selected_windows
+from calibration.analysis import PLANNER_VELOCITY_BUILDS, ROTOR_MIN_SAMPLES, ROTOR_PWM_TIMING, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_coverage, rotor_pass, rotor_phase_counts, rotor_selected_windows
 import profile_transactions as profiles
+
+
+def sweep_labels(acquisition,prefix,*,allow_planned=False):
+    speeds=acquisition.get("sweep_speeds",[24,32,40,24])
+    if prefix not in ("rotor","rotor-trial") or len(speeds)!=4:
+        raise ValueError("Invalid rotor capture prefix or speed conditions.")
+    extras=acquisition.get("supplemental_sweeps",[])
+    if (not isinstance(extras,list) or len(extras)>4 or
+            extras and acquisition.get("coverage_supplement_enabled") is not True):
+        raise ValueError("Invalid rotor coverage supplement budget.")
+    by_fold={}
+    for item in extras:
+        fold=item["fold"]
+        if (type(fold) is not int or not 1<=fold<=4 or fold<=max(by_fold,default=0)
+                or item["speed"]!=speeds[fold-1] or item["label"]!=f"{prefix}-{fold}-supplement"
+                or item["state"] not in (("planned","captured") if allow_planned else ("captured",))):
+            raise ValueError("Invalid or incomplete rotor coverage supplement.")
+        for when in (("before","after") if item["state"]=="captured" else ("before",)):
+            counts=[item.get(side+"_"+when) for side in ("decreasing","increasing")]
+            if any(not isinstance(c,list) or len(c)!=16 or any(type(v) is not int or v<0 for v in c) for c in counts):
+                raise ValueError("Missing directional phase counts for rotor coverage supplement.")
+            if when=="before" and min(min(c) for c in counts)>=ROTOR_MIN_SAMPLES:
+                raise ValueError("Rotor coverage was already sufficient before the extra sweep.")
+        by_fold[fold]=item
+    return [(i,speed,name) for i,speed in enumerate(speeds,1)
+            for name in ([f"{prefix}-{i}",f"{prefix}-{i}-repeat"]+
+                         ([by_fold[i]["label"]] if i in by_fold else []))]
+
+
+def verify_independent_legs(chosen):
+    """New full-turn captures have continuous per-sensor counters and separate owned leases."""
+    fields=("tick","motor_tick","output_tick","motor_sample_count","output_sample_count")
+    previous=None
+    for label,rows in chosen:
+        first=None
+        for row in rows:
+            reading=tuple(int(row[k]) for k in fields)
+            if any(not 0<=x<2**32 for x in reading):
+                raise ValueError("Invalid independent rotor clock or counter.")
+            if previous:
+                delta=[(b-a)&0xffffffff for a,b in zip(previous,reading)]
+                if (any(x>=2**31 for x in delta) or not delta[0] or
+                        (first is None and not all(delta)) or
+                        bool(delta[1])!=bool(delta[3]) or bool(delta[2])!=bool(delta[4])):
+                    raise ValueError(f"Rotor recording {label} has repeated or reversed acquisition time or counters.")
+            if first is None:
+                first=reading[0]
+            if ((reading[0]-first)&0xffffffff)>12*6_000_000:
+                raise ValueError("Rotor recording exceeds its single-lease duration.")
+            previous=reading
 
 
 def verified_series(result, experiment, active, parts):
@@ -57,7 +107,10 @@ def verified_series(result, experiment, active, parts):
     ceiling = acquisition["analysis_pwm_ceiling"]
     if ceiling != min(experiment["pwm_ceiling"], 10 * old[5]) or not 1 <= ceiling <= 120:
         raise ValueError("The archived effective PWM ceiling does not match the capture profile")
-    labels = [f"{prefix}-{i}{repeat}-{leg}" for i in range(1,5) for repeat in ("","-repeat") for leg in (1,2,3,4)]
+    if acquisition.get("coverage_supplement_enabled") and (experiment.get("full_turn_bare") is not True
+            or not acquisition.get("motor_only_qualification") or acquisition.get("sample_selection")!=ROTOR_PLANNER_SELECTION):
+        raise ValueError("Supplemented rotor coverage requires a verified full-turn bare measurement.")
+    labels = [f"{sweep}-{leg}" for _,_,sweep in sweep_labels(acquisition,prefix) for leg in (1,2,3,4)]
     recordings={}
     recaptures=attempts[0].get("leg_recaptures",[])
     if len(recaptures)>2 or len({r.get("leg") for r in recaptures})!=len(recaptures):
@@ -77,7 +130,21 @@ def verified_series(result, experiment, active, parts):
         recordings[recording]=label
     chosen = [(recordings[label],rows) for label,rows in parts if label in recordings]
     if [label for label,_ in chosen] != labels or any(len(rows)<2 for _,rows in chosen):
-        raise ValueError("Coverage needs all 32 distinct legs of the selected series in their original order")
+        raise ValueError("Coverage needs all 32 distinct legs and every declared supplemental leg in their original order")
+    if acquisition.get("coverage_supplement_enabled"):
+        geometry=acquisition["recording_geometry"]
+        if (geometry.get("full_turn_bare") is not True or (geometry.get("shifted") and not geometry.get("handoff_verified"))
+                or not experiment["native_limits"][0]<=geometry["low"]<geometry["center"]<geometry["high"]<=experiment["native_limits"][1]):
+            raise ValueError("The full-turn rotor geometry or released handoff did not verify.")
+        verify_independent_legs(chosen)
+        for (fold,speed,sweep),start in zip(sweep_labels(acquisition,prefix),range(0,len(chosen),4)):
+            length=geometry["lengths_by_speed"][str(speed)]
+            direction=(-1 if fold%2==0 else 1)*(-1 if sweep.endswith("-supplement") else 1)
+            if not 0<length<=min(geometry["amplitude"],(11-1.5)*speed-7):
+                raise ValueError("The rotor sweep geometry exceeds its capture range or motion lease.")
+            for (_,rows),offset in zip(chosen[start:start+4],(direction*length,0,-direction*length,0)):
+                if int(rows[0]["goal"])!=geometry["center"]+offset:
+                    raise ValueError("The measured rotor goals do not match their declared independent sweep.")
     return prefix,old,speeds,ceiling,chosen
 
 
@@ -86,12 +153,13 @@ def replay(result, experiment, active, parts):
     if capture is None:
         return None
     prefix,_,speeds,ceiling,chosen=capture
-    passes, timing_counts = [], {}
-    for i,speed in enumerate(speeds):
+    passes, timing_counts = [[] for _ in speeds], {}
+    acquisition=result["metrics"]["rotor_acquisition"]
+    supplements={x["fold"]:x for x in acquisition.get("supplemental_sweeps",[])}
+    for i,(fold,speed,name) in enumerate(sweep_labels(acquisition,prefix)):
         # Motion.move wrote the pre-command snapshot to CSV but returned only post-command rows for fitting.
-        series=chosen[8*i:8*i+8]
+        series=chosen[4*i:4*i+4]
         legs = [rows[1:] for _,rows in series]
-        acquisition=result["metrics"]["rotor_acquisition"]
         if acquisition.get("sample_selection"):
             references=[]
             for label,rows in series:
@@ -121,9 +189,19 @@ def replay(result, experiment, active, parts):
                     if expected!=ref["windows"]:
                         raise ValueError("The stored rotor windows disagree with the measured command and shaft speeds.")
                 references.append(ref)
-            passes.append(rotor_pass(legs,speed,ceiling,timing_counts,references))
+            points=rotor_pass(legs,speed,ceiling,timing_counts,references)
         else:
-            passes.append(rotor_pass(legs,speed,ceiling,timing_counts))
+            points=rotor_pass(legs,speed,ceiling,timing_counts)
+        group=passes[fold-1]
+        group.extend(points)
+        if acquisition.get("coverage_supplement_enabled") and name.endswith(("-repeat","-supplement")):
+            counts=rotor_phase_counts(group)
+            item=supplements.get(fold)
+            when="before" if name.endswith("-repeat") else "after"
+            if when=="before" and bool(item)!=(min(min(c) for c in counts)<ROTOR_MIN_SAMPLES):
+                raise ValueError("Rotor coverage supplement differs from the measured phase deficit.")
+            if item and counts!=[item["decreasing_"+when],item["increasing_"+when]]:
+                raise ValueError("Archived supplemental phase counts disagree with independent raw encoder measurements.")
     coverage = rotor_coverage(passes, speeds)
     coverage.update(source="replayed CSV",pwm_timing=ROTOR_PWM_TIMING,pwm_samples=timing_counts,recording_prefix=prefix,
                     sample_selection=acquisition.get("sample_selection"),reference_build=acquisition.get("reference_build"))

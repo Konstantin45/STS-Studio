@@ -7,11 +7,23 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rotor_coverage_replay import replay
+from rotor_coverage_replay import replay,verify_independent_legs
 from calibration.analysis import rotor_coverage
 
 
 class RotorCoverageTests(unittest.TestCase):
+    def test_supplement_cannot_reuse_recorded_clocks_and_counters_even_under_a_new_name(self):
+        def ds(t,m,o):
+            return dict(tick=t%2**32,motor_tick=(t-100)%2**32,output_tick=(t-200)%2**32,
+                        motor_sample_count=m%2**32,output_sample_count=o%2**32)
+        start=2**32-5_000
+        first=[ds(start,2**32-2,900),ds(start+6000,0,901)]
+        fresh=[ds(start+36000,10,906),ds(start+42000,12,907)]
+        verify_independent_legs([("first",first),("supplement",fresh)])
+        for replacement in (first,[dict(r,motor_sample_count=0) for r in fresh],
+                            [fresh[0],dict(fresh[1],output_tick=fresh[0]["output_tick"])]):
+            with self.assertRaisesRegex(ValueError,"repeated or reversed"):
+                verify_independent_legs([("first",first),("supplement",replacement)])
     def test_verified_profile_cannot_replace_a_missing_rotor_measurement(self):
         from guided_calibration import stage_failure
         coverage=dict(source="live",passed=False,reason="Sparse phase bins.")
@@ -124,8 +136,9 @@ class RotorCoverageTests(unittest.TestCase):
                       capture_flags=1,lease_opcode=6)
             with patch('rotor_coverage_replay.rotor_pass',return_value=[]) as select:
                 replay(result,experiment,active,legs)
-                self.assertEqual(len(select.call_args_list),4)
-                self.assertEqual(select.call_args_list[2].args[-1],[reference[name] for name,_ in legs[16:24]])
+                self.assertEqual(len(select.call_args_list),8)
+                self.assertEqual([r for call in select.call_args_list[4:6] for r in call.args[-1]],
+                                 [reference[name] for name,_ in legs[16:24]])
                 reference[legs[-1][0]]["windows"]=[[50,300]]
                 with self.assertRaisesRegex(ValueError,"planner windows"):
                     replay(result,experiment,active,legs)

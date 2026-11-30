@@ -454,6 +454,89 @@ class RotorAcquisitionTests(unittest.TestCase):
                 capture.acquire(self.run,self.payload)
             self.assertEqual((self.run.lo,self.run.hi,self.run.amplitude),(468,532,15))
 
+    def test_ccce_full_turn_legs_fit_the_native_deadline_and_restore_original_window(self):
+        self.setup_run()
+        run=self.run
+        run.args,run.guide,run.rotor_first=dict(ready=True,full_turn_output=True),True,True
+        run.native_limits=(0,4095)
+        run.full_turn_bare=Mock(return_value=True)
+        run.center,run.lo,run.hi=4052,4020,4084
+        def checked(*_):
+            g=run.metrics["rotor_recording_geometry"]
+            self.assertEqual((run.center,run.lo,run.hi,run.amplitude),(4021,3947,4095,68))
+            self.assertEqual(g["lengths_by_speed"],{"6":50,"8":68,"10":68})
+            for speed,span in g["lengths_by_speed"].items():
+                self.assertLessEqual((span+6+1)/int(speed)+1.5,11)
+            raise RuntimeError("cancelled")
+        with patch.object(capture,"_acquire",side_effect=checked),self.assertRaisesRegex(RuntimeError,"cancelled"):
+            capture.acquire(run,self.payload)
+        self.assertEqual((run.center,run.lo,run.hi,run.amplitude),(4052,4020,4084,15))
+        run.full_turn_bare.return_value=False
+        with patch.object(capture,"_acquire",return_value=[]):
+            capture.acquire(run,self.payload)
+        self.assertFalse(run.metrics["rotor_recording_geometry"]["shifted"])
+
+    def test_supplement_uses_only_fold_coverage_once_and_keeps_every_original_point(self):
+        from rotor_coverage_replay import sweep_labels
+        points=[dict(motor_raw=i*1024,direction=s) for s in (-1,1) for i in range(16)]
+        acquisition=dict(sweep_speeds=[6,8,10,6],coverage_supplement_enabled=True)
+        run=SimpleNamespace(metrics={"rotor_acquisition":acquisition},progress=Mock())
+        calls=[]
+        def sweep(speed,rev,label):
+            calls.append((label,rev))
+            if label.startswith("rotor-2") and not label.endswith("-supplement"):
+                return points  # two per bin after the two independent sweeps
+            if label.startswith("rotor-3"):
+                return points[:-1]  # still deficient after one supplemental sweep
+            return points*2
+        with patch.object(capture,"rotor_pass",side_effect=lambda leg,*_:leg):
+            groups=capture._passes(run,sweep,120)
+        manifest=acquisition["supplemental_sweeps"]
+        self.assertEqual([x["fold"] for x in manifest],[2,3])
+        self.assertEqual([name for name,_ in calls],[name for _,_,name in sweep_labels(acquisition,"rotor")])
+        self.assertEqual([r for n,r in calls if n.startswith("rotor-2")],[True,True,False])
+        self.assertEqual([len(x) for x in groups],[128,128,93,128])
+        self.assertEqual(min(manifest[0]["increasing_before"]),2)
+        self.assertEqual(min(manifest[0]["increasing_after"]),4)
+        self.assertEqual(min(manifest[1]["increasing_after"]),0)
+        manifest[1]["state"]="planned"
+        with self.assertRaisesRegex(ValueError,"incomplete"):
+            sweep_labels(acquisition,"rotor")
+        self.assertEqual(len(sweep_labels(acquisition,"rotor",allow_planned=True)),10)
+
+    def test_full_turn_centers_first_then_returns_before_releasing_measurement_profile(self):
+        self.setup_run()
+        run=self.run
+        run.id="full"
+        run.rotor_first=run.guide=True
+        run.full_turn_bare=Mock(return_value=True)
+        run.center,run.lo,run.hi=4052,4020,4084
+        run.args,run.native_limits={"ready":True,"full_turn_output":True},(0,4095)
+        run.metrics["rotor_firmware_identity"]=dict(id=run.node,uid=run.uid,run_id=run.id,
+            build_id=capture.ROTOR_PLANNER_BUILDS.difference(capture.measurement_profile.PLANNER_VELOCITY_BUILDS).pop(),
+            board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        run.drive_model=dict(status="fitted",qualified_for_control=True,qualified_pwm=[45,60])
+        run.sample_periods=Mock(return_value=(.0005,.001))
+        run.tune_candidate=Mock(return_value=dict(state="retained",baseline_worst_discrete_pole=.99))
+        self.convert.return_value=[dict(motor_raw=i*1024,direction=s) for s in (-1,1) for i in range(16) for _ in range(2)]
+        moves=[]
+        errors=dict(motor_errors=0,output_errors=0)
+        def leg(unit,speed,reverse,label,profile,*,reposition=None,leg_index=None,expected_errors=None):
+            self.assertEqual(unit.center,4021)
+            if reposition is not None:
+                moves.append((label,reposition,speed,unit.lo,unit.hi))
+                return [],errors
+            a={6:50,8:68,10:68}[speed]
+            self.assertEqual((unit.amplitude,unit.lo,unit.hi),(a,4021-a-6,4021+a+6))
+            self.assertEqual(expected_errors,errors)
+            unit.metrics["rotor_acquisition"]["reference"][f"{label}-{leg_index+1}"]={}
+            return [[{}]],errors
+        with patch.object(capture,"_legs",side_effect=leg):
+            capture.acquire(run,self.payload)
+        self.assertEqual(moves,[("rotor-recording-center",4021,10,3947,4095),("rotor-handoff",4052,10,3947,4095)])
+        self.assertEqual((run.center,run.lo,run.hi,self.live,self.tx),(4052,4020,4084,self.payload,None))
+        self.assertTrue(run.metrics["rotor_recording_geometry"]["handoff_verified"])
+
     def test_motor_fault_or_wrong_preview_does_not_keep_preview_or_perform_comparison(self):
         self.setup_run()
         for wrong in (False, True):

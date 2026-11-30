@@ -215,8 +215,13 @@ def replay(result,experiment,active,parts):
         return None
     prefix,old,speeds,ceiling,chosen=capture
     acq=result["metrics"]["rotor_acquisition"]
+    # This separate benchmark always compares the original two sweeps per speed.
+    # Supplemental legs remain in the strict phase-coverage replay and map fit.
+    chosen=[leg for leg in chosen if "-supplement-" not in leg[0]]
     band=acq.get("gain_trial",{}).get("qualified_pwm")
     report=analyze(chosen,speeds,old,ceiling,band)
+    if acq.get("supplemental_sweeps"):
+        report["recordings"]="The original 32 legs only. Supplemental sweeps are included in the rotor map coverage."
     report["sampling"]=_sampling(chosen,speeds)
     # These archives have the goal, requested rate and actual movement, but no
     # intermediate reference telemetry. Compare map fits without authorizing a write.

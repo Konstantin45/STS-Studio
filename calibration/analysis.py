@@ -504,6 +504,13 @@ def _rotor_bins(phase, direction, motor_cpr):
     return bins, {s:np.bincount(bins[direction == s], minlength=16) for s in (-1, 1)}
 
 
+def rotor_phase_counts(rows):
+    """Count the same 16 signed phase bins used by coverage and fitting."""
+    _,counts=_rotor_bins(np.array([r["motor_raw"] for r in rows]),
+                         np.array([r["direction"] for r in rows]),16384)
+    return [counts[sign].tolist() for sign in (-1,1)]
+
+
 def rotor_coverage(passes, speeds, *, motor_cpr=16384):
     """Number of accepted steady-speed measurements per phase and direction in each split."""
     if len(passes) != len(speeds) or len(passes) < 2:
