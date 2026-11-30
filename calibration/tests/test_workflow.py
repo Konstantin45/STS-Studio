@@ -503,7 +503,8 @@ class WorkflowTests(unittest.TestCase):
                     unit.metrics["drive_range"]=dict(state="qualified",levels=levels,
                         probes=[dict(level=60,working=True,late_increments_motor_counts=[300,300]) for _ in range(4)])
                     return levels
-                with patch.object(run,"preflight"),patch.object(run,"final_drive_recenter"), \
+                with patch.object(run,"preflight"),patch.object(run,"final_drive_recenter") as park, \
+                     patch.object(run,"check_drive_release") as released, \
                      patch("drive_range.measure",side_effect=working), \
                      patch.object(run,"drive_level",return_value=[]) as record,patch.object(run,"sample_periods",return_value=(.0005,.001)), \
                      patch("calibration_workflow.motor_model",side_effect=fault),patch.object(run,"finish") as readback, \
@@ -521,6 +522,9 @@ class WorkflowTests(unittest.TestCase):
                     self.assertTrue(all(a==-b for a,b in zip(signs,signs[1:])))
                 self.assertEqual(readback.call_count,int(stage=="drive"))
                 self.assertEqual(retained.call_count,int(stage=="sequence"))
+                if stage=="drive":
+                    released.assert_called_once_with(968,1032)
+                    park.assert_not_called()
                 rotor.assert_not_called()
                 returns.assert_not_called()
                 report=json.loads((run.directory/"motor-model.json").read_text())
