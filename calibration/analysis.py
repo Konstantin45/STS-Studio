@@ -360,6 +360,7 @@ ROTOR_PLANNER_BUILDS = {
     ROTOR_PLANNER_BUILD,
     "9b1ee643a52a22ffa1be4281d36d67a4",  # 0.3.4
     "cab22bceb3c260b8e5d4934c8c343fee",  # 0.3.5 honors low rates during a guarded MOVE.
+    "609d73f00d537925420393dfbfb55a18",  # 0.4.0 retains the same guarded planner.
 }
 
 

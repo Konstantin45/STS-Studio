@@ -18,11 +18,12 @@ from drive_resume import GEOMETRY, RUN_ID
 # 0.3.1 adds the scoped outer-bias bypass. Its actual endpoints must still qualify.
 BUILDS={"4be2e7be815c6a2e46e08d3dae063287":"0.3.0","8d65da0a03e27f9ece3dfffab7c33612":"0.3.1",
         "2d4a320c2256c15bc6928c08b90216fa":"0.3.2","ead7cff6a4358df6a3994c6085600332":"0.3.3",
-        "9b1ee643a52a22ffa1be4281d36d67a4":"0.3.4","cab22bceb3c260b8e5d4934c8c343fee":"0.3.5"}
-TIMED_SAMPLE_BUILDS = ("0.3.2", "0.3.3", "0.3.4", "0.3.5")
+        "9b1ee643a52a22ffa1be4281d36d67a4":"0.3.4","cab22bceb3c260b8e5d4934c8c343fee":"0.3.5",
+        "609d73f00d537925420393dfbfb55a18":"0.4.0"}
+TIMED_SAMPLE_BUILDS = ("0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.4.0")
 # 0.3.3 reloads the A5 speed/acceleration cache. 0.3.5 also bypasses
 # the native minimum speed during A5 MOVE, changing the matched trajectory.
-TRAJECTORY_FAMILY = {"0.3.3":1,"0.3.4":1,"0.3.5":2}
+TRAJECTORY_FAMILY = {"0.3.3":1,"0.3.4":1,"0.3.5":2,"0.4.0":2}
 
 
 class MotorEvidenceRejected(ValueError):
