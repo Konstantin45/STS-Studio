@@ -396,7 +396,8 @@ def rotor_reference_windows(observations, origin, goal, speed):
 
 ROTOR_SPEED_SELECTION = "motor_velocity_target_q4_steady_turns_v2"
 ROTOR_PLANNER_SELECTION = "native_planner_r67_steady_turns_v3"
-ROTOR_PLANNER_SCHEDULE = "r67_only_25ms"
+ROTOR_PLANNER_SCHEDULE_LEGACY = "r67_only_25ms"
+ROTOR_PLANNER_SCHEDULE = "r67_only_25ms_bounded_runs_v2"
 ROTOR_PLANNER_BUILD = "ead7cff6a4358df6a3994c6085600332"  # 0.3.3 loads MOVE speed into the native planner.
 PLANNER_VELOCITY_BUILDS = {
     "8329aef5be0d28f6b5aa5114cabdb4d3",  # 0.4.1, signed native reference velocity.
@@ -410,8 +411,37 @@ LOW_RATE_PLANNER_BUILDS = {
 ROTOR_PLANNER_BUILDS = {ROTOR_PLANNER_BUILD, "9b1ee643a52a22ffa1be4281d36d67a4", *LOW_RATE_PLANNER_BUILDS}
 
 
-def _bounded_planner_reads(observations, direction):
-    """Omit an isolated broad read only when its two narrow neighbors bound the same step."""
+def _bounded_planner_reads(observations, direction, *, contiguous=False):
+    """Omit broad reads only inside a short, independently bounded planner step."""
+    if contiguous:
+        i=0
+        while i<len(observations):
+            before,value,after=observations[i]
+            if ((after-before)&_TICK_MASK)<=60_000:
+                yield observations[i]
+                i+=1
+                continue
+            end=i+1
+            while end<len(observations) and ((observations[end][2]-observations[end][0])&_TICK_MASK)>60_000:
+                end+=1
+            omit=False
+            if i>0 and end<len(observations):
+                bracket=observations[i-1:end+1]
+                first=bracket[0][0]
+                offsets=[(tick-first)&_TICK_MASK for row in bracket for tick in (row[0],row[2])]
+                positions=[direction*(row[1]-bracket[0][1]) for row in bracket]
+                # Do not repair the broad reads or interpolate motor samples.
+                # Both narrow neighbors must contain the entire ordered run,
+                # within the same 150 ms / two-count bound used for one read.
+                omit=(direction in (-1,1) and offsets==sorted(offsets) and offsets[-1]<=900_000
+                      and offsets[1]<=60_000 and offsets[-1]-offsets[-2]<=60_000
+                      and positions==sorted(positions) and 0<=positions[-1]<=2)
+            if not omit:
+                yield from observations[i:end]
+            i=end
+        return
+    # Archived schedules keep their original selection, including isolated-only
+    # omission, so replay still reproduces the recorded command windows exactly.
     for i,obs in enumerate(observations):
         before,value,after=obs
         if 0<i<len(observations)-1 and ((after-before)&_TICK_MASK)>60_000:
@@ -431,8 +461,10 @@ def rotor_selected_windows(reference, leg, selection):
     origin,goal,speed=(reference[key] for key in ("origin","goal","speed"))
     if selection==ROTOR_PLANNER_SELECTION:
         observations=reference["planner_observations"]
-        if reference.get("planner_schedule")==ROTOR_PLANNER_SCHEDULE:
-            observations=list(_bounded_planner_reads(observations,int(np.sign(goal-origin))))
+        schedule=reference.get("planner_schedule")
+        if schedule in (ROTOR_PLANNER_SCHEDULE_LEGACY,ROTOR_PLANNER_SCHEDULE):
+            observations=list(_bounded_planner_reads(observations,int(np.sign(goal-origin)),
+                              contiguous=schedule==ROTOR_PLANNER_SCHEDULE))
         command=rotor_reference_windows(observations,origin,goal,speed)
     elif selection==ROTOR_SPEED_SELECTION:
         command=rotor_command_windows(reference["observations"],int(np.sign(goal-origin)),speed)
