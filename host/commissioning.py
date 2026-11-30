@@ -95,6 +95,10 @@ def checkpoint(run, name, candidate):
         evidence['comparison_batches']=run.metrics['controller_comparison_batches']
     if name in ('observer','trajectory_feedforward') and run.metrics.get(name,{}).get('workload_matrix'):
         evidence['workload_matrix']=run.metrics[name]['workload_matrix']
+        from precision_trial_evidence import checkpoint_proof
+        proof=checkpoint_proof(name,evidence,run.metrics[name])
+        if proof:
+            evidence['physical_trial_qualification']=proof
     warnings=run.metrics.get("map_effort_warnings",{}).get("output_map" if name=="output" else name)
     if warnings:
         evidence["effort_warnings"]=warnings
@@ -107,6 +111,8 @@ def checkpoint(run, name, candidate):
         k: evidence[k] for k in ("base_generation", "generation", "accepted", "reason")}
     if 'assessment' in evidence:
         run.metrics['commissioning'][name]['assessment']=evidence['assessment']
+    if 'physical_trial_qualification' in evidence:
+        run.metrics['commissioning'][name]['physical_trial_qualification']=evidence['physical_trial_qualification']
     if warnings:
         run.metrics["commissioning"][name]["effort_warnings"]=warnings
     if name in ("controller","rotor",*PRECISION_STAGES):

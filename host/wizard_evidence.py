@@ -317,6 +317,13 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     for key in order:
         if key not in rows: continue
         step=rows[key]
+        step.pop('physical_trial_qualification',None)
+        if key in ('observer','trajectory_feedforward'):
+            from precision_trial_evidence import displayed_proof
+            proof=displayed_proof(key,metrics.get('commissioning',{}).get(key,{}),metrics.get(key,{}))
+            if proof and step.get('state') in ('completed','verified'):
+                step['physical_trial_qualification']=proof
+                add(key,'Qualification','Accepted on matched physical workloads; the offline holdout remains inconclusive.')
         if key=="controller" and standing.get("state")=="verified" and step.get("state") in ("completed","retained","verified"):
             step.update(state="completed",detail=standing["reason"])
         if step.get("warnings"):
@@ -336,7 +343,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
         if step.get("state") in ("pending","not_run","outside"):
             # Other stages may have read the same registers, including emergency cleanup.
-            for field in ("facts","plots","tasks","trial_report"):
+            for field in ("facts","plots","tasks","trial_report","physical_trial_qualification"):
                 step.pop(field,None)
         else:
             trial=stage_report(key,metrics)

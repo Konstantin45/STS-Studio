@@ -12,6 +12,28 @@ const verifiedChecks=(...keys)=>Object.fromEntries(keys.map(k=>[k,['verified','R
 const preflightChecks=verifiedChecks('identity','range','guard');
 const encoderChecks=verifiedChecks('motor','output','moves');
 
+test('accepted physical precision matrices are green while offline holdout remains explicitly inconclusive',()=>{
+  for (const [key,label] of [['observer','Observer'],['trajectory_feedforward','Feedforward']]) {
+    const record=JSON.parse(execFileSync('python',['-c',
+      'import json,sys; from test_precision_trial_evidence import snapshot; from wizard_evidence import attach; r,_=snapshot(sys.argv[1]); r["steps"]=attach(r["steps"],r["metrics"]); print(json.dumps(r))',key],
+      {cwd:path.join(__dirname,'../..'),env:{...process.env,PYTHONPATH:path.join(__dirname,'..')},encoding:'utf8'}));
+    for (const proof of [true,false]) {
+      const raw=structuredClone(record);
+      if (!proof) delete raw.steps[0].physical_trial_qualification;
+      const {device,render,stageButton,selectStage,el}=fixture();
+      device.uid=raw.uid;device[key]=true;
+      render(raw);selectStage(label);
+      if (proof) assert.equal(stageButton(label).dataset.tone,'green');
+      else assert.notEqual(stageButton(label).dataset.tone,'green');
+      if (proof) assert.equal(stageButton(label).children[2].textContent,'Complete');
+      else assert.notEqual(stageButton(label).children[2].textContent,'Complete');
+      const tasks=el('wizard-tasks').children.map(row=>row.textContent || row.children.map(c=>c.textContent).join(' ')).join('|');
+      assert.match(tasks,/Inconclusive/);
+      assert.match(tasks,/Check independent data/);
+    }
+  }
+});
+
 test('actual be404 standing Gains are complete in a fresh MCP-started live chain, and optional Rotor retry is skipped',()=>{
   const data=JSON.parse(readFileSync(path.join(__dirname,'../testdata/controller_standing_be404.json'),'utf8'));
   const record=JSON.parse(execFileSync('python',['-c',

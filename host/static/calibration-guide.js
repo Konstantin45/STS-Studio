@@ -179,6 +179,13 @@ const CalibrationGuide = (() => {
     const keys=step.id==='fixed_output' ? ['rest',...Object.keys(operations.fixed_output).filter(k=>/^\d+$/.test(k) && tasks[k]?.[0]!=='skipped')] : requiredChecks[step.id];
     if (!keys) return step;
     const good=k=>['completed','verified','applied','retained'].includes(tasks[k]?.[0]);
+    const physical=step.physical_trial_qualification;
+    const acceptedPhysical=['observer','trajectory_feedforward'].includes(step.id) &&
+      physical?.method==='accepted_physical_matrix_v1' && physical.stage===step.id &&
+      Number.isInteger(physical.generation) && [2,3].includes(physical.workload_count) &&
+      /^[a-f0-9]{64}$/.test(physical.matrix_sha256 || '') &&
+      tasks.holdout?.[0]==='inconclusive' && tasks.compare?.[0]==='verified' && tasks.stored?.[0]==='verified';
+    if (acceptedPhysical && keys.every(k=>k==='holdout' || good(k))) return step;
     if (keys.every(good) && (step.id!=='fixed_output' || keys.length>1)) return step;
     const state=Object.values(tasks).some(t=>['completed','verified','applied','retained'].includes(t[0]))?'partial':'unknown';
     return {...step,state,detail:'The run reported completion. Evidence for all required checks is unavailable.'};
