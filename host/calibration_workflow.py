@@ -163,7 +163,7 @@ def execute(session, command, args):
         raise ValueError("Another device operation is active")
     dev=session.devices[node]
     guided=args.get("guided",False)
-    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","center_bare_shaft","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage"))):
+    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","center_bare_shaft","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage","chain_id"))):
         raise ValueError("A guided start requires the guided flag and explicit preparation confirmation")
     if guided:
         validate_request(args,dev.get("uid"))
@@ -296,6 +296,22 @@ class Run:
         self.id=uuid.uuid4().hex
         base=Path(os.environ.get("STS_STUDIO_HOME") or os.environ.get("LOCALAPPDATA") or Path.home()/".local"/"share")
         self.directory=base/"sts-studio"/"calibrations"/uid/f"id-{node}"/self.id
+        self.chain_id=args.get("chain_id")
+        if self.chain_id:
+            root=self.directory.parent/self.chain_id
+            try:
+                record=json.loads((root/("result.json" if (root/"result.json").is_file() else "wizard-progress.json")).read_bytes())
+            except (OSError,ValueError) as exc:
+                raise ValueError("The calibration chain's starting run is unavailable.") from exc
+            if (not isinstance(record,dict) or record.get("uid")!=uid or record.get("id")!=node or record.get("run_id")!=self.chain_id
+                    or record.get("guided") is not True
+                    or not (record.get("stage")=="sequence" and not record.get("test_stage") or
+                            record.get("stage")=="preflight" and record.get("test_stage")=="preflight")
+                    or record.get("start_stage") not in (None,"preflight")
+                    or record.get("chain_id") not in (None,self.chain_id)):
+                raise ValueError("The calibration chain must start with Preflight on this servo.")
+        elif args.get("guided") and args.get("test_stage") in (None,"preflight") and not args.get("output_only") and args.get("start_stage") in (None,"preflight"):
+            self.chain_id=self.id
         self.stop=threading.Event()
         self.guide=Guide(args.get("max_minutes"),args.get("full_turn_output",False),
                          args.get("output_only",False),args.get("test_stage"),args.get("start_stage"),
@@ -304,6 +320,8 @@ class Run:
         self.thread=threading.Thread(target=self.worker,daemon=True)
         self.view=dict(state="running",stage=stage,fixture=fixture,phase=(self.guide.local_stage if self.guide else None) or "preflight",step=0,total=1,progress=0.0,
                        message="Checking servo and working range",run_id=self.id,id=node,uid=uid,directory=str(self.directory))
+        if self.chain_id:
+            self.view["chain_id"]=self.chain_id
         if fixture=="constant_torque" and args.get("loaded_backlash"):
             self.view["loaded_backlash"]=True
         elif fixture=="constant_torque":
@@ -1418,6 +1436,7 @@ class Run:
         if self.directory.is_dir():
             _save(self.directory/"wizard-progress.json",dict(self.guide.snapshot(),state="snapshot",
                   id=self.node,uid=self.uid,run_id=self.id,stage=self.stage,metrics=self.metrics,
+                  chain_id=self.chain_id,
                   step_mode=self.args.get("step_mode","automatic"),stage_attempts=self.view.get("stage_attempts",{}),
                   message="Last saved stage boundary. Final servo state requires a fresh readback."),
                   retry=self.guide.plan[self.guide.index]!="preflight")

@@ -246,8 +246,11 @@ def validate_request(args, uid):
         raise ValueError("The prepared servo identity changed. Open calibration again")
     selected = args.get("test_stage", args.get("start_stage"))
     fixture_fields = {"fixture","radius_counts","supported_load"} if selected=="returns" else set()
-    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","center_bare_shaft","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode"}:
+    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","center_bare_shaft","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode","chain_id"}:
         raise ValueError("Guided calibration selects its own fixture, stages and travel")
+    if "chain_id" in args and (not isinstance(args["chain_id"],str) or len(args["chain_id"])!=32
+                              or any(c not in "0123456789abcdef" for c in args["chain_id"])):
+        raise ValueError("Select a calibration chain recorded for this servo.")
     center=args.get("center_bare_shaft",False)
     if type(center) is not bool or (center and (args.get("fixture","bare")!="bare" or args.get("loaded_output")
             or args.get("loaded_backlash") or args.get("resume_drive_run") or selected=="fixed_output"

@@ -111,6 +111,8 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
             completed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
             record = dict(id=bus_id, uid=unit, run_id=run_id, stage=result["stage"],
                           outcome=result["state"], completed_at=completed)
+            if result.get("chain_id"):
+                record["chain_id"]=result["chain_id"]
             if include_stage_results:
                 try:
                     ceiling=None
@@ -125,6 +127,16 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
                 if stages:
                     record["stage_results"] = stages
                     record["history_context"] = calibration_history.archived_context(path.parent, result)
+                if result.get("guided") and (result.get("chain_id") or
+                        result.get("stage")=="sequence" and not result.get("test_stage") and
+                        result.get("start_stage") in (None,"preflight")):
+                    try:
+                        record["chain_steps"]=wizard_evidence.attach(result.get("steps",[]),
+                            result.get("metrics",{}),archived=True,expand_legacy=False)
+                        record["sequence"]=result.get("sequence",[])
+                    except (TypeError,AttributeError,KeyError,ValueError):
+                        # Keep a damaged recording browsable without claiming its checks passed.
+                        pass
             records.append(record)
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -842,7 +854,7 @@ def read_run(root, record, level=None, segment=None):
         report.update(guided=True, steps=result.get("steps", []),
                       device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
                       profile_decision=metrics.get("profile_decision", ""))
-        for key in ("current_stage","final_phase","stage_progress","progress","start_stage","test_stage","local_stage","internal_check","step_mode","stage_attempts","sequence"):
+        for key in ("current_stage","final_phase","stage_progress","progress","start_stage","test_stage","local_stage","internal_check","chain_id","step_mode","stage_attempts","sequence"):
             if key in result:
                 report[key]=result[key]
         recorded=metrics.get("commissioning",{})
