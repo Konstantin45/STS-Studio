@@ -86,14 +86,28 @@ def stage_released(guard,setup):
             setup["record"]["encoder_recovery_tx"]=run.tx
 
 
-def prepare(guard,setup):
-    run=guard.run
+def prepare(guard,setup,*,activate=True):
     stage_released(guard,setup)
+    if activate:
+        activate_staged_start(guard)
+
+
+def activate_staged_start(guard):
+    """Start the two-second preview only after any released preparation wait."""
+    run=guard.run
     if run.tx is not None:
+        setup=getattr(run,"measurement_setup",None)
+        capture=setup["payload"] if setup else getattr(guard,"capture_profile",None)
+        staged=capture if capture is not None else getattr(run,"staged_payload",None)
+        live=capture if capture is not None else getattr(run,"expected_profile",None)
+        if not staged or live is None or live not in (staged,bytes.fromhex(run.active["payload_hex"])):
+            raise ValueError("No explicit staged and live profile for the measurement preview.")
+        if live!=staged:
+            return  # A matched baseline deliberately uses the committed profile.
         with run.session.lock:
             guard.check()
             receipt=profiles.preview_candidate(_port(run),run.node,run.tx)
-            if receipt!=dict(generation=setup['generation'],crc32=setup['crc32']):
+            if receipt!=dict(generation=run.active['generation'],crc32=zlib.crc32(staged)):
                 raise ValueError("The measurement preview does not match its expected CRC and generation.")
 
 

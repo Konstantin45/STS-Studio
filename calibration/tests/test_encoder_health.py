@@ -479,6 +479,7 @@ class EncoderTests(unittest.TestCase):
                  pwm_seq=proof["pwm_seq"],pwm_tick=proof["pwm_tick"])
         guard=SimpleNamespace(run=r)
         with patch.object(center,"stationary_window",return_value=([row],[2048])), \
+             patch.object(measurement_profile,"activate_staged_start"), \
              patch.object(measurement_profile,"verify_staged_start",return_value=({"tx":119},None)):
             center.before_first_arm(guard,proof)
             self.assertEqual(proof["first_arm"]["recovery_tx"],119)

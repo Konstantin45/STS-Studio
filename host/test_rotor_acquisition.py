@@ -564,6 +564,27 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertTrue(self.run.metrics["rotor_acquisition"]["sensor_settings_verified"])
         self.assertEqual(self.run.metrics["rotor_acquisition"]["verified_segments"], 8)
 
+    def test_first_rotor_leg_defers_preview_to_its_pending_quiet_handoff(self):
+        self.setup_run()
+        self.run.pending_stage_start={"state":"verified"}
+        self.run.tx=self.tx=77
+        candidate=bytearray(self.payload)
+        candidate[6]=0
+        self.staged=bytes(candidate)
+        case=self
+        class PendingQuietStart:
+            def __enter__(guard):
+                case.assertEqual(case.preview_count,0)
+                case.assertFalse(case.preview)
+                case.assertEqual(guard.capture_profile,case.staged)
+                raise ValueError('Quiet handoff has not completed')
+            def __exit__(guard,*exc):
+                pass
+        with patch.object(capture,'BareSweep',return_value=PendingQuietStart()):
+            with self.assertRaisesRegex(ValueError,'Quiet handoff'):
+                capture._legs(self.run,6,False,'rotor-1',self.staged,leg_index=0)
+        self.assertEqual((self.arm_count,self.moves,self.preview_count),(0,0,0))
+
     def test_native_reference_requires_matching_firmware_and_survives_partial_leg(self):
         from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION
         import json

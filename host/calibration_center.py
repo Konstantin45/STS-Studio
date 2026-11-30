@@ -147,6 +147,10 @@ def before_first_arm(guard,receipt):
         noise=receipt["motor_rest_limit_ticks"]
         rows,points=stationary_window(run,"prepare-first-arm",frame,noise)
         last=rows[-1]
+        # Repeated valid released windows can exceed the firmware's two-second
+        # unarmed preview lifetime. Activate only after the quiet window, then
+        # bind its exact staged/live CRC before the immediately following ARM.
+        measurement_profile.activate_staged_start(guard)
         setup=getattr(run,"measurement_setup",None)
         recovery=run.metrics.get("post_flash_encoders",{})
         expected=receipt["errors"]

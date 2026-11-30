@@ -332,16 +332,20 @@ class Motion:
         self.check()
         self.release_receipt=None
         setup=getattr(self.run,"measurement_setup",None)
+        pending=getattr(self.run,"pending_stage_start",None)
+        if setup and setup["label"] in ("stage_positioning","encoder_positioning"):
+            pending=None
         if setup:
-            measurement_profile.prepare(self,setup)
+            # Flash/recovery precede the quiet observation; the short PREVIEW
+            # lease starts only when that potentially multi-second wait ends.
+            measurement_profile.prepare(self,setup,activate=not pending)
         tx=getattr(self.run,"tx",None)
         if tx is not None and tx!=getattr(self.run,"ready_profile_tx",None):
             self.wait_after_staging(tx)
             self.check()
         if self.read(40,1) != b"\0":
             raise ValueError("Servo torque must be released before an experiment")
-        pending=getattr(self.run,"pending_stage_start",None)
-        if pending and (not setup or setup["label"] not in ("stage_positioning","encoder_positioning")):
+        if pending:
             import calibration_center
             start_rows=calibration_center.before_first_arm(self,pending)
         else:

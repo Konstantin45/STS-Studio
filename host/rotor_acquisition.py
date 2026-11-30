@@ -372,7 +372,7 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
     with run.session.lock:
         run.check()
         port = _port(run)
-        if run.tx is not None:
+        if run.tx is not None and not getattr(run,"pending_stage_start",None):
             receipt = profiles.preview_candidate(port, run.node, run.tx)
             if receipt != dict(crc32=zlib.crc32(capture_profile), generation=run.active["generation"]):
                 raise ValueError("Rotor capture preview did not match its verified profile and generation")

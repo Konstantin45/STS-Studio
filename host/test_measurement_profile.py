@@ -74,7 +74,7 @@ class MeasurementConditions(unittest.TestCase):
         if addr==40: return bytes(1)
         if (addr,size)==(56,8): return bytes((50,0,0,0,0,0,119,38))
         if addr==0xA5: return b'SM\1\0'+struct.pack('<I',self.last_guard.token)+bytes(24)
-        if addr==0xA7: return b'PX\1\0'+struct.pack('<III',zlib.crc32(self.live),0,7)
+        if addr==0xA7: return b'PX\1\0'+struct.pack('<III',zlib.crc32(self.live),zlib.crc32(self.staged) if self.staged else 0,7)
         if addr==0xA0:
             return b'DF\1\0'+self.live[1:6]+bytes(27)+self.live[6:7]+bytes(3)
         if addr==0xA8:
@@ -228,6 +228,90 @@ class MeasurementConditions(unittest.TestCase):
         record=self.run.metrics['measurement_profiles']['range'][0]
         self.assertEqual((record['leases'],record['restored']),(3,True))
         self.assertEqual((record['position_counts'],record['supply_v'],record['temperature_c']),(50,11.9,38))
+
+    def test_first_arm_activates_preview_after_more_than_two_seconds_of_released_rest(self):
+        import calibration_center
+        self.run.output_zero=0
+        payload=measurement.upstream(self.base)
+        receipt=dict(generation=7,crc32=zlib.crc32(self.base),motor_rest_limit_ticks=1,
+            errors=dict(motor_errors=0,output_errors=0),sensor_counts=[1,1],sensor_ticks=[90,80],
+            pwm_seq=1,pwm_tick=50,recovery_tx=None,reference_tick=100,motor_reference=100,
+            achieved_reference=50,accepted_counts=[45,55])
+        self.run.pending_stage_start=receipt
+        row=dict(tick=14_000_000,motor_tick=13_999_900,output_tick=13_999_800,
+            motor_sample_count=4000,output_sample_count=2000,rotor=100,output_raw=50,
+            motor_errors=0,output_errors=0,pwm_seq=1,pwm_tick=50)
+        seconds=[0.]
+        events=[]
+        def recovered(guard,tx):
+            self.run.ready_profile_tx=tx
+            self.run.metrics['post_flash_encoders']=dict(tx=tx,uid=self.uid,node=1,generation=7,
+                base_crc32=zlib.crc32(self.base),frames=3,stable_ticks=800_000,warm=16,applied_pwm=0,
+                motor_age=100,output_age=200,pwm_seq=1,pwm_tick=50,motor_errors=0,output_errors=0,
+                motor_tick=999_900,output_tick=999_800,motor_count=100,output_count=50,
+                tick=1_000_000,rotor=100,output_raw=50)
+            events.append('staged and recovered')
+        def quiet(*unused):
+            self.assertIsNotNone(self.staged)
+            self.assertFalse(self.previewed,'The two-second preview must not run while waiting for rest')
+            self.assertEqual(self.live,self.base)
+            self.assertEqual(self.commands,[])
+            seconds[0]=2.3  # Five 420ms windows plus their released readbacks.
+            events.append('quiet')
+            return [row],[50]
+        def preview(*args):
+            self.assertGreater(seconds[0],2)
+            events.append('preview')
+            return self.preview_profile(*args)
+        def arm(guard,packet,state):
+            events.append('ARM')
+            self.assertEqual(self.live,payload)
+            self.assertEqual(receipt['first_arm']['staged_profile']['live_crc32'],zlib.crc32(payload))
+            return self.arm(guard,packet)
+        with patch.object(motion.Motion,'wait_after_staging',recovered), \
+             patch.object(calibration_center,'stationary_window',side_effect=quiet), \
+             patch.object(calibration_center,'after_first_arm'), \
+             patch.object(motion.Motion,'_command',arm):
+            self.preview.side_effect=preview
+            with measurement.using(self.run,payload,'controller'):
+                with self.lease():
+                    self.assertEqual(self.live,payload)
+        self.assertEqual(events,['staged and recovered','quiet','preview','ARM'])
+        self.assertEqual(self.live,self.base)
+        self.assertEqual(self.commands,[1,5])
+
+    def test_deferred_preview_keeps_committed_baseline_and_rejects_wrong_receipt(self):
+        payload=measurement.upstream(self.base)
+        self.staged=payload
+        self.run.tx=self.run.ready_profile_tx=111
+        self.run.staged_payload=payload
+        self.run.expected_profile=self.base
+        guard=self.lease()
+        measurement.activate_staged_start(guard)
+        self.preview.assert_not_called()
+        self.assertEqual(self.live,self.base)
+        self.run.expected_profile=payload
+        for receipt in (dict(generation=8,crc32=zlib.crc32(payload)),dict(generation=7,crc32=0)):
+            with self.subTest(receipt=receipt),patch.object(measurement.profiles,'preview_candidate',return_value=receipt):
+                with self.assertRaisesRegex(ValueError,'expected CRC and generation'):
+                    measurement.activate_staged_start(guard)
+        self.assertEqual(self.commands,[])
+        guard.capture_profile=payload
+        self.run.expected_profile=self.base
+        measurement.activate_staged_start(guard)
+        self.assertEqual(self.live,payload)  # Rotor/loaded capture owns its explicit profile.
+
+    def test_unsettled_first_start_never_activates_preview_or_arms(self):
+        self.run.pending_stage_start={"state":"verified"}
+        with patch('calibration_center.before_first_arm',side_effect=ValueError('Still moving')):
+            with self.assertRaisesRegex(ValueError,'Still moving'), \
+                 measurement.using(self.run,measurement.upstream(self.base),'controller'):
+                with self.lease():
+                    self.fail('The unsettled shaft must not ARM')
+        self.preview.assert_not_called()
+        self.assertEqual(self.commands,[])
+        self.assertEqual(self.live,self.base)
+        self.assertIsNone(self.run.tx)
 
     def test_wrong_effective_flags_release_without_move_and_discard(self):
         self.bad_flags=True
