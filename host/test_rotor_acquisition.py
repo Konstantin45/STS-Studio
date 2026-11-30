@@ -202,7 +202,7 @@ class RotorAcquisitionTests(unittest.TestCase):
         def make():
             run=SimpleNamespace(lo=480,hi=520,metrics={})
             guard=SimpleNamespace(run=run,token=41,seq=75,origin=500,raw_origin=500,
-                errors=dict(motor_errors=1,output_errors=0),release_receipt=None)
+                errors=dict(motor_errors=1,output_errors=0),release_receipt=None,flush_samples=Mock())
             guard.read=Mock(side_effect=[status(4,1_100_000),status(0,4_100_000),b"\0"])
             def release():
                 self.assertEqual(guard.seq,74)
@@ -224,6 +224,7 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertEqual(exc.proof["released_stop"],dict(stop_tick=1_000_000,reacquired_after_expiry=True,
                          first_observed_tick=1_400_000,window_ms=433))
         self.assertTrue(guard.check_stop_owner)
+        guard.flush_samples.assert_called_once()
         self.assertNotIn("peak_coast_output",exc.proof["released_stop"])
         rest.assert_called_once()
         for change in ("hard_deadline","foreign","sequence","counter","clock","travel","rest","owner_after"):

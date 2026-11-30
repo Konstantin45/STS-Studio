@@ -338,6 +338,9 @@ def _rest_after_expiry(guard,leg,exc):
     if not stopped(guard.release_receipt or b"",released=True):
         raise ValueError("The original expired rotor lease was not confirmed released.") from exc
     proof["release_status_hex"]=guard.release_receipt.hex()
+    # The new passive reader shares samples.csv. Preserve chronology after
+    # torque-off, before starting its independent rest window.
+    guard.flush_samples()
     rows,positions=stationary_window(run,leg+"-expired",proof,start_noise_limit(run.metrics))
     positions.extend(guard.origin+(r["output_raw"]-guard.raw_origin+2048)%4096-2048 for r in rows)
     if (any(any(r.get(k)!=v for k,v in errors.items()) for r in rows)
