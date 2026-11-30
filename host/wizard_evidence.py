@@ -218,7 +218,11 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if k=="controller" and not event:
             event=standing
         if k in facts: facts[k].extend(event.get("observations",[]))
-        if k in rows and event.get("tracking_plot"): charts.setdefault(k,[]).append(event["tracking_plot"])
+        workload_plots=precision_tracking_plots(metrics.get(k,{})) if k in ('observer','trajectory_feedforward') else []
+        if k in rows and workload_plots:
+            charts.setdefault(k,[]).extend(workload_plots)
+        elif k in rows and event.get("tracking_plot"):
+            charts.setdefault(k,[]).append(event["tracking_plot"])
     folds=metrics.get("rotor",{}).get("folds",[])
     turned=metrics.get("rotor_turn_diagnostic",{})
     if turned and "rotor" in rows:
@@ -382,6 +386,20 @@ def individual(stage,metrics,*,archived=False):
         data["rotor_acquisition"]={"attempts":[{key:a[key] for key in ("prefix","gains","verified_segments","reason","state") if key in a}
                                               for a in metrics["rotor_acquisition"].get("attempts",[])]}
     return dict(individual_evidence=evidence,individual_metrics=data)
+
+
+def precision_tracking_plots(report):
+    """Show every recorded workload rather than only the legacy short comparison."""
+    plots=[]
+    for result in (report.get('workload_matrix') or {}).get('results',[]):
+        graph=tracking_plot(result.get('comparisons',{}))
+        if graph:
+            case=result['case']
+            speed=case['speed_counts_s']*360/4096
+            travel=case['amplitude_counts']*360/4096
+            graph['title']=f"{speed:.2f}°/s · {travel:.2f}° travel · Tracking"
+            plots.append(graph)
+    return plots
 
 
 def tracking_plot(runs):
