@@ -72,8 +72,9 @@ TEST_PLANS = {
     "observer": ("observer",), "trajectory_feedforward": ("trajectory_feedforward",), "backlash": ("backlash",),
 }
 
-# A clamped shaft uses an incompatible fixture and its own pulse test.
-SEQUENCE = tuple(key for key in STAGES if key != "fixed_output")
+# Loaded backlash and clamped-shaft measurements need separate manual fixtures.
+# They remain available as local tests, never as part of the free-shaft sequence.
+SEQUENCE = tuple(key for key in STAGES if key not in ("backlash", "fixed_output"))
 ROTOR_FIRST_SEQUENCE=(*SEQUENCE[:SEQUENCE.index("controller")],"rotor",
                       *(k for k in SEQUENCE[SEQUENCE.index("controller"):] if k!="rotor"))
 

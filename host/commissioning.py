@@ -72,7 +72,6 @@ def calibrated_sequence(run):
         run.perform("rotor",lambda:qualify_rotor(run))
     if run.args.get("full_turn_output"):
         run.perform("output_map",lambda:qualify_output(run))
-    run.perform("backlash",lambda:qualify(run,"backlash"))
 
 
 def require_dual_support(run):

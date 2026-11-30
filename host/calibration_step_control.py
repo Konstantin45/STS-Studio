@@ -397,6 +397,9 @@ def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
     single=run.args.get("test_stage")
     order=getattr(run.guide,"sequence",SEQUENCE)
+    if single=="backlash" and "backlash" not in order:
+        index=order.index("returns")
+        order=(*order[:index],"backlash",*order[index:])
     model_based_rotor=(single=="rotor" and getattr(run,"rotor_first",False))
     start=run.args.get("start_stage") or (single if single in PRECISION_STAGES or single=="controller" or model_based_rotor else None)
     resume=run.args.get("resume_drive_run")

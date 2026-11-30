@@ -264,6 +264,16 @@ class PrecisionCommissioningTests(unittest.TestCase):
         commissioning.calibrated_sequence(run)
         self.assertEqual(calls,list(SEQUENCE[SEQUENCE.index('controller'):SEQUENCE.index('returns')]))
 
+    def test_free_shaft_sequences_exclude_manual_fixture_tests(self):
+        from guided_calibration import Guide, ROTOR_FIRST_SEQUENCE
+        for order in (SEQUENCE, ROTOR_FIRST_SEQUENCE):
+            self.assertNotIn('backlash', order)
+            self.assertNotIn('fixed_output', order)
+        for stage in ('backlash', 'fixed_output'):
+            guide = Guide(None, test_stage=stage)
+            self.assertEqual(guide.visible_plan, [stage])
+            self.assertEqual(guide.plan, ['preflight', stage, 'verify'])
+
     def test_archived_commits_require_continuous_generation_and_exact_saved_bytes(self):
         candidate=profiles.with_precision_feature(self.base,'observer',model())
         def at(p,g):

@@ -159,8 +159,8 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["start_stage"],"rotor")
         self.assertEqual(end["message"], "Calibration complete. Verified profile generation 14. Kept existing settings for rotor map.")
         self.assertEqual(self.calls,["preflight","rotor","returns","verify"])
-        self.assertEqual([s["id"] for s in end["steps"]],["preflight","rotor","backlash","returns","verify"])
-        self.assertEqual(end["metrics"]["backlash"]["state"],"skipped")
+        self.assertEqual([s["id"] for s in end["steps"]],["preflight","rotor","returns","verify"])
+        self.assertNotIn("backlash",end["metrics"])
         self.assertNotIn("motor_model",end["metrics"])
         self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
 
@@ -308,7 +308,7 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(self.calls,["preflight","controller","rotor","output_map","returns","verify"])
         self.assertEqual(end["metrics"]["prerequisite_source"]["model_run_id"],separate.id)
         self.assertEqual([s["id"] for s in end["steps"]],["preflight","controller","observer",
-                         "trajectory_feedforward","rotor","output_map","backlash","returns","verify"])
+                         "trajectory_feedforward","rotor","output_map","returns","verify"])
 
     def test_solo_model_imports_actual_range_and_rebuilds_geometry_at_this_servo(self):
         self.assertEqual(flow.status(self.session)["test_plans"]["drive"],["drive"])
@@ -776,7 +776,7 @@ class SelectedStageTests(unittest.TestCase):
                 patch.object(precision_commissioning,"qualify",side_effect=precision):
             result=self.finish_run(self.launch(start_stage="rotor",full_turn_output=True,request_id="continue-from-rotor"))
         self.assertEqual(result["state"],"completed",result["message"])
-        expected=["preflight","rotor","controller","observer","trajectory_feedforward","output_map","backlash","returns","verify"]
+        expected=["preflight","rotor","controller","observer","trajectory_feedforward","output_map","returns","verify"]
         self.assertEqual(self.calls,expected)
         self.assertEqual([s["id"] for s in result["steps"]],expected)
         self.assertEqual(result["test_plans"]["rotor"],["rotor"])
