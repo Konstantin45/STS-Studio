@@ -420,7 +420,7 @@ fill(501,advanced)
 assert request(3,501)[3]==0 and request(4,501)[3]==0
 call('profile_boot')
 caps=bank(0xa2,40)
-assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,15,63))
+assert struct.unpack_from('<H',caps,32)==(272,) and caps[36:39]==bytes((2,127,127))
 assert bank(0xb8,16)==advanced[-16:] and bank(0xa8,24)[:6]==b'MP\x01\x00\x03\x00'
 assert bytes(m.mem_read(0x08007000,4096))==factory_region
 
@@ -1425,14 +1425,14 @@ assert start_profile(1560,0,factory)[3]==0
 fill(1560,factory)
 assert request(3,1560)[3]==0 and request(4,1560)[3]==0
 assert prepare_model(1561,models)==0 and request(7,1561)[3]==0
-assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,15,63))
+assert bank(0xa8,24)[4]==13 and bank(0xa2,40)[36:39]==bytes((2,127,127))
 call('motion_stop')
 assert bank(0xa8,24)[4]==0  # preview unwinds even before commit
 assert request(4,1561)[3]==0
 reset_as_board(False)
 m.mem_write(sr+5,b'\1')
 caps=bank(0xa2,40)
-assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,15,63))
+assert caps[32:34]==struct.pack('<H',424) and caps[36:39]==bytes((3,127,127))
 assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==models
 assert call('reg_read',0xbe,scratch,1)==0xffffffff
 def expect_model(u,v):
@@ -1585,3 +1585,161 @@ assert not bank(0xa3,32)[22]&11 and struct.unpack_from('<II',bank(0xa3,32),4)==b
 assert b''.join(bank(0xb0+o//32,min(32,424-o)) for o in range(0,424,32))==rotor_incumbent
 assert arm(1799)[3]==0 and not bank(0xa5,33)[32] and motion(5,1799)[3]==0
 print('Compiled GD32 restored the saved rotor-map strength after eight isolated preview/ARM cycles, including host loss; ordinary comparison ARM retained the original profile.')
+
+# Use the actual schema-4 transaction and the signed bridge timer differential.
+# Synthetic rotor trajectories below are in MT6701 ticks (1380 per output count).
+observed=bytearray(models[:424])
+observed[0],observed[7]=4,1|16|32|64
+observed.extend(struct.pack('<4H8B3H',20*16,25*16,300,256,1,100,0,20,3,4,0,0,3932,2458,512))
+for tx,(index,value) in enumerate(((7,32),(7,16),(7,32|16|2|1),(432,100),
+                                   (434,7),(435,61),(436,0),(437,33),(438,1),(441,128),(445,255)),1800):
+    bad=observed.copy();bad[index]=value
+    assert prepare_model(tx,bad)==7 and request(5,tx)[3]==0
+assert prepare_model(1820,observed)==0 and request(7,1820)[3]==0
+assert bank(0xa8,24)[4]==observed[7] and bank(0xa2,40)[36]==3
+call('motion_stop')
+assert bank(0xa8,24)[4]==rotor_incumbent[7] and request(4,1820)[3]==0
+reset_as_board(False)
+m.mem_write(sr+5,b'\1')
+assert bank(0xa2,40)[32:34]==struct.pack('<H',446) and bank(0xa2,40)[36:39]==bytes((4,127,127))
+assert b''.join(bank(0xb0+o//32,min(32,446-o)) for o in range(0,446,32))==observed
+
+def observation():
+    packet=bank(0xac,32)
+    assert packet[:3]==b'OB\1' and bank(0xac,24)==packet[:24]
+    return struct.unpack_from('<B5iIhBB',packet,3)
+
+def observe_output(actual=500,goal=500):
+    call('dual_output_sample',tick)
+    call('dual_position_output',actual,goal)
+
+def physical_pwm(edge,duty):
+    edge &= 0xffffffff
+    word(symbols['cycles'],edge)
+    word(symbols['origin_counter'],0)
+    set_time(edge)
+    word(0x48000014,0x40)
+    word(0x40012c3c,max(duty,0));word(0x40012c34,max(-duty,0))
+    call('encoder_pwm_update')
+
+# Signed area across multiple real PWM IRQ edges and both tick/area wraps.
+for edge in (20000,0xfffffa00):
+    physical_pwm(edge,0);call('encoder_capture_drive',edge,0)
+    physical_pwm(edge+600,30);physical_pwm(edge+1800,-10)
+    call('encoder_capture_drive',(edge+3000)&0xffffffff,3000)
+    assert struct.unpack('<hhh',m.mem_read(symbols['motor_drive'],6))==(8,-10,30)
+    call('encoder_capture_drive',(edge+6000)&0xffffffff,3000)
+    assert struct.unpack('<hhh',m.mem_read(symbols['motor_drive'],6))==(-10,-10,-10)
+
+def plant_tick(duty,delta):
+    call('encoder_capture_drive',tick,0)  # The manual ARM fixture bypasses the I2C scheduler.
+    physical_pwm(tick,duty)
+    call('encoder_capture_drive',(tick+3000)&0xffffffff,3000)
+    acquisition(delta)
+    report=observation()
+    assert report[6:8]==(tick,duty) and abs(applied())<=120,report
+    return report
+
+setup_precision(500)
+word(symbols['pid_state_arr']+12,0)
+for duty in (10,-10,10):
+    # A fixed load prevents movement. Disturbance converges to -B*u.
+    signs=[]
+    for i in range(1800):
+        report=plant_tick(duty,0)
+        if i%2==0: observe_output()
+        signs.append(report[5])
+    assert abs(report[3]+25*duty)<25,(duty,report)
+    assert max(abs(r) for r in signs)<=64
+    if duty<0:
+        assert min(signs)<0 and not max(signs)>0 and report[0]&32
+assert report[0]&48==48
+assert not any(plant_tick(0,0)[5] for _ in range(2))
+assert observation()[3]==0 and observation()[8]==0
+
+# Compare the moving outer loop at different commanded speeds. A rigidly
+# lagging pair produces no correction. A measured intershaft split also needs
+# an output error of the same sign and qualified unsaturated motor feedback.
+def moving_bias(speed,split=1):
+    setup_precision(500)
+    p=symbols['pid_state_arr']
+    m.mem_write(p,bytes(48))
+    for j in range(1600):
+        plant_tick(10,split*690 if j<2 else 0)
+        if j%2==0:
+            word(p+12,speed*10)
+            observe_output(500,504)
+    return precision()[4]
+
+slow,mid,fast,unqualified=[moving_bias(s) for s in (10,150,300,301)]
+assert slow>mid>fast>0 and unqualified==0,(slow,mid,fast,unqualified)
+assert moving_bias(10,0)==moving_bias(10,-1)==0
+print('Moving bias Q4 over 0.8 s at 10, 150, 300 and 301 counts/s:',slow,mid,fast,unqualified)
+
+# A pure encoder position ramp in and out of the qualified PWM interval.
+for sign in (1,-1):
+    setup_precision(500)
+    for n in range(180):
+        if not n%2: observe_output()
+        report=plant_tick(sign*12,sign*7)
+    assert report[8] and sign*report[2]>6*256 and report[0]&(1 if sign>0 else 2),report
+    for n in range(120):
+        if not n%2: observe_output()
+        report=plant_tick(sign*101,sign*7)
+    assert not report[8] and report[3]==0 and sign*report[2]>6*256, report
+    assert abs(report[1]/65536-sign*300*7/1380)<.05
+    observe_output(500+sign,500+sign)
+    report=plant_tick(0,0)
+    assert abs(report[1]/65536-sign*(300*7/1380-1))<.06
+
+# The prospective trajectory uses a copy. A stationary motor can get positive
+# and negative FF for both acceleration and braking without any sensor derivative.
+state=symbols['pid_state_arr']
+for direction in (1,-1):
+    for braking in (False,True):
+        setup_precision(500)
+        image=bytearray(48)
+        struct.pack_into('<iii',image,8,0,direction*(100 if braking else 0),100)
+        struct.pack_into('<qq',image,24,5000000,5000000+direction*(0 if braking else 10000))
+        # A stationary planner step with an unbounded accel uses its target directly.
+        if braking: struct.pack_into('<i',image,8,100)
+        m.mem_write(state,bytes(image))
+        acquisition();acquisition()
+        observe_output()
+        assert bytes(m.mem_read(state,len(image)))==image
+        acquisition(); ff=observation()[4]
+        assert ff*(direction if not braking else -direction)>0 and abs(ff)<=20,(direction,braking,ff,observation())
+        assert observation()[0]&(4 if ff>0 else 8)
+        m.mem_write(sr+48,struct.pack('<H',2));acquisition()
+        assert abs(applied())<=2 and observation()[4]==0
+
+m.mem_write(sr+40,b'\0');call('dual_watch',tick)
+assert not bank(0xa8,24)[5]
+generation=int.from_bytes(bank(0xa3,32)[4:8],'little')
+assert request(6,1850,uid+struct.pack('<I',generation))[3]==0
+assert bank(0xa8,24)[4]==rotor_incumbent[7] and bank(0xa2,40)[36]==3
+assert prepare_model(1830,observed)==0 and request(4,1830)[3]==0
+independent=observed.copy()
+independent[7]=1|32
+independent[440:]=bytes(6)
+assert prepare_model(1840,independent)==0 and request(7,1840)[3]==0
+setup_precision(500)
+image=bytearray(48)
+struct.pack_into('<i',image,16,100)
+struct.pack_into('<qq',image,24,5000000,5010000)
+m.mem_write(state,bytes(image))
+acquisition();acquisition();observe_output();acquisition()
+flags,x,v,d,ff,takeup,*_=observation()
+assert flags==4 and ff>0 and d==takeup==0,observation()
+m.mem_write(sr+40,b'\0');call('dual_watch',tick)
+assert request(5,1840)[3]==0 and bank(0xa8,24)[4]==observed[7]
+assert observation()==(0,)*10
+assert bank(0xa2,40)[36]==4
+# A UART STOP can release the servo after the control loop prepared its
+# arguments. The GPIO gate rechecks torque inside its critical section.
+word(0x48000018,0);word(0x48000028,0)
+m.mem_write(symbols['timer_ctrl_arr']+6,bytes(1))
+call('pwm_apply_output',symbols['timer_ctrl_arr'],75,1)
+assert getword(0x48000018)==0 and getword(0x48000028)==0x40
+assert bytes(m.mem_read(0x08007000,4096))==factory_region
+print('Compiled schema 4 passed signed observer, predicted acceleration/braking, gradual backlash reversals, domain exit, PWM caps, preview/reboot/rollback and legacy preservation.')

@@ -10,11 +10,11 @@
 uint8_t encoder_output_reversed;
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t encoder_ctrl_arr[]; extern uint8_t * volatile encoder_ctrl;
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
-extern uint8_t pid_state_arr[]; extern uint8_t * volatile pid_state;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
+extern uint8_t encoder_ctrl_arr[]; extern volatile uint8_t * const encoder_ctrl;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
+extern uint8_t pid_state_arr[]; extern volatile uint8_t * const pid_state;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
 
 /* Vtable arrays (defined in vtables.c) */
 extern const void *encoder_vtable[];
@@ -35,7 +35,7 @@ uint32_t encoder_set_value(uint32_t *param, uint32_t val);
 
 
 /* Initialize encoder state with vtable pointer and zeros. */
-void __attribute__((noinline)) encoder_vtable_init(uint32_t *param)
+void encoder_vtable_init(uint32_t *param)
 {
     extern const void *encoder_vtable[];
     *param = (uint32_t)encoder_vtable;
@@ -44,14 +44,14 @@ void __attribute__((noinline)) encoder_vtable_init(uint32_t *param)
 }
 
 /* Store a value into the encoder accumulator. */
-uint32_t __attribute__((noinline)) encoder_set_value(uint32_t *param, uint32_t val)
+uint32_t encoder_set_value(uint32_t *param, uint32_t val)
 {
     *param = val;
     return val;
 }
 
 /* Encoder object constructor — initializes vtable and I2C mode. */
-uint32_t * __attribute__((noinline)) encoder_obj_init(uint32_t *param)
+uint32_t * encoder_obj_init(uint32_t *param)
 {
     encoder_vtable_init(param);
     extern const void *encoder_vtable[];
@@ -64,7 +64,7 @@ uint32_t * __attribute__((noinline)) encoder_obj_init(uint32_t *param)
 /* ================================================================
  * Encoder subsystem init — configures I2C0 at 100kHz for AS5600.
  * ================================================================ */
-void __attribute__((noinline)) encoder_init(void)
+void encoder_init(void)
 {
     /* I2C0 hardware initialization for AS5600 magnetic encoder.
      * Configures GPIO pins, I2C clock, timing, and NVIC interrupts.
@@ -114,7 +114,7 @@ void __attribute__((noinline)) encoder_init(void)
 }
 
 /* Low-pass IIR filter: out = (prev * (10 - alpha) + new * alpha) / 10 */
-int32_t __attribute__((noinline)) encoder_iir_filter(int32_t *accum, int32_t new_val, int32_t alpha)
+int32_t encoder_iir_filter(int32_t *accum, int32_t new_val, int32_t alpha)
 {
     int32_t complement = 10 - alpha;
     int32_t product = new_val * alpha;
@@ -127,7 +127,7 @@ int32_t __attribute__((noinline)) encoder_iir_filter(int32_t *accum, int32_t new
 }
 
 /* Read I2C encoder and handle operating modes. */
-int32_t __attribute__((noinline)) encoder_read(int32_t *param)
+int32_t encoder_read(int32_t *param)
 {
     int32_t result;
 
@@ -156,7 +156,7 @@ int32_t __attribute__((noinline)) encoder_read(int32_t *param)
 }
 
 /* Read encoder via vtable, set initial position for multiturn. */
-int32_t __attribute__((noinline)) encoder_set_initial(int32_t *param, int32_t revolutions)
+int32_t encoder_set_initial(int32_t *param, int32_t revolutions)
 {
     typedef int32_t (*read_fn_t)(void);
     uint32_t vtable = param[0];
@@ -171,7 +171,7 @@ int32_t __attribute__((noinline)) encoder_set_initial(int32_t *param, int32_t re
 }
 
 /* Track cumulative position across multiple revolutions. */
-int32_t __attribute__((noinline)) encoder_multiturn_track(int32_t *param)
+int32_t encoder_multiturn_track(int32_t *param)
 {
     typedef int32_t (*read_fn_t)(void);
     uint32_t vtable = param[0];
@@ -194,20 +194,20 @@ int32_t __attribute__((noinline)) encoder_multiturn_track(int32_t *param)
 }
 
 /* Update multiturn position and store to encoder value register. */
-void __attribute__((noinline)) encoder_update_position(int32_t *param)
+void encoder_update_position(int32_t *param)
 {
     int32_t val = encoder_multiturn_track(param);
     encoder_set_value((uint32_t *)(((uint8_t *)param) + ENC_POSITION_VAL), val);
 }
 
 /* Read initial encoder and set the encoder value register. */
-void __attribute__((noinline)) encoder_set_initial_pos(int32_t *param)
+void encoder_set_initial_pos(int32_t *param)
 {
     encoder_set_initial(param, 0);
 }
 
 /* Start an I2C read of the AS5600 raw angle register. */
-void __attribute__((noinline)) encoder_start_read(uint8_t *ctrl)
+void encoder_start_read(uint8_t *ctrl)
 {
     (void)ctrl;
     i2c_configure(encoder_i2c_arr);
@@ -218,7 +218,7 @@ void __attribute__((noinline)) encoder_start_read(uint8_t *ctrl)
  * If state==6 (done), reads data, validates, applies direction.
  * If state==7 (error), sets error flag. Returns 1 on success.
  * ================================================================ */
-uint32_t __attribute__((noinline)) encoder_read_complete(uint8_t *ctrl)
+uint32_t encoder_read_complete(uint8_t *ctrl)
 {
     uint8_t state = i2c_get_state(encoder_i2c_arr);
 
@@ -260,13 +260,13 @@ uint32_t __attribute__((noinline)) encoder_read_complete(uint8_t *ctrl)
 }
 
 /* Initialize encoder_ctrl_arr with encoder_obj_init. */
-void __attribute__((noinline, section(".text.keep"))) encoder_ctrl_init(void)
+void __attribute__((section(".text.keep"))) encoder_ctrl_init(void)
 {
     encoder_obj_init((uint32_t *)encoder_ctrl_arr);
 }
 
 /* Reset encoder to position 0, copy to pwm_ctrl, clear torque enable. */
-void __attribute__((noinline)) encoder_home_reset(void)
+void encoder_home_reset(void)
 {
     encoder_set_initial((int32_t *)encoder_ctrl_arr, 0);
     volatile uint8_t *ec = encoder_ctrl;
@@ -281,7 +281,7 @@ void __attribute__((noinline)) encoder_home_reset(void)
  * Reads the value stored by encoder_read_complete at ctrl+0x14,
  * subtracts reference at ctrl+0x20, wraps to ±4096 range.
  * NOTE: called with ctrl pointer in r0 (ARM calling convention). */
-int32_t __attribute__((noinline)) encoder_get_raw_angle(int32_t *ctrl)
+int32_t encoder_get_raw_angle(int32_t *ctrl)
 {
     int32_t raw = *(int32_t *)((uint8_t *)ctrl + ENC_RAW_ANGLE);
     int32_t ref = *(int32_t *)((uint8_t *)ctrl + ENC_DELINEAR);
@@ -295,7 +295,7 @@ int32_t __attribute__((noinline)) encoder_get_raw_angle(int32_t *ctrl)
 }
 
 /* Call i2c_configure with encoder_i2c_arr. */
-void __attribute__((noinline, section(".text.keep"))) encoder_init_wrapper(void)
+void __attribute__((section(".text.keep"))) encoder_init_wrapper(void)
 {
     i2c_configure(encoder_i2c_arr);
 }

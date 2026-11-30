@@ -6,10 +6,10 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t eeprom_ctrl_arr[]; extern uint8_t * volatile eeprom_ctrl;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
+extern uint8_t eeprom_ctrl_arr[]; extern volatile uint8_t * const eeprom_ctrl;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
 extern uint8_t reg_permissions[88];
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
 
 /* Functions from other files */
 extern uint32_t eeprom_page_verify(uint8_t *regs, uint16_t *page);
@@ -22,7 +22,7 @@ extern void servo_defaults_init(void);
 extern void subsys_memcpy(void *dst, const void *src, int count);
 extern void baud_rate_change(uint8_t *param, uint32_t baud_idx);
 
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
 extern uint16_t position_lut[32];
 
 /* Forward declarations within this file */
@@ -51,7 +51,7 @@ static struct {
 
 /* Map register address to EEPROM page byte offset.
  * Returns the offset, or 0 if not in any group. */
-uint32_t __attribute__((noinline)) servo_apply_baud(uint8_t *param, int32_t addr)
+uint32_t servo_apply_baud(uint8_t *param, int32_t addr)
 {
     (void)param;
     for (uint8_t g = 0; g < ee_groups.count; g++) {
@@ -65,7 +65,7 @@ uint32_t __attribute__((noinline)) servo_apply_baud(uint8_t *param, int32_t addr
 
 /* Reverse mapping — from EEPROM page byte offset back to register address.
  * Returns the mapped offset, or -1 if not in any group. */
-int32_t __attribute__((noinline)) servo_apply_config(uint8_t *param, int32_t addr)
+int32_t servo_apply_config(uint8_t *param, int32_t addr)
 {
     (void)param;
     uint32_t adj = addr & 0xFF;
@@ -83,7 +83,7 @@ int32_t __attribute__((noinline)) servo_apply_config(uint8_t *param, int32_t add
  * Groups consecutive EEPROM-backed registers and computes offset
  * mappings for servo_apply_baud / servo_apply_config.
  * ================================================================ */
-void __attribute__((noinline)) servo_regs_load_eeprom(uint8_t *param)
+void servo_regs_load_eeprom(uint8_t *param)
 {
     (void)param;
     uint8_t grp = 0;
@@ -130,7 +130,7 @@ void __attribute__((noinline)) servo_regs_load_eeprom(uint8_t *param)
  * Load register data from EEPROM page. If firmware version header
  * doesn't match (3, 10, 0, 9), resets to factory defaults.
  * ================================================================ */
-void __attribute__((noinline)) eeprom_page_load_defaults(uint8_t *param)
+void eeprom_page_load_defaults(uint8_t *param)
 {
     (void)param;
     uint8_t *sr = servo_regs_arr;
@@ -165,7 +165,7 @@ void __attribute__((noinline)) eeprom_page_load_defaults(uint8_t *param)
 }
 
 /* Save current register state to EEPROM. */
-void __attribute__((noinline)) eeprom_save_regs(uint8_t *param)
+void eeprom_save_regs(uint8_t *param)
 {
     (void)param;
     uint8_t *sr = servo_regs_arr;
@@ -201,7 +201,7 @@ void __attribute__((noinline)) eeprom_save_regs(uint8_t *param)
 }
 
 /* Write firmware header to EEPROM page and all register groups to flash. */
-void __attribute__((noinline, optimize("no-optimize-sibling-calls"))) eeprom_page_header_write(uint8_t *param)
+void __attribute__((optimize("no-optimize-sibling-calls"))) eeprom_page_header_write(uint8_t *param)
 {
     (void)param;
     uint8_t *sr = servo_regs_arr;
@@ -228,7 +228,7 @@ void __attribute__((noinline, optimize("no-optimize-sibling-calls"))) eeprom_pag
 }
 
 /* Copy 'count' bytes from (src + offset) to dst. */
-void __attribute__((noinline)) regs_to_buf(uint8_t *src, uint8_t *dst, int32_t offset, int32_t count)
+void regs_to_buf(uint8_t *src, uint8_t *dst, int32_t offset, int32_t count)
 {
     if (count != 0) {
         uint32_t i = 0;
@@ -240,7 +240,7 @@ void __attribute__((noinline)) regs_to_buf(uint8_t *src, uint8_t *dst, int32_t o
 }
 
 /* Copy 'count' bytes from src to (dst + offset). */
-void __attribute__((noinline)) buf_to_regs(uint8_t *dst, uint8_t *src, int32_t offset, int32_t count)
+void buf_to_regs(uint8_t *dst, uint8_t *src, int32_t offset, int32_t count)
 {
     if (count != 0) {
         uint32_t i = 0;
@@ -255,7 +255,7 @@ void __attribute__((noinline)) buf_to_regs(uint8_t *dst, uint8_t *src, int32_t o
  * Check if a register write overlaps the range [start, start+count).
  * Returns 1 if overlap, 0 if not.
  * ================================================================ */
-uint32_t __attribute__((noinline, section(".text.keep"))) reg_change_detect(uint8_t *param, int32_t addr,
+uint32_t __attribute__((section(".text.keep"))) reg_change_detect(uint8_t *param, int32_t addr,
     int32_t start, int32_t count, uint8_t len)
 {
     (void)param;
@@ -275,7 +275,7 @@ uint32_t __attribute__((noinline, section(".text.keep"))) reg_change_detect(uint
  * For each EEPROM-backed+writable register, remaps address and
  * writes to EEPROM page.
  * ================================================================ */
-void __attribute__((noinline)) reg_write_side_effects(uint8_t *param, uint8_t *regs,
+void reg_write_side_effects(uint8_t *param, uint8_t *regs,
     int32_t start_addr, int32_t count)
 {
     if (count == 0) return;
@@ -306,7 +306,7 @@ void __attribute__((noinline)) reg_write_side_effects(uint8_t *param, uint8_t *r
 }
 
 /* Unlock flash, find active page, write changed regs, lock flash. */
-void __attribute__((noinline)) eeprom_save_byte_internal(uint8_t *ee_ctrl)
+void eeprom_save_byte_internal(uint8_t *ee_ctrl)
 {
     register volatile uint32_t *fmc __asm__("r4") = (volatile uint32_t *)0x40022000;
     register uint32_t key __asm__("r3") = 0x45670123;
@@ -336,7 +336,7 @@ void __attribute__((noinline)) eeprom_save_byte_internal(uint8_t *ee_ctrl)
  * Scan two EEPROM pages in flash to find which is active.
  * Page status word: 0xFFFF = erased, 0x0000 = active.
  * ================================================================ */
-uint16_t * __attribute__((noinline)) eeprom_find_active_page(uint8_t *ee_ctrl, int32_t mode)
+uint16_t * eeprom_find_active_page(uint8_t *ee_ctrl, int32_t mode)
 {
     uint16_t *page0 = *(uint16_t **)(ee_ctrl + EE_PAGE0_PTR);
     uint16_t *page1 = *(uint16_t **)(ee_ctrl + EE_PAGE1_PTR);
@@ -379,7 +379,7 @@ uint16_t * __attribute__((noinline)) eeprom_find_active_page(uint8_t *ee_ctrl, i
 
 recovery:
     if (mode == 1) {
-        volatile uint32_t * volatile fmc = (volatile uint32_t *)0x40022000U;
+        volatile uint32_t * const fmc = (volatile uint32_t *)0x40022000U;
         uint32_t key1 = 0x45670123U;
         fmc[1] = key1;
         fmc[1] = key1 - 0x77777778U;
@@ -393,7 +393,7 @@ recovery:
 }
 
 /* Inverse of position_linearize. */
-int32_t __attribute__((noinline)) position_delinearize(uint8_t *param, int32_t val)
+int32_t position_delinearize(uint8_t *param, int32_t val)
 {
     (void)param;
     int16_t sval = (int16_t)val;
@@ -417,7 +417,7 @@ int32_t __attribute__((noinline)) position_delinearize(uint8_t *param, int32_t v
 }
 
 /* Call eeprom_page_header_write on pwm_ctrl_arr. */
-void __attribute__((noinline)) eeprom_header_write_wrap(void)
+void eeprom_header_write_wrap(void)
 {
     eeprom_page_header_write(pwm_ctrl_arr);
 }

@@ -80,7 +80,7 @@ int route_command(const uint8_t *p, unsigned len)
 }
 static unsigned page_size(const uint8_t *p)
 {
-    return p[7]=='3' ? MODEL_BYTES : p[7]=='2' ? PRECISION_BYTES : PROFILE_BYTES;
+    return p[7]=='4' ? OBSERVER_BYTES : p[7]=='3' ? MODEL_BYTES : p[7]=='2' ? PRECISION_BYTES : PROFILE_BYTES;
 }
 static int coefficients_ok(const uint8_t *p,unsigned size)
 {
@@ -91,7 +91,22 @@ static int coefficients_ok(const uint8_t *p,unsigned size)
     if (q[0]>8 || q[1]>8 || q[2]>128 || q[3]>128 || q[4]>60 || q[5]>1 ||
         q[6] || q[7] || ((p[7]&MOTOR_POSITION) && !(q[0] && q[1]))) return 0;
     if (size==PRECISION_BYTES) return p[0]==2 && p[7]<=3;
-    if (p[0]!=3 || p[7]>15 || p[423] || ((p[7] & (DIRECTIONAL_FF|DRIVE_MODEL)) ==
+    if (size==OBSERVER_BYTES) {
+        unsigned flags=p[7];
+        const struct observer_parameters *o=(const void *)(p+MODEL_BYTES);
+        if(p[0]!=4 || flags>127 || o->reserved0 || o->reserved[0] || o->reserved[1] ||
+           ((flags&BACKLASH) && !(flags&OBSERVER)) ||
+           ((flags&(OBSERVER|MODEL_FF)) && (!(flags&MOTOR_POSITION) || !o->damping16 || o->damping16>8192 ||
+            !o->gain16 || !o->max_speed || o->max_speed>4095 || !o->low_pwm ||
+            o->low_pwm>=o->high_pwm || o->high_pwm>250)) ||
+           ((flags&OBSERVER) && (!o->k_position32768 || o->k_position32768>32767 ||
+            !o->k_velocity256 || !o->k_disturbance2 ||
+            (uint32_t)o->k_position32768*o->k_velocity256<=6292u*o->k_disturbance2)) ||
+           ((flags&MODEL_FF) && ((flags&DIRECTIONAL_FF) || !o->ff_limit || o->ff_limit>60)) ||
+           ((flags&BACKLASH) && (!o->slack256 || o->slack256>2048 || !o->threshold ||
+            o->threshold>60 || o->threshold>o->high_pwm || !o->takeup_speed || o->takeup_speed>32)))return 0;
+    } else if(p[0]!=3 || p[7]>15)return 0;
+    if (p[423] || ((p[7] & (DIRECTIONAL_FF|DRIVE_MODEL)) ==
                                             (DIRECTIONAL_FF|DRIVE_MODEL))) return 0;
     if (p[7]&OUTPUT_MAP) {
         const int8_t *knots=(const int8_t *)p+PRECISION_BYTES;
@@ -111,7 +126,7 @@ static int coefficients_ok(const uint8_t *p,unsigned size)
 static int body_ok(const uint8_t *p)
 {
     unsigned size=page_size(p);
-    return !memcmp(p+4,"STP",3) && p[7]>='1' && p[7]<='3' && same_unit(p+8) && u32(p+24) &&
+    return !memcmp(p+4,"STP",3) && p[7]>='1' && p[7]<='4' && same_unit(p+8) && u32(p+24) &&
            u32(p+32)==crc32(p+4,28) && u32(p+28)==crc32(p+BODY,size) && coefficients_ok(p+BODY,size);
 }
 static int committed(int i)
@@ -191,8 +206,8 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
         /* Studio 0.2.4 accepts v2 profiles only with the original format tag.
          * Expose the newer writer separately until a v3 profile is active. */
-        out[36]=size==MODEL_BYTES?3:2;out[37]=15;
-        out[38]=63; /* Previous features plus leased output-bias suspension. */
+        out[36]=size==OBSERVER_BYTES?4:size==MODEL_BYTES?3:2;out[37]=127;
+        out[38]=127; /* Bit 6 advertises the schema-4 writer with a legacy profile active. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
         put32(out+4,generation());
@@ -215,6 +230,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         memcpy(out,&route,len);
     }else if(address==0xaa)return kinematics_read(out,len);
     else if(address==0xab)return encoder_as_read(out,len);
+    else if(address==0xac)return dual_observer_status(out,len);
     else if(address>=0xb0){
         unsigned offset=(address-0xb0)*PROFILE_CHUNK;
         if (offset>=size) return -1;
@@ -232,14 +248,14 @@ static unsigned execute(const uint8_t *p,unsigned len)
     if(last_op==BEGIN){
         if(len!=27)return BAD_COMMAND;
         unsigned size=u16(p+21);
-        if(size!=PROFILE_BYTES && size!=PRECISION_BYTES && size!=MODEL_BYTES)return BAD_COMMAND;
+        if(size!=PROFILE_BYTES && size!=PRECISION_BYTES && size!=MODEL_BYTES && size!=OBSERVER_BYTES)return BAD_COMMAND;
         if(!same_unit(p+5))return WRONG_UNIT;
         if(u32(p+17)!=generation() || last_request==active_tx())return STALE;
         if(stage>=0) return last_request==transaction && size==page_size(page(stage)) && u32(p+23)==u32(page(stage)+28)?OK:BUSY;
         int dest=active==0?1:0;
         uint8_t header[32];
         memcpy(header,"STP",3);
-        header[3]=size==MODEL_BYTES?'3':size==PRECISION_BYTES?'2':'1';
+        header[3]=size==OBSERVER_BYTES?'4':size==MODEL_BYTES?'3':size==PRECISION_BYTES?'2':'1';
         read_uid(header+4);put32(header+16,generation()+1);
         put32(header+20,last_request);put32(header+24,u32(p+23));put32(header+28,crc32(header,28));
         previous_valid=0;

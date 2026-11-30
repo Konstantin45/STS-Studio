@@ -6,7 +6,7 @@
 
 /* Use SPL's FMC register definitions from gd32f1x0_fmc.h */
 
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
 extern uint8_t eeprom_ctrl_arr[];
 
 /* ================================================================
@@ -28,7 +28,7 @@ void __attribute__((constructor)) eeprom_page_setup(void)
  *
  * Sets PER bit, writes page address, triggers erase, waits for BSY.
  * ================================================================ */
-void __attribute__((noinline)) flash_page_erase(uint32_t page_addr)
+void flash_page_erase(uint32_t page_addr)
 {
     volatile uint32_t *fmc = (volatile uint32_t *)0x40022000U;
     __asm__ volatile ("" : "+r"(fmc));
@@ -52,7 +52,7 @@ void __attribute__((noinline)) flash_page_erase(uint32_t page_addr)
  *
  * Sets PG bit, writes halfword, waits for BSY.
  * ================================================================ */
-void __attribute__((noinline)) flash_write_halfword(uint16_t *addr, uint16_t value)
+void flash_write_halfword(uint16_t *addr, uint16_t value)
 {
     volatile uint32_t *fmc = (volatile uint32_t *)0x40022000U;
     __asm__ volatile ("" : "+r"(fmc));
@@ -72,7 +72,7 @@ void __attribute__((noinline)) flash_write_halfword(uint16_t *addr, uint16_t val
  *
  * Page format: [STATUS_HW][reg0|reg1][reg2|reg3]...[reg508|reg509]
  * ================================================================ */
-void __attribute__((noinline)) eeprom_page_to_regs(uint8_t *regs, uint16_t *page)
+void eeprom_page_to_regs(uint8_t *regs, uint16_t *page)
 {
     int i = 0;
     do {
@@ -88,7 +88,7 @@ void __attribute__((noinline)) eeprom_page_to_regs(uint8_t *regs, uint16_t *page
  * Compares register table with page data. For each difference where
  * the flash is erased (0xFFFF), writes the register value.
  * ================================================================ */
-void __attribute__((noinline)) eeprom_regs_to_page(uint8_t *regs, uint16_t *page)
+void eeprom_regs_to_page(uint8_t *regs, uint16_t *page)
 {
     int i = 0;
     do {
@@ -106,7 +106,7 @@ void __attribute__((noinline)) eeprom_regs_to_page(uint8_t *regs, uint16_t *page
  *
  * Returns 1 if all non-erased entries match, 0 if mismatch found.
  * ================================================================ */
-uint32_t __attribute__((noinline)) eeprom_page_verify(uint8_t *regs, uint16_t *page)
+uint32_t eeprom_page_verify(uint8_t *regs, uint16_t *page)
 {
     uint32_t i = 0;
     while (1) {
@@ -123,7 +123,7 @@ uint32_t __attribute__((noinline)) eeprom_page_verify(uint8_t *regs, uint16_t *p
 extern uint16_t * eeprom_find_active_page(uint8_t *ee_ctrl, int32_t mode);
 
 /* Find active page and load register values from it. */
-void __attribute__((noinline, optimize("no-optimize-sibling-calls"))) eeprom_init(uint8_t *ee_ctrl)
+void __attribute__((optimize("no-optimize-sibling-calls"))) eeprom_init(uint8_t *ee_ctrl)
 {
     uint16_t *active = eeprom_find_active_page(ee_ctrl, 1);
     eeprom_page_to_regs(ee_ctrl, active);
@@ -136,7 +136,7 @@ void __attribute__((noinline, optimize("no-optimize-sibling-calls"))) eeprom_ini
  * If the halfword at the register's position is erased (0xFFFF),
  * writes the new value directly. Otherwise triggers page swap.
  * ================================================================ */
-void __attribute__((noinline, section(".text.keep"))) eeprom_save_byte(uint8_t *ee_ctrl, uint8_t reg_addr)
+void __attribute__((section(".text.keep"))) eeprom_save_byte(uint8_t *ee_ctrl, uint8_t reg_addr)
 {
     uint16_t *active = eeprom_find_active_page(ee_ctrl, 0);
     uint32_t idx = reg_addr / 2;

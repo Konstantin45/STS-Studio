@@ -12,6 +12,8 @@ int encoder_bus_tick(void);
 int encoder_bus_snapshot(uint32_t addr, uint8_t *out, uint8_t len);
 extern volatile uint32_t servo_pwm_ticks;
 void encoder_pwm_update(void);
+struct motor_drive_interval {int16_t mean,low,high;};
+extern struct motor_drive_interval motor_drive;
 
 /* Last rejected output transaction: reason, phase, STAT0 or invalid angle. */
 extern volatile uint32_t encoder_output_error;

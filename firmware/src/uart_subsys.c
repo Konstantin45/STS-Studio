@@ -6,14 +6,14 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t adc_state_arr[]; extern uint8_t * volatile adc_state;
-extern uint8_t eeprom_ctrl_arr[]; extern uint8_t * volatile eeprom_ctrl;
-extern uint8_t encoder_ctrl_arr[]; extern uint8_t * volatile encoder_ctrl;
-extern uint8_t motor_ctrl_arr[]; extern uint8_t * volatile motor_ctrl;
-extern uint8_t pid_state_arr[]; extern uint8_t * volatile pid_state;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t uart_state_arr[]; extern uint8_t * volatile uart_state;
+extern uint8_t adc_state_arr[]; extern volatile uint8_t * const adc_state;
+extern uint8_t eeprom_ctrl_arr[]; extern volatile uint8_t * const eeprom_ctrl;
+extern uint8_t encoder_ctrl_arr[]; extern volatile uint8_t * const encoder_ctrl;
+extern uint8_t motor_ctrl_arr[]; extern volatile uint8_t * const motor_ctrl;
+extern uint8_t pid_state_arr[]; extern volatile uint8_t * const pid_state;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t uart_state_arr[]; extern volatile uint8_t * const uart_state;
 
 /* Vtable arrays (defined in vtables.c) */
 extern const void *motor_calibrate_vtable[];
@@ -50,10 +50,10 @@ extern void motion_rate_limit(int32_t *state, int32_t target, int32_t accel, int
 extern void led_blink_tick(uint8_t *param);
 extern void gpio_led_init(void);
 
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
-extern uint8_t gpio_ctrl_arr[]; extern uint8_t * volatile gpio_ctrl;
-extern uint8_t timer_ctrl_arr[]; extern uint8_t * volatile timer_ctrl;
-extern uint8_t i2c_ctrl_arr[]; extern uint8_t * volatile i2c_ctrl;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
+extern uint8_t gpio_ctrl_arr[]; extern volatile uint8_t * const gpio_ctrl;
+extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
+extern uint8_t i2c_ctrl_arr[]; extern volatile uint8_t * const i2c_ctrl;
 extern uint8_t reg_permissions[88];
 
 /* Baud rate table (defined in util.c) */
@@ -75,7 +75,7 @@ void ring_buf_reset(uint8_t *ring);
  *
  * Resets read and write indices to 0.
  * ================================================================ */
-void __attribute__((noinline)) ring_buf_reset(uint8_t *ring)
+void ring_buf_reset(uint8_t *ring)
 {
     *(uint16_t *)(ring + 4) = 0;
     *(uint16_t *)(ring + 6) = 0;
@@ -86,7 +86,7 @@ void __attribute__((noinline)) ring_buf_reset(uint8_t *ring)
  *
  * Zero-initializes the ring buffer structure.
  * ================================================================ */
-void __attribute__((noinline, section(".text.keep"))) ring_buf_init(uint8_t *ring)
+void __attribute__((section(".text.keep"))) ring_buf_init(uint8_t *ring)
 {
     uint16_t *p = (uint16_t *)ring;
     p[0] = 0;
@@ -104,7 +104,7 @@ void __attribute__((noinline, section(".text.keep"))) ring_buf_init(uint8_t *rin
  * Updates the write index from DMA remaining count, then checks
  * if read == write (empty). Returns 1 if empty, 0 if data available.
  * ================================================================ */
-uint32_t __attribute__((noinline)) ring_buf_empty(uint8_t *ring)
+uint32_t ring_buf_empty(uint8_t *ring)
 {
     /* Update write index from DMA channel remaining count:
      * wr_idx = buf_size - DMA_CH_CNT */
@@ -119,7 +119,7 @@ uint32_t __attribute__((noinline)) ring_buf_empty(uint8_t *ring)
  * Initializes a ring buffer with pointer to internal buffer,
  * size 0x80, mask 0x7F.
  * ================================================================ */
-void __attribute__((noinline)) ring_buf_obj_init(uint32_t *param)
+void ring_buf_obj_init(uint32_t *param)
 {
     extern const void *ring_buf_vtable[];
     *param = (uint32_t)ring_buf_vtable;  /* vtable — original loads from literal pool */
@@ -137,7 +137,7 @@ void __attribute__((noinline)) ring_buf_obj_init(uint32_t *param)
  * EEPROM-loaded servo_regs_arr, sets up delinearized position, speed
  * profile, and baud rate clamping.
  * ================================================================ */
-void __attribute__((noinline)) usart1_baud_init(uint8_t *param)
+void usart1_baud_init(uint8_t *param)
 {
     volatile uint8_t * volatile sr = servo_regs;
 
@@ -190,9 +190,9 @@ void __attribute__((noinline)) usart1_baud_init(uint8_t *param)
  *
  * Disables USART1 receiver, enables transmitter. Sets TX init flag.
  * ================================================================ */
-void __attribute__((noinline)) uart_tx_enable(uint8_t *param)
+void uart_tx_enable(uint8_t *param)
 {
-    volatile uint32_t * volatile usart = (volatile uint32_t *)USART1_BASE;
+    volatile uint32_t * const usart = (volatile uint32_t *)USART1_BASE;
     *usart = *usart & ~0x08U;   /* Clear TE (bit 3) */
     *usart = *usart | 0x04U;    /* Set RE (bit 2) */
     param[UART_SYNC_ID] = 1;
@@ -203,7 +203,7 @@ void __attribute__((noinline)) uart_tx_enable(uint8_t *param)
  *
  * Initializes UART object with ring buffer and vtable.
  * ================================================================ */
-uint32_t * __attribute__((noinline)) uart_obj_init(uint32_t *param)
+uint32_t * uart_obj_init(uint32_t *param)
 {
     ring_buf_obj_init(param);
     extern const void *uart_obj_vtable[];
@@ -220,9 +220,9 @@ uint32_t * __attribute__((noinline)) uart_obj_init(uint32_t *param)
  * Original at 0x08000D4D: bic #4 (clear RE), orr #8 (set TE),
  * strb #0 to SYNC_ID.
  * ================================================================ */
-void __attribute__((noinline)) uart_tx_mode_switch(uint8_t *param)
+void uart_tx_mode_switch(uint8_t *param)
 {
-    volatile uint32_t * volatile usart = (volatile uint32_t *)USART1_BASE;
+    volatile uint32_t * const usart = (volatile uint32_t *)USART1_BASE;
     *usart = *usart & ~0x04U;   /* Clear RE (bit 2) */
     *usart = *usart | 0x08U;    /* Set TE (bit 3) */
     param[UART_SYNC_ID] = 0;
@@ -234,7 +234,7 @@ void __attribute__((noinline)) uart_tx_mode_switch(uint8_t *param)
  * If error flag is set and UART is initialized, clear error
  * and apply baud rate change. Called from main loop context.
  * ================================================================ */
-void __attribute__((noinline)) uart_tx_dispatch(uint8_t *param)
+void uart_tx_dispatch(uint8_t *param)
 {
     /* Retry delayed sync_read response — matches factory FUN_08000d88.
      * If UART_ERROR and UART_SYNC_ID are both set, set up a timer with
@@ -294,10 +294,10 @@ void USART1_IRQHandler(void)
  * Configures TIMER15 for TX timing based on baud rate.
  * Sets period, prescaler, enables one-shot mode.
  * ================================================================ */
-void __attribute__((noinline)) timer_setup_tx(uint8_t *param, int32_t bit_count, int16_t prescaler)
+void timer_setup_tx(uint8_t *param, int32_t bit_count, int16_t prescaler)
 {
     (void)param;
-    volatile uint8_t * volatile tb = (volatile uint8_t *)TIMER15_BASE;
+    volatile uint8_t * const tb = (volatile uint8_t *)TIMER15_BASE;
 
     /* Clear UIE in DMAINTEN (offset 0x0C) */
     {
@@ -344,7 +344,7 @@ void __attribute__((noinline)) timer_setup_tx(uint8_t *param, int32_t bit_count,
  * Calculates the total bit-time for the TX response packet.
  * Returns (tx_len + 3) * baud_bit_time.
  * ================================================================ */
-int16_t __attribute__((noinline)) tx_byte_count_calc(uint8_t *param)
+int16_t tx_byte_count_calc(uint8_t *param)
 {
     volatile uint8_t *sr = servo_regs;
     int16_t bit_time = baud_tx_time(0, sr[SR_SERVO_ID]);
@@ -357,10 +357,10 @@ int16_t __attribute__((noinline)) tx_byte_count_calc(uint8_t *param)
  * Checks if UART is initialized, then triggers check+dispatch.
  * Disables USART1 IRQ (bit 28) around dispatch, then re-enables.
  * ================================================================ */
-void __attribute__((noinline)) uart_tx_process(uint8_t *param)
+void uart_tx_process(uint8_t *param)
 {
     if (uart_state_arr[UART_SYNC_ID] != 0) {
-        volatile uint32_t * volatile nvic = (volatile uint32_t *)0xE000E100U;
+        volatile uint32_t * const nvic = (volatile uint32_t *)0xE000E100U;
         *(volatile uint32_t *)((uint8_t *)nvic + 0x80) = 0x10000000;  /* NVIC_ICER: disable IRQ 28 */
         uart_check_dispatch(param);
         nvic[0] = 0x10000000;  /* NVIC_ISER: re-enable IRQ 28 */
@@ -373,7 +373,7 @@ void __attribute__((noinline)) uart_tx_process(uint8_t *param)
  * Called when USART1 detects an idle line (end of RX frame).
  * Parses any received packets and initiates TX response if needed.
  * ================================================================ */
-void __attribute__((noinline)) usart_idle_handler(uint8_t *param)
+void usart_idle_handler(uint8_t *param)
 {
     uart_check_dispatch(param);
 
@@ -419,7 +419,7 @@ void __attribute__((noinline)) usart_idle_handler(uint8_t *param)
  *
  * Parse and dispatch if a complete packet is available.
  * ================================================================ */
-void __attribute__((noinline)) uart_check_dispatch(uint8_t *s)
+void uart_check_dispatch(uint8_t *s)
 {
     int32_t result = uart_packet_parse(s);
     if (result != 0) {
@@ -433,7 +433,7 @@ void __attribute__((noinline)) uart_check_dispatch(uint8_t *s)
  * Initializes motor control UART object: calls uart_state_init,
  * stores motor_ctrl_vtable, clears TX pending flag.
  * ================================================================ */
-uint32_t * __attribute__((noinline)) motor_uart_obj_init(uint32_t *param)
+uint32_t * motor_uart_obj_init(uint32_t *param)
 {
     extern const void *motor_ctrl_vtable[];
 
@@ -456,7 +456,7 @@ uint32_t * __attribute__((noinline)) motor_uart_obj_init(uint32_t *param)
  * Calls motor_uart_obj_init with motor_ctrl_arr, then stores
  * motor_calibrate_vtable.
  * ================================================================ */
-void __attribute__((noinline)) uart_motor_init(void)
+void uart_motor_init(void)
 {
     extern const void *motor_calibrate_vtable[];
     uint32_t *p = (uint32_t *)(void *)motor_ctrl_arr;
@@ -469,7 +469,7 @@ void __attribute__((noinline)) uart_motor_init(void)
  *
  * Performs factory reset: saves EEPROM, reinitializes, resets encoder.
  * ================================================================ */
-void __attribute__((noinline)) factory_reset_handler(void)
+void factory_reset_handler(void)
 {
     eeprom_save_regs(pwm_ctrl_arr);
     usart1_baud_init(pwm_ctrl_arr);
@@ -483,7 +483,7 @@ void __attribute__((noinline)) factory_reset_handler(void)
  *
  * Dispatches UART TX and processes LED blink.
  * ================================================================ */
-void __attribute__((noinline)) uart_tx_led_tick(uint8_t *param)
+void uart_tx_led_tick(uint8_t *param)
 {
     uart_tx_dispatch(param);  /* param = motor_ctrl_arr */
     uart_tx_process(param);
@@ -494,7 +494,7 @@ void __attribute__((noinline)) uart_tx_led_tick(uint8_t *param)
  *
  * Initializes the full UART protocol state machine.
  * ================================================================ */
-void __attribute__((noinline)) uart_state_init(uint32_t *s)
+void uart_state_init(uint32_t *s)
 {
     uint8_t *p = (uint8_t *)s;
     extern const void *uart_state_vtable[];
@@ -516,7 +516,7 @@ void __attribute__((noinline)) uart_state_init(uint32_t *s)
  * Accumulates SYNC_WRITE packet data. Handles servo ID matching
  * and parameter extraction for multi-servo sync writes.
  * ================================================================ */
-uint32_t __attribute__((noinline)) sync_write_accumulate(uint8_t *s, uint32_t byte_val, int32_t state_idx)
+uint32_t sync_write_accumulate(uint8_t *s, uint32_t byte_val, int32_t state_idx)
 {
     uint8_t byte = (uint8_t)byte_val;
 
@@ -564,7 +564,7 @@ uint32_t __attribute__((noinline)) sync_write_accumulate(uint8_t *s, uint32_t by
  * Handles WRITE instruction: writes data to registers and calls
  * side-effects handler via vtable.
  * ================================================================ */
-int32_t __attribute__((noinline)) handle_write(uint32_t *param, uint8_t *params)
+int32_t handle_write(uint32_t *param, uint8_t *params)
 {
     uint8_t param_len = params[0x80];
     /* Original doesn't clear param[0x44] here — it's done by sync_write only */
@@ -590,7 +590,7 @@ int32_t __attribute__((noinline)) handle_write(uint32_t *param, uint8_t *params)
  * Handles SYNC_WRITE: extracts accumulated data for this servo
  * and writes to registers.
  * ================================================================ */
-int32_t __attribute__((noinline)) handle_sync_write(uint32_t *param, uint8_t *params)
+int32_t handle_sync_write(uint32_t *param, uint8_t *params)
 {
     uint8_t *s = (uint8_t *)param;
     int32_t len = *(uint8_t *)(param + 0x44);
@@ -616,11 +616,11 @@ int32_t __attribute__((noinline)) handle_sync_write(uint32_t *param, uint8_t *pa
  * re-enables.
  * ================================================================ */
 extern const uint32_t baud_rate_config[];
-void __attribute__((noinline)) baud_rate_change(uint8_t *param, uint32_t baud_idx)
+void baud_rate_change(uint8_t *param, uint32_t baud_idx)
 {
     (void)param;
     /* Original uses single USART1_BASE pointer with [r3,#0] and [r3,#12] */
-    volatile uint32_t * volatile usart = (volatile uint32_t *)USART1_BASE;
+    volatile uint32_t * const usart = (volatile uint32_t *)USART1_BASE;
 
     uint32_t baud;
     if (baud_idx <= 7) {
@@ -645,7 +645,7 @@ void __attribute__((noinline)) baud_rate_change(uint8_t *param, uint32_t baud_id
  * Starts DMA transfer for UART TX. Clears TC flag, disables RX
  * DMA channel, configures TX DMA channel with address and count.
  * ================================================================ */
-void __attribute__((noinline)) dma_tx_start(uint8_t *s, uint32_t addr, uint32_t len)
+void dma_tx_start(uint8_t *s, uint32_t addr, uint32_t len)
 {
     (void)s;
     volatile uint32_t *usart = (volatile uint32_t *)USART1_BASE;
@@ -674,7 +674,7 @@ void __attribute__((noinline)) dma_tx_start(uint8_t *s, uint32_t addr, uint32_t 
  * Checks if UART is ready to transmit and has data. If so, calls
  * the vtable reset function and starts DMA TX.
  * ================================================================ */
-void __attribute__((noinline)) uart_tx_start_if_ready(uint8_t *s)
+void uart_tx_start_if_ready(uint8_t *s)
 {
     /* Original at 0x3AA0: guard on SYNC_ID and TX_LEN.
      * At 0x3AAE: call vtable[2] which on uart_state does:
@@ -705,7 +705,7 @@ void __attribute__((noinline)) uart_tx_start_if_ready(uint8_t *s)
  *
  * Unconditionally starts UART DMA TX.
  * ================================================================ */
-void __attribute__((noinline, section(".text.keep"))) uart_tx_force_start(uint8_t *s)
+void __attribute__((section(".text.keep"))) uart_tx_force_start(uint8_t *s)
 {
     ring_buf_reset(s + 4);
     uint8_t tx_len = *(uint8_t *)((uint32_t *)s + 0x44);
@@ -730,7 +730,7 @@ void __attribute__((constructor, noinline)) uart_state_obj_init(void)
  * Disables interrupts, preserves priority grouping, sets SYSRESETREQ.
  * Called from calibration vtable[2] after saving EEPROM.
  * ================================================================ */
-void __attribute__((noinline)) nvic_system_reset(void)
+void nvic_system_reset(void)
 {
     __asm__ volatile ("cpsid i" ::: "memory");  /* disable interrupts */
     __asm__ volatile ("dsb sy" ::: "memory");    /* memory barrier */
@@ -751,7 +751,7 @@ void __attribute__((noinline)) nvic_system_reset(void)
  * (0x001..0x1FFF, i.e., (param_2 + 0xFFF) < 0x1FFF).
  *
  * ================================================================ */
-void __attribute__((noinline)) position_offset_set(uint8_t *param_unused, int16_t position)
+void position_offset_set(uint8_t *param_unused, int16_t position)
 {
     (void)param_unused;
     extern uint32_t position_linearize(uint32_t raw);
@@ -827,7 +827,7 @@ static int reg_changed(unsigned field,unsigned size,unsigned start,unsigned coun
  * param_2 = start register address of write
  * param_3 = count of bytes written
  * ================================================================ */
-void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1,unsigned start,unsigned count)
+void uart_parse_byte(uint8_t *param_1,unsigned start,unsigned count)
 {
     count=(uint8_t)count;
     pid_state_arr[PID_CW_CHANGED]=reg_changed(SR_GOAL_POS_LO,2,start,count);
@@ -898,14 +898,14 @@ void __attribute__((noinline)) uart_parse_byte(uint8_t *param_1,unsigned start,u
 
 /* Set UART sync flag (original at 0x080038FD, 6 bytes).
  * Called via ring_buf_vtable[1] to signal TX ready. */
-void __attribute__((noinline)) uart_sync_set(uint8_t *state)
+void uart_sync_set(uint8_t *state)
 {
     state[UART_SYNC_ID] = 1;
 }
 
 /* Clear UART sync flag (original at 0x08003905, 6 bytes).
  * Called via ring_buf_vtable[2] to clear TX ready. */
-void __attribute__((noinline)) uart_sync_clear(uint8_t *state)
+void uart_sync_clear(uint8_t *state)
 {
     state[UART_SYNC_ID] = 0;
 }

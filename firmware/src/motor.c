@@ -8,11 +8,11 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t motor_ctrl_arr[]; extern uint8_t * volatile motor_ctrl;
-extern uint8_t pid_state_arr[]; extern uint8_t * volatile pid_state;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t timer_ctrl_arr[]; extern uint8_t * volatile timer_ctrl;
+extern uint8_t motor_ctrl_arr[]; extern volatile uint8_t * const motor_ctrl;
+extern uint8_t pid_state_arr[]; extern volatile uint8_t * const pid_state;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
 
 /* Vtable arrays (defined in vtables.c) */
 extern const void *pwm_ctrl_vtable[];
@@ -25,13 +25,12 @@ extern void timer0_set_duty(uint8_t *ctrl, int32_t duty, int32_t is_brake);
 extern void timer0_set_pwm(uint8_t *state, uint32_t forward, uint32_t reverse);
 extern int zero_init_helper(uint8_t *param);
 extern void ring_buf_init(uint8_t *ring);
-extern void servo_apply_config(uint8_t *param, int32_t addr);
 extern void position_profile_init(uint8_t *s, int32_t speed, int32_t accel);
 extern void timer0_hw_init(uint8_t *ctrl);
 
-extern uint8_t adc_state_arr[]; extern uint8_t * volatile adc_state;
-extern uint8_t encoder_ctrl_arr[]; extern uint8_t * volatile encoder_ctrl;
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
+extern uint8_t adc_state_arr[]; extern volatile uint8_t * const adc_state;
+extern uint8_t encoder_ctrl_arr[]; extern volatile uint8_t * const encoder_ctrl;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
 
 /* Forward declarations within this file */
 void pwm_ctrl_hw_init(uint32_t *param);
@@ -42,7 +41,7 @@ extern void usart1_dma_init(uint8_t *uart_st, uint32_t baud_idx);
 
 
 /* Initialize PWM control structure with vtable and defaults. */
-uint32_t * __attribute__((noinline)) pwm_ctrl_init(uint32_t *param)
+uint32_t * pwm_ctrl_init(uint32_t *param)
 {
     pwm_ctrl_hw_init(param);
     extern const void *pwm_ctrl_vtable[];
@@ -52,7 +51,7 @@ uint32_t * __attribute__((noinline)) pwm_ctrl_init(uint32_t *param)
 }
 
 /* Set default period and mode flags. */
-void __attribute__((noinline)) pwm_ctrl_hw_init(uint32_t *param)
+void pwm_ctrl_hw_init(uint32_t *param)
 {
     extern const void *pwm_ctrl_vtable[];
     *param = (uint32_t)pwm_ctrl_vtable;  /* vtable — original loads from literal pool */
@@ -71,7 +70,7 @@ void TIMER16_IRQHandler(void)
 }
 
 /* TIMER15 tick handler — if TX pending, trigger UART TX start. */
-void __attribute__((noinline)) timer15_tick_handler(uint8_t *param)
+void timer15_tick_handler(uint8_t *param)
 {
     if (param[UART_TX_ACTIVE] == 1) {
         param[UART_ERROR] = 0;
@@ -84,15 +83,15 @@ void __attribute__((noinline)) timer15_tick_handler(uint8_t *param)
 }
 
 /* Initialize TIMER15 for motor control tick and configure NVIC (IRQ 21). */
-void __attribute__((noinline)) motor_obj_init(uint8_t *param)
+void motor_obj_init(uint8_t *param)
 {
     (void)param;
 
     /* Enable TIMER15 clock: RCU_APB2EN |= TIMER15EN */
-    volatile uint32_t * volatile rcu = (volatile uint32_t *)0x40021000;
+    volatile uint32_t * const rcu = (volatile uint32_t *)0x40021000;
     rcu[6] |= 0x00020000U;  /* offset 0x18 = APB2EN */
 
-    volatile uint8_t * volatile tb = (volatile uint8_t *)TIMER15_BASE;
+    volatile uint8_t * const tb = (volatile uint8_t *)TIMER15_BASE;
 
     *(volatile uint16_t *)(tb + 0x00) = 8;      /* CTL0: UPS */
     *(volatile uint32_t *)(tb + 0x2C) = 0xFFFF; /* CAR: max auto-reload */
@@ -126,7 +125,7 @@ void __attribute__((noinline)) motor_obj_init(uint8_t *param)
  * (needed to prevent re-entry), so we check a software flag instead.
  * The ISR sets timer_tick_flag every cycle (~24 kHz). */
 extern volatile uint8_t timer_tick_flag;
-uint32_t __attribute__((noinline)) timer_tick_elapsed(uint8_t *ctrl)
+uint32_t timer_tick_elapsed(uint8_t *ctrl)
 {
     (void)ctrl;
     if (timer_tick_flag) {
@@ -140,7 +139,7 @@ uint32_t __attribute__((noinline)) timer_tick_elapsed(uint8_t *ctrl)
 uint8_t supply_in_range_since_reset;
 
 /* Undervoltage is immediate. Overvoltage has a 51-tick qualification period. */
-void __attribute__((noinline)) timer_tick_update(uint8_t *param)
+void timer_tick_update(uint8_t *param)
 {
     volatile uint8_t *sr = servo_regs;
     if (sr[SR_VOLTAGE] <= sr[SR_MAX_VOLTAGE]) {
@@ -181,7 +180,7 @@ void __attribute__((noinline)) timer_tick_update(uint8_t *param)
  * clamps to ±max_output (servo_regs[48-49]), writes to PWM_OUTPUT.
  * When torque_enable != 1: output = 0.
  * ================================================================ */
-void __attribute__((noinline)) pwm_mode_compute(uint8_t *param)
+void pwm_mode_compute(uint8_t *param)
 {
     (void)param;
     volatile uint8_t *sr = servo_regs;
@@ -220,7 +219,7 @@ void __attribute__((noinline)) pwm_mode_compute(uint8_t *param)
     *(int16_t *)(pc + PWM_OUTPUT) = goal;
 }
 
-void __attribute__((noinline)) motor_safety_apply(uint8_t *adc_st)
+void motor_safety_apply(uint8_t *adc_st)
 {
     (void)adc_st;
     volatile uint8_t *sr = servo_regs;
@@ -238,7 +237,7 @@ void __attribute__((noinline)) motor_safety_apply(uint8_t *adc_st)
 }
 
 /* Zero-init pwm_ctrl_arr. */
-void __attribute__((noinline, section(".text.keep"))) pwm_ctrl_zero_init(void)
+void __attribute__((section(".text.keep"))) pwm_ctrl_zero_init(void)
 {
     zero_init_helper(pwm_ctrl_arr);
 }
@@ -255,7 +254,7 @@ void __attribute__((constructor, noinline)) timer_ctrl_init(void)
  * Sets GPIOA pin 6 (motor direction) based on brake state,
  * then delegates to timer0_set_duty.
  * ================================================================ */
-void __attribute__((noinline)) pwm_apply_output(uint8_t *param, int32_t duty,
+void pwm_apply_output(uint8_t *param, int32_t duty,
     int32_t brake_state, uint32_t extra)
 {
     (void)extra;
@@ -265,6 +264,7 @@ void __attribute__((noinline)) pwm_apply_output(uint8_t *param, int32_t duty,
         /* Motor enabled */
         uint32_t mask;
         __asm volatile ("mrs %0,primask\ncpsid i":"=r"(mask)::"memory");
+        if(!servo_regs_arr[SR_TORQUE_ENABLE])brake_state=0;
         if (((uint32_t)(brake_state - 1) & 0xFF) < 2 && !motion_gate_off()) {
             /* brake_state == 1 or 2: set GPIO direction pin */
             *(volatile uint32_t *)(GPIOA_BASE + 0x18) = 0x40;
@@ -302,7 +302,7 @@ void __attribute__((noinline)) pwm_apply_output(uint8_t *param, int32_t duty,
 }
 
 /* Initialize ring buffer in timer_ctrl_arr motion sub-state. */
-void __attribute__((noinline, section(".text.keep"))) timer_ctrl_ring_init(void)
+void __attribute__((section(".text.keep"))) timer_ctrl_ring_init(void)
 {
     ring_buf_init((uint8_t *)(timer_ctrl_arr + TMR_MOTION_BASE));
 }
@@ -312,7 +312,7 @@ void __attribute__((noinline, section(".text.keep"))) timer_ctrl_ring_init(void)
  * Action 1: force stop (zero PWM, reset encoder).
  * Action 2: apply speed limit from max_speed register.
  * ================================================================ */
-void __attribute__((noinline)) motor_safety_halt(void)
+void motor_safety_halt(void)
 {
     int32_t action = 0;
 
@@ -382,7 +382,7 @@ force_stop:
  * optionally configures PA6 for analog, then calls timer0_hw_init.
  * TIMER15 is NOT configured here — that happens in motor_obj_init.
  * ================================================================ */
-void __attribute__((noinline)) timer15_init_wrapper(uint8_t *param)
+void timer15_init_wrapper(uint8_t *param)
 {
     if (servo_regs_arr[SR_CONFIG] & 0x20) {
         param[6] = 1;
@@ -405,7 +405,7 @@ void __attribute__((noinline)) timer15_init_wrapper(uint8_t *param)
 }
 
 /* Standalone TIMER15 hardware init — enables clock, configures prescaler and period. */
-void __attribute__((noinline, section(".text.keep"))) timer15_hw_init_standalone(void)
+void __attribute__((section(".text.keep"))) timer15_hw_init_standalone(void)
 {
     RCU_APB2EN |= 0x00020000U;
     *(volatile uint16_t *)(TIMER15_BASE + 0x00) = 8;
@@ -416,7 +416,7 @@ void __attribute__((noinline, section(".text.keep"))) timer15_hw_init_standalone
 }
 
 /* Configure PA2 as AF1 (USART1 TX/RX half-duplex) and init USART1 DMA. */
-void __attribute__((noinline)) servo_regs_init_wrapper(uint8_t *param)
+void servo_regs_init_wrapper(uint8_t *param)
 {
     *(volatile uint32_t *)(GPIOA_BASE + 0x20) |= 0x100;   /* AFSEL0: PA2 = AF1 */
     *(volatile uint32_t *)(GPIOA_BASE + 0x00) |= 0x20;     /* CTL: PA2 = AF mode */

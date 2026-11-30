@@ -8,13 +8,13 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t adc_state_arr[]; extern uint8_t * volatile adc_state;
-extern uint8_t encoder_ctrl_arr[]; extern uint8_t * volatile encoder_ctrl;
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
-extern uint8_t pid_state_arr[]; extern uint8_t * volatile pid_state;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t timer_ctrl_arr[]; extern uint8_t * volatile timer_ctrl;
+extern uint8_t adc_state_arr[]; extern volatile uint8_t * const adc_state;
+extern uint8_t encoder_ctrl_arr[]; extern volatile uint8_t * const encoder_ctrl;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
+extern uint8_t pid_state_arr[]; extern volatile uint8_t * const pid_state;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
 
 /* Functions from other files */
 extern void motion_profile_accel(int32_t *s, uint32_t unused,
@@ -91,7 +91,7 @@ void speed_pid_reset(uint8_t *state);
 
 
 /* Compute position PID torque limit from servo register values. */
-void __attribute__((noinline)) position_pid(int32_t *s)
+void position_pid(int32_t *s)
 {
     uint8_t *sr = servo_regs_arr;
 
@@ -151,7 +151,7 @@ void __attribute__((noinline)) position_pid(int32_t *s)
 }
 
 /* Compute speed PID output — scale, abs, and clamp to torque range. */
-void __attribute__((noinline)) speed_pid(int32_t *s)
+void speed_pid(int32_t *s)
 {
     /* Read speed command from registers */
     uint32_t uVar3 = (uint32_t)*(uint16_t *)(servo_regs + SR_GOAL_SPEED_LO);
@@ -210,7 +210,7 @@ void __attribute__((noinline)) speed_pid(int32_t *s)
 }
 
 /* Scale value by 50 if config bit 2 is set, otherwise return unchanged. */
-static int32_t __attribute__((noinline)) pid_scale_output(int32_t *param, int32_t val)
+static int32_t pid_scale_output(int32_t *param, int32_t val)
 {
     (void)param;
     volatile uint8_t *sr = servo_regs;
@@ -223,7 +223,7 @@ static int32_t __attribute__((noinline)) pid_scale_output(int32_t *param, int32_
 }
 
 /* Convert signed position to 12-bit magnitude with direction. */
-static uint16_t __attribute__((noinline)) position_to_12bit(uint8_t *enc, int32_t val)
+static uint16_t position_to_12bit(uint8_t *enc, int32_t val)
 {
     (void)enc;
     /* abs */
@@ -263,7 +263,7 @@ static uint16_t __attribute__((noinline)) position_to_12bit(uint8_t *enc, int32_
  *   AND speed_snapshot sign matches direction) to clear.
  * When error bit 5 active but torque_enable != 1: auto-clear.
  * ================================================================ */
-void __attribute__((noinline)) speed_stall_check(uint8_t *param)
+void speed_stall_check(uint8_t *param)
 {
     /* Original uses hex offsets from servo_regs_arr:
      * [0x22] = decimal 34 = SR_MAX_SPEED
@@ -391,7 +391,7 @@ clear_stall:
     }
 }
 
-void __attribute__((noinline)) pid_output_apply(uint8_t *param)
+void pid_output_apply(uint8_t *param)
 {
     int32_t *p = (int32_t *)param;
 
@@ -555,18 +555,12 @@ void __attribute__((noinline)) pid_output_apply(uint8_t *param)
  *   - Writes PWM_SPEED_PROFILE from s[3]
  *   - Sets moving flag based on delta and speed
  * ================================================================ */
-void __attribute__((noinline)) position_motion_guard(uint8_t *state)
+int64_t position_planner_step(int32_t *s)
 {
-    volatile uint8_t *sr = servo_regs;
-    if (sr[SR_TORQUE_ENABLE] != 1) return;
-
-    int32_t *s = (int32_t *)state;
-
-    /* Compute 64-bit delta = goal - integrator */
-    int64_t goal, integrator;
-    memcpy(&goal, state + PID_GOAL_64, sizeof goal);
-    memcpy(&integrator, state + PID_INTEG_64, sizeof integrator);
-    int64_t delta = goal - integrator;
+    int64_t goal, start;
+    memcpy(&goal, s+8, sizeof goal);
+    memcpy(&start, s+6, sizeof start);
+    int64_t delta = goal - start;
     int32_t delta_lo = (int32_t)delta, delta_hi = (int32_t)(delta >> 32);
 
     /* Dispatch to profile based on speed limit */
@@ -575,6 +569,13 @@ void __attribute__((noinline)) position_motion_guard(uint8_t *state)
     } else {
         motion_profile_update(s, 0, delta_lo, delta_hi);
     }
+    return delta;
+}
+void position_motion_guard(uint8_t *state)
+{
+    if (servo_regs[SR_TORQUE_ENABLE] != 1) return;
+    int32_t *s = (int32_t *)state;
+    int64_t delta=position_planner_step(s), integrator;
 
     /* Compute output position from integrator (64-bit divide) */
     int32_t punch_div = *(int32_t *)(pwm_ctrl_arr + PWM_PUNCH_DIV);
@@ -588,7 +589,7 @@ void __attribute__((noinline)) position_motion_guard(uint8_t *state)
     *(int32_t *)(pwm_ctrl_arr + PWM_SPEED_PROFILE) = s[3] / (punch_div * 10);
 
     /* Set moving flag based on motion state */
-    if (delta_lo == 0 && delta_hi == 0) {
+    if (delta == 0) {
         /* At target: flag depends on whether speed is zero */
         *(uint8_t *)(s + 1) = (s[3] != 0) ? 1 : 0;
         return;
@@ -608,7 +609,7 @@ void __attribute__((noinline)) position_motion_guard(uint8_t *state)
  *   - Writes PWM_SPEED_PROFILE from s[3]
  *   - Does NOT compute PWM_GOAL_POS (no integrator)
  * ================================================================ */
-void __attribute__((noinline)) speed_motion_guard(uint8_t *state)
+void speed_motion_guard(uint8_t *state)
 {
     volatile uint8_t *sr = servo_regs;
     if (sr[SR_TORQUE_ENABLE] != 1) return;
@@ -639,7 +640,7 @@ void __attribute__((noinline)) speed_motion_guard(uint8_t *state)
 }
 
 /* Reset position PID state — copy encoder position, zero duty/speed/profile. */
-void __attribute__((noinline)) position_pid_reset(uint8_t *state)
+void position_pid_reset(uint8_t *state)
 {
     volatile uint8_t *pc = pwm_ctrl;
     uint32_t pos = *(uint32_t *)(pc + PWM_ENCODER_POS);
@@ -665,7 +666,7 @@ void __attribute__((noinline)) position_pid_reset(uint8_t *state)
 }
 
 /* Reset speed PID state — zero output and speed accumulator. */
-void __attribute__((noinline)) speed_pid_reset(uint8_t *state)
+void speed_pid_reset(uint8_t *state)
 {
     *(uint32_t *)(state + 0x0C) = 0;
     volatile uint8_t *pc = pwm_ctrl;
@@ -676,7 +677,7 @@ void __attribute__((noinline)) speed_pid_reset(uint8_t *state)
 }
 
 /* Dispatch motor output based on operating mode. */
-void __attribute__((noinline)) motor_output_apply(uint8_t *adc_st)
+void motor_output_apply(uint8_t *adc_st)
 {
     (void)adc_st;
 
@@ -757,7 +758,7 @@ current_mode:
  * ================================================================ */
 
 /* Speed error = target_speed - actual_speed. */
-static void __attribute__((noinline)) pid_spd_error(int32_t *s)
+static void pid_spd_error(int32_t *s)
 {
     volatile uint8_t *pc = pwm_ctrl;
     int32_t target = (int32_t)*(int16_t *)(pc + PWM_CURRENT_SPEED);
@@ -766,7 +767,7 @@ static void __attribute__((noinline)) pid_spd_error(int32_t *s)
 }
 
 /* P-term = error * Ki_speed / 10. */
-static int32_t __attribute__((noinline)) pid_spd_pterm(int32_t *s)
+static int32_t pid_spd_pterm(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t kp = (int32_t)(uint32_t)sr[SR_KI_SPEED];
@@ -778,7 +779,7 @@ static int32_t __attribute__((noinline)) pid_spd_pterm(int32_t *s)
 }
 
 /* I-term integrate: if Ki != 0, integrator += error - prev_error. */
-static void __attribute__((noinline)) pid_spd_iterm_integrate(int32_t *s)
+static void pid_spd_iterm_integrate(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t ki = (int32_t)(uint32_t)sr[SR_OVERLOAD_RATIO];
@@ -791,7 +792,7 @@ static void __attribute__((noinline)) pid_spd_iterm_integrate(int32_t *s)
 }
 
 /* I-term output = integrator * Ki / 1000. */
-static int32_t __attribute__((noinline)) pid_spd_iterm(int32_t *s)
+static int32_t pid_spd_iterm(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t ki = (int32_t)(uint32_t)sr[SR_OVERLOAD_RATIO];
@@ -803,7 +804,7 @@ static int32_t __attribute__((noinline)) pid_spd_iterm(int32_t *s)
 }
 
 /* Speed PID compute — main dispatcher. */
-void __attribute__((noinline)) pid_speed_compute(uint8_t *param)
+void pid_speed_compute(uint8_t *param)
 {
     int32_t *s = (int32_t *)param;
 
@@ -871,7 +872,7 @@ void __attribute__((noinline)) pid_speed_compute(uint8_t *param)
  * ================================================================ */
 
 /* Current error = goal_current - actual_current. */
-static void __attribute__((noinline)) pid_cur_error(int32_t *s)
+static void pid_cur_error(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
 
@@ -899,7 +900,7 @@ static void __attribute__((noinline)) pid_cur_error(int32_t *s)
 }
 
 /* Current PID compute — PI controller on motor current. */
-void __attribute__((noinline)) pid_current_compute(uint8_t *param)
+void pid_current_compute(uint8_t *param)
 {
     int32_t *s = (int32_t *)param;
 
@@ -985,7 +986,7 @@ void __attribute__((noinline)) pid_current_compute(uint8_t *param)
 }
 
 /* Reset PID state by zeroing all motion helper fields. */
-void __attribute__((noinline, section(".text.keep"))) pid_state_reset(void)
+void __attribute__((section(".text.keep"))) pid_state_reset(void)
 {
     motion_helper_reset(pid_state_arr);
 }
@@ -997,7 +998,7 @@ void __attribute__((noinline, section(".text.keep"))) pid_state_reset(void)
  * ================================================================ */
 
 /* Compute position error with deadband applied. */
-static void __attribute__((noinline)) pid_pos_error_update(int32_t *s)
+static void pid_pos_error_update(int32_t *s)
 {
     volatile uint8_t *pc = pwm_ctrl;
     int32_t actual = *(int32_t *)(pc + PWM_ENCODER_POS);
@@ -1023,7 +1024,7 @@ static void __attribute__((noinline)) pid_pos_error_update(int32_t *s)
 }
 
 /* Velocity tracking — increment counter, compute velocity when threshold met. */
-static void __attribute__((noinline)) pid_pos_velocity_track(int32_t *s)
+static void pid_pos_velocity_track(int32_t *s)
 {
     int8_t counter = *(int8_t *)s;
     counter++;
@@ -1050,7 +1051,7 @@ static void __attribute__((noinline)) pid_pos_velocity_track(int32_t *s)
 }
 
 /* Conditional I-term integration with anti-windup. */
-static void __attribute__((noinline)) pid_pos_iterm_integrate(int32_t *s)
+static void pid_pos_iterm_integrate(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t ki = (int32_t)(uint32_t)sr[SR_KI_GAIN];
@@ -1078,7 +1079,7 @@ static void __attribute__((noinline)) pid_pos_iterm_integrate(int32_t *s)
 }
 
 /* P-term = error * Kp / 4 (with rounding toward zero). */
-static int32_t __attribute__((noinline)) pid_pos_pterm(int32_t *s)
+static int32_t pid_pos_pterm(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t kp = (int32_t)(uint32_t)sr[SR_KP_GAIN];
@@ -1088,7 +1089,7 @@ static int32_t __attribute__((noinline)) pid_pos_pterm(int32_t *s)
 }
 
 /* I-term = velocity * Kd_scale / 8 (with rounding toward zero). */
-static int32_t __attribute__((noinline)) pid_pos_iterm(int32_t *s)
+static int32_t pid_pos_iterm(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t ki_scale = (int32_t)(uint32_t)sr[SR_KD_GAIN_SCALE];
@@ -1098,7 +1099,7 @@ static int32_t __attribute__((noinline)) pid_pos_iterm(int32_t *s)
 }
 
 /* D-term with integrator clamping to prevent windup. */
-static int32_t __attribute__((noinline)) pid_pos_dterm(int32_t *s)
+static int32_t pid_pos_dterm(int32_t *s)
 {
     volatile uint8_t *sr = servo_regs;
     int32_t kd = (int32_t)(uint32_t)sr[SR_KD_GAIN];
@@ -1130,7 +1131,7 @@ static int32_t __attribute__((noinline)) pid_pos_dterm(int32_t *s)
 }
 
 /* Position PID compute — main dispatcher. */
-void __attribute__((noinline)) pid_full_compute(uint8_t *param)
+void pid_full_compute(uint8_t *param)
 {
     int32_t *s = (int32_t *)param;
 

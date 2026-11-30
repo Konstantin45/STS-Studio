@@ -16,8 +16,8 @@
 #define REG16(base, off) (*(volatile uint16_t *)((base) + (off)))
 
 
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
 extern uint8_t encoder_ctrl_arr[], pid_state_arr[];
 extern void gpio_config_pin(uint8_t *cfg);
 extern void position_pid(int32_t *state);
@@ -28,7 +28,7 @@ extern void position_profile_init(uint8_t *state);
 extern const uint32_t baud_rate_config[];  /* {baud, tx_time} pairs */
 
 /* Configure USART1 in half-duplex mode with DMA RX/TX. */
-void __attribute__((noinline)) usart1_dma_init(uint8_t *uart_st, uint32_t baud_idx)
+void usart1_dma_init(uint8_t *uart_st, uint32_t baud_idx)
 {
     uart_st[0x111] = 1;  /* Mark UART initialized */
 
@@ -41,18 +41,18 @@ void __attribute__((noinline)) usart1_dma_init(uint8_t *uart_st, uint32_t baud_i
     }
 
     /* Enable USART1 clock */
-    volatile uint32_t * volatile rcu = (volatile uint32_t *)0x40021000U;
+    volatile uint32_t * const rcu = (volatile uint32_t *)0x40021000U;
     rcu[7] |= 0x00020000U;
 
     /* Configure USART1 */
     uint32_t baud_val = 48000000U / baud;
-    volatile uint32_t * volatile usart = (volatile uint32_t *)USART1_BASE;
+    volatile uint32_t * const usart = (volatile uint32_t *)USART1_BASE;
     usart[3] = baud_val;                    /* BAUD register at +0x0C */
     usart[0] = 0x04;                        /* CTL0 */
     usart[2] = 0x08;                        /* CTL2: HDEN */
 
     /* Configure DMA channel 3 (USART1 TX) */
-    volatile uint32_t * volatile dma = (volatile uint32_t *)DMA_CH3_BASE;
+    volatile uint32_t * const dma = (volatile uint32_t *)DMA_CH3_BASE;
     dma[2] = (uint32_t)&usart[0x28/4];     /* PADDR: USART1 TDATA (0x28) */
     dma[3] = 0;                             /* MADDR */
     dma[1] = 0;                             /* CNT */
@@ -88,7 +88,7 @@ void __attribute__((noinline)) usart1_dma_init(uint8_t *uart_st, uint32_t baud_i
  *
  * Duty is clamped to [-period, +period] where period = ctrl[4..5].
  * ================================================================ */
-void __attribute__((noinline)) timer0_set_duty(uint8_t *ctrl, int32_t duty, int32_t is_brake)
+void timer0_set_duty(uint8_t *ctrl, int32_t duty, int32_t is_brake)
 {
     volatile uint32_t *timer0 = (volatile uint32_t *)TIMER0_BASE;
 
@@ -141,7 +141,7 @@ static inline void smull_store(uint8_t *dst_lo, uint8_t *dst_hi,
     *(uint32_t *)dst_hi = hi;
 }
 
-void __attribute__((noinline)) timer0_set_pwm(uint8_t *state,
+void timer0_set_pwm(uint8_t *state,
     uint32_t forward, uint32_t reverse)
 {
     /* Use high register to match binary encoding */
@@ -168,7 +168,7 @@ void __attribute__((noinline)) timer0_set_pwm(uint8_t *state,
 }
 
 /* Clamp position to CW/CCW angle limits. */
-uint32_t __attribute__((noinline)) pid_clamp_angle(uint8_t *state, uint32_t position)
+uint32_t pid_clamp_angle(uint8_t *state, uint32_t position)
 {
     (void)state;
 
@@ -191,7 +191,7 @@ uint32_t __attribute__((noinline)) pid_clamp_angle(uint8_t *state, uint32_t posi
 }
 
 /* Update speed/acceleration limit from servo registers. */
-void __attribute__((noinline)) pid_update_speed(uint8_t *pid_state)
+void pid_update_speed(uint8_t *pid_state)
 {
     uint8_t accel = servo_regs_arr[SR_ACCELERATION];
     if (accel == 0) {
@@ -218,7 +218,7 @@ void __attribute__((noinline)) pid_update_speed(uint8_t *pid_state)
 #define GOAL_MIN  ((int32_t)0xFF800001)  /* -8388607 */
 #define GOAL_MAX  ((int32_t)0x007FFFFF)  /*  8388607 */
 
-uint32_t __attribute__((noinline)) pid_goal_compute(void)
+uint32_t pid_goal_compute(void)
 {
     /* Read goal position from registers (16-bit, potentially signed) */
     uint32_t goal = (uint32_t)*(uint16_t *)(servo_regs_arr + SR_GOAL_POS_LO);
@@ -258,7 +258,7 @@ uint32_t __attribute__((noinline)) pid_goal_compute(void)
  * Rate-limit PID output change toward a target value.
  * Uses acceleration for ramping. Accumulates into 64-bit integrator.
  * ================================================================ */
-void __attribute__((noinline)) motion_rate_limit(int32_t *state,
+void motion_rate_limit(int32_t *state,
     int32_t target, int32_t accel, int32_t max_val)
 {
     /* Clamp target to ±max_val */
@@ -390,7 +390,7 @@ int route_position(unsigned target, unsigned speed, unsigned kind, int turns, in
     return 0;
 }
 
-void __attribute__((noinline)) pid_compute(uint8_t *state)
+void pid_compute(uint8_t *state)
 {
     /* Flag [0]: position update */
     if (state[0] != 0) {

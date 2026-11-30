@@ -30,6 +30,24 @@ static uint8_t features,saturated;
 static int8_t velocity_feedforward;
 static uint32_t motor_controls;
 static int32_t rotor_gap,output_anchor,reference_error,reference_speed,bias_time,bias_rate256;
+static const struct observer_parameters *plant;
+static struct {
+    int32_t x, v, d, offset, side_time, takeup_rate;
+    int request_ff, applied_ff, takeup16;
+    int8_t first_side, sign;
+    uint8_t flags, seeded, domain;
+} observer;  /* Position Q16 counts, velocity Q8 counts/s, disturbance Q8 counts/s². */
+struct observer_snapshot {
+    uint8_t tag[3],flags;
+    int32_t position,velocity,disturbance,ff,takeup;
+    uint32_t tick;
+    int16_t pwm;
+    uint8_t domain,saturated;
+};
+static struct observer_snapshot snapshots[2];
+static volatile uint8_t published;
+static volatile uint32_t profile_epoch, published_epoch;
+_Static_assert(sizeof(struct observer_snapshot)==32,"observer diagnostic layout");
 static int velocity_effort(int error16,uint32_t elapsed);
 extern int dual_current_ceiling(void);
 static int limit(int32_t x, int32_t cap)
@@ -37,6 +55,96 @@ static int limit(int32_t x, int32_t cap)
     if (x>cap) return cap;
     if (x < -cap) return -cap;
     return x;
+}
+static int timed(int rate, uint32_t ticks, unsigned divisor)
+{
+    return scaled_divide((int64_t)rate*ticks,divisor);
+}
+static int qualified_sample(void)
+{
+    int low=motor_drive.low,high=motor_drive.high;
+    return ((low>=plant->low_pwm && high<=plant->high_pwm) ||
+            (low>=-(int)plant->high_pwm && high<=-(int)plant->low_pwm)) &&
+           __builtin_abs(velocity16)<=plant->max_speed*16 && !saturated;
+}
+static void observe_motor(uint32_t elapsed,int u)
+{
+    int measured=scaled_divide((int64_t)rotor_gap*65536,TICKS_PER_OUTPUT_COUNT);
+    int b=plant->gain16;
+    observer.domain=qualified_sample();
+    observer.x+=timed(observer.v*2,elapsed,46875);
+    if(!observer.seeded || __builtin_abs(measured-observer.x)>65536) {
+        observer.x=measured;
+        observer.v=limit(velocity16,4095*16)*16;
+        observer.d=0;
+        observer.seeded=1;
+        observer.domain=0;
+    } else {
+        if(observer.domain) {
+            int a16=b*u-plant->damping16*(observer.v/16)/16+observer.d/16;
+            observer.v+=timed(a16,elapsed,CLOCK_HZ/16);
+            if(__builtin_abs(velocity16)>16)observer.flags|=velocity16>0?1:2;
+        } else observer.d=0;
+        int innovation=limit(measured-observer.x,65536);
+        /* Steady-state K is identified at 2 kHz. The prediction uses the
+         * actual interval. State and gain scales cancel as shown by their units. */
+        observer.x+=innovation*plant->k_position32768/32768;
+        observer.v=limit(observer.v+(int)((int64_t)innovation*plant->k_velocity256/65536),4095*256);
+        if(observer.domain)
+            observer.d=limit(observer.d+(int)((int64_t)innovation*plant->k_disturbance2/512),b*plant->high_pwm*16);
+    }
+    observer.takeup16=0;
+    if(!(features&BACKLASH))return;
+    /* A persistent opposing model residual and applied effort identify a flank.
+     * First contact only anchors the frame. Reversals may traverse one measured gap. */
+    int threshold=b*plant->threshold*16, side=0;
+    if(observer.domain && !motion_bias_paused()) {
+        if(observer.d>=threshold && u<=-(int)plant->threshold)side=-1;
+        if(observer.d<=-threshold && u>=plant->threshold)side=1;
+    }
+    if(!side || side!=observer.sign)observer.side_time=0;
+    observer.sign=side;
+    if(!side || observer.side_time<CLOCK_HZ/50) {
+        if(side)observer.side_time+=(int)elapsed;
+        observer.takeup_rate=0;
+        return;
+    }
+    if(!observer.first_side)observer.first_side=side;
+    int goal=(side-observer.first_side)*plant->slack256*128;
+    int remaining=goal-observer.offset;
+    int rate_limit=plant->takeup_speed*65536;
+    int desired=limit(remaining*32,rate_limit);
+    observer.takeup_rate+=limit(desired-observer.takeup_rate,timed(rate_limit*32,elapsed,CLOCK_HZ));
+    int step=timed(observer.takeup_rate,elapsed,CLOCK_HZ);
+    if((step<0)!=(remaining<0))step=0;
+    step=limit(step,__builtin_abs(remaining));
+    observer.offset+=step;
+    if(step) {
+        observer.takeup16=step*1465/(int)elapsed;  /* 6 MHz / 4096 */
+        observer.flags|=step>0?16:32;
+    }
+}
+static int qualified_ff(int base,int cap)
+{
+    int total=__builtin_abs(base+observer.request_ff);
+    return total>=plant->low_pwm && total<=plant->high_pwm && total<=cap &&
+           __builtin_abs(velocity16)<=plant->max_speed*16 ? observer.request_ff:0;
+}
+static int preview_ff(uint32_t elapsed)
+{
+    /* Advance a copy through the native acceleration, braking and endpoint rules. */
+    int32_t clone[11] __attribute__((aligned(8)));
+    memcpy(clone,pid_state_arr,sizeof clone);
+    int now=clone[3];
+    uint32_t before=clone[6];
+    position_planner_step(clone);
+    /* Each native step is bounded, including across a low-word wrap. */
+    int next=limit((int32_t)((uint32_t)clone[6]-before),40950);
+    int next16=next*9600/(int)elapsed;
+    if(__builtin_abs(next16)>plant->max_speed*16)return 0;
+    int delta16=(next-limit(now,40950))*9600/(int)elapsed;
+    int accel=scaled_divide((int64_t)delta16*(CLOCK_HZ/16),elapsed);
+    return limit((16*accel+plant->damping16*next16/16)/plant->gain16,plant->ff_limit);
 }
 
 static void reset_loop(void)
@@ -62,6 +170,7 @@ static void trip(uint8_t reason)
 
 void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
 {
+    uint32_t epoch=profile_epoch;
     motor_at=now;
     if (interval<500 || interval>MAX_GAP || delta<=-7800 || delta>=7800) {
         velocity16=0;
@@ -81,11 +190,29 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
         now-previous_control>MAX_GAP || now-output_at>MAX_GAP) { trip(4); return; }
     rotor_gap+=delta;
     if (rotor_gap<-128*TICKS_PER_OUTPUT_COUNT || rotor_gap>128*TICKS_PER_OUTPUT_COUNT) { trip(4); return; }
-    int error16=16*reference_error-16*rotor_gap/TICKS_PER_OUTPUT_COUNT+bias_time/(CLOCK_HZ/16);
+    int u=motor_drive.mean;
+    int motor_position16=16*rotor_gap/TICKS_PER_OUTPUT_COUNT;
+    if(features&OBSERVER) {
+        observe_motor(interval,u);
+        motor_position16=(observer.x-observer.offset)/4096;
+    } else if(features&MODEL_FF) {
+        observer.x=scaled_divide((int64_t)rotor_gap*65536,TICKS_PER_OUTPUT_COUNT);
+        observer.v=velocity16*16;
+        observer.domain=qualified_sample();
+    }
+    int error16=16*reference_error-motor_position16+bias_time/(CLOCK_HZ/16);
     int effort=velocity_effort(error16,interval);
     ++motor_controls;
     *(int16_t *)(pwm_ctrl_arr+PWM_OUTPUT)=effort;
     pwm_apply_output(timer_ctrl_arr,effort,servo_regs_arr[SR_TORQUE_ENABLE],0);
+    if(features&(OBSERVER|MODEL_FF)) {
+        unsigned next=1u-published;
+        snapshots[next]=(struct observer_snapshot){{'O','B',1},observer.flags,observer.x,observer.v,
+            observer.d/256,observer.applied_ff,observer.takeup16,now,u,observer.domain,saturated};
+        __asm volatile("":::"memory");
+        published=next;
+        published_epoch=epoch;
+    }
 }
 
 void __attribute__((noinline)) dual_output_sample(uint32_t now)
@@ -142,6 +269,8 @@ void dual_load_profile(const uint8_t *profile)
     boot_percent=map_percent=profile[6];
     rotor_map=(const int8_t *)(profile+8);
     features=profile[0]>=2 ? profile[7] : 0;
+    if(features&(OBSERVER|MODEL_FF))plant=(const void *)(profile+MODEL_BYTES);
+    ++profile_epoch;
     options=profile+PROFILE_BYTES;
     as_profile_hyst=profile[0]>=2 && options[5];
     reset_loop();
@@ -210,6 +339,7 @@ int dual_position_output(int32_t actual, int32_t goal)
     }
     uint32_t elapsed=output_at-previous_control;
     previous_control=output_at;
+    if(!regulating)memset(&observer,0,sizeof observer);
     if (features && (servo_regs_arr[SR_CONFIG]!=0x0c || servo_regs_arr[SR_ERROR_FLAGS])) { trip(4); return 0; }
     if (features&2) {
         /* The native planner adds speed in 1/10000 count per control iteration. */
@@ -224,18 +354,36 @@ int dual_position_output(int32_t actual, int32_t goal)
             int change=actual-output_anchor;
             if (change < -32 || change > 32 || elapsed>MAX_GAP) { trip(4); return 0; }
             rotor_gap-=change*TICKS_PER_OUTPUT_COUNT;
+            if(features&OBSERVER)observer.x-=change*65536;
             /* The output loop acts on a one-second time scale. A 32 ms filter limits
              * bias-rate transients. Freeze the bias when the effort is saturated. */
-            if (saturated || motion_bias_paused() || !corrected_error || *(int32_t *)(pid_state_arr+12)!=0) {
+            int planned=*(int32_t *)(pid_state_arr+12);
+            int bias_error=corrected_error, weight=256;
+            if(planned) {
+                bias_error=0;
+                if((features&BACKLASH) && observer.domain && elapsed) {
+                    int speed=limit(planned,40950)*600/(int)elapsed;
+                    int difference=16*rotor_gap/TICKS_PER_OUTPUT_COUNT+correction;
+                    if(__builtin_abs(speed)<=plant->max_speed && ((difference<0)==(corrected_error<0))) {
+                        bias_error=limit(corrected_error,__builtin_abs(difference));
+                        weight-=224*__builtin_abs(speed)/plant->max_speed;
+                    }
+                }
+            }
+            if (saturated || motion_bias_paused() || !bias_error) {
                 bias_rate256=0;
             } else {
-                int requested=limit(corrected_error,16*options[1])*16;
-                bias_rate256+=(requested-bias_rate256)*(int32_t)elapsed/(CLOCK_HZ/32);
+                int requested=limit(bias_error,16*options[1])*weight/16;
+                int diff=requested-bias_rate256, change=diff*(int32_t)elapsed/(CLOCK_HZ/32);
+                if(planned && !change && diff)change=diff>0?1:-1;
+                bias_rate256+=change;
                 bias_time=limit(bias_time+bias_rate256*(int32_t)elapsed/256,options[0]*CLOCK_HZ);
             }
         } else rotor_gap=-correction*TICKS_PER_OUTPUT_COUNT/16;
         reference_error=error;
         output_anchor=actual;
+        if(features&MODEL_FF)
+            observer.request_ff=regulating && elapsed>=CLOCK_HZ/4000 && elapsed<=MAX_GAP ? preview_ff(elapsed):0;
         regulating=1;
         return candidate;
     }
@@ -277,9 +425,9 @@ static int velocity_effort(int error16,uint32_t elapsed)
     uint32_t speed=(servo_regs_arr[46] | (servo_regs_arr[47]<<8)) & 0x7fff;
     if (!(servo_regs_arr[SR_CONFIG]&4)) speed*=50;
     if (!speed || speed>4095) speed=4095;
-    target16=limit(error16*config[1],(int32_t)speed*16);
+    target16=limit(error16*config[1]+observer.takeup16,(int32_t)speed*16);
     int polarity=servo_regs_arr[SR_CONFIG]&128 ? -1 : 1;
-    int v=polarity*velocity16;
+    int v=polarity*((features&OBSERVER)?observer.v/16:velocity16);
     int speed_error=target16-v;
     int cap=effort_cap();
     /* Positive mechanical motion uses negative PWM in the stock position PID.
@@ -303,14 +451,29 @@ static int velocity_effort(int error16,uint32_t elapsed)
     }
     /* Rotor compensation was measured in physical PWM, after linearization. */
     int u=model_effort(proportional+integral256/256,v/16)+feedforward;
+    if(features&MODEL_FF)u+=qualified_ff(u,cap);
     if ((u<cap || speed_error<0) && (u>-cap || speed_error>0)) {
         int32_t di=scaled_divide((int64_t)speed_error*config[3]*elapsed,375000);
         integral256=limit(integral256+di,cap*256);
     }
     int effort=model_effort(proportional+integral256/256,v/16)+feedforward;
+    if(features&MODEL_FF) {
+        int base=limit(effort,cap);
+        effort+=qualified_ff(effort,cap);
+        observer.applied_ff=limit(effort,cap)-base;
+        if(observer.applied_ff)observer.flags|=observer.applied_ff>0?4:8;
+    }
     saturated=effort>=cap || effort<=-cap;
     candidate=-limit(effort,cap);
     return candidate;
+}
+int dual_observer_status(uint8_t *out,unsigned len)
+{
+    if(len!=24 && len!=32)return -1;
+    if(published_epoch==profile_epoch)memcpy(out,&snapshots[published],len);
+    else memset(out,0,len);
+    memcpy(out,"OB\1",3);
+    return len;
 }
 
 int dual_precision_status(uint8_t *out,unsigned len)

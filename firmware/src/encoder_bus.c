@@ -21,7 +21,10 @@ static struct timing motor, stock;
 static volatile uint32_t cycles;
 static uint32_t origin_counter, stock_due, motor_due;
 static volatile uint32_t pwm_changed_at, pwm_sequence;
-static volatile int16_t applied_pwm;
+static volatile int16_t applied_pwm,lowest_pwm,highest_pwm;
+static volatile uint32_t pwm_area;
+static uint32_t previous_area;
+struct motor_drive_interval motor_drive;
 static uint8_t stock_pending, valid_output;
 /* ISR reads the last published 32-bit time, without changing the epoch. */
 static inline uint32_t clock_sample(void)
@@ -42,10 +45,24 @@ void encoder_pwm_update(void)
     if (*(volatile uint32_t *)(GPIOA_BASE+0x14) & (1u<<6))
         value=(int16_t)((int)timer[0x3c/4]-(int)timer[0x34/4]);
     if (value!=applied_pwm) {
+        uint32_t now=clock_sample();
+        pwm_area+=(uint32_t)(int32_t)applied_pwm*(now-pwm_changed_at);
         applied_pwm=value;
-        pwm_changed_at=clock_sample();
+        pwm_changed_at=now;
+        if(value<lowest_pwm)lowest_pwm=value;
+        if(value>highest_pwm)highest_pwm=value;
         ++pwm_sequence;
     }
+}
+/* Called with timer IRQs masked at the same edge as the MT6701 acquisition.
+ * Modular PWM*tick area remains exact through both counters' wrap. */
+void encoder_capture_drive(uint32_t now,uint32_t interval)
+{
+    uint32_t area=pwm_area+(uint32_t)(int32_t)applied_pwm*(now-pwm_changed_at);
+    motor_drive.mean=interval && interval<=9000 ? (int32_t)(area-previous_area)/(int32_t)interval:0;
+    motor_drive.low=lowest_pwm;motor_drive.high=highest_pwm;
+    lowest_pwm=highest_pwm=applied_pwm;
+    previous_area=area;
 }
 
 void encoder_bus_init(void)
@@ -264,6 +281,7 @@ int encoder_bus_tick(void)
             __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
             now=clock_now();
             uint32_t interval=now-motor.latest;
+            encoder_capture_drive(now,interval);
             uint32_t prior=motor.count;
             previous_motor=angle;
             total_motor=prior ? total_motor+(uint32_t)delta : angle;

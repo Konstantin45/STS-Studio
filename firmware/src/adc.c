@@ -7,13 +7,13 @@
 
 /* Global state arrays (defined in main.c) */
 extern uint16_t position_lut[32];
-extern uint8_t adc_state_arr[]; extern uint8_t * volatile adc_state;
-extern uint8_t i2c_ctrl_arr[]; extern uint8_t * volatile i2c_ctrl;
-extern uint8_t pid_state_arr[]; extern uint8_t * volatile pid_state;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t timer_ctrl_arr[]; extern uint8_t * volatile timer_ctrl;
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
+extern uint8_t adc_state_arr[]; extern volatile uint8_t * const adc_state;
+extern uint8_t i2c_ctrl_arr[]; extern volatile uint8_t * const i2c_ctrl;
+extern uint8_t pid_state_arr[]; extern volatile uint8_t * const pid_state;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
 
 /* Forward declarations within this file */
 uint8_t adc_linearize_temp(uint8_t *state, int32_t raw_adc);
@@ -22,7 +22,7 @@ void adc_iir_filter(int32_t *accum, int32_t new_val);
 uint32_t lut_bsearch(uint32_t value, uint16_t *lut, uint32_t max_idx);
 
 /* Compute motor speed from encoder delta over time. */
-void __attribute__((noinline)) adc_processing(uint8_t *param)
+void adc_processing(uint8_t *param)
 {
     if (param[1] == 0xFF) {
         /* First call — initialize */
@@ -99,7 +99,7 @@ void update_temperature(void)
 }
 
 /* Read voltage from ADC DMA buffer, return 8-bit value. */
-uint8_t __attribute__((noinline)) adc_read_voltage(uint8_t *param)
+uint8_t adc_read_voltage(uint8_t *param)
 {
     uint8_t ch_idx = param[I2C_VOLT_CH];
     uint16_t *adc_buf = (uint16_t *)(param + I2C_DMA_BUF);
@@ -113,7 +113,7 @@ uint8_t __attribute__((noinline)) adc_read_voltage(uint8_t *param)
  * Otherwise reads ADC channel, applies warmup baseline average,
  * then returns delta from baseline.
  * ================================================================ */
-int16_t __attribute__((noinline)) adc_read_current(uint8_t *param)
+int16_t adc_read_current(uint8_t *param)
 {
     volatile uint8_t *sr = servo_regs;
     if ((sr[SR_CONFIG] & 0x20) != 0) {
@@ -144,7 +144,7 @@ int16_t __attribute__((noinline)) adc_read_current(uint8_t *param)
 }
 
 /* Set motor torque enable flag based on operating mode and overload detection. */
-void __attribute__((noinline)) adc_overload_check(uint8_t *param)
+void adc_overload_check(uint8_t *param)
 {
     volatile uint8_t *sr = servo_regs;
     uint8_t mode = sr[SR_OPERATING_MODE];
@@ -171,7 +171,7 @@ void __attribute__((noinline)) adc_overload_check(uint8_t *param)
 }
 
 /* IIR filter with alpha=31/32: result = (prev + new*31) >> 5 */
-void __attribute__((noinline, section(".text.keep"))) adc_iir_filter(int32_t *accum, int32_t new_val)
+void __attribute__((section(".text.keep"))) adc_iir_filter(int32_t *accum, int32_t new_val)
 {
     int32_t result = (*accum) + new_val * 31;
     result = result >> 5;
@@ -183,7 +183,7 @@ void __attribute__((noinline, section(".text.keep"))) adc_iir_filter(int32_t *ac
  * Returns index where lut[index] is the closest >= value.
  * Original at 0x08003AD0.
  * ================================================================ */
-uint32_t __attribute__((noinline)) lut_bsearch(uint32_t value, uint16_t *lut, uint32_t max_idx)
+uint32_t lut_bsearch(uint32_t value, uint16_t *lut, uint32_t max_idx)
 {
     /* Check if value >= lut[0] (highest entry) */
     if (lut[0] <= value) return 0;
@@ -222,7 +222,7 @@ uint32_t __attribute__((noinline)) lut_bsearch(uint32_t value, uint16_t *lut, ui
  * Temperature LUT interpolation — converts raw ADC thermistor value
  * to temperature in degrees C using position_lut for linearization.
  * ================================================================ */
-uint8_t __attribute__((noinline)) temp_lut_interpolate(uint8_t *prev, int32_t raw, uint32_t idx)
+uint8_t temp_lut_interpolate(uint8_t *prev, int32_t raw, uint32_t idx)
 {
     if (idx == 30) return 150;
 
@@ -249,7 +249,7 @@ uint8_t __attribute__((noinline)) temp_lut_interpolate(uint8_t *prev, int32_t ra
 /* Apply binary search + LUT interpolation to raw ADC temperature value.
  * Original uses binary search (0x08003AD0) to find LUT index,
  * then calls temp_lut_interpolate with (state, raw, index). */
-uint8_t __attribute__((noinline)) adc_linearize_temp(uint8_t *state, int32_t raw_adc)
+uint8_t adc_linearize_temp(uint8_t *state, int32_t raw_adc)
 {
     uint32_t idx = lut_bsearch((uint32_t)raw_adc, position_lut, 31);
     return temp_lut_interpolate(state, raw_adc, idx);

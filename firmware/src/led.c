@@ -6,9 +6,9 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t encoder_ctrl_arr[]; extern uint8_t * volatile encoder_ctrl;
-extern uint8_t gpio_ctrl_arr[]; extern uint8_t * volatile gpio_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
+extern uint8_t encoder_ctrl_arr[]; extern volatile uint8_t * const encoder_ctrl;
+extern uint8_t gpio_ctrl_arr[]; extern volatile uint8_t * const gpio_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
 
 /* Vtable arrays (defined in vtables.c) */
 extern const void *gpio_vtable[];
@@ -21,13 +21,13 @@ extern void gpio_config_pin(uint8_t *cfg);
 
 
 /* Set first byte to 5. */
-void __attribute__((noinline)) subsys_init_5(uint8_t *param)
+void subsys_init_5(uint8_t *param)
 {
     *param = 5;
 }
 
 /* Call vtable function at offset 8. */
-void __attribute__((noinline)) gpio_helper(int32_t **param)
+void gpio_helper(int32_t **param)
 {
     typedef void (*fn_t)(void);
     fn_t fn = (fn_t)(*(uint32_t *)((uint32_t)(*param) + 8));
@@ -35,7 +35,7 @@ void __attribute__((noinline)) gpio_helper(int32_t **param)
 }
 
 /* Dispatch to vtable[2] on the given object. */
-void __attribute__((noinline)) led_vtable_dispatch(uint32_t *param)
+void led_vtable_dispatch(uint32_t *param)
 {
     typedef void (*fn_t)(void);
     fn_t fn = (fn_t)(*(uint32_t *)((uint32_t)(*param) + 8));
@@ -43,7 +43,7 @@ void __attribute__((noinline)) led_vtable_dispatch(uint32_t *param)
 }
 
 /* Initialize a GPIO/LED toggle structure with vtable. */
-void __attribute__((noinline)) led_obj_init(uint32_t *param)
+void led_obj_init(uint32_t *param)
 {
     extern const void *led_obj_vtable[];
     *param = (uint32_t)led_obj_vtable;
@@ -52,7 +52,7 @@ void __attribute__((noinline)) led_obj_init(uint32_t *param)
 }
 
 /* LED tick — increment counter; every 100 ticks, toggle LED via vtable. */
-void __attribute__((noinline)) led_tick(uint32_t *param)
+void led_tick(uint32_t *param)
 {
     uint8_t *counter = (uint8_t *)param + 5;
     if (*counter > 99) {
@@ -76,7 +76,7 @@ void __attribute__((noinline)) led_tick(uint32_t *param)
 }
 
 /* Initialize LED structure and clear vtable. */
-void __attribute__((noinline, section(".text.keep"))) vtable_setup(void)
+void __attribute__((section(".text.keep"))) vtable_setup(void)
 {
     uint32_t *p = (uint32_t *)gpio_ctrl_arr;
     led_obj_init(p);
@@ -84,14 +84,14 @@ void __attribute__((noinline, section(".text.keep"))) vtable_setup(void)
 }
 
 /* Enable GPIOF clock and call LED pin configuration. */
-void __attribute__((noinline)) gpio_led_init(void)
+void gpio_led_init(void)
 {
     REG(GPIOF_BASE, 0x00) |= 1;   /* GPIOF_CTL bit 0 */
     gpio_helper((int32_t **)gpio_ctrl_arr);
 }
 
 /* Zero several sub-fields of a structure. */
-int __attribute__((noinline, section(".text.keep"))) zero_init_helper(uint8_t *param)
+int __attribute__((section(".text.keep"))) zero_init_helper(uint8_t *param)
 {
     subsys_memset(param + 0x17, 0, 4);
     subsys_memset(param + 0x1B, 0, 4);
@@ -104,7 +104,7 @@ int __attribute__((noinline, section(".text.keep"))) zero_init_helper(uint8_t *p
  * If no alarm config, keeps LED on. Otherwise checks each alarm
  * bit against active errors.
  * ================================================================ */
-void __attribute__((noinline)) led_blink_tick(uint8_t *param)
+void led_blink_tick(uint8_t *param)
 {
     uint32_t *gp = (uint32_t *)param;
     volatile uint8_t *sr;
@@ -180,19 +180,19 @@ do_blink:
 }
 
 /* Turn LED OFF by clearing GPIOF bit 0 via BC register. */
-void __attribute__((noinline)) gpio_led_alarm_set(void)
+void gpio_led_alarm_set(void)
 {
     *(volatile uint16_t *)(GPIOF_BASE + 0x28) = 1;  /* GPIOF BC: clear bit 0 */
 }
 
 /* Turn LED ON by setting GPIOF bit 0 via BOP register. */
-void __attribute__((noinline)) gpio_led_state_set(void)
+void gpio_led_state_set(void)
 {
     *(volatile uint32_t *)(GPIOF_BASE + 0x18) = 1;  /* GPIOF BOP: set bit 0 */
 }
 
 /* Enable LED output and reset encoder position. */
-void __attribute__((noinline)) gpio_led_enable(void)
+void gpio_led_enable(void)
 {
     volatile uint32_t *gpiof = (volatile uint32_t *)GPIOF_BASE;
     gpiof[5] |= 1;  /* GPIOF OCTL: set output bit 0 (PF0 = LED) */

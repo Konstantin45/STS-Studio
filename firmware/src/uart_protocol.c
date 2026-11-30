@@ -51,9 +51,9 @@
 #define INST_SYNC_WRITE      0x83
 
 /* External references */
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t uart_state_arr[]; extern uint8_t * volatile uart_state;
-extern uint8_t motor_ctrl_arr[]; extern uint8_t * volatile motor_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t uart_state_arr[]; extern volatile uint8_t * const uart_state;
+extern uint8_t motor_ctrl_arr[]; extern volatile uint8_t * const motor_ctrl;
 
 /* ================================================================
  * uart_packet_parse — Protocol state machine
@@ -237,7 +237,7 @@ extern int32_t handle_sync_write(uint32_t *param, uint8_t *params);
  * Reads register data and builds response packet in TX buffer.
  * params[0] = start address, params[1] = length
  * ================================================================ */
-static int __attribute__((noinline)) uart_handle_read(uint8_t *state)
+static int uart_handle_read(uint8_t *state)
 {
     if (state[UART_PARAMS_LEFT] != 2) return -1;
 
@@ -289,7 +289,7 @@ static int __attribute__((noinline)) uart_handle_read(uint8_t *state)
  *
  * Response: [FF][FF][ID][LEN][ERROR][DATA...][CHECKSUM]
  * ================================================================ */
-static int __attribute__((noinline)) uart_handle_sync_read(uint8_t *state)
+static int uart_handle_sync_read(uint8_t *state)
 {
     uint8_t param_count = state[UART_PARAMS_LEFT];
     if (param_count < 3) return -1;

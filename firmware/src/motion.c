@@ -7,16 +7,16 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t timer_ctrl_arr[]; extern uint8_t * volatile timer_ctrl;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
 
 /* Functions from other files */
 extern void motion_rate_limit(int32_t *state, int32_t target, int32_t accel, int32_t max_val);
 
 
 /* Reset the motion profile state to all zeros. */
-void __attribute__((noinline, section(".text.keep"))) motion_helper_reset(uint8_t *param)
+void __attribute__((section(".text.keep"))) motion_helper_reset(uint8_t *param)
 {
     *(uint32_t *)(param + 8) = 0;
     *(uint32_t *)(param + 0x0C) = 0;
@@ -33,7 +33,7 @@ void __attribute__((noinline, section(".text.keep"))) motion_helper_reset(uint8_
 }
 
 /* Handle motion accumulation with 64-bit integrator clamping. */
-void __attribute__((noinline)) motion_profile_accel(int32_t *s, uint32_t unused,
+void motion_profile_accel(int32_t *s, uint32_t unused,
     int32_t delta_lo, int32_t delta_hi)
 {
     (void)unused;
@@ -89,7 +89,7 @@ static inline int32_t __attribute__((always_inline)) brake_formula(int32_t speed
 }
 
 
-uint32_t __attribute__((noinline)) motion_braking_distance(uint32_t unused, int32_t accel, int32_t speed)
+uint32_t motion_braking_distance(uint32_t unused, int32_t accel, int32_t speed)
 {
     (void)unused;
 
@@ -139,7 +139,7 @@ uint32_t __attribute__((noinline)) motion_braking_distance(uint32_t unused, int3
  * If current speed is in wrong direction vs target: decelerate.
  * Otherwise: compute braking distance and set braking flag if needed.
  * ================================================================ */
-void __attribute__((noinline)) motion_profile_reverse(int32_t *s, uint32_t unused,
+void motion_profile_reverse(int32_t *s, uint32_t unused,
     uint32_t dist_lo, int32_t dist_hi, int32_t target_speed, int32_t accel_step, int32_t limit)
 {
     (void)unused;
@@ -213,7 +213,7 @@ update_integrator:
  * Acceleration phase of motion profile.
  * Uses 64-bit comparisons for distance vs braking distance.
  * ================================================================ */
-void __attribute__((noinline)) motion_profile_forward(int32_t *s, uint32_t unused,
+void motion_profile_forward(int32_t *s, uint32_t unused,
     uint32_t dist_lo, int32_t dist_hi, uint32_t target_speed, int32_t accel, int32_t max_val)
 {
     (void)unused;
@@ -288,7 +288,7 @@ clamp_to_target:
  * Main motion profile dispatcher — decides between acceleration
  * (forward) and deceleration (reverse/braking check) phases.
  * ================================================================ */
-void __attribute__((noinline)) motion_profile_update(int32_t *s, uint32_t unused,
+void motion_profile_update(int32_t *s, uint32_t unused,
     int32_t delta_lo, int32_t delta_hi)
 {
     (void)unused;
@@ -339,7 +339,7 @@ void __attribute__((noinline)) motion_profile_update(int32_t *s, uint32_t unused
  * Initialize motion profile with speed, acceleration, and
  * torque parameters from servo registers.
  * ================================================================ */
-void __attribute__((noinline)) position_profile_init(uint8_t *s, int32_t param_2, int32_t param_3)
+void position_profile_init(uint8_t *s, int32_t param_2, int32_t param_3)
 {
     /* Set speed limit */
     if (param_2 == 0) {
@@ -382,7 +382,7 @@ void __attribute__((noinline)) position_profile_init(uint8_t *s, int32_t param_2
  * If current exceeds threshold for (threshold*10) ticks,
  * sets overload flag.
  * ================================================================ */
-void __attribute__((noinline)) overload_protect(uint8_t *param)
+void overload_protect(uint8_t *param)
 {
     uint8_t threshold_byte = servo_regs_arr[SR_RESERVED_26];
     int16_t current = *(int16_t *)(pwm_ctrl_arr + PWM_CURRENT_SENSE);
@@ -425,7 +425,7 @@ void __attribute__((noinline)) overload_protect(uint8_t *param)
  * Checks torque_enable == 1, then ramps state[0xC] toward
  * state[0x10] at rate state[8].
  * ================================================================ */
-void __attribute__((noinline, section(".text.keep"))) motion_profile_ramp(int32_t *state)
+void __attribute__((section(".text.keep"))) motion_profile_ramp(int32_t *state)
 {
     if (servo_regs_arr[SR_TORQUE_ENABLE] != 1) return;
 
@@ -465,7 +465,7 @@ void __attribute__((noinline, section(".text.keep"))) motion_profile_ramp(int32_
 }
 
 /* Zero the motion profile ramp state and PWM output. */
-void __attribute__((noinline, section(".text.keep"))) motion_profile_zero(int32_t *state)
+void __attribute__((section(".text.keep"))) motion_profile_zero(int32_t *state)
 {
     state[3] = 0;
     *(int32_t *)(pwm_ctrl_arr + PWM_SPEED_PROFILE) = 0;

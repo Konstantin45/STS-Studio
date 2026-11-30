@@ -35,9 +35,9 @@
  * ================================================================ */
 static void nvic_priority_group_config(uint32_t prigroup);
 static void fwdgt_setup(uint32_t reload, uint32_t prescaler);
-void __attribute__((noinline)) servo_defaults_init(void);
+void servo_defaults_init(void);
 void timer0_hw_init(uint8_t *pwm_ctrl);
-void __attribute__((noinline)) gpio_config_pin(uint8_t *cfg);
+void gpio_config_pin(uint8_t *cfg);
 
 /* ================================================================
  * Global state (BSS — zero initialized)
@@ -94,40 +94,40 @@ uint16_t position_lut[32] = {
  * multi-word instructions like strd). */
 #define ALIGNED4 __attribute__((aligned(4)))
 
-ALIGNED4 uint8_t encoder_ctrl_arr[36]; uint8_t * volatile encoder_ctrl = encoder_ctrl_arr;
+ALIGNED4 uint8_t encoder_ctrl_arr[36]; volatile uint8_t * const encoder_ctrl = encoder_ctrl_arr;
 
 /* 0x200000E0: GPIO/LED state (8 bytes) */
-ALIGNED4 uint8_t gpio_ctrl_arr[8]; uint8_t * volatile gpio_ctrl = gpio_ctrl_arr;
+ALIGNED4 uint8_t gpio_ctrl_arr[8]; volatile uint8_t * const gpio_ctrl = gpio_ctrl_arr;
 
 /* 0x200000E8: Servo register table (88 bytes) */
-ALIGNED4 uint8_t servo_regs_arr[88]; uint8_t * volatile servo_regs = servo_regs_arr;
+ALIGNED4 uint8_t servo_regs_arr[88]; volatile uint8_t * const servo_regs = servo_regs_arr;
 
 /* 0x20000140: PWM control state (48 bytes) */
-ALIGNED4 uint8_t pwm_ctrl_arr[48]; uint8_t * volatile pwm_ctrl = pwm_ctrl_arr;
+ALIGNED4 uint8_t pwm_ctrl_arr[48]; volatile uint8_t * const pwm_ctrl = pwm_ctrl_arr;
 
 /* 0x20000170: Timer control state (28 bytes + 84 bytes motion sub-state) */
-ALIGNED4 uint8_t timer_ctrl_arr[28 + 84]; uint8_t * volatile timer_ctrl = timer_ctrl_arr;
+ALIGNED4 uint8_t timer_ctrl_arr[28 + 84]; volatile uint8_t * const timer_ctrl = timer_ctrl_arr;
 
 /* 0x2000018C: UART protocol state (278 bytes) */
-ALIGNED4 uint8_t uart_state_arr[278]; uint8_t * volatile uart_state = uart_state_arr;
+ALIGNED4 uint8_t uart_state_arr[278]; volatile uint8_t * const uart_state = uart_state_arr;
 
 /* 0x200002A0: I2C control state (48 bytes) */
-ALIGNED4 uint8_t i2c_ctrl_arr[48]; uint8_t * volatile i2c_ctrl = i2c_ctrl_arr;
+ALIGNED4 uint8_t i2c_ctrl_arr[48]; volatile uint8_t * const i2c_ctrl = i2c_ctrl_arr;
 
 /* 0x200002D0: EEPROM emulation state (528 bytes) */
-ALIGNED4 uint8_t eeprom_ctrl_arr[528]; uint8_t * volatile eeprom_ctrl = eeprom_ctrl_arr;
+ALIGNED4 uint8_t eeprom_ctrl_arr[528]; volatile uint8_t * const eeprom_ctrl = eeprom_ctrl_arr;
 
 /* 0x200004DC: I2C encoder driver state (28 bytes) */
-ALIGNED4 uint8_t encoder_i2c_arr[28]; uint8_t * volatile encoder_i2c = encoder_i2c_arr;
+ALIGNED4 uint8_t encoder_i2c_arr[28]; volatile uint8_t * const encoder_i2c = encoder_i2c_arr;
 
 /* 0x200004F8: Motor/PID control state (280 bytes) */
-ALIGNED4 uint8_t motor_ctrl_arr[280]; uint8_t * volatile motor_ctrl = motor_ctrl_arr;
+ALIGNED4 uint8_t motor_ctrl_arr[280]; volatile uint8_t * const motor_ctrl = motor_ctrl_arr;
 
 /* 0x20000610: ADC state (8 bytes) */
-ALIGNED4 uint8_t adc_state_arr[8]; uint8_t * volatile adc_state = adc_state_arr;
+ALIGNED4 uint8_t adc_state_arr[8]; volatile uint8_t * const adc_state = adc_state_arr;
 
 /* 0x20000618: PID controller state (84 bytes) */
-ALIGNED4 uint8_t pid_state_arr[84]; uint8_t * volatile pid_state = pid_state_arr;
+ALIGNED4 uint8_t pid_state_arr[84]; volatile uint8_t * const pid_state = pid_state_arr;
 
 /* ================================================================
  * SystemInit — Clock configuration
@@ -183,7 +183,7 @@ static void fwdgt_setup(uint32_t reload, uint32_t prescaler)
  *   [2] = pull value
  *   [3] = 0=input/reset, 1=output/AF config
  * ================================================================ */
-void __attribute__((noinline)) gpio_config_pin(uint8_t *cfg)
+void gpio_config_pin(uint8_t *cfg)
 {
     uint32_t pin = cfg[0];
     uint32_t port_offset = (pin >> 5);
@@ -211,7 +211,7 @@ void __attribute__((noinline)) gpio_config_pin(uint8_t *cfg)
  * in eeprom_page_load_defaults(). Values here match a factory
  * STS3215 servo dump so blank-EEPROM motors work out of the box.
  * ================================================================ */
-void __attribute__((noinline)) servo_defaults_init(void)
+void servo_defaults_init(void)
 {
     volatile uint8_t *sr = servo_regs;
     sr[4]  = 0;       /* baud rate index (1Mbps) */
@@ -251,7 +251,7 @@ void __attribute__((noinline)) servo_defaults_init(void)
  * Configure TIMER0 for PWM output on PA7 (CH0N) and PA8 (CH0).
  * H-bridge motor driver with dead-time insertion.
  * ================================================================ */
-void __attribute__((noinline)) timer0_hw_init(uint8_t *ctrl)
+void timer0_hw_init(uint8_t *ctrl)
 {
     /* Match original: gpioa from mov.w, gpiob from literal pool */
     volatile uint32_t *gpioa = (volatile uint32_t *)0x48000000U;
@@ -373,12 +373,11 @@ extern void eeprom_init(uint8_t *ee_ctrl);
 extern void pid_compute(uint8_t *state);
 
 /* subsystems.c */
-extern void encoder_obj_init(uint8_t *ctrl);
+extern uint32_t *encoder_obj_init(uint32_t *ctrl);
 extern void encoder_init(void);
-extern int32_t encoder_read(uint8_t *ctrl);
-extern void encoder_set_initial_pos(uint8_t *ctrl);
-extern void gpio_led_init(uint8_t *ctrl);
-extern void servo_apply_config(uint8_t *ctrl);
+extern int32_t encoder_read(int32_t *ctrl);
+extern void encoder_set_initial_pos(int32_t *ctrl);
+extern void gpio_led_init(void);
 extern void eeprom_page_load_defaults(uint8_t *ctrl);
 extern void eeprom_save_regs(uint8_t *ctrl);
 extern void reg_write_side_effects(uint8_t *ctrl, uint8_t *regs, int32_t addr, int32_t count);
@@ -388,7 +387,7 @@ extern void adc_processing(uint8_t *state);
 /* motion_profile_update_main removed — logic inlined into
  * position_motion_guard (pid.c) to match original structure. */
 extern void motor_obj_init(uint8_t *ctrl);
-extern void led_obj_init(uint8_t *ctrl);
+extern void led_obj_init(uint32_t *ctrl);
 
 /* New sub-functions for main_tick control loop */
 extern uint32_t timer_tick_elapsed(uint8_t *ctrl);
@@ -414,7 +413,7 @@ extern void motor_output_apply(uint8_t *adc_st);
  * Clamps address+length to register table size (0x57 = 87).
  * Returns number of bytes written, or -1 on error.
  * ================================================================ */
-int __attribute__((noinline)) reg_write(uint32_t addr, uint8_t *data, uint8_t len)
+int reg_write(uint32_t addr, uint8_t *data, uint8_t len)
 {
     if (addr == 0xa0) return dual_configure(data,len);
     if (addr >= 0x57) return -1;
@@ -445,7 +444,7 @@ int __attribute__((noinline)) reg_write(uint32_t addr, uint8_t *data, uint8_t le
  * Clamps address+length to register table size (0x57 = 87).
  * Returns number of bytes read, or -1 on error.
  * ================================================================ */
-int __attribute__((noinline)) reg_read(uint32_t addr, uint8_t *out, uint8_t len)
+int reg_read(uint32_t addr, uint8_t *out, uint8_t len)
 {
     if (addr >= 0xa2) return profile_read(addr,out,len);
     if (addr == 0xa0) return dual_status(out,len);
@@ -472,7 +471,7 @@ int __attribute__((noinline)) reg_read(uint32_t addr, uint8_t *out, uint8_t len)
  * to prevent the linker from garbage-collecting them.
  * We use a volatile function pointer read in a never-executed path so the
  * linker sees a reference but no runtime cost. */
-extern void encoder_set_initial_pos(uint8_t *ctrl);
+extern void encoder_set_initial_pos(int32_t *ctrl);
 extern void factory_reset_handler(uint8_t *ctrl);
 extern void sync_write_accumulate(uint8_t *state, uint32_t byte, uint8_t idx);
 extern void uart_tx_force_start(uint8_t *state);
@@ -530,7 +529,7 @@ extern void pid_state_reset(void);
  * Converts 12-bit raw encoder value to linearized position.
  * Handles wraparound at 0x1000 (4096 counts per revolution).
  * ================================================================ */
-uint32_t __attribute__((noinline)) position_linearize(uint32_t raw)
+uint32_t position_linearize(uint32_t raw)
 {
     /* Original takes param in r1, creates uxth r0=r1, uses r1 for signed tests.
      * Force separate signed/unsigned variables to match. */
@@ -560,7 +559,7 @@ uint32_t __attribute__((noinline)) position_linearize(uint32_t raw)
  * Tracks cumulative position across multiple revolutions.
  * Detects forward/backward wrap at 0xFED threshold.
  * ================================================================ */
-void __attribute__((noinline, section(".text.keep"))) encoder_track_multiturn(int32_t *enc_state)
+void __attribute__((section(".text.keep"))) encoder_track_multiturn(int32_t *enc_state)
 {
     /* enc_state[0] = vtable pointer
      * enc_state[1] = accumulated position (multi-turn)
@@ -698,7 +697,7 @@ void __attribute__((interrupt)) TIMER0_BRK_UP_TRG_COM_IRQHandler(void)
 }
 
 /* Main tick — called every iteration of the main loop. */
-void __attribute__((noinline)) main_tick(void)
+void main_tick(void)
 {
     /* Main tick flow matches original binary at 0x0F5C.
      * Step1_action → goto Step 2 (b F66)
@@ -714,7 +713,7 @@ void __attribute__((noinline)) main_tick(void)
     {
         uint32_t result = encoder_read_complete(encoder_ctrl_arr);
         if (result != 0) {
-            uint32_t enc_val = (uint32_t)encoder_read(encoder_ctrl_arr);
+            uint32_t enc_val = (uint32_t)encoder_read((int32_t *)encoder_ctrl_arr);
             *(uint32_t *)(pwm_ctrl_arr + PWM_ENCODER_POS) = enc_val;
             encoder_bus_output_sample((uint16_t)*(int32_t *)(encoder_ctrl_arr + ENC_RAW_ANGLE));
             adc_processing(adc_state_arr);
@@ -778,7 +777,7 @@ void __attribute__((noinline)) main_tick(void)
  * but we do it in one place to prevent --gc-sections from removing
  * vtable-called functions.
  * ================================================================ */
-static void __attribute__((noinline)) vtable_store_all(void)
+static void vtable_store_all(void)
 {
     extern const void *encoder_vtable[];
     extern const void *uart_obj_vtable[];
@@ -810,7 +809,7 @@ static void __attribute__((noinline)) vtable_store_all(void)
  *
  *. 22 bytes in original.
  * ================================================================ */
-static void __attribute__((noinline)) pwm_init(uint8_t *param)
+static void pwm_init(uint8_t *param)
 {
     /* Original 0xBFC calls: pwm_composite_init + 2 config helpers.
      * It does NOT call timer0_hw_init — that is called from timer15_init_wrapper. */
@@ -821,10 +820,10 @@ static void __attribute__((noinline)) pwm_init(uint8_t *param)
  * encoder_init — Initialize encoder subsystem.
  *
  * ================================================================ */
-static void __attribute__((noinline)) encoder_init_all(uint8_t *param)
+static void encoder_init_all(uint8_t *param)
 {
     (void)param;
-    encoder_obj_init(encoder_ctrl_arr);
+    encoder_obj_init((uint32_t *)encoder_ctrl_arr);
     encoder_init();             /* I2C hardware setup (GPIO, clock, timing, enable) */
     /* Do NOT call encoder_init_wrapper/i2c_configure here.
      * The original does not start an I2C transaction during init.
@@ -835,16 +834,15 @@ static void __attribute__((noinline)) encoder_init_all(uint8_t *param)
  * led_init — GPIO LED initialization.
  *
  * ================================================================ */
-static void __attribute__((noinline)) led_init(uint8_t *param)
+static void led_init(uint8_t *param)
 {
     extern const void *gpio_vtable[];
-    led_obj_init(param);
+    led_obj_init((uint32_t *)param);
     /* Original constructor at 0x478 stores gpio_vtable before gpio_led_init
      * is called, so vtable[2] = gpio_led_state_set (writes GPIOF_BOP = 1).
      * Without this, led_obj_vtable[2] = vtable_noop. */
     *(const void **)param = (const void *)gpio_vtable;
-    gpio_led_init(param);
-    servo_apply_config(pwm_ctrl_arr);
+    gpio_led_init();
 }
 
 int main(void)
@@ -852,7 +850,7 @@ int main(void)
     /* Enable AHB + DMA clocks and pulse APB1 reset.
      * Original keeps RCU base in r3 for both AHBEN (+0x14) and APB1RST (+0x10). */
     {
-        volatile uint32_t * volatile rcu = (volatile uint32_t *)0x40021000U;
+        volatile uint32_t * const rcu = (volatile uint32_t *)0x40021000U;
         rcu[5] |= RCU_AHBEN_PAEN | RCU_AHBEN_PBEN | RCU_AHBEN_PFEN;
         rcu[5] |= RCU_AHBEN_DMAEN;
         rcu[4] |= 0x00020100U;

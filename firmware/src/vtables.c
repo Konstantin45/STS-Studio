@@ -15,17 +15,17 @@
  * ================================================================ */
 
 /* Encoder subsystem */
-extern void encoder_read(uint8_t *);
-extern void encoder_set_initial_pos(uint8_t *);
+extern int32_t encoder_read(int32_t *);
+extern void encoder_set_initial_pos(int32_t *);
 extern void encoder_set_initial(int32_t *, int32_t);
 extern void encoder_read_complete(uint8_t *);
 extern int32_t encoder_get_raw_angle(int32_t *);
-extern void gpio_led_init(uint8_t *);
+extern void gpio_led_init(void);
 extern void led_blink_tick(uint8_t *);
 
 /* PWM / Timer */
 extern void timer15_init(uint8_t *);
-extern void pwm_apply_output(uint8_t *);
+extern void pwm_apply_output(uint8_t *, int32_t, int32_t, uint32_t);
 
 /* UART */
 extern void servo_regs_init(void);
@@ -36,7 +36,7 @@ extern void i2c_init(uint8_t *);
 
 /* I2C */
 extern void i2c_hw_init(uint8_t *);
-extern void i2c_data_ready(void);
+extern uint32_t i2c_data_ready(uint8_t *);
 extern void encoder_multiturn_track(int32_t *);
 extern void encoder_set_initial(int32_t *, int32_t);
 
@@ -53,7 +53,7 @@ extern void uart_motor_init(void);
 extern void factory_reset_handler(void);
 extern void nvic_system_reset(void);
 extern void eeprom_header_write_wrap(void);
-extern void encoder_home_reset(uint8_t *);
+extern void encoder_home_reset(void);
 extern void position_offset_set(uint8_t *, int16_t);
 extern void timer0_set_duty(uint8_t *, int32_t, int32_t);
 

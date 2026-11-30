@@ -8,11 +8,11 @@
 #include <string.h>
 
 /* Global state arrays (defined in main.c) */
-extern uint8_t encoder_i2c_arr[]; extern uint8_t * volatile encoder_i2c;
-extern uint8_t i2c_ctrl_arr[]; extern uint8_t * volatile i2c_ctrl;
-extern uint8_t pwm_ctrl_arr[]; extern uint8_t * volatile pwm_ctrl;
-extern uint8_t servo_regs_arr[]; extern uint8_t * volatile servo_regs;
-extern uint8_t timer_ctrl_arr[]; extern uint8_t * volatile timer_ctrl;
+extern uint8_t encoder_i2c_arr[]; extern volatile uint8_t * const encoder_i2c;
+extern uint8_t i2c_ctrl_arr[]; extern volatile uint8_t * const i2c_ctrl;
+extern uint8_t pwm_ctrl_arr[]; extern volatile uint8_t * const pwm_ctrl;
+extern uint8_t servo_regs_arr[]; extern volatile uint8_t * const servo_regs;
+extern uint8_t timer_ctrl_arr[]; extern volatile uint8_t * const timer_ctrl;
 
 /* Vtable arrays (defined in vtables.c) */
 extern const void *i2c_obj_vtable[];
@@ -34,13 +34,13 @@ void i2c_start_reinit(uint8_t *param);
 
 
 /* Set I2C mode field to 0. */
-void __attribute__((noinline)) i2c_set_mode(uint32_t *param)
+void i2c_set_mode(uint32_t *param)
 {
     *param = 0;
 }
 
 /* Initialize I2C control object with vtable and zero buffers. */
-uint32_t * __attribute__((noinline)) i2c_obj_init(uint32_t *param)
+uint32_t * i2c_obj_init(uint32_t *param)
 {
     extern const void *i2c_obj_vtable[];
     *param = (uint32_t)i2c_obj_vtable;
@@ -53,7 +53,7 @@ uint32_t * __attribute__((noinline)) i2c_obj_init(uint32_t *param)
  * I2C event handler — state machine for I2C master read sequence.
  * Handles address phase, data reception, and NACK/stop conditions.
  * ================================================================ */
-void __attribute__((noinline)) i2c_event_handler(uint8_t *param)
+void i2c_event_handler(uint8_t *param)
 {
     volatile uint32_t *i2c = (volatile uint32_t *)I2C0_BASE;
 
@@ -101,10 +101,10 @@ void __attribute__((noinline)) i2c_event_handler(uint8_t *param)
  * I2C + GPIO + DMA hardware init — configures I2C0 GPIO pins,
  * DMA channel 0 for I2C data transfer, and I2C timing registers.
  * ================================================================ */
-void __attribute__((noinline)) i2c_hw_init(uint8_t *param)
+void i2c_hw_init(uint8_t *param)
 {
     /* Cache peripheral base in a register */
-    volatile uint32_t * volatile periph = (volatile uint32_t *)0x40012400U;
+    volatile uint32_t * const periph = (volatile uint32_t *)0x40012400U;
 
     /* Enable ADC clock (RCU APB2EN bit 9 = ADCEN) */
     *(volatile uint32_t *)(0x40021000 + 0x18) |= 0x200;
@@ -213,7 +213,7 @@ void I2C0_EV_IRQHandler(void)
  * Configure I2C0 to start a read transaction for the encoder.
  * State machine: if idle (state==0), set up read; else retry count.
  * ================================================================ */
-void __attribute__((noinline)) i2c_configure(uint8_t *param)
+void i2c_configure(uint8_t *param)
 {
     volatile uint32_t *i2c = (volatile uint32_t *)I2C0_BASE;
 
@@ -245,7 +245,7 @@ void __attribute__((noinline)) i2c_configure(uint8_t *param)
  * If state==6 (complete): resets to 0 and clears retry counter.
  * If state==7 (error): resets and re-inits I2C.
  * ================================================================ */
-uint8_t __attribute__((noinline)) i2c_get_state(uint8_t *param)
+uint8_t i2c_get_state(uint8_t *param)
 {
     uint8_t state = param[EI2C_STATE];
     if (state == 6) {
@@ -261,7 +261,7 @@ uint8_t __attribute__((noinline)) i2c_get_state(uint8_t *param)
 }
 
 /* Read 2 bytes from I2C buffer as 16-bit value (high:low). */
-uint16_t __attribute__((noinline)) i2c_read_data(uint8_t *param)
+uint16_t i2c_read_data(uint8_t *param)
 {
     return ((uint16_t)param[1] << 8) | (uint16_t)param[2];
 }
@@ -271,7 +271,7 @@ uint16_t __attribute__((noinline)) i2c_read_data(uint8_t *param)
  * checks this and processes the latest readings. */
 extern volatile uint8_t adc_isr_data_ready;
 
-uint32_t __attribute__((noinline)) i2c_data_ready(uint8_t *ctrl)
+uint32_t i2c_data_ready(uint8_t *ctrl)
 {
     (void)ctrl;
     if (adc_isr_data_ready) {
@@ -286,7 +286,7 @@ uint32_t __attribute__((noinline)) i2c_data_ready(uint8_t *ctrl)
  * If I2C error is enabled in alarm shutdown and active in error flags,
  * zeroes PWM output and calls pwm_apply_output.
  * ================================================================ */
-void __attribute__((noinline)) i2c_error_stop(void)
+void i2c_error_stop(void)
 {
     volatile uint8_t *sr = servo_regs;
     if (((sr[SR_ALARM_SHUTDOWN] & 2) != 0) && ((sr[SR_ERROR_FLAGS] & 2) != 0)) {
@@ -313,7 +313,7 @@ void __attribute__((constructor, noinline)) i2c_ctrl_init(void)
  * OUERR — bits 8-11). If any set: clears them, sets error state,
  * and disables interrupts.
  * ================================================================ */
-void __attribute__((noinline, section(".text.keep"))) i2c_error_check(uint8_t *param)
+void __attribute__((section(".text.keep"))) i2c_error_check(uint8_t *param)
 {
     volatile uint32_t *i2c = (volatile uint32_t *)I2C0_BASE;
 
@@ -354,14 +354,14 @@ void I2C0_ER_IRQHandler(void)
 }
 
 /* Reset encoder I2C state: clears state byte and data index. */
-void __attribute__((noinline, section(".text.keep"))) i2c_state_reset(void)
+void __attribute__((section(".text.keep"))) i2c_state_reset(void)
 {
     encoder_i2c_arr[EI2C_STATE] = 0;
     encoder_i2c_arr[EI2C_DATA_IDX] = 0;
 }
 
 /* Reset I2C0 by toggling peripheral enable, then re-init timing. */
-void __attribute__((noinline)) i2c_master_reset(uint8_t *param)
+void i2c_master_reset(uint8_t *param)
 {
     volatile uint32_t *i2c = (volatile uint32_t *)I2C0_BASE;
 
@@ -378,7 +378,7 @@ void __attribute__((noinline)) i2c_master_reset(uint8_t *param)
  * Bit-bangs GPIO to clear stuck I2C bus, then re-enables I2C pins.
  * Called from i2c_get_state on error (state=7) to recover the bus
  * WITHOUT restarting the transaction (unlike i2c_configure). */
-void __attribute__((noinline)) i2c_start_reinit(uint8_t *param)
+void i2c_start_reinit(uint8_t *param)
 {
     (void)param;
     volatile uint32_t *gpioa = (volatile uint32_t *)GPIOA_BASE;
@@ -411,7 +411,7 @@ void __attribute__((noinline)) i2c_start_reinit(uint8_t *param)
 }
 
 /* Chain: servo_regs_load_eeprom -> eeprom_page_load_defaults -> usart1_baud_init */
-void __attribute__((noinline)) pwm_composite_init(uint8_t *param)
+void pwm_composite_init(uint8_t *param)
 {
     servo_regs_load_eeprom(param);
     eeprom_page_load_defaults(param);
@@ -423,7 +423,7 @@ void __attribute__((noinline)) pwm_composite_init(uint8_t *param)
  * Bit 5 (0x20) selects between I2C encoder mode and ADC mode.
  * Then calls i2c_hw_init and sets initial values.
  * ================================================================ */
-void __attribute__((noinline)) i2c_mode_init(uint8_t *param)
+void i2c_mode_init(uint8_t *param)
 {
     if (servo_regs_arr[SR_CONFIG] & 0x20) {
         /* I2C encoder mode */
@@ -448,7 +448,7 @@ void __attribute__((noinline)) i2c_mode_init(uint8_t *param)
 }
 
 /* Send I2C slave address in WRITE mode (bit 0 = 0). */
-void __attribute__((noinline)) i2c_send_addr_write(uint8_t *param)
+void i2c_send_addr_write(uint8_t *param)
 {
     uint8_t addr = param[6];
     uint8_t val = (uint8_t)(addr << 1);
@@ -457,7 +457,7 @@ void __attribute__((noinline)) i2c_send_addr_write(uint8_t *param)
 }
 
 /* Send I2C slave address in READ mode (bit 0 = 1). */
-void __attribute__((noinline)) i2c_send_addr_read(uint8_t *param)
+void i2c_send_addr_read(uint8_t *param)
 {
     uint8_t addr = param[6];
     uint8_t val = (uint8_t)((addr << 1) | 1);

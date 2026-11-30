@@ -81,7 +81,7 @@ void subsys_memset(uint8_t *dst, uint8_t value, int count)
 }
 
 /* Clamp baud rate index to valid range [0,7]. If > 7, returns 0. */
-uint32_t __attribute__((noinline)) clamp_baud_index(uint32_t unused, uint32_t idx)
+uint32_t clamp_baud_index(uint32_t unused, uint32_t idx)
 {
     (void)unused;
     if (idx > 7) {
@@ -91,7 +91,7 @@ uint32_t __attribute__((noinline)) clamp_baud_index(uint32_t unused, uint32_t id
 }
 
 /* Return the TX bit time for the given baud index. */
-uint32_t __attribute__((noinline)) baud_tx_time(uint32_t unused, uint32_t idx)
+uint32_t baud_tx_time(uint32_t unused, uint32_t idx)
 {
     (void)unused;
     uint32_t val;
@@ -104,7 +104,7 @@ uint32_t __attribute__((noinline)) baud_tx_time(uint32_t unused, uint32_t idx)
 }
 
 /* Write a byte at base + offset. */
-void __attribute__((noinline)) byte_write(uint8_t *base, uint32_t offset, uint8_t val)
+void byte_write(uint8_t *base, uint32_t offset, uint8_t val)
 {
     base[offset] = val;
 }

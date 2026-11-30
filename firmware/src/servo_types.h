@@ -64,10 +64,8 @@ int32_t scaled_divide(int64_t numerator, uint32_t divisor);
 #undef REG16
 #define REG16(base, off)   (*(volatile uint16_t *)((base) + (off)))
 
-/* RELOAD() macro removed — replaced by volatile pointer pattern.
- * Each global array (servo_regs_arr, pwm_ctrl_arr, etc.) has a
- * companion volatile pointer (servo_regs, pwm_ctrl, etc.) that
- * provides the same reload guarantee when read. */
+/* The register arrays have fixed addresses. Their companion pointers qualify
+ * the pointed-to bytes as volatile for accesses shared with interrupts. */
 
 /* ================================================================
  * Servo Register Map (servo_regs_arr, 88 bytes)
