@@ -1,5 +1,11 @@
 # Studio releases
 
+## 0.1.8 — 2026-12-01
+
+- Show calibration plots in two columns on desktop and one on narrow screens. Collapse descriptions and individual checks together while keeping the local Run action and recorded decision visible.
+- Show running-stage progress on its map tile and make elapsed time prominent at the right of the main row. Remove the empty controls panel and redundant result lines.
+- Display PWM consistently as percentages in calibration cards, graphs and messages, including older archived results. Raw measurements and acceptance criteria are unchanged.
+
 ## 0.1.7 — 2026-11-30
 
 - Re-measure the released shaft position and choose a fresh local travel window for every complete motor-model recording retry. Preserve previous attempt windows in the archive; keep the same travel radius, PWM limit and required stopping clearance.
