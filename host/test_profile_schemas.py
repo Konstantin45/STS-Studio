@@ -214,11 +214,14 @@ class ProfileSchemaTests(unittest.TestCase):
     def test_return_sample_gap_rearms_same_profile_and_archives_both_attempts(self):
         import calibration_workflow as flow
         run = SimpleNamespace(check=Mock(), session=SimpleNamespace(serial=object(), lock=threading.Lock()),
-                              tx=42, node=1, staged_payload=None, metrics={},
+                              tx=42, node=1, staged_payload=None, metrics={}, arm=Mock(), ready_profile_tx=None,
                               returns=Mock(side_effect=[flow.ReturnSampleGap('58 ms'), 'ok']))
+        run.arm.return_value.wait_after_staging.side_effect=lambda tx:setattr(run,'ready_profile_tx',tx)
         with patch.object(profiles, 'preview_candidate') as preview:
+            preview.side_effect=lambda *args:self.assertEqual(run.ready_profile_tx,42)
             self.assertEqual(flow.Run.recorded_returns(run, 'pair', True, True), 'ok')
             self.assertEqual(preview.call_count, 2)
+            run.arm.return_value.wait_after_staging.assert_called_once_with(42)
         self.assertEqual(run.returns.call_args_list[1].args, ('pair-attempt-2', True))
         self.assertEqual(run.metrics['accepted_return_recordings'], {'pair':'pair-attempt-2'})
         self.assertEqual(run.metrics['discarded_returns'][0]['recording'], 'pair')

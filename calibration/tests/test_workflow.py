@@ -964,9 +964,11 @@ class WorkflowTests(unittest.TestCase):
              patch("profile_transactions.preview_candidate") as preview, patch.object(run,"returns",side_effect=trial), \
              patch("profile_transactions._read",return_value=run.active), patch("device.read_registers",servo.read), \
              patch("profile_transactions.commit_candidate",return_value=dict(run.active,generation=3,payload_hex=candidate.hex())) as commit, \
-             patch("calibration_handoff.released_shafts"):
+             patch("calibration_handoff.released_shafts"), patch.object(run,"arm") as arm:
             run.directory=Path(tmp)
+            arm.return_value.wait_after_staging.side_effect=lambda tx:setattr(run,"ready_profile_tx",tx)
             run.compare_candidate(bytes(candidate))
+            arm.return_value.wait_after_staging.assert_called_once_with(44)
             self.assertEqual(preview.call_count,2)
             commit.assert_not_called()
             run.stop.set()
@@ -989,8 +991,11 @@ class WorkflowTests(unittest.TestCase):
             return {s:dict(mean_abs_counts=(1 if s=="above" else 3) if cand else 2,rms_pwm=10,final_counts=1000,settled=True,quiet_ms=180.)
                     for s in ("above","below")}
         with tempfile.TemporaryDirectory() as tmp, patch("profile_transactions.stage_candidate",return_value=77), \
-                patch("profile_transactions.preview_candidate"),patch.object(run,"returns",side_effect=trial):
+                patch("profile_transactions.preview_candidate"),patch.object(run,"returns",side_effect=trial), \
+                patch.object(run,"arm") as arm:
             run.directory=Path(tmp)
+            arm.return_value.wait_after_staging.side_effect=lambda tx:setattr(run,"ready_profile_tx",tx)
             run.compare_candidate(bytes([1])*264)
+            arm.return_value.wait_after_staging.assert_called_once_with(77)
             self.assertIsNone(run.candidate)
             self.assertEqual(run.tx,77)  # Worker discards the staged slot on exit.
