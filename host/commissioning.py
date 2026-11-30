@@ -128,6 +128,11 @@ def checkpoint(run, name, candidate):
         run.tx = None
     run.candidate = run.staged_payload = run.expected_profile = None
     run.comparison_stage = ""
+    if not accepted and name!='controller':
+        from holding_evidence import retained_stage_issue
+        unstable=retained_stage_issue(run.metrics,name)
+        if unstable:
+            raise RangeRejected('The retained profile did not pass extended holding. '+unstable)
     return accepted
 
 

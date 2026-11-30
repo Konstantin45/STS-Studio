@@ -110,6 +110,16 @@ class MotionGuardStatus(unittest.TestCase):
         self.assertEqual(event["deadline_kind"],"command")
         self.assertEqual(event["hard_deadline_tick"],(self.motion.arm_deadline+70_500_000)&device.MASK)
 
+    def test_empty_observation_window_keeps_its_guard_diagnostic(self):
+        self.motion.sample=Mock(return_value=dict(native=1651))
+        reply=bytearray(self.final_status(seq=1))
+        reply[10:12]=b'\2\0'
+        self.motion.read=Mock(return_value=bytes(reply))
+        with patch('calibration_motion.time.monotonic',side_effect=[0,2]):
+            with self.assertRaisesRegex(ValueError,'No shaft observations'):
+                self.motion.move(1651,32,'empty')
+        self.assertEqual(self.run.metrics['motion_guard_events'][-1]['operation'],'position end without observations')
+
     def test_delayed_ack_consumes_the_host_keepalive_budget(self):
         self.motion.check=Mock()
         self.motion.seq=1

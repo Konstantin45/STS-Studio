@@ -99,10 +99,21 @@ def terminal_effort(rows, limit, goal, *, angles=None):
 def assess(pairs, *, expected_pairs=2):
     """A single sampled kick never disqualifies an otherwise settled return."""
     issues=[]
+    holds=[]
     missing=False
     for index,pair in enumerate(pairs,1):
         for side in ("above","below"):
             endpoint=pair.get(side,{})
+            if endpoint.get('holding_required'):
+                hold=endpoint.get('holding',{})
+                if (hold.get('method')!='motor_repeated_travel_4s_v1' or hold.get('state') not in ('clear','persistent','settling')
+                        or not 4000<=hold.get('duration_ms',0)<=4250 or hold.get('owner_verified') is not True
+                        or not hold.get('released') or not hold.get('rest_windows',[])
+                        or hold['rest_windows'][-1].get('verified') is not True):
+                    missing=True
+                elif hold['state']!='clear':
+                    holds.append(dict(kind='long_hold',pair=index,side=side,leg='hold',
+                                      state='hunting' if hold['state']=='persistent' else 'unsettled',evidence=hold))
             for leg in ("departure","return"):
                 effort=endpoint.get("terminal_effort",{}).get(leg,{})
                 windows=effort.get("windows",[])
@@ -128,6 +139,15 @@ def assess(pairs, *, expected_pairs=2):
             f"Pair {issue['pair']} from {issue['side']}, {issue['leg']}: {text}. "
             f"{sum(x['at_limit'] for x in counts)}/{sum(x['samples'] for x in counts)} readings at "
             f"{issue['limit_pwm']/10:g}% in the last 200 ms."),issues=issues)
+    if holds:
+        for index,pair in enumerate(pairs,1):
+            for side,endpoint in pair.items():
+                if not endpoint['settled']:
+                    holds.append(dict(kind='short_settling',pair=index,side=side,state='unsettled',quiet_ms=endpoint['quiet_ms']))
+        if any(issue['kind']=='short_settling' for issue in holds):
+            return dict(state='unsettled',reason='One or more approaches had less than 150 ms of quiet; extended holding also failed.',issues=holds)
+        issue=holds[0]
+        return dict(state=issue['state'],reason=f"Pair {issue['pair']}, extended holding: "+issue['evidence']['reason'],issues=holds)
     if not all(one["settled"] for pair in pairs for one in pair.values()):
         return dict(state="unsettled",reason="One or more approaches had less than 150 ms of quiet.",issues=[])
     return dict(state="clear",reason="All measured approaches settled without sustained effort at the limit.",issues=[])

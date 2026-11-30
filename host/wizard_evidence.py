@@ -82,6 +82,22 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if k in rows and series: charts.setdefault(k,[]).append(dict(title=title,x_unit=axis,y_unit=unit,series=series))
     def add(k,label,value):
         if k in facts and value is not None: facts[k].append([label,str(value)])
+    from holding_evidence import observations as holding_observations
+    hold_plots={}
+    for hold in holding_observations(metrics):
+        stage=hold.get('stage')
+        label=hold.get('profile','installed').title()
+        case=hold.get('workload',{}).get('id','')
+        if case: label+=' · '+case
+        add(stage,label+' holding',f"{hold['duration_ms']/1000:.2f} s · MT span {hold['motor_span_ticks']:g} ticks · "
+            f"repeated travel {hold['repeated_travel_ticks']:g} ticks. {hold['reason']}")
+        points=hold.get('trace',[])
+        if stage in rows and points:
+            key=(stage,hold['goal_counts'],case)
+            hold_plots.setdefault(key,[]).append(dict(name=label,x=[p[0] for p in points],y=[p[1] for p in points]))
+    for (stage,goal,case),series in hold_plots.items():
+        charts.setdefault(stage,[]).append(dict(title=f"Four-second holding at {goal*360/4096:.2f}°"+(f" · {case}" if case else ''),
+            x_unit='s',y_unit='MT motion (output counts)',series=series))
     for key,entries in metrics.get('map_effort_warnings',{}).items():
         for entry in entries:
             if measurement_note(entry): add(key,'Measurement note',entry.get('reason'))

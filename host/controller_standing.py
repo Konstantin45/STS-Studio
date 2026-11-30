@@ -32,7 +32,8 @@ def project(receipt, metrics, center):
         # the original durable CRC, generation and released state on exit.
         profiles = metrics.get("measurement_profiles", {})
         capture_crc = None
-        for name, leases in (("active", [1, 1]), ("candidate", [2])):
+        extended=any(endpoint.get('holding_required') for group in pairs.values() for pair in group for endpoint in pair.values())
+        for name, leases in (("active", [1, 2] if extended else [1, 1]), ("candidate", [3] if extended else [2])):
             records = profiles.get("controller-" + name, [])
             if len(records) != len(leases):
                 return None

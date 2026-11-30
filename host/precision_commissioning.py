@@ -257,7 +257,8 @@ def _pairs(run,key,base,candidate,suffix):
                     from controller_evidence import assess
                     pair=results[name][-1]
                     health=assess([pair],expected_pairs=1)
-                    if health['state']!='clear':
+                    from holding_evidence import only_holding
+                    if health['state']!='clear' and not (name=='active' and only_holding(health)):
                         run.metrics[key]['trial_stop']=f"{name.title()} return pair {i+1}: {health['reason']}"
                         return results
     return results

@@ -251,7 +251,8 @@ def matched_assessment(run,runs,stage):
         for name in ("active","candidate"):
             if health[name]["state"] in ("unavailable","limited"):
                 return rejected(f"{name.title()} controller: "+health[name]["reason"])
-        if health["candidate"]["state"]=="hunting":
+        from holding_evidence import only_holding
+        if health["candidate"]["state"]=="hunting" or only_holding(health['candidate']):
             return rejected("Proposed controller: "+health["candidate"]["reason"])
         if key=='controller' and len(runs['active'])==4 and health['active']['state']!='clear':
             return rejected('The repeated comparison did not retain a healthy incumbent. '+health['active']['reason'])
@@ -273,8 +274,9 @@ def matched_assessment(run,runs,stage):
         if key=="rotor" and not verified_map:
             return rejected("The rotor map lacks complete coverage and a lower PWM prediction error in both directions in all four independent checks.")
         if verified_map:
+            from holding_evidence import only_holding
             for name,h in health.items():
-                if h["state"]!="clear":
+                if h["state"]!="clear" and not (name=='active' and only_holding(h) and health['candidate']['state']=='clear'):
                     return rejected(f"The {name} rotor profile did not establish healthy matched returns. "+h["reason"])
         return assess_comparison(runs,run.center,health,independent_benefit=verified_map,
                          map_effort_warnings=warnings,require_common_limit=key=='controller')
@@ -1263,7 +1265,7 @@ class Run:
         self.output_only()
         self.complete_trial()
 
-    def recorded_returns(self, label, reverse, preview, *, endpoints_only=False):
+    def recorded_returns(self, label, reverse, preview, *, endpoints_only=False, holding=False):
         retry_reasons=[]
         for attempt in range(1,4):
             self.check()
@@ -1279,6 +1281,11 @@ class Run:
                 if self.staged_payload is not None:
                     self.expected_profile=self.staged_payload if preview else bytes.fromhex(self.active["payload_hex"])
                 result=self.returns(recording,reverse,endpoints_only=endpoints_only)
+                from holding_evidence import collect, due
+                if holding or due(self,reverse,endpoints_only):
+                    side='above' if reverse else 'below'  # The second return in this pair.
+                    result[side]['holding_required']=True
+                    result[side]['holding']=collect(self,recording+'-hold')
             except (ReturnSampleGap,PositionLeaseExpired,AcquisitionInterrupted) as exc:
                 reason=str(exc) if attempt<3 else f"Matched return {label} stopped after {attempt} attempts. {exc}"
                 self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=reason,
@@ -1309,9 +1316,12 @@ class Run:
 
     def return_report(self):
         pairs=[]
+        hold_report=None
         for index in range(3):
             self.progress("returns",index,3,f"Bidirectional return pair {index+1} of 3")
-            result=self.recorded_returns(f"returns-{index+1}",bool(index%2),self.candidate is not None,endpoints_only=True)
+            result=self.recorded_returns(f"returns-{index+1}",bool(index%2),self.candidate is not None,
+                                        endpoints_only=True,holding=index==2 and self.fixture=='bare')
+            hold_report=next((value['holding'] for value in result.values() if 'holding' in value),hold_report)
             pairs.extend(dict(pair=index+1,approach=side,goal_deg=self.center*360/4096,
                               angle_deg=value["final_counts"]*360/4096,source="feedback") for side,value in result.items())
         target=self.args.get("return_gap_target_deg")
@@ -1320,6 +1330,10 @@ class Run:
         if target is not None:
             result["feedback_goal_met"]=result["worst_gap_deg"]<=target
         self.metrics["returns"]=result
+        if hold_report:
+            result['holding']=hold_report
+            if hold_report['state']!='clear':
+                raise drive_range.RangeRejected('Final holding stability check failed. '+hold_report['reason'])
 
     def matched_returns(self, stage="", offset=0, total=4):
         runs={"active":[],"candidate":[]}

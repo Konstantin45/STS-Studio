@@ -63,10 +63,12 @@ def local_regression(runs, center, settling=None, *, effort_warnings=None):
     if settling['reason']:
         return settling['reason']
     from controller_evidence import assess
+    from holding_evidence import only_holding
+    healths={name:assess(runs[name]) for name in ('active','candidate')}
     limits=set()
     for name in ("active","candidate"):
-        health=assess(runs[name])
-        if health["state"]!="clear":
+        health=healths[name]
+        if health["state"]!="clear" and not (name=='active' and only_holding(health) and healths['candidate']['state']=='clear'):
             return f"{name.title()} profile. {health['reason']}"
         for pair in runs[name]:
             for side,endpoint in pair.items():

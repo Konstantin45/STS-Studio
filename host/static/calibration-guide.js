@@ -230,7 +230,7 @@ const CalibrationGuide = (() => {
     }
     let pending=tracker.preview || s.state==='pending' || live ? 'pending' : 'unknown';
     if (s.state==='not_run' || s.state==='outside' || s.state==='skipped') pending=s.detail?.includes('No verified')?'unknown':'not_run';
-    const rows=Object.entries(operations[s.id] || {}).sort(([a],[b])=>Number(b==='rest')-Number(a==='rest')).filter(([k])=>
+    const rows=Object.entries({...operations[s.id],...(evidence.holding?{holding:'Observe holding for four seconds'}:{})}).sort(([a],[b])=>Number(b==='rest')-Number(a==='rest')).filter(([k])=>
       !['output_map','backlash'].includes(s.id) || !['positive','negative','remove'].includes(k) ||
       (s.id==='output_map'?item.loaded_output:item.loaded_backlash) || evidence[k]);
     const measurements=[];

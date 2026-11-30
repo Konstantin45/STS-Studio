@@ -599,6 +599,31 @@ class Motion:
             host_sample_end_ns=perf_counter_ns()))
         return rec
 
+    def verify_position_end(self, label):
+        request_ns=perf_counter_ns()
+        try:
+            status=self.read(0xa5,self.position_status_size)
+        except device.STSReadError as exc:
+            from acquisition_recovery import status_alarm
+            interrupted=status_alarm(self,exc)
+            if interrupted is not None:
+                raise interrupted from exc
+            raise
+        if (len(status)!=self.position_status_size or status[:4]!=b"SM\1\0" or status[10:12]!=b"\2\0"
+                or int.from_bytes(status[4:8],"little")!=self.token or int.from_bytes(status[8:10],"little")!=self.seq):
+            detail,event=self._guard_event(status[:32],"position end",request_ns=request_ns)
+            from acquisition_recovery import sensor_error
+            interrupted=sensor_error(self,event)
+            if interrupted is not None:
+                raise interrupted
+            if (event.get("token")==self.token and event["sequence"]==self.seq and event["result"]==0
+                    and event["state"]==4 and event["reason"]==2 and event.get("deadline_kind")=="command"):
+                raise PositionLeaseExpired(f"The servo released its position lease during {label} ({detail}).",event)
+            raise ValueError(f"Servo stopped before the end of {label} ({detail}).")
+        if self.position_status_size==33 and status[32]!=1:
+            raise ValueError(f"The motor-position sweep lease was inactive at the end of {label}.")
+        return status
+
     def move(self, goal, speed, label, observe=None, *, settling_extension_s=0, output_comparison_distance=None,
              launch_interval=None):
         self.segment=label
@@ -665,27 +690,7 @@ class Motion:
                     break
                 check_at=time.monotonic()+.1
         request_ns=perf_counter_ns()
-        try:
-            status=self.read(0xa5,self.position_status_size)
-        except device.STSReadError as exc:
-            from acquisition_recovery import status_alarm
-            interrupted=status_alarm(self,exc)
-            if interrupted is not None:
-                raise interrupted from exc
-            raise
-        if (len(status)!=self.position_status_size or status[:4]!=b"SM\1\0" or status[10:12]!=b"\2\0"
-                or int.from_bytes(status[4:8],"little")!=self.token or int.from_bytes(status[8:10],"little")!=self.seq):
-            detail,event=self._guard_event(status[:32],"position end",request_ns=request_ns)
-            from acquisition_recovery import sensor_error
-            interrupted=sensor_error(self,event)
-            if interrupted is not None:
-                raise interrupted
-            if (event.get("token")==self.token and event["sequence"]==self.seq and event["result"]==0
-                    and event["state"]==4 and event["reason"]==2 and event.get("deadline_kind")=="command"):
-                raise PositionLeaseExpired(f"The servo released its position lease during {label} ({detail}).",event)
-            raise ValueError(f"Servo stopped before the end of {label} ({detail}).")
-        if self.position_status_size==33 and status[32]!=1:
-            raise ValueError(f"The motor-position sweep lease was inactive at the end of {label}.")
+        status=self.verify_position_end(label)
         if not rows:
             self._guard_event(status,"position end without observations",request_ns=request_ns)
             raise ValueError(f"No shaft observations during {label}.")

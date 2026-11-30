@@ -1,0 +1,569 @@
+{
+  "source": "2026-12-01 user oscillation exports; API reads, not a calibration lease",
+  "limitations": "No raw PWM, owned ARM, or fixed-goal proof. Used only to test observed MT trajectory classification.",
+  "cycle": {
+    "source": "oscillation-20261201-003632/trace.csv, 170?174.22 s from first motor acquisition",
+    "rows": [
+      {
+        "motor_tick": 3356296749,
+        "rotor": -4984658,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3356950726,
+        "rotor": -4984659,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3357704011,
+        "rotor": -4984564,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3358414773,
+        "rotor": -4984556,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3359120023,
+        "rotor": -4984499,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3359770736,
+        "rotor": -4984492,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3360436761,
+        "rotor": -4984475,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3361106039,
+        "rotor": -4984410,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3361846728,
+        "rotor": -4984464,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3362564074,
+        "rotor": -4984546,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3363256759,
+        "rotor": -4984629,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3364006784,
+        "rotor": -4984718,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3364670088,
+        "rotor": -4984778,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3365326746,
+        "rotor": -4984872,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3365996079,
+        "rotor": -4984963,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3366790792,
+        "rotor": -4985084,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3367498729,
+        "rotor": -4985223,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3368150016,
+        "rotor": -4985121,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3368806792,
+        "rotor": -4985121,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3369548003,
+        "rotor": -4984989,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3370210724,
+        "rotor": -4984989,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3370918721,
+        "rotor": -4984891,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3371630017,
+        "rotor": -4984891,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3372292758,
+        "rotor": -4984811,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3372956057,
+        "rotor": -4984791,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3373612766,
+        "rotor": -4984726,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3374276026,
+        "rotor": -4984727,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3374992782,
+        "rotor": -4984656,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3375688781,
+        "rotor": -4984650,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3376358018,
+        "rotor": -4984534,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3377020794,
+        "rotor": -4984557,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3377768058,
+        "rotor": -4984475,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3378436756,
+        "rotor": -4984494,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3379150684,
+        "rotor": -4984494,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3379850020,
+        "rotor": -4984559,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3380602734,
+        "rotor": -4984640,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 3381260038,
+        "rotor": -4984712,
+        "output_raw": 2611
+      }
+    ]
+  },
+  "drift": {
+    "source": "oscillation-live-20261201-004022/export.json, last 4.22 s",
+    "rows": [
+      {
+        "motor_tick": 830231465,
+        "rotor": -4983649,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 831002741,
+        "rotor": -4983856,
+        "output_raw": 2611
+      },
+      {
+        "motor_tick": 831731480,
+        "rotor": -4983790,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 832427429,
+        "rotor": -4983741,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 833156721,
+        "rotor": -4983754,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 833813468,
+        "rotor": -4983768,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 834656713,
+        "rotor": -4983727,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 835382664,
+        "rotor": -4983726,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 836045488,
+        "rotor": -4983710,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 836702728,
+        "rotor": -4983675,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 837359494,
+        "rotor": -4983611,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 838106727,
+        "rotor": -4983522,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 838781448,
+        "rotor": -4983446,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 839519440,
+        "rotor": -4983411,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 840188718,
+        "rotor": -4983400,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 840893447,
+        "rotor": -4983243,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 841586745,
+        "rotor": -4983148,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 842267448,
+        "rotor": -4983161,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 842993461,
+        "rotor": -4983134,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 843650749,
+        "rotor": -4983056,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 844397431,
+        "rotor": -4983008,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 845060796,
+        "rotor": -4982933,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 845723435,
+        "rotor": -4982865,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 846383421,
+        "rotor": -4982832,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 847040659,
+        "rotor": -4982791,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 847817481,
+        "rotor": -4982801,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 848534781,
+        "rotor": -4982671,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 849185428,
+        "rotor": -4982671,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 849869387,
+        "rotor": -4982574,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 850592718,
+        "rotor": -4982561,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 851255437,
+        "rotor": -4982402,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 851912729,
+        "rotor": -4982488,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 852569495,
+        "rotor": -4982466,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 853316731,
+        "rotor": -4982430,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 853973450,
+        "rotor": -4982430,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 854735435,
+        "rotor": -4982247,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 855470404,
+        "rotor": -4982067,
+        "output_raw": 2612
+      }
+    ]
+  },
+  "bias_046": {
+    "source": "holding-046-20261201-005920/export.json; first 4.22s after samples.json first MT acquisition",
+    "rows": [
+      {
+        "motor_tick": 1422849800,
+        "rotor": 15797,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1423605707,
+        "rotor": 15800,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1424352530,
+        "rotor": 15801,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1425015763,
+        "rotor": 15802,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1425762497,
+        "rotor": 15804,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1426419775,
+        "rotor": 15806,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1427076491,
+        "rotor": 15808,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1427886497,
+        "rotor": 15813,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1428639791,
+        "rotor": 15831,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1429338526,
+        "rotor": 15862,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1430073803,
+        "rotor": 15880,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1430730523,
+        "rotor": 15919,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1431390475,
+        "rotor": 15955,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1432047792,
+        "rotor": 16005,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1432710545,
+        "rotor": 16046,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1433367820,
+        "rotor": 16088,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1434060503,
+        "rotor": 16118,
+        "output_raw": 2613
+      },
+      {
+        "motor_tick": 1434783770,
+        "rotor": 16155,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1435434525,
+        "rotor": 16184,
+        "output_raw": 2612
+      },
+      {
+        "motor_tick": 1436097760,
+        "rotor": 16240,
+        "output_raw": 2613
+      },
+      {
+        "motor_tick": 1436805772,
+        "rotor": 16337,
+        "output_raw": 2613
+      },
+      {
+        "motor_tick": 1437528513,
+        "rotor": 16461,
+        "output_raw": 2613
+      },
+      {
+        "motor_tick": 1438281759,
+        "rotor": 16745,
+        "output_raw": 2613
+      },
+      {
+        "motor_tick": 1439022501,
+        "rotor": 18403,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1439688535,
+        "rotor": 18620,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1440357771,
+        "rotor": 18620,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1441020494,
+        "rotor": 18620,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1441677813,
+        "rotor": 18617,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1442334538,
+        "rotor": 18612,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1443075815,
+        "rotor": 18612,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1443762513,
+        "rotor": 18607,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1444422449,
+        "rotor": 18601,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1445079788,
+        "rotor": 18598,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1445736501,
+        "rotor": 18550,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1446429794,
+        "rotor": 18470,
+        "output_raw": 2614
+      },
+      {
+        "motor_tick": 1447140503,
+        "rotor": 18394,
+        "output_raw": 2614
+      }
+    ]
+  }
+}

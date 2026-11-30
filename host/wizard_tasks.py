@@ -238,6 +238,16 @@ def observations(metrics):
     if output.get("state") in ("verified","retained","inconclusive","skipped","candidate"):
         put("output_map","decision",output["state"],output.get("reason",""))
     ret=metrics.get("returns",{})
+    from holding_evidence import observations as holding_observations
+    holds=holding_observations(metrics)
+    for stage in {h.get('stage') for h in holds}:
+        evidence=[h for h in holds if h.get('stage')==stage]
+        event=metrics.get('commissioning',{}).get('output' if stage=='output_map' else stage,{})
+        chosen=('candidate' if event['accepted'] else 'active') if type(event.get('accepted')) is bool else None
+        selected=[h for h in evidence if chosen is None or h.get('profile')==chosen]
+        status='verified' if selected and all(h['state']=='clear' for h in selected) else 'warning'
+        detail=' '.join(f"{h.get('profile','installed').title()}: {h['reason']}" for h in evidence)
+        put(stage,'holding',status,detail+' This is an observed four-second check, not a guarantee of stability at every operating point.')
     for pair in return_pairs(ret):
         put("returns",str(pair["pair"]),"completed",f"{pair['signed_deg']:+.5f}°")
     if type(ret.get("feedback_goal_met")) is bool and measured(ret.get("target_deg")):

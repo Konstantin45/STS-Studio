@@ -142,7 +142,8 @@ def assess_case(run, key, comparisons, records):
                     retry_eligible=False, effort_issues=[],continue_safe=False)
     for name,pairs in comparisons.items():
         health=assess(pairs,expected_pairs=2)
-        if health['state']!='clear':
+        from holding_evidence import only_holding
+        if health['state']!='clear' and not (name=='active' and only_holding(health)):
             return dict(outcome='rejected',reason=f"{name.title()} controller: {health['reason']}",
                         retry_eligible=False,effort_issues=[],continue_safe=False)
     verdict = matched_assessment(run, comparisons, key)

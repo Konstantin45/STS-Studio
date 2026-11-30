@@ -1,0 +1,200 @@
+"""Four-second holding observations, separate from the short return/tracking score."""
+import math
+import struct
+import time
+import zlib
+
+import device
+from calibration_motion import Motion, POSITION_KEEPALIVE_S, ReturnSampleGap
+from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
+
+METHOD = 'motor_repeated_travel_4s_v1'
+SECONDS = 4
+
+
+def _turns(points, noise):
+    """Remove excursions unresolved between two noisy endpoints; invent no samples."""
+    threshold=2*noise+1
+    extrema=[points[0]]
+    direction=0
+    peak=points[0]
+    for point in points[1:]:
+        if not direction:
+            if abs(point[1]-peak[1])>threshold:
+                direction=1 if point[1]>peak[1] else -1
+                peak=point
+        elif direction*(point[1]-peak[1])>=0:
+            peak=point
+        elif direction*(peak[1]-point[1])>threshold:
+            extrema.append(peak)
+            direction=-direction
+            peak=point
+    if peak!=extrema[-1]:
+        extrema.append(peak)
+    if points[-1]!=extrema[-1]:
+        extrema.append(points[-1])
+    moves=[b[1]-a[1] for a,b in zip(extrema,extrema[1:]) if abs(b[1]-a[1])>threshold]
+    reversals=sum(a*b<0 for a,b in zip(moves,moves[1:]))
+    # Subtract both net transport and endpoint uncertainty. A one-way drift
+    # cannot acquire repeated travel just by being sampled more often.
+    repeated=max(0,sum(max(0,abs(v)-2*noise) for v in moves)-abs(points[-1][1]-points[0][1]))
+    return dict(reversals=reversals,repeated_travel_ticks=repeated,
+                excursions_ticks=[abs(v) for v in moves])
+
+
+def analyze(rows, noise_ticks, *, max_gap_s=.045):
+    """Observed MT motion only. No PWM/lease/profile claim follows from this function."""
+    if not rows or type(noise_ticks) not in (int,float) or not math.isfinite(noise_ticks) or not 0<=noise_ticks<=24:
+        raise ValueError('Holding evidence requires a verified released motor-noise span of at most 24 ticks.')
+    noise=max(1,noise_ticks)
+    first=rows[0]
+    points=[]
+    previous=None
+    for row in rows:
+        stamp=delta(row['motor_tick'],first['motor_tick'])/device.TICK_HZ
+        position=delta(row['rotor'],first['rotor'])
+        if previous is not None:
+            gap=stamp-previous[0]
+            if gap<0 or (gap==0 and position!=previous[1]):
+                raise ValueError('Motor acquisition time reversed or changed position at the same timestamp.')
+            if gap>max_gap_s:
+                raise ReturnSampleGap('The holding observation has an unresolved motor acquisition gap.')
+            if not gap:
+                continue
+        points.append((stamp,position))
+        previous=points[-1]
+    duration=points[-1][0]
+    if duration<SECONDS or duration>SECONDS+.25:
+        raise ReturnSampleGap('Holding needs four complete seconds on the motor acquisition clock.')
+    midpoint=duration/2
+    halves=[_turns([p for p in points if (p[0]<=midpoint)==early],noise) for early in (True,False)]
+    complete=_turns(points,noise)
+    excursions=complete['excursions_ticks']
+    # A strictly shrinking sequence is settling, not evidence of a sustained cycle.
+    # Endpoint uncertainty must resolve every reduction; small numerical differences
+    # are not enough to declare that an oscillation is damping away.
+    shrinking=len(excursions)>=4 and all(b+2*noise<a for a,b in zip(excursions[1:-1],excursions[2:-1]))
+    repeated=(complete['reversals']>=3 and all(h['reversals']>=1 for h in halves)
+              and complete['repeated_travel_ticks']>MOTOR_COUNTS_PER_OUTPUT_COUNT)
+    span=max(p[1] for p in points)-min(p[1] for p in points)
+    state='persistent' if repeated and not shrinking else 'settling' if span>MOTOR_COUNTS_PER_OUTPUT_COUNT or repeated else 'clear'
+    reason=(f'Motor reversals continued in both halves of the four-second hold, with more than {MOTOR_COUNTS_PER_OUTPUT_COUNT} ticks of repeated travel.'
+            if state=='persistent' else 'Motor motion was still settling during the four-second hold.' if state=='settling'
+            else 'No persistent motor oscillation was resolved during the four-second hold.')
+    return dict(method=METHOD,state=state,reason=reason,duration_ms=duration*1000,samples=len(points),
+                motor_noise_ticks=noise,motor_span_ticks=span,motor_span_output_counts=span/MOTOR_COUNTS_PER_OUTPUT_COUNT,
+                repeated_travel_limit_ticks=MOTOR_COUNTS_PER_OUTPUT_COUNT,halves=halves,
+                repeated_travel_ticks=complete['repeated_travel_ticks'],reversals=complete['reversals'],
+                shrinking_excursions=shrinking,first_motor_tick=first['motor_tick'],last_motor_tick=rows[-1]['motor_tick'])
+
+
+def due(run, reverse, endpoints_only):
+    stage=getattr(run,'comparison_stage','')
+    return (getattr(run,'fixture',None)=='bare' and not endpoints_only and reverse and
+            (stage in ('controller','rotor','observer','trajectory_feedforward','output') or
+             getattr(run,'stage','')=='output_map'))
+
+
+def collect(run, label):
+    """A fresh bounded lease after a completed pair; four seconds at one fixed goal."""
+    import measurement_profile
+    from released_condition import stationary_window
+    from calibration_workflow import _save
+    setup=getattr(run,'measurement_setup',None)
+    profile=(setup['payload'] if setup else getattr(run,'expected_profile',None)) or bytes.fromhex(run.active['payload_hex'])
+    guard=Motion(run,run.stream)
+    detail=dict(method=METHOD,segment=label,goal_counts=run.center,profile_crc32=zlib.crc32(profile),
+                generation=run.active['generation'],state='incomplete')
+    detail['stage']=getattr(run,'comparison_stage','') or 'returns'
+    if detail['stage']=='output': detail['stage']='output_map'
+    detail['profile']='candidate' if '-candidate' in label else 'active' if '-active' in label else 'installed'
+    detail['workload']=dict(getattr(run,'precision_workload',None) or {})
+    records=run.metrics.setdefault('holding_observations',{})
+    records[label]=detail
+    try:
+        if setup:
+            measurement_profile.stage_released(guard,setup)
+        rest,_=stationary_window(run,label,detail,24)
+        noise=detail['rest_windows'][-1]['motor_span']
+        # The unarmed preview has a short lifetime: activate only after the rest.
+        if not setup:
+            measurement_profile.activate_staged_start(guard)
+        with guard:
+            guard.check_stop_owner=True
+            measurement_profile._verify_live(guard.read,profile,run.active['generation'])
+            guard.move(run.center,32,label+'-arrival',settling_extension_s=2)
+            native=guard.read(56,13)
+            if len(native)!=13 or native[9] or int.from_bytes(native[11:13],'little')!=run.center:
+                raise ValueError('The native planner did not reach the fixed holding target.')
+            guard.segment=label
+            rows=[]
+            from controller_evidence import effort_interval, terminal_effort
+            limit=min(run.cap,profile[5]*10) if profile[1] else run.cap
+            deadline=time.monotonic()+SECONDS+.25
+            while time.monotonic()<deadline:
+                if time.monotonic()-guard.last_renewal>=POSITION_KEEPALIVE_S:
+                    guard.seq+=1
+                    guard._command(struct.pack('<BIH',4,guard.token,guard.seq),2)
+                row=guard.sample(label,run.center,0)
+                if abs(row['applied_pwm'])>limit:
+                    raise ValueError('Holding drive exceeded the verified PWM ceiling.')
+                if rows and effort_interval(rows[-1],row,limit)=='missing':
+                    raise ReturnSampleGap('Applied drive could not be supervised throughout the holding interval.')
+                rows.append(row)
+                if delta(row['motor_tick'],rows[0]['motor_tick'])>=SECONDS*device.TICK_HZ:
+                    break
+            guard.verify_position_end(label)
+            native=guard.read(56,13)
+            if len(native)!=13 or native[9] or int.from_bytes(native[11:13],'little')!=run.center:
+                raise ValueError('The planner target or alarm changed during holding.')
+            evidence=analyze(rows,noise)
+            if not guard.settled(rows,run.center):
+                evidence.update(state='settling',reason=guard.settle_failure)
+            effort=terminal_effort(rows,limit,run.center)
+            if effort['state']!='clear':
+                evidence.update(state='persistent' if effort['state']=='hunting' else 'settling',
+                                reason='The established endpoint PWM check failed during extended holding: '+effort['state']+'.')
+            # A one-code AS transition is deliberately not an oscillation criterion.
+            detail.update(evidence,token=guard.token,sequence=guard.seq,owner_verified=True,terminal_effort=effort)
+            stride=max(1,math.ceil(len(rows)/200))
+            shown=rows[::stride]
+            if shown[-1] is not rows[-1]: shown.append(rows[-1])
+            detail['trace']=[[delta(r['motor_tick'],rows[0]['motor_tick'])/device.TICK_HZ,
+                              delta(r['rotor'],rows[0]['rotor'])/MOTOR_COUNTS_PER_OUTPUT_COUNT] for r in shown]
+        detail['released']=guard.release_receipt.hex()
+        return dict(detail)
+    finally:
+        _save(run.directory/'holding-observations.json',records)
+
+
+def only_holding(health):
+    return bool(health.get('issues')) and all(i.get('kind')=='long_hold' for i in health['issues'])
+
+
+def retained_issue(runs):
+    """A failed optional proposal must not silently bless an oscillating incumbent."""
+    for number,pair in enumerate(runs.get('active',[]),1):
+        for endpoint in pair.values():
+            hold=endpoint.get('holding',{})
+            # A simultaneous short-return/PWM fault cannot hide this independent
+            # observed failure. ONLY holding is needed for a comparison exception;
+            # ANY failed verified hold is enough to forbid silently retaining it.
+            if (endpoint.get('holding_required') and hold.get('method')==METHOD
+                    and hold.get('state') in ('persistent','settling') and hold.get('owner_verified') is True
+                    and hold.get('released') and hold.get('rest_windows')
+                    and hold['rest_windows'][-1].get('verified') is True):
+                return f"Pair {number}, extended holding: "+hold['reason']
+    return ''
+
+
+def retained_stage_issue(metrics, name):
+    sources=[metrics.get('comparison',{})]
+    sources.extend(row.get('comparisons',{}) for row in metrics.get(name,{}).get('workload_matrix',{}).get('results',[]))
+    if name=='output':
+        sources.extend(row.get('comparison',{}) for row in metrics.get('output_return_positions',[]))
+    return next((reason for runs in sources if (reason:=retained_issue(runs))), '')
+
+
+def observations(metrics):
+    return [entry for entry in metrics.get('holding_observations',{}).values()
+            if entry.get('method')==METHOD and entry.get('owner_verified') is True and entry.get('released')]
