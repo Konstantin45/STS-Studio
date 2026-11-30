@@ -157,6 +157,43 @@ class ControllerTrackingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"measured planner"):
             tracking([], [dict(output_tick=12)], [2000],2000,2012)
 
+    def test_effort_uses_both_incumbent_repeats_in_each_direction(self):
+        def comparisons(active, candidate):
+            result={}
+            for name,values in (("active",active),("candidate",candidate)):
+                result[name]=[]
+                for value in values:
+                    pair={side:leg(side,effort=30) for side in ("above","below")}
+                    pair["above"]["tracking"]["effort"]["hold"]=value
+                    result[name].append(pair)
+            return result
+        health={"active":{"issues":[]}}
+        # The same physical controller can reproduce its two effort levels in
+        # opposite order. Neither comparison establishes a regression or benefit.
+        same=comparisons([16,40],[40,16])
+        self.assertEqual(rejection(same,2000,health,independent_benefit=True),"")
+        self.assertIn("No resolved improvement",rejection(same,2000,health))
+        single=comparisons([16,40],[30,50])
+        self.assertIn("inconclusive",rejection(single,2000,health,independent_benefit=True))
+        both=comparisons([16,40],[50,52])
+        self.assertIn("Both returns from above: holding RMS drive increased",rejection(both,2000,health))
+        smaller=comparisons([16,40],[12,13])
+        self.assertEqual(rejection(smaller,2000,health),"")
+        # A different approach direction cannot lend its larger effort envelope.
+        direction=comparisons([16,40],[30,31])
+        direction["candidate"][0]["below"]["tracking"]["effort"]["hold"]=35
+        self.assertIn("from below",rejection(direction,2000,health,independent_benefit=True))
+
+    def test_moving_effort_regression_requires_more_than_incumbent_scatter(self):
+        runs={name:[{side:leg(side,effort=value) for side in ("above","below")}
+                    for value in values]
+              for name,values in (("active",[20,40]),("candidate",[40,20]))}
+        health={"active":{"issues":[]}}
+        self.assertEqual(rejection(runs,2000,health,independent_benefit=True),"")
+        for pair in runs["candidate"]:
+            pair["above"]=leg("above",effort=55)
+        self.assertIn("moving RMS drive increased",rejection(runs,2000,health))
+
     def test_same_positions_with_different_command_timing_are_incomparable(self):
         base={s:leg(s) for s in ("above","below")}
         trial={s:leg(s,effort=10) for s in base}

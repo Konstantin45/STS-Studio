@@ -144,6 +144,27 @@ def rejection(runs,center,health,*,independent_benefit=False):
     if problem:
         return problem
     benefits=[]
+    # A/B/B/A records two independent incumbent passes at each approach direction.
+    # Use those A observations to establish repeatability before judging either B.
+    # A single noisier B is inconclusive; it is not evidence of repeatable regression.
+    effort_bounds={}
+    for side in ("above","below"):
+        observed=[pair[side]["tracking"]["effort"] for pair in runs["active"]]
+        bounds=dict(moving_low=min(v["lower"] for v in observed),
+                    moving_high=max(v["upper"] for v in observed),
+                    hold_low=min(v["hold"] for v in observed),
+                    hold_high=max(v["hold"] for v in observed))
+        effort_bounds[side]=bounds
+        trials=[pair[side]["tracking"]["effort"] for pair in runs["candidate"]]
+        for key,ceiling,label in (("lower",bounds["moving_high"],"moving RMS drive"),
+                                   ("hold",bounds["hold_high"],"holding RMS drive")):
+            outside=sum(value[key]>ceiling+1 for value in trials)
+            if outside:
+                count="Both returns" if outside==len(trials) else "One return"
+                result="increased" if outside==len(trials) else "is inconclusive"
+                return (f"{count} from {side}: {label} {result} beyond the observed spread in two incumbent "
+                        f"returns (upper {ceiling:g} native PWM, allowance 1)." +
+                        ("" if outside==len(trials) else " Repeat the matched comparison before applying a change."))
     for index in (0,1):
         improved=set()
         for side in ("above","below"):
@@ -155,19 +176,16 @@ def rejection(runs,center,health,*,independent_benefit=False):
                 return f"On return from {side}, tracking error against the measured planner increased."
             if b["upper"]>=a["lower"] and any(k.get("shaft_span_counts",0)>2 for obs in (a,b) for k in obs["points"]):
                 return f"On return from {side}, the shaft crossed more than two encoder counts during a planner read bracket; the tracking comparison is unresolved."
-            ea,eb=a["effort"],b["effort"]
-            if eb["lower"]>ea["upper"]:
-                return f"On return from {side}, RMS drive on the common moving section increased."
-            if eb["hold"]>ea["hold"]:
-                return f"On return from {side}, final 200 ms holding RMS drive increased."
+            eb=b["effort"]
             old,new=(abs(v["final_counts"]-center) for v in (active,trial))
             quantum=a["frame"].get("quantum_counts",1.)
             if new>old+quantum:
                 return f"On return from {side}, final-window position error increased beyond the encoder resolution."
             if b["upper"]<a["lower"]: improved.add((side,"tracking"))
             if new+quantum<old: improved.add((side,"endpoint"))
-            if eb["upper"]+1<=ea["lower"]: improved.add((side,"moving effort"))
-            if eb["hold"]+1<=ea["hold"]: improved.add((side,"holding effort"))
+            bounds=effort_bounds[side]
+            if eb["upper"]+1<=bounds["moving_low"]: improved.add((side,"moving effort"))
+            if eb["hold"]+1<=bounds["hold_low"]: improved.add((side,"holding effort"))
         if any(issue["pair"]==index+1 and issue["state"]=="hunting" for issue in health["active"]["issues"]):
             improved.add(("both","stable effort"))
         benefits.append(improved)
