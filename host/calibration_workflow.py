@@ -70,6 +70,7 @@ def status(session):
                 clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
                 points=list(run.plot_points))
     result.update(test_plans=test_plans, prerequisite_source=calibration_history.reuse_record(metrics),
+                  prerequisite_steps=calibration_history.reused_steps(metrics),
                   history_context=calibration_history.context(metrics, result.get("uid"), active))
     if guided:
         _add_guided_evidence(result,metrics,archived=result["state"]!="running")
