@@ -78,7 +78,7 @@ def _drive_profile(model, payload):
         raise ValueError("The recorded drive range or its held-out errors are insufficient.")
     a, b, emf = (model[k] for k in ('continuous_a','continuous_b','emf'))
     damping=model.get('transient_fit',{}).get('damping_fit',{})
-    if a==0 and damping.get('moving_coast_qualified') is False:
+    if damping.get('moving_coast_qualified') is False:
         raise ValueError("The motor was observed at rest before PWM, but its deceleration while moving with power off was not qualified. The drive correction needs that measurement.")
     if not all(math.isfinite(v) for v in (a, b, emf)) or a <= 0 or b <= 0 or emf < 0:
         raise ValueError("The fitted drive has an incompatible sign, damping or back-EMF.")

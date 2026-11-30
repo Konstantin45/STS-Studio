@@ -142,6 +142,13 @@ class DriveSegmentsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"positive measured decay"):
             drive._passive_damping(params,LINEAR,levels,[-1.,2.,3.,4.])
 
+    def test_driven_only_prediction_stops_on_unmeasured_moving_coast(self):
+        t=np.arange(100)*.004
+        rows=np.column_stack((t,t*0,t*0,t))
+        with self.assertRaisesRegex(ValueError,"Power-off motion"):
+            drive._held_out_velocity(rows,[5.,4.,0.,0.],LINEAR,[(.05,8),(.1,0)],
+                                     verified_initial_rest=True,driven_only=True)
+
     def test_separate_released_preludes_produce_one_measured_pole_per_pwm_level(self):
         levels=[40,45,50,55]
         def capture(level):
@@ -156,6 +163,16 @@ class DriveSegmentsTests(unittest.TestCase):
         blocks=[b for group in groups for b in group]
         model=drive.SystemIdentificationObject(blocks[0],additionalData=blocks[1:],recordingGroups=groups)
         np.testing.assert_array_equal(model.pwmList,levels)
+
+    def test_nonmonotone_training_response_uses_measured_constant_damping(self):
+        levels=[4,5,6,7]
+        rates=[1.,2.,3.,4.]
+        params=(2.,4.,1.,1.,None)
+        fit,receipt=drive._passive_damping(params,LINEAR,levels,rates,training_peak=5.)
+        self.assertEqual(fit,(2.5,4.,1.,0.,None))
+        self.assertEqual(receipt["positive_slope_speed_limit_counts_s"],4.)
+        self.assertFalse(receipt["moving_coast_qualified"])
+        self.assertEqual(drive._passive_damping(params,LINEAR,levels,rates,training_peak=3.),(params,None))
 
     def test_training_reversals_identify_transient_scale_and_preserve_steady_gain(self):
         t = np.arange(300)*.004

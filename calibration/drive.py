@@ -147,7 +147,8 @@ def _pwm_timeline(rows, edges):
     return timeline, duty, np.searchsorted(timeline,times)
 
 
-def _held_out_velocity(rows, params, linear, edges=None, initial_velocity=0., *, verified_initial_rest=False):
+def _held_out_velocity(rows, params, linear, edges=None, initial_velocity=0., *,
+                       verified_initial_rest=False, driven_only=False):
     """Integrate the measured PWM edges. Differentiate both positions on the acquisition grid."""
     a, b, friction, emf = map(float, params[:4])
     if not all(math.isfinite(x) for x in (a,b,friction,emf)) or min(b,friction)<0:
@@ -168,6 +169,8 @@ def _held_out_velocity(rows, params, linear, edges=None, initial_velocity=0., *,
         if at_start_rest and duty[i] == 0 and u == 0:
             position[i+1] = position[i]
             continue
+        if driven_only and duty[i]==0:
+            raise ValueError("Power-off motion is outside the fitted driven damping range.")
         at_start_rest = False
         decay = a + emf*abs(u)
         if decay <= 0 or not math.isfinite(decay):
@@ -196,9 +199,9 @@ def _held_out_velocity(rows, params, linear, edges=None, initial_velocity=0., *,
     return speeds(position[samples]), speeds(rows[:,1])
 
 
-def _validation_window(rows, info, params, linear, initial_params=None):
+def _validation_window(rows, info, params, linear, initial_params=None, *, driven_only=False):
     simulated, measured = _held_out_velocity(rows, params, linear, info.get("pwm_edges"),
-                                             verified_initial_rest=info["verified_initial_rest"])
+                                             verified_initial_rest=info["verified_initial_rest"],driven_only=driven_only)
     active = rows[3:-3]
     if info["verified_initial_rest"]:
         score = active[:,2] != 0
@@ -232,7 +235,7 @@ def validation_bands(report):
     return bands
 
 
-def _fit_transient_scale(training, params, linear):
+def _fit_transient_scale(training, params, linear, *, driven_only=False):
     """Fit one time scale on the full training reversals, preserving steady-state velocity."""
     # The upstream local regression estimates damping only on constant PWM with
     # velocity already pointing along the drive. Test the transient response that
@@ -263,7 +266,8 @@ def _fit_transient_scale(training, params, linear):
         count = 0
         p = (a*scale,b*scale,friction,emf*scale)
         for rows,edges,velocity,rest in blocks:
-            predicted, measured = _held_out_velocity(rows,p,linear,edges,velocity,verified_initial_rest=rest)
+            predicted, measured = _held_out_velocity(rows,p,linear,edges,velocity,
+                                                      verified_initial_rest=rest,driven_only=driven_only)
             error = (predicted-measured)[rows[3:-3,2]!=0]
             squared += np.dot(error,error)
             count += len(error)
@@ -294,13 +298,11 @@ def _fit_transient_scale(training, params, linear):
         time_scale=scale, training_rmse_before=math.sqrt(initial_error), training_rmse_after=math.sqrt(error))
 
 
-def _passive_damping(params, linear, levels, rates):
-    """Fit a nonnegative passive intercept using only measured driven decay rates."""
+def _passive_damping(params, linear, levels, rates, *, training_peak=0.):
+    """Select a passive, increasing drive response using only the training recording."""
     a,b,friction,emf,curve=params
     if not math.isfinite(a) or not math.isfinite(emf):
         raise ValueError("The training damping estimate is not finite.")
-    if a>=0:
-        return params,None
     # The ordinary affine fit extrapolated negative viscous drag at zero drive.
     # For positive measured rates and duties the nonnegative least-squares
     # optimum then lies at a=0. Refit its slope on the entire training set.
@@ -308,7 +310,19 @@ def _passive_damping(params, linear, levels, rates):
     y=np.asarray(rates,dtype=float)
     if len(x)<2 or x.shape!=y.shape or not np.isfinite(x).all() or not np.isfinite(y).all() or min(x)<=0 or min(y)<=0:
         raise ValueError("A passive damping fit requires positive measured decay across the driven range.")
-    slope=float(np.dot(x,y)/np.dot(x,x))
+    slope=float(np.dot(x,y)/np.dot(x,x)) if a<0 else emf
+    if training_peak>0 and slope>0 and slope*training_peak>=b:
+        # In this duty band the fitted EMF term predicts that adding PWM can
+        # reduce acceleration at speeds actually seen in training. The nested
+        # constant-damping model has a positive incremental drive gain. Fit its
+        # sole decay coefficient to all measured rates, before opening holdout.
+        decay=float(np.mean(y))
+        fit=dict(method="constant damping on driven training levels",training_levels=len(x),
+                 training_peak_counts_s=training_peak,discarded_emf=slope,
+                 positive_slope_speed_limit_counts_s=b/slope,moving_coast_qualified=False)
+        return (decay,b,friction,0.,curve),fit
+    if a>=0:
+        return params,None
     fit=dict(method="nonnegative least squares on training decay rates",unconstrained_intercept_per_s=float(a),
              unconstrained_emf=float(emf),passive_intercept_per_s=0.,passive_emf=slope,
              training_levels=len(x),moving_coast_qualified=False)
@@ -365,8 +379,11 @@ def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_c
                                        recordingGroups=[learned[k] for k in levels])
     initial_params = model.servoModelParameters
     linear = model.getPwmLinearizer(initial_params[4])
-    initial_params, damping_fit = _passive_damping(initial_params,linear,model.pwmList,model.aList)
-    params, transient_fit = _fit_transient_scale(training,initial_params,linear)
+    training_peak=max(float(np.max(np.abs(np.gradient(rows[:,1],rows[:,0])))) for rows in all_blocks)
+    initial_params, damping_fit = _passive_damping(initial_params,linear,model.pwmList,model.aList,
+                                                  training_peak=training_peak)
+    driven_only = damping_fit is not None and damping_fit.get("moving_coast_qualified") is False
+    params, transient_fit = _fit_transient_scale(training,initial_params,linear,driven_only=driven_only)
     if damping_fit is not None:
         transient_fit["damping_fit"]=damping_fit
     a, b, friction, emf = map(float, params[:4])
@@ -383,7 +400,8 @@ def _fit_motor_model(train,validation,coverage,clock_hz,ratio,motor_cpr,output_c
             signs_scored = set()
             samples_scored = 0
             for rows, info in segments:
-                active, simulated, measured = _validation_window(rows,info,params,linear,initial_params)
+                active, simulated, measured = _validation_window(rows,info,params,linear,initial_params,
+                                                                driven_only=driven_only)
                 if not len(measured):
                     continue
                 validation_peak=max(validation_peak,float(np.max(np.abs(measured))))
