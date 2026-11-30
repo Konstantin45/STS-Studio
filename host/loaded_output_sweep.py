@@ -108,6 +108,10 @@ class LoadedOutputSweep(Motion):
                              output_raw=angle, motor_ticks=rotor)
         if age >= 12_000 or read_ticks > device.TICK_HZ // 20:
             return self._reject(f"shaft sample age {age / 6000:.2f} ms, readback bracket {read_ticks / 6000:.2f} ms")
+        observe_effort=getattr(self,"observe_endpoint_effort",None)
+        if observe_effort is not None:
+            edge,sequence,pwm=struct.unpack_from("<IIh",raw,60)
+            observe_effort(dict(tick=clock,native=native,rotor=rotor,pwm_tick=edge,pwm_seq=sequence,applied_pwm=pwm))
         positions = [s["native"] for s in window] + [native]
         # Compare unwrapped motor travel relative to the latest sample even across i32 rollover.
         travel = [((s["rotor"] - rotor + (1 << 31)) & device.MASK) - (1 << 31) for s in window] + [0]

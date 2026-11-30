@@ -100,6 +100,19 @@ class RotorCoverageTests(unittest.TestCase):
                 replay(result,experiment,active,parts+parts[-1:])
             with self.assertRaisesRegex(ValueError,"distinct legs"):
                 replay(result,experiment,active,parts[:-1])
+            first,complete=parts[2]
+            replacement=first+"-recapture"
+            aq["reference"]={first:dict(recording=replacement,state="captured")}
+            capture["leg_recaptures"]=[dict(leg=first,recording=replacement,state="captured",
+                                            evidence=dict(released_stop=dict(window_ms=151)))]
+            corrected=parts[:2]+[(first,["incomplete"]),(replacement,complete)]+parts[3:]
+            self.assertEqual(replay(result,experiment,active,corrected)["pooled"],report["pooled"])
+            with self.assertRaisesRegex(ValueError,"complete replacement"):
+                replay(result,experiment,active,parts[:2]+corrected[3:])
+            capture["leg_recaptures"][0]["evidence"]["released_stop"]["window_ms"]=149
+            with self.assertRaisesRegex(ValueError,"verified release"):
+                replay(result,experiment,active,corrected)
+            del capture["leg_recaptures"],aq["reference"]
             reference={}
             legs=[]
             for i,(name,rows) in enumerate(parts[2:]):

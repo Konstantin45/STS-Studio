@@ -120,6 +120,16 @@ class LoadedOutputSweepTests(unittest.TestCase):
         self.assertFalse(self.endpoint(saturated=1))
         self.assertFalse(self.endpoint(bias=1))
 
+    def test_drive_monitor_receives_actual_endpoint_packet_even_when_target_missed(self):
+        samples=[]
+        self.segment.observe_endpoint_effort=samples.append
+        self.assertFalse(self.endpoint(planned=499))
+        self.assertEqual(len(samples),1)
+        self.assertEqual((samples[0]["native"],samples[0]["rotor"],samples[0]["applied_pwm"]),(494,1000,0))
+        self.assertEqual(samples[0]["tick"],self.segment.endpoint["tick"]+self.segment.endpoint["bracket_ticks"])
+        self.assertFalse(self.endpoint(age=310000))
+        self.assertEqual(len(samples),1)
+
     def test_raw_travel_origin_and_filtered_encoder_disagree_after_reversal(self):
         # Stationary DS2 is one count away from the native readback. The
         # controller has reached its trajectory and its small motor error is real.

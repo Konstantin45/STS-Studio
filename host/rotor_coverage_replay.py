@@ -47,7 +47,24 @@ def verified_series(result, experiment, active, parts):
     if ceiling != min(experiment["pwm_ceiling"], 10 * old[5]) or not 1 <= ceiling <= 120:
         raise ValueError("The archived effective PWM ceiling does not match the capture profile")
     labels = [f"{prefix}-{i}{repeat}-{leg}" for i in range(1,5) for repeat in ("","-repeat") for leg in (1,2,3,4)]
-    chosen = [(label,rows) for label,rows in parts if label in labels]
+    recordings={}
+    recaptures=attempts[0].get("leg_recaptures",[])
+    if len(recaptures)>2 or len({r.get("leg") for r in recaptures})!=len(recaptures):
+        raise ValueError("The rotor recapture budget or independent leg order is invalid.")
+    parts=list(parts)
+    part_labels=[label for label,_ in parts]
+    for label in labels:
+        ref=acquisition.get("reference",{}).get(label,{})
+        recording=ref.get("recording",label)
+        if recording!=label:
+            recovered=[r for r in recaptures if r.get("leg")==label and r.get("state")=="captured"
+                       and r.get("recording")==recording and r.get("evidence",{}).get("released_stop",{}).get("window_ms",0)>=150]
+            if (recording!=label+"-recapture" or len(recovered)!=1 or ref.get("state")!="captured"
+                    or part_labels.count(label)!=1 or part_labels.count(recording)!=1
+                    or part_labels.index(label)>=part_labels.index(recording)):
+                raise ValueError("The repeated rotor recording lacks its verified release and complete replacement.")
+        recordings[recording]=label
+    chosen = [(recordings[label],rows) for label,rows in parts if label in recordings]
     if [label for label,_ in chosen] != labels or any(len(rows)<2 for _,rows in chosen):
         raise ValueError("Coverage needs all 32 distinct legs of the selected series in their original order")
     return prefix,old,speeds,ceiling,chosen
