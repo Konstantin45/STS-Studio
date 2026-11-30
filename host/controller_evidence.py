@@ -5,7 +5,7 @@ import statistics
 import device
 
 
-def terminal_effort(rows, limit, goal):
+def terminal_effort(rows, limit, goal, *, angles=None):
     """Two adjoining 100 ms windows. Count observed PWM reversals, not inferred PWM edges."""
     if not rows or limit < 1:
         raise ValueError("No controller effort window or effective PWM ceiling.")
@@ -35,7 +35,7 @@ def terminal_effort(rows, limit, goal):
     hunting = all((w["at_limit"]>=2 and w["reversals"]>=2) or w["reversals"]>=4 for w in windows)
     pinned = all(w["at_limit"]*2>=w["samples"] for w in windows) and (
         all(w["minimum"]>0 for w in windows) or all(w["maximum"]<0 for w in windows))
-    positions = [r["native"] for r in tail]
+    positions = angles[-len(tail):] if angles is not None else [r["native"] for r in tail]
     limited = pinned and max(positions)-min(positions)<=1 and abs(statistics.median(positions)-goal)>2
     return dict(state="hunting" if hunting else "limited" if limited else "clear",limit_pwm=limit,windows=windows)
 

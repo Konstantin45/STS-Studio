@@ -117,6 +117,7 @@ def _profile_chain(folder,metrics,before,after):
 
 def _controller_proven(run,folder,metrics):
     from controller_evidence import assess
+    from controller_tracking import workload_issue
     tuning=metrics.get("controller_tuning",{})
     checkpoint=metrics.get("commissioning",{}).get("controller",{})
     accepted=checkpoint.get("accepted") is True
@@ -140,6 +141,10 @@ def _controller_proven(run,folder,metrics):
             return False
         if accepted:
             stored=bytes.fromhex(physical['stored'])
+            comparisons=physical["comparisons"]
+            if (not comparisons.get("active") or
+                    workload_issue(comparisons,_read_record(folder,"experiment.json")["center"])):
+                return False
             return (tuning.get('state')=='verified' and stored[1:6]==bytes.fromhex(payload)[1:6]
                     and checkpoint.get('generation')==physical['generation']==physical['base_generation']+1
                     and physical['accepted'] is True and physical['proposed']==physical['stored']

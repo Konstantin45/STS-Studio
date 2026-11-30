@@ -13,6 +13,11 @@ from output_returns import compare_positions, feedback_goal, local_regression, s
 def samples(error, effort=35):
     window=dict(samples=20,at_limit=0,reversals=0,minimum=effort,maximum=effort)
     return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort,settled=True,quiet_ms=180.,
+                      tracking=dict(method="r67_common_positions_v1",from_counts=112 if side=="above" else 88,frame=dict(zero_counts=0),
+                                    to_counts=100,outside_section=True,start_error=0,
+                                    points=[dict(planned=101 if side=="above" else 99,elapsed_min_ms=0,elapsed_max_ms=10)],
+                                    effort=dict(lower=effort,upper=effort,hold=effort),
+                                    lower=max(0,abs(error)-.5),upper=abs(error)+.5),
                       terminal_effort={leg:dict(state="clear",limit_pwm=120,windows=[window,window]) for leg in ("departure","return")})
             for side in ("below","above")}
 
@@ -83,7 +88,7 @@ class OrderedCommissioningTests(unittest.TestCase):
                     self.assertEqual(proof['candidate']['settled'],3)
                     self.assertIn('136.4 ms quiet',r.metrics['profile_decision'])
                 if case=='baseline_unsettled':self.assertEqual(proof['active']['settled'],3)
-                if case=='equal':self.assertIn('tracking error did not improve',r.metrics['profile_decision'])
+                if case=='equal':self.assertIn('No resolved improvement',r.metrics['profile_decision'])
 
     def test_completed_and_interrupted_map_checks_preserve_the_original_window(self):
         with tempfile.TemporaryDirectory() as folder:

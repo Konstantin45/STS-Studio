@@ -117,10 +117,17 @@ class PrecisionCommissioningTests(unittest.TestCase):
         def pairs(run,key,baseline,proposed,suffix):
             self.assertEqual((base,new),(baseline,proposed))
             run.metrics[key]['activity']={suffix:dict(passed=True)}
-            def sample(error):
+            def sample(error,side):
+                window=dict(samples=23,at_limit=0,reversals=0,minimum=3,maximum=8)
                 return {'mean_abs_counts':error,'final_counts':run.center,'rms_pwm':5,'settled':True,'quiet_ms':180,
+                        'terminal_effort':{leg:dict(state='clear',limit_pwm=120,windows=[window,window]) for leg in ('departure','return')},
+                        'tracking':dict(method='r67_common_positions_v1',frame=dict(zero_counts=0),
+                            effort=dict(lower=5,upper=5,hold=5),
+                            to_counts=run.center,from_counts=run.center+(12 if side=='above' else -12),outside_section=True,start_error=0,
+                            points=[dict(planned=run.center+(1 if side=='above' else -1),elapsed_min_ms=0,elapsed_max_ms=1)],
+                            lower=error,upper=error),
                         'holding_pwm':-9 if suffix=='positive-' else 9}
-            return {setting:[{s:sample(1 if setting=='active' else 2 if suffix=='positive-' else .5)
+            return {setting:[{s:sample(1 if setting=='active' else 2 if suffix=='positive-' else .5,s)
                               for s in ('above','below')} for _ in range(2)] for setting in ('active','candidate')}
         with patch.object(precision,'_pairs',side_effect=pairs), patch.object(loaded_output,'wait_load',
                   side_effect=lambda run,phase,report,**kw:fixtures.append(phase)):

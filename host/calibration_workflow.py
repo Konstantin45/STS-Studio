@@ -33,6 +33,7 @@ from guided_calibration import stage_failure
 
 COMMANDS=("calibrate","calibration_status","calibration_stop","calibrate_load_confirm","calibrate_step",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns","fixed_output")
+TRACKING_STAGES=("controller","rotor",*PRECISION_STAGES)
 
 class ReturnSampleGap(ValueError):
     """A gap in the acquired waveform prevents scoring this return pair."""
@@ -183,10 +184,14 @@ def matched_rejection(run,runs,stage):
     from output_returns import feedback_goal,settling_evidence
     settling=settling_evidence(runs)
     run.metrics.setdefault('comparison_settling',{})[stage or run.stage]=settling
-    if stage=="controller":
+    key="backlash" if stage in ("backlash-positive","backlash-negative") else stage
+    if key in TRACKING_STAGES:
         from controller_evidence import assess
         health={name:assess(pairs) for name,pairs in runs.items()}
-        run.metrics["controller_health"]=health
+        if key=="controller":
+            run.metrics["controller_health"]=health
+        else:
+            run.metrics.setdefault("feature_endpoint_health",{})[stage]=health
         for name in ("active","candidate"):
             if health[name]["state"] in ("unavailable","limited"):
                 return f"{name.title()} controller: "+health[name]["reason"]
@@ -202,6 +207,15 @@ def matched_rejection(run,runs,stage):
             baseline=('no improvement over the active gap' if gaps['baseline_settled'] else
                       'active gap unconfirmed because the baseline was still settling')
             return f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline})."
+    if key in TRACKING_STAGES:
+        from controller_tracking import rejection, workload_issue
+        if key=="controller":
+            run.metrics["controller_reference_error"]=workload_issue(runs,run.center)
+        folds=run.metrics.get("rotor",{}).get("folds",[]) if key=="rotor" else []
+        verified_map=(len(folds)==4 and run.metrics.get("rotor_coverage",{}).get("passed") is True and
+                      all(f.get("improves_both") and f.get("all_validation_bins_repeated") and
+                          f.get("direction_consistent") for f in folds))
+        return rejection(runs,run.center,health,independent_benefit=verified_map)
     for i in (0,1):
         for side in ("above","below"):
             old,new=(runs[which][i][side] for which in ("active","candidate"))
@@ -674,7 +688,14 @@ class Run:
                 if feedback_return and i in (1,3):
                     guard.approach_direction=(-1 if a>0 else 1) * (1 if i==1 else -1)
                 segment=f"{label}-{i+1}"
-                rows=guard.move(self.center+delta,speed,segment,**timing)
+                reference=None
+                if feedback_return and i in (1,3) and getattr(self,"comparison_stage","") in TRACKING_STAGES:
+                    from controller_tracking import Reference
+                    reference=Reference(guard)
+                rows=guard.move(self.center+delta,speed,segment,**timing,
+                                **({"observe":reference.observe} if reference else {}))
+                if reference:
+                    rows[-1]["planner_reads"]=reference.reads
                 if feedback_return:
                     observation=guard.return_observation
                     self.metrics.setdefault("return_observations",{})[segment]=observation
@@ -763,7 +784,11 @@ class Run:
             rotor_reason=self.metrics.pop("profile_decision",None)
             if rotor_reason:
                 self.metrics["rotor_decision"]=rotor_reason
-            self.compare_candidate(candidate)
+            self.comparison_stage="rotor"
+            try:
+                self.compare_candidate(candidate)
+            finally:
+                self.comparison_stage=""
             tuning=self.metrics.get("controller_tuning",{})
             if tuning.get("state")=="proposed" and self.candidate is None:
                 tuning.update(state="retained",reason=self.metrics["profile_decision"])
@@ -771,6 +796,11 @@ class Run:
     def returns(self, label, reverse=False, *, endpoints_only=False):
         a=min(12,self.amplitude)
         legs=self.sweep(32,reverse,label,a,feedback_return=True,measure_settled=endpoints_only)
+        scoring_stage=getattr(self,"comparison_stage","")
+        if scoring_stage in TRACKING_STAGES:
+            # Motion has released the lease. Preserve raw bracketing even if scoring requests a new pair.
+            with (self.directory/(scoring_stage+"-references.jsonl")).open("a",encoding="utf8") as stream:
+                stream.write(json.dumps(dict(recording=label,legs={str(n+1):legs[n][-1]["planner_reads"] for n in (1,3)}))+"\n")
         result={}
         active=bytes.fromhex(self.active["payload_hex"])
         setup=getattr(self,"measurement_setup",None)
@@ -804,12 +834,26 @@ class Run:
             if all(stops):
                 endpoint.update(settled=all(s["settled"] for s in stops),
                                 quiet_ms=min(s["quiet_ms"] for s in stops))
-            if getattr(self,"comparison_stage","")=="controller":
+            if scoring_stage in TRACKING_STAGES:
                 from controller_evidence import terminal_effort
+                from controller_tracking import coordinate_frame,tracking
                 limit=min(self.cap,reference[5]*10) if reference[1] else self.cap
+                departure=self.center+(-a if side=="below" else a)
+                departure_angles=[corrected_native(reference if use_map else None,s,self.output_zero) for s in legs[n-1]]
                 endpoint["terminal_effort"]={
-                    "departure":terminal_effort(legs[n-1],limit,self.center+(-a if side=="below" else a)),
-                    "return":terminal_effort(rows,limit,self.center)}
+                    "departure":terminal_effort(legs[n-1],limit,departure,angles=departure_angles),
+                    "return":terminal_effort(rows,limit,self.center,angles=native)}
+                try:
+                    frame=coordinate_frame(self.output_zero,reference[272:400] if use_map else None)
+                    endpoint["tracking"]=tracking(rows[-1]["planner_reads"],rows,native,self.center,departure,frame)
+                except ValueError as exc:
+                    raise ReturnSampleGap(str(exc)) from exc
+                levels=(getattr(self,"drive_model",None) or {}).get("qualified_pwm")
+                if levels:
+                    observed=[abs(s["applied_pwm"]) for s in rows]
+                    endpoint["model_pwm_samples"]=dict(interval=list(levels),total=len(rows),
+                        below=sum(u<levels[0] for u in observed),inside=sum(levels[0]<=u<=levels[1] for u in observed),
+                        above=sum(u>levels[1] for u in observed))
             if endpoints_only:
                 # The settled return metric uses only the final stationary window.
                 # Motion comparisons still require complete tracking and effort traces.

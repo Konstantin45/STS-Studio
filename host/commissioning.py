@@ -66,6 +66,7 @@ def require_dual_support(run):
 def qualify_controller(run):
     from calibration_workflow import _save
     from controller_evidence import assess
+    from controller_tracking import workload_issue
 
     # The sensor trial has its own physical reversals. Settle its decision before
     # controller comparisons so that both matched profiles use the same sensor setup.
@@ -119,6 +120,9 @@ def qualify_controller(run):
         run.metrics["controller_health"]=health
         _save(run.directory/"controller-standing.json",dict(base=original.hex(),generation=run.active["generation"],
               comparisons=identical))
+        workload=workload_issue(identical,run.center)
+        if workload:
+            raise RangeRejected("Controller comparison stopped before rotor calibration. "+workload)
         if all(entry["state"]=="clear" for entry in health.values()):
             return
         initial=next(entry for entry in health.values() if entry["state"]!="clear")
@@ -130,7 +134,8 @@ def qualify_controller(run):
         initial=run.metrics["controller_health"]["active"]
         candidate_health=run.metrics["controller_health"]["candidate"]
         reason=run.metrics["commissioning"]["controller"]["reason"]
-        if candidate_health["state"]=="unavailable" or initial["state"] in ("unavailable","limited"):
+        if (run.metrics.get("controller_reference_error") or candidate_health["state"]=="unavailable" or
+                initial["state"] in ("unavailable","limited")):
             raise RangeRejected("Controller comparison stopped before rotor calibration. "+reason)
         if initial["state"]=="clear":
             if first_dual:

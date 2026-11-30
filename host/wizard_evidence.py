@@ -29,6 +29,20 @@ def comparison_rows(runs):
             if not all(k in obs for obs in (a,b) for k in ("mean_abs_counts","rms_pwm")): continue
             detail=(f"{a['mean_abs_counts']:.3f} → {b['mean_abs_counts']:.3f} counts MAE · "
                     f"{a['rms_pwm']:.1f} → {b['rms_pwm']:.1f} PWM RMS")
+            if a.get("tracking") and b.get("tracking"):
+                def interval(obs):
+                    return f"{obs['tracking']['lower']:.2f}–{obs['tracking']['upper']:.2f}"
+                detail=f"Planner tracking error {interval(a)} → {interval(b)} counts"
+                if a["tracking"].get("effort") and b["tracking"].get("effort"):
+                    ea,eb=a["tracking"]["effort"],b["tracking"]["effort"]
+                    detail+=(f" · Moving RMS drive {ea['lower']/10:.2f}–{ea['upper']/10:.2f}% → "
+                             f"{eb['lower']/10:.2f}–{eb['upper']/10:.2f}% · Holding RMS drive "
+                             f"{ea['hold']/10:.2f}% → {eb['hold']/10:.2f}%")
+                if a.get("model_pwm_samples") and b.get("model_pwm_samples"):
+                    da,db=a["model_pwm_samples"],b["model_pwm_samples"]
+                    lo,hi=da["interval"]
+                    detail+=(f" · Within the model's {lo/10:g}–{hi/10:g}% PWM interval: "
+                             f"{da['inside']}/{da['total']} → {db['inside']}/{db['total']} samples")
             if all(type(obs.get("settled")) is bool and measured(obs.get("quiet_ms")) for obs in (a,b)):
                 def endpoint(obs):
                     return f"{obs['quiet_ms']:.1f} ms ({'settled' if obs['settled'] else 'below 150 ms'})"
@@ -80,9 +94,12 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if pulses:
             levels=sorted({abs(p["applied_pwm"])/10 for p in pulses})
             add("encoders","Direct drive",f"{len(pulses)} measured pulses at "+", ".join(f"{v:g}%" for v in levels)+" PWM")
-            stops=[p.get("released_stop",{}).get("window_ms") for p in pulses]
-            if all(measured(ms) for ms in stops):
-                add("encoders","Shortest verified rest",f"{min(stops):.0f} ms with torque released")
+            stops=[p.get("released_stop",{}) for p in pulses]
+            verified=[s["window_ms"] for s in stops if measured(s.get("stop_to_rest_ms")) and measured(s.get("window_ms"))]
+            if len(verified)!=len(pulses):
+                add("encoders","Pulses with verified rest",f"{len(verified)} of {len(pulses)}")
+            if verified:
+                add("encoders","Shortest verified rest",f"{min(verified):.0f} ms with torque released")
     for name,sensor in encoders.get("sensors",{}).items():
         if measured(sensor.get("stationary_span_counts")):
             detail=f"Rest span {sensor['stationary_span_counts']:g} counts"
@@ -148,9 +165,11 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             bands=[b for b in validation.get("bands",[]) if b.get("direction")==direction]
             unit="output counts" if k=="observer" else "PWM counts"
             if bands:
-                chart(k,label+" drive · prediction error","PWM (%)",unit,
+                reference="Constant-speed prediction" if k=="observer" else "Speed-only PWM estimate"
+                candidate="Observer prediction" if k=="observer" else "Inverse-dynamics PWM estimate"
+                chart(k,label+" drive · held-out prediction error","PWM (%)",unit,
                       [(b["low"]+b["high"])/20 for b in bands],
-                      [(name,[b.get(field) for b in bands]) for name,field in (("Active","baseline_rmse"),("Proposed","candidate_rmse"))])
+                      [(name,[b.get(field) for b in bands]) for name,field in ((reference,"baseline_rmse"),(candidate,"candidate_rmse"))])
         geometry=validation.get("calibrated_loads_nm",[])
         if geometry: add(k,"Measured load magnitudes",", ".join(f"{m:.4g} N·m" for m in geometry))
         p=report.get("parameters") or {}
@@ -294,9 +313,13 @@ def individual(stage,metrics,*,archived=False):
 
 def tracking_plot(runs):
     curves=[]
+    planner=any(r.get("above",{}).get("tracking") for r in runs.get("active",[]))
     for name,repeats in runs.items():
         for side in ("above","below"):
-            values=[r.get(side,{}).get("mean_abs_counts") for r in repeats]
+            values=([r.get(side,{}).get("tracking",{}).get("upper") for r in repeats] if planner else
+                    [r.get(side,{}).get("mean_abs_counts") for r in repeats])
             if values and all(v is not None for v in values):
                 curves.append(dict(name=name.title()+" · "+side,x=list(range(1,len(values)+1)),y=values))
+    if planner and curves:
+        return dict(title="Tracking against the measured planner",x_unit="repeat",y_unit="upper error bound (counts)",series=curves)
     return dict(title="Matched tracking error",x_unit="repeat",y_unit="output counts MAE",series=curves) if curves else None

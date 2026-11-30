@@ -199,6 +199,57 @@ class ArchiveTests(unittest.TestCase):
         metrics["encoder_health"]["moves"].append(dict(direction=-1,motor_counts=2000,output_counts=-3))
         self.assertEqual(observations(metrics)["encoders"]["moves"][0],"failed")
 
+    def test_encoder_rest_uses_the_successful_release_check(self):
+        from wizard_evidence import attach
+        # The drifting pulse can have a longer observation window than the
+        # one with verified rest. Both pulses had measured signed effort.
+        first=dict(applied_pwm=40,released_stop=dict(window_ms=153,stop_to_rest_ms=161))
+        second=dict(applied_pwm=-60,released_stop=dict(window_ms=198))
+        result=dict(method="timed_direct_pwm",pulses=[first,second])
+        for archived in (False, True):
+            def facts():
+                return dict(attach([dict(id="encoders",state="failed")],dict(encoder_health=result),archived=archived)[0]["facts"])
+            result["pulses"]=[first,second]
+            self.assertEqual(facts()["Pulses with verified rest"],"1 of 2")
+            self.assertEqual(facts()["Shortest verified rest"],"153 ms with torque released")
+            result["pulses"]=[second]
+            self.assertEqual(facts()["Pulses with verified rest"],"0 of 1")
+            self.assertNotIn("Shortest verified rest",facts())
+
+    def test_precision_predictions_label_their_actual_baseline_without_physical_trial(self):
+        from wizard_evidence import attach
+        band=dict(direction=1,low=50,high=53,candidate_rmse=.01,baseline_rmse=.02)
+        for stage,reference in (("observer","Constant-speed prediction"),("trajectory_feedforward","Speed-only PWM estimate")):
+            for archived in (False,True):
+                step=attach([dict(id=stage,state="running")],{stage:dict(validation=dict(bands=[band]))},archived=archived)[0]
+                curves=step["plots"][0]["series"]
+                self.assertEqual((curves[0]["name"],curves[0]["y"]),(reference,[.02]))
+                self.assertEqual(curves[1]["y"],[.01])
+                self.assertNotIn("compare",step.get("tasks",{}))
+
+    def test_precision_holdout_requires_recorded_directional_scores(self):
+        from wizard_tasks import observations
+        trial=dict(fit_state="proposed",parameters={"gain":1},validation={"capture":{"intervals":200}})
+        def status(key):
+            return observations({key:trial})[key]["holdout"][0]
+        self.assertEqual(status("observer"),"not_run")
+        validation=trial["validation"]
+        scores=[dict(low=lo,high=lo+1,direction=sign,windows=24,candidate_rmse=.1,baseline_rmse=.2)
+                for lo in (50,52,54) for sign in (-1,1)]
+        validation["bands"]=scores[:-1]
+        self.assertEqual(status("trajectory_feedforward"),"partial")
+        validation["bands"]=scores
+        self.assertEqual(status("observer"),"verified")
+        scores[0]["candidate_rmse"]=.3
+        self.assertEqual(status("observer"),"inconclusive")
+        validation["comparisons"]=[dict(load_nm=moment,direction=side,elastic_only_rmse=.8,clearance_model_rmse=.2)
+                                   for moment in (.03,.08) for side in ("ascending","descending")]
+        self.assertEqual(status("backlash"),"inconclusive")
+        validation["holdout_force"]=dict(decisions=100,incorrect=0)
+        self.assertEqual(status("backlash"),"verified")
+        validation["comparisons"].pop()
+        self.assertEqual(status("backlash"),"partial")
+
     def test_stopped_archive_has_no_running_tasks_or_out_of_scope_evidence(self):
         from wizard_evidence import attach
         metrics=dict(encoder_health=dict(sensors=dict(motor=dict(name="MT6701",stationary_span_counts=0))),

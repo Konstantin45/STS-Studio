@@ -19,6 +19,37 @@ def scored_rotor_fold(fold):
     return True
 
 
+def precision_holdout(key, validation, proposed):
+    """Show a completed independent check only when its measured scores survived."""
+    if key=="backlash":
+        rows=validation.get("comparisons",[])
+        dimensions=("ascending","descending")
+        groups={(float(r["load_nm"]),r.get("direction")) for r in rows if isinstance(r.get("load_nm"),(int,float))
+                and not isinstance(r["load_nm"],bool) and isfinite(r["load_nm"]) and r["load_nm"]>0}
+        loads={load for load,_ in groups}
+        complete=len(loads)>=2 and groups=={(load,side) for load in loads for side in dimensions}
+        reference,candidate="elastic_only_rmse","clearance_model_rmse"
+        force=validation.get("holdout_force") or {}
+        sign_verified=(type(force.get("decisions")) is int and force["decisions"]>0 and force.get("incorrect")==0)
+    else:
+        rows=validation.get("bands",[])
+        groups={(r["low"],r["high"],r.get("direction")) for r in rows if measured(r.get("low")) and measured(r.get("high"))}
+        bands={(lo,hi) for lo,hi,_ in groups}
+        complete=len(bands)==3 and groups=={(lo,hi,sign) for lo,hi in bands for sign in (-1,1)}
+        complete=complete and all(type(r.get("windows")) is int and r["windows"]>0 for r in rows)
+        reference,candidate="baseline_rmse","candidate_rmse"
+        sign_verified=True
+    if not rows:
+        return "not_run","No independent comparison scores were recorded."
+    if not complete or not all(measured(r.get(k)) for r in rows for k in (reference,candidate)):
+        return "partial","The independent comparison is missing directional scores."
+    if not proposed:
+        return "retained",""
+    if not sign_verified or not all(r[candidate]<r[reference] for r in rows):
+        return "inconclusive","The recorded comparisons do not confirm the proposed correction."
+    return "verified",""
+
+
 def fixed_tasks(report, ceiling=None):
     tasks = {}
     if all(measured(report.get(key)) for key in ("baseline_motor_span_counts", "baseline_output_span_counts")):
@@ -113,10 +144,11 @@ def observations(metrics):
             for confirmation in result.get("confirmations",[]):
                 if confirmation.get("phase") in ("positive","negative","remove"):
                     put(key,confirmation["phase"],"completed","Operator confirmed setup.")
-        if result.get("validation") and result.get("fit_state") in ("retained","proposed"):
+        if result.get("fit_state") in ("retained","proposed"):
             fitted=result["fit_state"]=="proposed" and bool(result.get("parameters"))
             put(key,"fit","completed" if fitted else "retained")
-            put(key,"holdout","verified" if fitted else "retained",result.get("fit_reason",""))
+            state,detail=precision_holdout(key,result.get("validation") or {},fitted)
+            put(key,"holdout",state,detail or result.get("fit_reason",""))
         event=metrics.get("commissioning",{}).get(key,{})
         if event.get("observations"):
             put(key,"compare","verified" if event["accepted"] else "retained",event.get("reason",""))

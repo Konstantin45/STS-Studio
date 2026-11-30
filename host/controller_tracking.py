@@ -1,0 +1,166 @@
+"""Compare both controllers against the measured native planner at identical positions."""
+from bisect import bisect_left, bisect_right
+import math
+import time
+import zlib
+
+import device
+
+
+def coordinate_frame(zero,table=None):
+    if table is None:
+        return dict(zero_counts=zero,output_map_crc32=None,quantum_counts=1.)
+    knots=[int.from_bytes(table[i:i+1],"little",signed=True) for i in range(128)]
+    # Q2 knot spacing is 32 codes. Include fixed-point interpolation truncation at both bin edges.
+    slope=max(abs(b-a) for a,b in zip(knots,knots[1:]+knots[:1]))/128
+    return dict(zero_counts=zero,output_map_crc32=zlib.crc32(table),quantum_counts=1.+slope+(.125 if slope else 0.))
+
+
+class Reference:
+    def __init__(self,guard):
+        self.guard=guard
+        self.reads=[]
+        self.first=True
+        self.pending=None
+
+    def observe(self,row):
+        if self.first:  # Motion.move calls this once before issuing MOVE.
+            self.first=False
+            return
+        tick=row["tick"]
+        if self.pending is not None:
+            before,value=self.pending
+            self.reads.append([before,value,tick])
+            self.pending=None
+        interval_ms=100 if self.reads and self.reads[-1][1]==self.guard.run.center else 14
+        if self.reads and ((tick-self.reads[-1][0])&device.MASK)<interval_ms*6000:
+            return
+        if time.monotonic()-self.guard.last_renewal>=.060:
+            return
+        raw=self.guard.read(67,2)
+        if len(raw)!=2 or int.from_bytes(raw,"little")>4095:
+            raise ValueError("Invalid native trajectory reference at register 67.")
+        self.pending=(tick,int.from_bytes(raw,"little"))
+
+
+def _effort(rows,origin,first,last):
+    ticks=[(r["tick"]-origin)&device.MASK for r in rows]
+    squared=[r["applied_pwm"]**2 for r in rows]
+    area=[0.]
+    for a,b,p,q in zip(ticks,ticks[1:],squared,squared[1:]):
+        if not 0<b-a<=180000:
+            raise ValueError("The applied PWM record has a gap over 30 ms or the servo clock did not advance.")
+        area.append(area[-1]+(b-a)*(p+q)/2)
+    def integral(t):
+        i=bisect_right(ticks,t)-1
+        if i<0 or t>ticks[-1]:
+            raise ValueError("The applied PWM samples do not cover the measured reference window.")
+        if t==ticks[i]:
+            return area[i]
+        dt=t-ticks[i]
+        return area[i]+dt*(squared[i]+.5*(squared[i+1]-squared[i])*dt/(ticks[i+1]-ticks[i]))
+    if last[0]<=first[1]:
+        raise ValueError("The timing brackets overlap across the complete common motion section.")
+    lower=math.sqrt(max(0,integral(last[0])-integral(first[1]))/(last[1]-first[0]))
+    upper=math.sqrt(max(0,integral(last[1])-integral(first[0]))/(last[0]-first[1]))
+    hold=math.sqrt(max(0,area[-1]-integral(ticks[-1]-1200000))/1200000)
+    return dict(lower=lower,upper=min(upper,math.sqrt(max(squared))),hold=hold)
+
+
+def tracking(reads,rows,angles,goal,departure,frame=None):
+    """Bound AS5600 error when r67 crosses each count in the final half of travel."""
+    sign=1 if departure>goal else -1
+    markers=list(range(abs(departure-goal)//2,0,-1))
+    if not markers or not rows:
+        raise ValueError("No common trajectory section for the controller comparison.")
+    origin=rows[0]["output_tick"]
+    times=[(r["output_tick"]-origin)&device.MASK for r in rows]
+    refs=[((a-origin)&device.MASK,sign*(p-goal),(b-origin)&device.MASK) for a,p,b in reads]
+    if (not refs or refs[0][1]<=markers[0] or refs[-1][1]!=0 or
+        any(not 0<=lo<=hi<1<<31 for lo,_,hi in refs) or
+        any(b[1]>a[1] or b[0]<a[2] for a,b in zip(refs,refs[1:]))):
+        raise ValueError("The measured planner did not traverse the common section monotonically to the target.")
+    knots=[]
+    first_window=None
+    for d in markers:
+        left=next(i for i in range(len(refs)-1) if refs[i][1]>d>=refs[i+1][1])
+        early,late=refs[left][0],refs[left+1][2]
+        i,j=bisect_right(times,early)-1,bisect_left(times,late)
+        if i<0 or j>=len(times) or late-early>300000 or times[j]-times[i]>420000:
+            raise ValueError("The planner crossing lacks a bounded pair of device-time shaft observations.")
+        if first_window is None:
+            first_window=(early,late)
+        # Both bins are integer encoder counts. The planner code is known at its
+        # crossing; the shaft may be anywhere in the observed bins (half-count each side).
+        target=goal+sign*d
+        observed=angles[i:j+1]
+        half_quantum=(frame or {}).get("quantum_counts",1.)/2
+        low,high=min(observed)-half_quantum,max(observed)+half_quantum
+        knots.append(dict(planned=target,lower=max(0.,low-target,target-high),
+                          upper=max(abs(low-target),abs(high-target)),bracket_ms=(late-early)/6000,
+                          shaft_span_counts=max(observed)-min(observed),
+                          elapsed_min_ms=max(0,early-first_window[1])/6000,elapsed_max_ms=(late-first_window[0])/6000))
+    endpoint_start=((rows[-1]["tick"]-origin)&device.MASK)-1200000
+    if next(hi for _,d,hi in refs if d==0)>endpoint_start:
+        raise ValueError("The planner did not hold the return goal for the full 200 ms effort window.")
+    effort=_effort(rows,origin,first_window,(early,late))
+    # The controller-only caller always supplies raw AS5600 angles on its single saved zero.
+    frame=frame if frame is not None else dict(source="controller_native_zero")
+    return dict(method="r67_common_positions_v1",from_counts=departure,to_counts=goal,frame=frame,
+                start_counts=angles[0],start_error=abs(angles[0]-departure),
+                outside_section=sign*(angles[0]-goal)>markers[0],points=knots,reference=reads,effort=effort,
+                lower=sum(k["lower"] for k in knots)/len(knots),upper=sum(k["upper"] for k in knots)/len(knots))
+
+
+def workload_issue(runs,center):
+    for index in (0,1):
+        for side in ("above","below"):
+            a,b=(runs[name][index][side].get("tracking",{}) for name in ("active","candidate"))
+            if (a.get("method")!="r67_common_positions_v1" or a["method"]!=b.get("method") or
+                not isinstance(a.get("frame"),dict) or a["frame"]!=b.get("frame") or
+                a["from_counts"]!=b["from_counts"] or a["to_counts"]!=b["to_counts"] or a["to_counts"]!=center or
+                not a["points"] or [k["planned"] for k in a["points"]]!=[k["planned"] for k in b["points"]]):
+                return "The controller trial lacks a matching measured trajectory reference."
+            if not a["outside_section"] or not b["outside_section"]:
+                return f"The {side} start was already inside the common test section. Tracking is inconclusive."
+            for x,y in zip(a["points"],b["points"]):
+                if max(x["elapsed_min_ms"],y["elapsed_min_ms"])>min(x["elapsed_max_ms"],y["elapsed_max_ms"]):
+                    return f"The measured planner timing differed between profiles on return from {side}."
+    return ""
+
+
+def rejection(runs,center,health,*,independent_benefit=False):
+    problem=workload_issue(runs,center)
+    if problem:
+        return problem
+    benefits=[]
+    for index in (0,1):
+        improved=set()
+        for side in ("above","below"):
+            active,trial=(runs[profile][index][side] for profile in ("active","candidate"))
+            a,b=active.get("tracking",{}),trial.get("tracking",{})
+            if b["start_error"]>2:
+                return f"Proposed controller missed the {side} starting position by {b['start_error']:g} counts (limit 2)."
+            if b["lower"]>a["upper"]:
+                return f"On return from {side}, tracking error against the measured planner increased."
+            if b["upper"]>=a["lower"] and any(k.get("shaft_span_counts",0)>2 for obs in (a,b) for k in obs["points"]):
+                return f"On return from {side}, the shaft crossed more than two encoder counts during a planner read bracket; the tracking comparison is unresolved."
+            ea,eb=a["effort"],b["effort"]
+            if eb["lower"]>ea["upper"]:
+                return f"On return from {side}, RMS drive on the common moving section increased."
+            if eb["hold"]>ea["hold"]:
+                return f"On return from {side}, final 200 ms holding RMS drive increased."
+            old,new=(abs(v["final_counts"]-center) for v in (active,trial))
+            quantum=a["frame"].get("quantum_counts",1.)
+            if new>old+quantum:
+                return f"On return from {side}, final-window position error increased beyond the encoder resolution."
+            if b["upper"]<a["lower"]: improved.add((side,"tracking"))
+            if new+quantum<old: improved.add((side,"endpoint"))
+            if eb["upper"]+1<=ea["lower"]: improved.add((side,"moving effort"))
+            if eb["hold"]+1<=ea["hold"]: improved.add((side,"holding effort"))
+        if any(issue["pair"]==index+1 and issue["state"]=="hunting" for issue in health["active"]["issues"]):
+            improved.add(("both","stable effort"))
+        benefits.append(improved)
+    if not independent_benefit and not benefits[0]&benefits[1]:
+        return "No resolved improvement repeated in both controller comparisons."
+    return ""
