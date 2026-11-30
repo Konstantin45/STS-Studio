@@ -456,8 +456,9 @@ class Motion:
 
     def __exit__(self, *exc):
         from acquisition_recovery import AcquisitionInterrupted
+        from calibration_attempts import AcquisitionIncomplete
         self.acquisition_interruption=exc[1] if len(exc)>1 and isinstance(exc[1],AcquisitionInterrupted) else None
-        if self.acquisition_interruption is not None:
+        if len(exc)>1 and isinstance(exc[1],AcquisitionIncomplete):
             self.check_stop_owner=True
         try:
             self.release()
@@ -559,6 +560,10 @@ class Motion:
                 raise interrupted
             raise ValueError(f"Encoder acquisition error counters changed during {label} at device tick {tick}: "
                              f"{previous_errors} to {errors}.")
+        # A whole-experiment retry may span passive windows and several fresh
+        # leases. None may silently choose new counters after its verified epoch.
+        from acquisition_experiments import check_epoch
+        check_epoch(self.run,errors,label)
         self.errors=errors
         self.last_good_sample=dict(rec)
         if issue:

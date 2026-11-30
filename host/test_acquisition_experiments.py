@@ -27,7 +27,8 @@ class ExperimentRetryTests(unittest.TestCase):
             self.run.stream.write('other direction\n');rows.append({'direction':-1})
             self.run.metrics['encoder_health']['state']='ok'
             return 'fresh result'
-        with patch.object(experiments,'recover',return_value={'id':'epoch-1'}) as recovery:
+        with patch.object(experiments,'recover',return_value={'id':'epoch-1','verified':True,
+                'errors':{'motor_errors':1,'output_errors':0}}) as recovery:
             result=experiments.repeat(self.run,'encoders','encoder_health',measure)
         self.assertEqual(result,'fresh result');recovery.assert_called_once()
         attempts=self.run.metrics['acquisition_experiments']['encoders']
@@ -43,7 +44,8 @@ class ExperimentRetryTests(unittest.TestCase):
             with self.subTest(problem=type(problem)):
                 self.run.metrics={}
                 operation=Mock(side_effect=problem)
-                with patch.object(experiments,'recover',return_value={'id':'e'}) as recovery:
+                with patch.object(experiments,'recover',return_value={'id':'e','verified':True,
+                        'errors':{'motor_errors':1,'output_errors':0}}) as recovery:
                     with self.assertRaises(type(problem)):
                         experiments.repeat(self.run,'encoders','encoder_health',operation)
                 self.assertEqual(operation.call_count,2 if problem is self.error else 1)

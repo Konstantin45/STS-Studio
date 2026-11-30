@@ -264,8 +264,8 @@ def qualify_direct(run,report,frames):
             if sensor["state"]=="ok":
                 sensor.update(state="inconclusive",reason="The full bidirectional encoder check was incomplete.")
         summarize(run,report)
-        from acquisition_recovery import AcquisitionInterrupted
-        if isinstance(exc,AcquisitionInterrupted):
+        from calibration_attempts import AcquisitionIncomplete
+        if isinstance(exc,AcquisitionIncomplete):
             raise
         raise ValueError(f"Direct encoder check stopped: {exc}") from exc
     summarize(run,report)
@@ -398,8 +398,8 @@ def measure(run):
                 action="Inspect the motion guard and both shaft traces.")
             sensor["partial_motion_counts"]=observed
         summarize(run, report)
-        from acquisition_recovery import AcquisitionInterrupted
-        if isinstance(exc,AcquisitionInterrupted):
+        from calibration_attempts import AcquisitionIncomplete
+        if isinstance(exc,AcquisitionIncomplete):
             raise
         raise ValueError(f"Encoder motion check stopped: {exc}") from exc
     assess_moves(report, endpoints)

@@ -212,40 +212,62 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(self.run.metrics["direct_encoder_epoch"]["generation"],13)
 
     def test_direct_encoder_repeats_whole_experiment_after_completed_pulse_sensor_error(self):
+        self.direct_encoder_retry(1)
+
+    def test_direct_encoder_rejects_new_error_after_verified_recovery_before_retry_rest(self):
+        self.direct_encoder_retry(2)
+
+    def direct_encoder_retry(self,after_recovery):
         import device
         import drive_range
         import encoder_direct
         from acquisition_recovery import AcquisitionInterrupted
+        from calibration_attempts import AcquisitionIncomplete
         original=encoder_direct.qualify
         self.edge_board(4086)
         self.qualify.side_effect=original
         self.run.progress=lambda *args,**kwargs:None
         read=device.read_registers
         pulse=drive_range.released_pulse
-        interrupted=False
+        counter=0
         def sensor(port,node,address,size):
             data=read(port,node,address,size)
-            if address==0xA1 and interrupted:
-                data=bytearray(data);struct.pack_into('<I',data,16,1)
+            if address==0xA1 and counter:
+                data=bytearray(data);struct.pack_into('<I',data,16,counter)
             return data
         def record(*args,**kwargs):
-            nonlocal interrupted
+            nonlocal counter
             result=pulse(*args,**kwargs)
-            if not interrupted:
-                interrupted=True
+            if not counter:
+                counter=1
                 result[0].sample('encoder-health-interrupted-release','',0)
             return result
         def recover(run,error,*args,**kwargs):
+            nonlocal counter
             self.assertIsInstance(error,AcquisitionInterrupted)
             self.assertEqual(error.release_proof[10],4)
             self.assertIn(error.release_proof[11],(1,2))
             self.assertEqual(self.board.torque,0)
             self.assertNotIn('direct_encoder_epoch',run.metrics)
-            return {'id':'new-direct-epoch'}
+            self.assertEqual(error.after['motor_errors'],1)
+            counter=after_recovery
+            return {'id':'new-direct-epoch','verified':True,'errors':{'motor_errors':1,'output_errors':0}}
         with patch('device.read_registers',sensor),patch.object(drive_range,'released_pulse',record), \
                 patch.object(health,'_recover_experiment',side_effect=recover) as recovery:
-            health.measure_guided(self.run)
+            if after_recovery==1:
+                health.measure_guided(self.run)
+            else:
+                with self.assertRaisesRegex(AcquisitionIncomplete,'after the verified recovery'):
+                    health.measure_guided(self.run)
         recovery.assert_called_once()
+        self.assertFalse(hasattr(self.run,'acquisition_experiment_epoch'))
+        if after_recovery!=1:
+            self.assertNotIn('direct_encoder_epoch',self.run.metrics)
+            attempts=self.run.metrics['acquisition_experiments']['encoders']
+            self.assertEqual([a['state'] for a in attempts],['incomplete','incomplete'])
+            self.assertEqual(self.qualify.call_count,1)
+            self.assertEqual(self.board.torque,0)
+            return
         self.assertEqual(self.qualify.call_count,2)
         attempts=self.run.metrics['acquisition_experiments']['encoders']
         self.assertEqual([a['report']['state'] for a in attempts],['inconclusive','ok'])
@@ -584,11 +606,26 @@ class EncoderTests(unittest.TestCase):
         self.assertIn("as5600-trial-2-negative",(self.run.directory/"as5600-samples.csv").read_text())
 
     def test_interrupted_hyst_restores_conf_then_repeats_all_four_blocks(self):
+        self.hyst_retry(False)
+
+    def test_hyst_rejects_new_error_after_verified_recovery_in_passive_probe(self):
+        self.hyst_retry(True)
+
+    def hyst_retry(self,second_error):
+        import device
         from acquisition_recovery import AcquisitionInterrupted
+        from calibration_attempts import AcquisitionIncomplete
         health.measure(self.run)
         self.run.active={'payload_hex':(bytes((4,1,6,24,5,12,0,1))+bytes(438)).hex()}
         capture=trial.Recorder.capture
         interrupted=False
+        counter=0
+        read=device.read_registers
+        def sensor(port,node,address,size):
+            data=read(port,node,address,size)
+            if address==0xA1 and counter:
+                data=bytearray(data);struct.pack_into('<I',data,16,counter)
+            return data
         def record(recorder,row):
             nonlocal interrupted
             capture(recorder,row)
@@ -596,14 +633,28 @@ class EncoderTests(unittest.TestCase):
                 interrupted=True
                 raise AcquisitionInterrupted('one sensor error',kind='counter_changed',before={},after={},context={})
         def recover(*args,**kwargs):
+            nonlocal counter
             self.assertFalse(self.board.trial)
             self.assertEqual(self.board.torque,0)
             self.assertEqual(trial.Diagnostic(self.run).wait()['conf'],self.board.base_conf)
-            return {'id':'fresh-restored-epoch'}
-        with patch.object(trial.Recorder,'capture',record),patch('acquisition_experiments.recover',side_effect=recover) as recovery:
-            trial.measure(self.run)
+            counter=1 if second_error else 0
+            return {'id':'fresh-restored-epoch','verified':True,'errors':{'motor_errors':0,'output_errors':0}}
+        with patch('device.read_registers',sensor),patch.object(trial.Recorder,'capture',record), \
+                patch('acquisition_experiments.recover',side_effect=recover) as recovery:
+            if not second_error:
+                trial.measure(self.run)
+            else:
+                with self.assertRaisesRegex(AcquisitionIncomplete,'after the verified recovery'):
+                    trial.measure(self.run)
         recovery.assert_called_once()
         attempts=self.run.metrics['acquisition_experiments']['output_filter']
+        self.assertFalse(hasattr(self.run,'acquisition_experiment_epoch'))
+        if second_error:
+            self.assertEqual([a['state'] for a in attempts],['incomplete','incomplete'])
+            self.assertEqual(len(self.run.metrics['as5600']['runs']),0)
+            self.assertEqual(self.run.metrics['as5600']['state'],'interrupted')
+            self.assertEqual((self.board.trial,self.board.torque),(False,0))
+            return
         self.assertEqual([len(a['report']['runs']) for a in attempts],[4,12])
         self.assertEqual([a['report']['state'] for a in attempts],['interrupted','retained'])
         self.assertEqual(attempts[0]['restored_conf'],self.board.base_conf)
