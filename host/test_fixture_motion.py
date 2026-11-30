@@ -118,9 +118,11 @@ class FixtureMotionTests(unittest.TestCase):
                                          pwm_tick=edge if on else deadline))
                     guard.sample.side_effect=rows
                     run=SimpleNamespace(arm=lambda:nullcontext(guard))
+                    pose=Mock(angle=500)
+                    pose.armed_zero.return_value={"pwm_seq":0}
                     if case=="ok":
-                        endpoint,_=fixed_output.pulse(run,"pulse",duty,500)
+                        endpoint,_=fixed_output.pulse(run,"pulse",duty,pose)
                         self.assertEqual(endpoint,78)
                     else:
                         with self.assertRaises(ValueError):
-                            fixed_output.pulse(run,"pulse",duty,500)
+                            fixed_output.pulse(run,"pulse",duty,pose)

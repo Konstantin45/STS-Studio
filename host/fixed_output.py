@@ -5,6 +5,7 @@ import time
 
 import device
 from calibration.analysis import phase_pwm
+from fixed_output_rest import FixedPose
 
 
 LEVELS = (10, 20, 30, 40)
@@ -19,8 +20,17 @@ class MissingEndpoint(ValueError):
     """The device stopped normally, but the host missed the loaded endpoint."""
 
 
-def pulse(run, label, duty, baseline_angle):
+def pulse(run, label, duty, pose):
+    pose.wait(label)
     with run.arm() as guard:
+        # A5 STOP is device-wide. A foreign terminal reply must not release
+        # another owner's guard during context-manager cleanup.
+        guard.check_stop_owner=True
+        try:
+            zero = pose.armed_zero(guard,label)
+        except (OSError,ValueError) as exc:
+            pose.report["released_starts"][-1].update(state="rejected",reason=str(exc))
+            raise
         guard.seq += 1
         reply = guard._command(struct.pack("<BIHhH", 3, guard.token, guard.seq, duty, PULSE_MS), 3)
         deadline = struct.unpack_from("<I", reply, 16)[0]
@@ -28,7 +38,7 @@ def pulse(run, label, duty, baseline_angle):
         host_end = time.monotonic() + .5
         while time.monotonic() < host_end:
             row = guard.sample(label, "", duty)
-            if abs(delta(row["output_raw"], baseline_angle, 4096)) > 2:
+            if abs(delta(row["output_raw"], pose.angle, 4096)) > 2:
                 raise ValueError("Fixed output moved beyond the two-count guard")
             if abs(row["applied_pwm"]) > abs(duty):
                 raise ValueError("Applied PWM exceeded the fixed-output test level")
@@ -41,8 +51,10 @@ def pulse(run, label, duty, baseline_angle):
         if (len(status)!=32 or status[:4]!=b"SM\x01\x00"
                 or struct.unpack_from("<IH",status,4)!=(guard.token,guard.seq) or status[10:12]!=bytes((4,2))
                 or int.from_bytes(status[16:20],"little")!=deadline
-                or delta(int.from_bytes(status[24:28],"little"),deadline,2**32)<0 or guard.read(40,1)!=b"\0"):
+                or not 0<=delta(int.from_bytes(status[24:28],"little"),deadline,2**32)<=12_000 or guard.read(40,1)!=b"\0"):
             raise ValueError("Fixed-output pulse did not finish with a confirmed timed release")
+        pose.stop=dict(token=guard.token,sequence=guard.seq,stop_tick=int.from_bytes(status[24:28],"little"),
+                       edge_sequence=(zero["pwm_seq"]+2)&device.MASK)
         tail={}
         for i,r in enumerate(rows):
             if (-device.TICK_HZ*.018<=delta(r["motor_tick"],deadline,2**32)<0 and delta(r["tick"],deadline,2**32)<0
@@ -57,26 +69,15 @@ def pulse(run, label, duty, baseline_angle):
         # Refer the median to its first count to handle signed 32-bit rotor wrap.
         anchor=next(iter(tail.values()))
         endpoint=anchor+median(delta(v,anchor,2**32) for v in tail.values())
-        return endpoint,[delta(r["output_raw"],baseline_angle,4096) for r in rows]
+        return endpoint,[delta(r["output_raw"],pose.angle,4096) for r in rows]
 
 
 def measure(run):
-    with run.arm() as guard:
-        rows=[]
-        until=time.monotonic()+.10
-        while time.monotonic()<until:
-            rows.append(guard.sample("released-baseline","",0))
-        if len({r["motor_tick"] for r in rows}) < 5 or any(r["applied_pwm"] for r in rows):
-            raise ValueError("Missing released baseline on the fixed output")
-        origin=rows[0]["output_raw"]
-        output=[delta(r["output_raw"],origin,4096) for r in rows]
-        baseline_angle=(origin+round(median(output)))%4096
-        motor=[delta(r["rotor"],rows[0]["rotor"],2**32) for r in rows]
-        if max(output)-min(output)>2:
-            raise ValueError("Output was moving before the first pulse")
-    report=dict(levels=[],ratio=345,baseline_motor_span_counts=max(motor)-min(motor),
-                baseline_output_span_counts=max(output)-min(output),pulse_ms=PULSE_MS)
+    if run.fixture!="fixed_output" or run.radius!=2:
+        raise ValueError("Secure the output to the housing and use the two-count fixed-output test.")
+    report=dict(levels=[],ratio=345,pulse_ms=PULSE_MS)
     run.metrics["fixed_output"]=report
+    pose=FixedPose(run,report)
     for level_index,level in enumerate(LEVELS):
         if level>run.cap:
             break
@@ -93,10 +94,8 @@ def measure(run):
                     for sign in (1,-1):
                         loaded=[]
                         for seat in (1,2):
-                            run.stop.wait(.25)
-                            run.check()
                             label=f"fixed-{level}-pair-{pair+1}-try-{attempt}-pwm-{sign*level}-seat-{seat}"
-                            endpoint, positions=pulse(run,label,sign*level,baseline_angle)
+                            endpoint, positions=pulse(run,label,sign*level,pose)
                             all_output.extend(positions)
                             loaded.append(endpoint)
                         endpoints[sign]=loaded[-1]
@@ -104,9 +103,11 @@ def measure(run):
                 except MissingEndpoint as exc:
                     report.setdefault("discarded_pairs",[]).append(dict(pwm=level,pair=pair+1,reason=str(exc)))
                     if attempt==2:
+                        pose.wait("fixed-output-final-release")
                         raise
                 else:
                     block["pairs_motor_counts"].append(delta(endpoints[1],endpoints[-1],2**32))
                     block["reseat_motor_counts"].extend(reseats)
                     block["output_span_counts"]=max(all_output)-min(all_output)
                     break
+    pose.wait("fixed-output-final-release")

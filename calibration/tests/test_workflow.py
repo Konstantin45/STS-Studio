@@ -449,7 +449,9 @@ class WorkflowTests(unittest.TestCase):
                  output_raw=4095,applied_pwm=applied,pwm_tick=deadline-299000 if applied else deadline,
                  pwm_seq=1 if applied else 2)
             for dt,rotor,applied in [(-60000,100,-20),(-25000,102,-20),(70000,99,0)]]
-        endpoint,positions=pulse(run,"test",20,0)
+        pose=MagicMock(angle=0)
+        pose.armed_zero.return_value={"pwm_seq":0}
+        endpoint,positions=pulse(run,"test",20,pose)
         self.assertEqual((endpoint,positions),(101,[-1]*3))
         guard._command.assert_called_once_with(struct.pack("<BIHhH",3,93,1,20,50),3)
         guard.__exit__.assert_called_once()
@@ -461,7 +463,7 @@ class WorkflowTests(unittest.TestCase):
         guard._command.return_value=bytes(32)
         guard.sample.return_value=dict(output_raw=103)
         with self.assertRaisesRegex(ValueError,"moved"):
-            pulse(SimpleNamespace(arm=lambda:guard),"guard",10,100)
+            pulse(SimpleNamespace(arm=lambda:guard),"guard",10,MagicMock(angle=100))
         guard.__exit__.assert_called_once()
 
     def test_fixed_return_center_preserves_the_travel_guard(self):
