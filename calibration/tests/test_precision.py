@@ -125,9 +125,15 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual(measured["capture"]["minimum_motor_counter_advance"], 8)
         self.assertEqual(measured["native_prediction"], "unverified")
         self.assertLess(sum(z["candidate_rmse"] < z["baseline_rmse"] for z in measured["bands"]), 6)
-        # The identical frozen candidate wins every band when evaluated against
-        # the actual 2-kHz observations of the same independent shaft trajectory.
-        p = predictor["parameters"]
+        # Freeze a stable example of the sparse/native disagreement. Training
+        # noise estimation may select another gain; this counterexample tests
+        # missing observations, independently of that optimization choice.
+        p = dict(predictor["parameters"], kx_q15=9118, kv_q8=23553, kd_q1=16140)
+        sparse, _ = _segments(observed)
+        sparse_checks = _bands(_observer(sparse, p["decay_q4"]/16, p["input_gain_q4"]/16, p,
+                                        p["pwm_min"], p["pwm_max"], p["speed_limit_counts_s"], .0005, True), sorted(sparse))
+        self.assertFalse(all(z["candidate_rmse"] < z["baseline_rmse"] for z in sparse_checks))
+        # This same frozen candidate wins all bands at the actual 2-kHz observations.
         raw, _ = _segments(full)
         native = _bands(_observer(raw, p["decay_q4"]/16, p["input_gain_q4"]/16, p, p["pwm_min"],
                                   p["pwm_max"], p["speed_limit_counts_s"], 0.0005, True), sorted(raw))

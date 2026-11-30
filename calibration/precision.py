@@ -56,12 +56,22 @@ def _segments(recordings, *, capture_ids=None):
 
 
 def _dynamics(segments, *, timed=False,capture_ids=None):
-    """Fit two real-time centered secants on a constant physical input plateau."""
+    """Apply the same triangular time kernel to acceleration and velocity.
+
+    The difference of two position secants is the triangularly weighted
+    acceleration. Integration by parts gives the matching velocity from the
+    two position integrals. Combining that acceleration with a box-averaged
+    velocity biases ``acc + a*velocity`` even on an exact exponential plant.
+    Integrals use trapezoids between genuine observations at their device times;
+    they do not claim missing native samples were measured.
+    """
     rows = []
     block = 0
     for level, parts in sorted(segments.items()):
         for index,(t, x, edges, pwm) in enumerate(parts):
             block += 1
+            relative = x - x[0]
+            integral = np.r_[0., np.cumsum(np.diff(t) * (relative[1:] + relative[:-1]) / 2)]
             for mid in range(1, len(t) - 1):
                 left = np.searchsorted(t, t[mid] - 0.012, side="right") - 1
                 right = np.searchsorted(t, t[mid] + 0.012)
@@ -74,7 +84,9 @@ def _dynamics(segments, *, timed=False,capture_ids=None):
                 d2 = t[right] - t[mid]
                 v1 = (x[mid] - x[left]) / d1
                 v2 = (x[right] - x[mid]) / d2
-                row = (level, pwm[first], (v2 - v1) * 2 / (d1 + d2), (v1 * d2 + v2 * d1) / (d1 + d2))
+                velocity = 2 * ((integral[right] - integral[mid]) / d2
+                                - (integral[mid] - integral[left]) / d1) / (d1 + d2)
+                row = (level, pwm[first], (v2 - v1) * 2 / (d1 + d2), velocity)
                 capture=capture_ids[level][index] if capture_ids is not None else block
                 rows.append(row + (capture, t[mid]) if timed else row)
     if not rows:
@@ -448,6 +460,7 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
                 median_interval_ms=float(np.median(intervals) * 1000),
             ),
             disturbance_units="equivalent PWM; includes friction and model error",
+            dynamics_operator="matched_triangular_position_integrals_v1",
             fit_parameters=base,
         )
         try:
@@ -510,6 +523,7 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
             feedforward_cap=cap,
             fit_parameters=base,
             model_qualified=True,model_validation=model["validation_method"],
+            dynamics_operator="matched_triangular_position_integrals_v1",
             duty_quantization=dict(candidate="truncate_toward_zero",baseline="nearest_integer",
                 note="Duty conversion uses firmware truncation; measured secants do not reconstruct the native planner.",
                 continuous_bands=_bands(continuous,levels),both_truncated_bands=_bands(both_truncated,levels)),
