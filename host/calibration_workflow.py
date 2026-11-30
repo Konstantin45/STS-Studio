@@ -470,10 +470,12 @@ class Run:
                     raise ValueError("Resume this motor recording with the same explicit full-turn travel and native limits.")
             if "radius_counts" in self.args and (capture_low<self.lo or capture_high>self.hi):
                 raise ValueError("The saved motor acquisition extends beyond the explicitly selected travel.")
-            if (self.radius!=(previous["high"]-previous["low"])//2 or abs(previous["center"]-self.center)>(capture_high-capture_low)//2 or
+            anchor=src["controller_window"][1] if src.get("controller_window") else previous["center"]
+            if (self.radius!=(previous["high"]-previous["low"])//2 or abs(anchor-self.center)>(capture_high-capture_low)//2 or
                     self.cap!=previous["pwm_ceiling"] or self.output_zero!=src["zero"]):
                 raise ValueError("Current bare-shaft position, drive ceiling or native frame is incompatible with the motor recording.")
-            raw=self.check_drive_release(capture_low,capture_high)
+            verify_low,verify_high=(src["controller_window"][0],src["controller_window"][2]) if src.get("controller_window") else (capture_low,capture_high)
+            raw=self.check_drive_release(verify_low,verify_high)
             clock=drive_resume.check_clock(src,raw,time.time())
             self.lo,self.center,self.hi=previous["low"],previous["center"],previous["high"]
             experiment_path=self.directory/"experiment.json"
@@ -482,7 +484,7 @@ class Run:
             _save(experiment_path,experiment)
             self.metrics["drive_range"]=src["measured"]
             range_report(src["measured"])
-            meta=dict(source_run=key,source_generation=self.active["generation"],clock=clock,
+            meta=dict(source_run=key,source_generation=self.active["generation"],clock=clock,controller_window=src.get("controller_window"),
                       confirmed_by="capture_receipt" if src["receipt"] else "complete_waveforms_and_final_recenter",
                       working_pwm=src["measured"]["working_pwm"],center=self.center)
             drive_resume.save_waveforms(src,self.directory/"resumed-drive-samples.csv")
@@ -544,7 +546,13 @@ class Run:
                 observed=(rest["output_raw"]-self.output_zero)%4096
                 if abs(observed-rest["native"])>1:
                     raise ValueError("The canonical released output disagrees with the native handoff reference.")
-                center,radius=working_arc(observed,*capture)
+                if src and src.get("controller_window"):
+                    lo,center,hi=src["controller_window"]
+                    if not lo<=observed<=hi:
+                        raise ValueError(f"Released shaft {observed} is outside the recorded controller return arc {lo} to {hi}.")
+                    radius=center-lo
+                else:
+                    center,radius=working_arc(observed,*capture)
                 self.center,self.lo,self.hi=center,center-radius,center+radius
                 self.final_drive_recenter((self.lo,self.hi))
                 handoff=dict(low=self.lo,center=center,high=self.hi,previous_center=initial_center,

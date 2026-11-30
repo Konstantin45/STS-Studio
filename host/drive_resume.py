@@ -52,14 +52,42 @@ def marker(repeats,levels,long_levels):
     return dict(version=1,blocks=blocks,long_levels=sorted(long_levels))
 
 
+def interrupted_controller_capture(result):
+    """Only a discarded controller observation can reuse an already qualified plant."""
+    steps={s["id"]:s["state"] for s in result.get("steps",())}
+    metrics=result.get("metrics",{})
+    discarded=metrics.get("discarded_returns",[])
+    if (result.get("current_stage")!="controller" or result.get("test_stage") or result.get("start_stage")
+            or [steps.get(k) for k in ("preflight","encoders","range","drive","controller")]!=
+               ["completed","completed","completed","completed","failed"]
+            or steps.get("output_filter") not in ("verified","retained","completed")
+            or any(v not in ("not_run","pending","skipped") for k,v in steps.items()
+                   if k not in ("preflight","encoders","output_filter","range","drive","controller"))
+            or metrics.get("commissioning") or not discarded):
+        return False
+    last=discarded[-1]
+    model=metrics.get("motor_model",{})
+    reason=last.get("reason")
+    # Older verified archives precede typed return-gap receipts. Recognize
+    # their exact recorded planner acquisition failure, never an arbitrary fault.
+    timing=(last.get("kind")=="return_sample_gap" or
+            reason=="The planner crossing lacks a bounded pair of device-time shaft observations.")
+    return (timing and reason==result.get("message") and isinstance(last.get("recording"),str)
+            and re.fullmatch(r"compare-controller-[12]-(active|candidate)(-attempt-[1-3])?",last["recording"]) is not None
+            and model.get("status")=="fitted" and model.get("qualified_for_control") is True
+            and metrics.get("drive_park",{}).get("state")=="verified"
+            and metrics.get("profile_decision")=="Previous profile retained and verified.")
+
+
 def interrupted_motor_stage(result):
+    if (result.get("guided") is not True or result.get("state")!="failed" or
+            result.get("stage")!="sequence" or result.get("fixture")!="bare"):
+        return False
     steps={item["id"]:item["state"] for item in result.get("steps",())}
     pending={"not_run","skipped"}
-    return (result.get("guided") and result.get("state")=="failed" and
-            result.get("stage")=="sequence" and result.get("fixture")=="bare" and
-            steps.get("encoders")=="completed" and steps.get("drive")=="failed" and
+    return (steps.get("encoders")=="completed" and steps.get("drive")=="failed" and
             all(steps.get(key) in pending for key in ("rotor","returns","verify")) and
-            ("controller" not in steps or steps["controller"] in pending))
+            ("controller" not in steps or steps["controller"] in pending)) or interrupted_controller_capture(result)
 
 
 def offer_recording(directory,result):
@@ -73,7 +101,8 @@ def offer_recording(directory,result):
     return (metrics.get("drive_range",{}).get("state")=="qualified" and
             [readback.get(k) for k in ("torque","lock","alarm")]==[0,1,0] and
             -2<=time.time()-path.stat().st_mtime<=MAX_AGE_S and
-            ((directory/"drive-capture-complete.json").is_file() or near_final_block))
+            ((directory/"drive-capture-complete.json").is_file() or
+             near_final_block and not interrupted_controller_capture(result)))
 
 
 def load(root,key,node,uid,profile,now=None):
@@ -109,6 +138,9 @@ def load(root,key,node,uid,profile,now=None):
             or measured["working_pwm"]!=[min(levels),max(levels)] or not 0<min(levels)<max(levels)<=min(60,experiment["pwm_ceiling"])):
         raise ValueError("The recorded PWM working range is incomplete.")
     receipt=read("drive-capture-complete.json") if file("drive-capture-complete.json").is_file() else None
+    controller=interrupted_controller_capture(result)
+    if controller and (not receipt or file("controller-comparison.json").exists()):
+        raise ValueError("An interrupted controller trial requires a complete motor receipt and an uncommitted comparison.")
     if receipt and receipt.get("version")!=1:
         raise ValueError("Unknown motor capture receipt.")
     center=experiment["center"]
@@ -149,6 +181,28 @@ def load(root,key,node,uid,profile,now=None):
                if receipt is None else set(receipt["long_levels"]))
     if not longs<=set(levels):
         raise ValueError("A recorded long PWM level is outside the measured range.")
+    target=None
+    if controller:
+        model,acquisition=read("motor-model.json"),read("motor-acquisition.json")
+        fit_error=drive_range.model_rejection(model,levels,(acquisition.get("motor_period_s"),acquisition.get("output_period_s")))
+        if model.get("status")!="fitted" or model.get("qualified_for_control") is not True or fit_error:
+            raise ValueError("Independent motor model qualification is missing or inconsistent.")
+        metrics=result["metrics"]
+        count=len(list(schedule(levels,longs)))
+        if metrics.get("drive_blocks",{}).get("planned")!=count or metrics["drive_blocks"].get("completed")!=count:
+            raise ValueError("The controller run has no matching record of all completed PWM blocks.")
+        target=(experiment["low"],center,experiment["high"])
+        if window and window.get("origin_policy")=="released_native_v2":
+            handoff=experiment.get("post_drive_window",{})
+            if not handoff or handoff!=metrics.get("post_drive_window"):
+                raise ValueError("The controller's measured post-drive return window is missing.")
+            target=tuple(handoff.get(k) for k in ("low","center","high"))
+            if (any(type(v) is not int for v in target) or not low<=target[0]<target[2]<=high or
+                    target[1]-target[0]!=radius or target[2]-target[1]!=radius or
+                    handoff.get("previous_center")!=center or handoff.get("previous_window")!=[experiment["low"],experiment["high"]]):
+                raise ValueError("The controller return window disagrees with the original capture geometry.")
+        if metrics["drive_park"].get("normal_window")!=[target[0],target[2]]:
+            raise ValueError("The verified parking record does not match the return window.")
     path=file("samples.csv")
     mtime=path.stat().st_mtime
     age=(time.time() if now is None else now)-mtime
@@ -160,12 +214,24 @@ def load(root,key,node,uid,profile,now=None):
     recentered=False
     last=None
     with path.open(encoding="utf-8-sig",newline="") as stream:
-        for row in csv.DictReader(stream):
+        reader=csv.DictReader(stream)
+        error_columns=("motor_errors","output_errors")
+        supplied=[k in reader.fieldnames for k in error_columns]
+        if any(supplied) and not all(supplied):
+            raise ValueError("The motor recording has an incomplete pair of encoder error counters.")
+        check_errors=all(supplied)
+        baseline=result["metrics"].get("pwm_start_errors")
+        if check_errors and not (isinstance(baseline,list) and len(baseline)==2
+                               and all(type(v) is int and 0<=v<=device.MASK for v in baseline)):
+            raise ValueError("The released encoder error baseline for the PWM measurements is missing.")
+        for row in reader:
             label=row["stage"]
             if label.startswith("drive-"):
                 match=re.fullmatch(r"(drive-[12]-[0-9]+(?:-block-[12])?)-attempt-([1-4])",label)
                 if not match:
                     raise ValueError("Unrecognized motor block label in archive.")
+                if check_errors and any(int(row[k])!=v for k,v in zip(error_columns,baseline)):
+                    raise ValueError("Encoder error counters changed during the recorded motor measurements.")
                 group,attempt=match[1],int(match[2])
                 if not last_drive or group!=last_drive:
                     order.append(group)
@@ -232,7 +298,10 @@ def load(root,key,node,uid,profile,now=None):
         else: repeats[rep].setdefault(level,[]).append(waveform)
     return dict(repeats=repeats,levels=levels,longs=longs,measured=measured,experiment=experiment,capture_limits=(low,high),
                 mtime=mtime,last_tick=int(last["tick"]),last_seq=int(last["pwm_seq"]),receipt=bool(receipt),
-                zero=result["metrics"]["output_zero_counts"])
+                zero=result["metrics"]["output_zero_counts"],controller_window=target,
+                last_errors=[int(last[k]) for k in error_columns] if check_errors else None,
+                last_samples=[int(last[k]) for k in ("motor_sample_count","output_sample_count")]
+                    if controller and all(last.get(k) for k in ("motor_sample_count","output_sample_count")) else None)
 
 
 def save_waveforms(source,path):
@@ -247,10 +316,27 @@ def save_waveforms(source,path):
 
 
 def check_clock(source,raw,wall):
-    row,_=device.decode_snapshot(raw)
+    row,errors=device.decode_snapshot(raw)
     age=wall-source["mtime"]
     error=drive_range.delta(row[0],source["last_tick"]+round(age*device.TICK_HZ))/device.TICK_HZ
     edges=(struct.unpack_from("<I",raw,64)[0]-source["last_seq"])&device.MASK
     if not -2<=age<=MAX_AGE_S or abs(error)>5+.015*max(age,0) or edges>128+7000*max(age,0):
         raise ValueError("Device time or PWM edge counter is inconsistent with the recorded boot.")
-    return dict(elapsed_s=round(age,3),device_clock_error_s=round(error,4),pwm_edges=edges)
+    proof=dict(elapsed_s=round(age,3),device_clock_error_s=round(error,4),pwm_edges=edges)
+    last_errors=source.get("last_errors")
+    if last_errors is not None:
+        current=[errors["motor_errors"],errors["output_errors"]]
+        if current!=last_errors:
+            raise ValueError(f"The live encoder error counters {current} differ from the last archived frame {last_errors}.")
+        proof["encoder_errors"]=current
+    if source.get("last_samples") is not None:
+        current=[int.from_bytes(raw[i:i+4],"little") for i in (12,28)]
+        advance=[(a-b)&device.MASK for a,b in zip(current,source["last_samples"])]
+        # Same conservative timing bounds required by qualification of the motor
+        # and output acquisition clocks. Include the existing file-time tolerance.
+        uncertainty=5+.015*max(age,0)
+        for count,(fast,slow) in zip(advance,((.00035,.00075),(.0007,.0014))):
+            if not max(0,age-uncertainty)/slow<=count<=(max(0,age)+uncertainty)/fast:
+                raise ValueError("The live encoder sample counters are inconsistent with the recorded boot.")
+        proof["encoder_samples_since_capture"]=advance
+    return proof

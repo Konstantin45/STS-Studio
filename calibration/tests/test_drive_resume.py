@@ -207,6 +207,92 @@ class ResumeTests(unittest.TestCase):
         result["steps"][-1]["state"]="failed"
         self.assertFalse(resume.offer_recording(self.dir,result))
 
+    def test_qualified_capture_survives_a_discarded_controller_observation_only(self):
+        old=self.load()
+        receipt=resume.marker(old["repeats"],old["levels"],old["longs"])
+        result=json.loads((self.dir/"result.json").read_bytes())
+        reason="The planner crossing lacks a bounded pair of device-time shaft observations."
+        result.update(current_stage="controller",message=reason)
+        result["steps"]=[dict(id=k,state=v) for k,v in (
+            ("preflight","completed"),("encoders","completed"),("output_filter","verified"),("range","completed"),
+            ("drive","completed"),("controller","failed"),("observer","not_run"),("returns","not_run"),("verify","not_run"))]
+        metrics=result["metrics"]
+        metrics.update(motor_model=dict(status="fitted",qualified_for_control=True),
+                       drive_range=self.measured,drive_park=dict(state="verified",normal_window=[968,1032]),
+                       drive_blocks=dict(planned=12,completed=12),pwm_start_errors=[2,4],
+                       profile_decision="Previous profile retained and verified.",
+                       discarded_returns=[dict(recording="compare-controller-1-active-attempt-3",reason=reason)])
+        self.header+=["motor_errors","output_errors"]
+        for r in self.waves: r.update(motor_errors=2,output_errors=4)
+        self.samples(self.waves+[dict(self.tail,stage="compare-controller-1-active-attempt-3-4",motor_errors=3,output_errors=4)])
+        self.write("result",result)
+        self.write("motor-model",dict(status="fitted",qualified_for_control=True,validation_method="free_running_pwm",
+            stable_on_levels=True,validation=[dict(level=k,samples=42) for k in self.levels],
+            local_response=[dict(level=k,input_gain=2,decay_per_s=3) for k in self.levels],
+            validation_bands=[dict(improves_baseline=True)]*3))
+        self.write("motor-acquisition",dict(motor_period_s=.0005,output_period_s=.001))
+        self.assertFalse(resume.offer_recording(self.dir,result))
+        with self.assertRaisesRegex(ValueError,"complete motor receipt"): self.load()
+        self.write("drive-capture-complete",receipt)
+        self.assertTrue(resume.offer_recording(self.dir,result))
+        src=self.load()
+        self.assertEqual((src["controller_window"],src["last_errors"]),((968,1000,1032),[3,4]))
+        self.assertEqual(resume.marker(src["repeats"],src["levels"],src["longs"]),receipt)
+        self.waves[-1]["output_errors"]+=1
+        self.samples(self.waves+[dict(self.tail,motor_errors=3,output_errors=5)])
+        with self.assertRaisesRegex(ValueError,"error counters changed"): self.load()
+        self.waves[-1]["output_errors"]-=1
+        self.samples(self.waves+[dict(self.tail,motor_errors=3,output_errors=4)])
+        metrics["drive_park"]["normal_window"]=[960,1024]
+        self.write("result",result)
+        with self.assertRaisesRegex(ValueError,"parking"): self.load()
+        metrics["drive_park"]["normal_window"]=[968,1032]
+        result["message"]="The servo reached its effort cap."
+        self.write("result",result)
+        self.assertFalse(resume.offer_recording(self.dir,result))
+        with self.assertRaisesRegex(ValueError,"interrupted motor"): self.load()
+        result["message"]=reason
+        metrics["discarded_returns"][0].update(kind="return_sample_gap",reason="Output sampling gap 35 ms.")
+        result["message"]=metrics["discarded_returns"][0]["reason"]
+        self.write("result",result)
+        self.assertTrue(self.load()["receipt"])
+        result["steps"][-3]["state"]="verified"
+        self.write("result",result)
+        self.assertFalse(resume.offer_recording(self.dir,result))
+
+    def test_recovered_controller_keeps_the_original_abba_center_from_4f4b06f9(self):
+        src=dict(capture_limits=(0,4095),repeats=[{},{}],controller_window=(2026,2058,2090))
+        win=dict(origin_policy="released_native_v2",allowed_low=0,allowed_high=4095)
+        for pos in (2059,2100):
+            run=Mock(center=1738,lo=1706,hi=1770,directory=self.dir,output_zero=85,metrics={"drive_range":{"capture_window":win}})
+            with patch.object(resume.drive_range,"measured_rest",return_value=([],dict(native=pos,output_raw=pos+85),0)):
+                if pos==2059:
+                    Run.record_drive_model(run,self.levels,set(self.levels),src)
+                    self.assertEqual((run.lo,run.center,run.hi),(2026,2058,2090))
+                    run.final_drive_recenter.assert_called_once_with((2026,2090))
+                else:
+                    with self.assertRaisesRegex(ValueError,"outside the recorded controller return arc"):
+                        Run.record_drive_model(run,self.levels,set(self.levels),src)
+                    run.final_drive_recenter.assert_not_called()
+                    self.assertEqual((run.lo,run.center,run.hi),(1706,1738,1770))
+                run.record_drive_blocks.assert_not_called()
+
+    def test_live_resume_validates_the_last_sample_epoch_after_a_controller_preview(self):
+        src=dict(mtime=100,last_tick=1000,last_seq=80,last_errors=[3,4],last_samples=[1000,500])
+        raw=bytearray(70)
+        for off,value in ((12,21000),(28,10500),(64,80)):
+            struct.pack_into("<I",raw,off,value)
+        def read(errors):
+            return patch.object(resume.device,"decode_snapshot",return_value=((60_001_000,0,0,0,0),
+                                dict(motor_errors=errors[0],output_errors=errors[1])))
+        with read([3,4]):
+            self.assertEqual(resume.check_clock(src,raw,110)["encoder_samples_since_capture"],[20000,10000])
+        with read([4,4]),self.assertRaisesRegex(ValueError,"error counters"):
+            resume.check_clock(src,raw,110)
+        struct.pack_into("<I",raw,12,100)
+        with read([3,4]),self.assertRaisesRegex(ValueError,"recorded boot"):
+            resume.check_clock(src,raw,110)
+
     def test_resumed_report_displays_both_original_pwm_and_rotor_speed_traces(self):
         import calibration_archive
         src=self.load()
