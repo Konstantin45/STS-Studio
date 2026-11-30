@@ -76,6 +76,17 @@ def powered_response(zero,row,sign,duty,detail,sensors,motor_noise):
             raise ValueError(sensors[axis]["reason"])
 
 
+def checked_output(run,row,reserve=0):
+    """Compare across leases with the saved zero; enforce both physical travel readings."""
+    position=(row["output_raw"]-run.output_zero)%4096
+    native=row["native"]
+    if abs(native-position)>1:
+        raise ValueError(f"Output {position} referenced to the saved zero disagrees with native {native} by more than one count.")
+    if not run.lo+reserve<=min(native,position)<=max(native,position)<=run.hi-reserve:
+        raise ValueError(f"Native {native} and output {position} need {reserve} counts of reserve inside travel {run.lo} to {run.hi}.")
+    return position
+
+
 def released_start(run,rows,noise,reserve,errors,detail,label):
     def recent(frames):
         return [r for r in frames if 0<=drive_range.delta(frames[-1]["tick"],r["tick"])<=600_000]
@@ -83,6 +94,8 @@ def released_start(run,rows,noise,reserve,errors,detail,label):
     def verify(tail):
         drive_range.start_evidence(tail,noise)
         drive_range.released_launch(tail,travel=(run.lo,run.hi),reserve=reserve)
+        for row in tail:
+            checked_output(run,row,reserve)
 
     tail=recent(rows)
     try:
@@ -98,16 +111,16 @@ def released_start(run,rows,noise,reserve,errors,detail,label):
             output_gap_ms=gaps["output"]/6000,state="pending")
 
     anchor=tail[0]
-    spans={"rotor":[0,0],"output_raw":[0,0],"native":[0,0]}
+    spans={"rotor":[0,0],"output_raw":[0,0]}
     def validate_frames(frames,previous):
         for row in frames:
             # Torque is checked at both ends of rest_frames. The PWM edge and
             # both clocks/counters also cover the time between the two records.
+            checked_output(run,row,reserve)
             if (row["applied_pwm"] or (row["pwm_seq"],row["pwm_tick"])!=(anchor["pwm_seq"],anchor["pwm_tick"]) or
-                    row["rotor"]%16384!=row["motor_raw"] or any(row.get(k,v)!=v for k,v in errors.items()) or
-                    min(row["native"]-run.lo,run.hi-row["native"])<reserve):
+                    row["rotor"]%16384!=row["motor_raw"] or any(row.get(k,v)!=v for k,v in errors.items())):
                 raise ValueError("Released position, available travel, encoder errors or PWM changed during the start check.")
-            for key,modulus,tolerance in (("rotor",2**32,noise),("output_raw",4096,1),("native",2**32,1)):
+            for key,modulus,tolerance in (("rotor",2**32,noise),("output_raw",4096,1)):
                 movement=encoder_health.difference(row[key],anchor[key],modulus)
                 low,high=spans[key]
                 low,high=min(low,movement),max(high,movement)
@@ -155,9 +168,10 @@ def qualify(run,report,rest):
     budget=8
     level=min(run.cap,60)
     reference=rest[-1]
+    initial_position=checked_output(run,reference)
     def motor_position(row):
-        return reference["native"]+drive_range.delta(row["rotor"],reference["rotor"])/ticks
-    sign=1 if run.hi-reference["native"]>=reference["native"]-run.lo else -1
+        return initial_position+drive_range.delta(row["rotor"],reference["rotor"])/ticks
+    sign=1 if run.hi-initial_position>=initial_position-run.lo else -1
     directions=(sign,-sign)
     report.update(method="timed_direct_pwm",pulse_ms=drive_range.PULSE_MS,pwm_ceiling=level,
                   excursion_limit_counts=budget,positions=[],pulses=[],moves=[])
@@ -183,6 +197,7 @@ def qualify(run,report,rest):
             zero_sample=None
             def before(guard,zero):
                 nonlocal zero_sample
+                position=checked_output(run,zero,budget)
                 if detail.get("released_start_retry"):
                     if not 0<=drive_range.delta(zero["tick"],base["tick"])<=device.TICK_HZ or any(
                             drive_range.delta(zero[k],base[k])<0 for k in ("motor_tick","output_tick","motor_sample_count","output_sample_count")):
@@ -190,8 +205,7 @@ def qualify(run,report,rest):
                 if (zero["applied_pwm"] or (zero["pwm_seq"],zero["pwm_tick"])!=(base["pwm_seq"],base["pwm_tick"]) or
                     abs(drive_range.delta(zero["rotor"],base["rotor"]))>motor_noise or
                     abs(encoder_health.difference(zero["output_raw"],base["output_raw"],4096))>1 or
-                    abs(zero["native"]-base["native"])>1 or
-                    min(guard.origin-run.lo,run.hi-guard.origin,zero["native"]-run.lo,run.hi-zero["native"])<budget):
+                    abs(guard.origin-position)>1 or min(guard.origin-run.lo,run.hi-guard.origin)<budget):
                     raise ValueError("The released shaft or travel reserve changed before the encoder pulse.")
                 if guard.errors!=report["baseline_errors"]:
                     raise ValueError("Encoder errors increased before the pulse.")
@@ -205,7 +219,8 @@ def qualify(run,report,rest):
                 dm=drive_range.delta(row["rotor"],base["rotor"])
                 do=encoder_health.difference(row["output_raw"],base["output_raw"],4096)
                 detail.update(last_motor_ticks=dm,last_output_counts=do)
-                if row["rotor"]%16384!=row["motor_raw"] or not run.lo<=row["native"]<=run.hi:
+                checked_output(run,row)
+                if row["rotor"]%16384!=row["motor_raw"]:
                     raise ValueError("Encoder phase or actual output travel was inconsistent during a direct pulse.")
                 if not run.lo<=motor_position(row)<=run.hi:
                     raise ValueError("Motor travel since the first released pose exceeded the armed range.")
@@ -257,13 +272,16 @@ def qualify(run,report,rest):
     # at the real final pose, without energizing to return to an exact coordinate.
     tail=[r for r in rest if 0<=drive_range.delta(rest[-1]["tick"],r["tick"])<=600_000]
     report["handoff"]=drive_range.released_launch(tail,travel=(run.lo,run.hi),reserve=budget)
+    positions=[checked_output(run,row,budget) for row in tail]
     registers=guard.read(0,66)
     stopped=int.from_bytes(registers[56:58],"little")
     rotor_pose=motor_position(rest[-1])
+    measured=(encoder_health.endpoint(rest,"output_raw")-run.output_zero)%4096
     if (len(registers)!=66 or registers[33] or registers[40] or registers[65] or
-            abs(stopped-encoder_health.endpoint(rest,"native"))>1 or
+            abs(stopped-measured)>1 or
             min(stopped-run.lo,run.hi-stopped,rotor_pose-run.lo,run.hi-rotor_pose)<budget):
         raise ValueError("Servo release, native pose or travel reserve changed after the encoder check.")
     report["handoff"].update(motor_tick=rest[-1]["motor_tick"],motor_phase=rest[-1]["motor_raw"],
-                             native_readback=stopped,motor_output_counts=rotor_pose,torque=0)
+                             native_readback=stopped,canonical_output_counts=[min(positions),max(positions)],
+                             motor_output_counts=rotor_pose,torque=0)
     encoder_health.assess_moves(report,endpoints,directions)

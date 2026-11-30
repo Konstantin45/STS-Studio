@@ -40,7 +40,7 @@ class DirectCheck(unittest.TestCase):
 
     def test_sparse_released_start_is_measured_again_before_arm(self):
         first,fresh,errors=self.sparse_start()
-        run=SimpleNamespace(lo=1697,hi=1761,metrics={})
+        run=SimpleNamespace(lo=1697,hi=1761,metrics={},output_zero=86)
         detail={}
         with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive:
             self.assertIs(direct.released_start(run,first,1,8,errors,detail,"encoder-check"),fresh)
@@ -53,6 +53,14 @@ class DirectCheck(unittest.TestCase):
             self.assertIs(direct.released_start(run,fresh,1,8,errors,{},"encoder-check"),fresh)
             passive.assert_not_called()
 
+        # Reacquisition gets another native anchor. Both independent raw
+        # windows still cover exactly 1815/1816 in the persistent frame.
+        for rows,offset in ((first,-1),(fresh,1)):
+            for i,row in enumerate(rows):
+                row.update(output_raw=1815+i%2,native=1729+offset+i%2)
+        with patch.object(direct.encoder_health,"rest_frames",return_value=fresh):
+            self.assertIs(direct.released_start(run,first,1,8,errors,{},"encoder-check"),fresh)
+
     def test_first_gap_cannot_hide_a_fault_or_bypass_the_fresh_window(self):
         for period,changes in (("first",dict(applied_pwm=10)),("first",dict(motor_errors=3)),
                                ("first",dict(native=1698)),("first",dict(output_sample_count=22)),
@@ -62,7 +70,7 @@ class DirectCheck(unittest.TestCase):
             with self.subTest(period=period,changes=changes):
                 first,fresh,errors=self.sparse_start()
                 (first if period=="first" else fresh)[-1].update(changes)
-                run=SimpleNamespace(lo=1697,hi=1761,metrics={})
+                run=SimpleNamespace(lo=1697,hi=1761,metrics={},output_zero=86)
                 with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive,self.assertRaises(ValueError):
                     direct.released_start(run,first,1,8,errors,{},"check")
                 self.assertEqual(passive.call_count,int(period=="fresh"))
@@ -127,7 +135,7 @@ class DirectCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"opposite"):
             direct.powered_response(zero,dict(early,output_tick=on+5),1,40,evidence,sensors,1)
 
-    def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None):
+    def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None,adjacent=None,low=968):
         now=2_000_000
         pwm_tick=1
         seq=0
@@ -135,12 +143,21 @@ class DirectCheck(unittest.TestCase):
         rotor=7500
         baseline={"motor_errors":0,"output_errors":0}
         report=dict(sensors={k:dict(name=k,state="ok") for k in ("motor","output")},baseline_errors=baseline)
-        run=SimpleNamespace(cap=120,center=1000,lo=968,hi=1032,metrics={"encoder_health":report},
+        output_zero=3095 if adjacent else 84  # Native 1000 is raw 4095 on the jitter fixture.
+        frame_offset=-1 if adjacent else 0
+        run=SimpleNamespace(cap=120,center=1000,lo=low,hi=1032,metrics={"encoder_health":report},output_zero=output_zero,
                             progress=lambda *a:None)
         def row(t,pwm=0):
-            return dict(tick=t,motor_tick=t-2,output_tick=t-5,rotor=rotor,motor_raw=rotor%16384,native=position,
-                        output_raw=(position+84)%4096,pwm_tick=pwm_tick,pwm_seq=seq,applied_pwm=pwm,**baseline)
+            toggle=int(adjacent is not None and (t//30_000)%adjacent==0)
+            measured=position+toggle
+            return dict(tick=t,motor_tick=t-2,output_tick=t-5,rotor=rotor,motor_raw=rotor%16384,native=measured+frame_offset,
+                        output_raw=(measured+output_zero)%4096,pwm_tick=pwm_tick,pwm_seq=seq,applied_pwm=pwm,**baseline)
         rest=[row(now-2_100_000+i*30000) for i in range(71)]
+        if adjacent:
+            self.assertEqual({r["output_raw"] for r in rest},{4095,0})
+            for axis in ("motor","output"):
+                report["sensors"][axis]=direct.encoder_health.stationary(rest,axis)
+                self.assertEqual(report["sensors"][axis]["state"],"ok")
         g=SimpleNamespace(run=run,token=123,seq=1,errors=baseline)
         def sample(*args):
             nonlocal now
@@ -148,11 +165,15 @@ class DirectCheck(unittest.TestCase):
             return row(now)
         def read(addr,n):
             if addr==40:return bytes(1)
-            r=bytearray(n);struct.pack_into("<H",r,56,position+drift);return r
+            r=bytearray(n);struct.pack_into("<H",r,56,position+drift+int(adjacent is not None));return r
         g.read,g.sample=read,sample
         def pulse(run,duty,sign,width,label,*,before,observe):
-            nonlocal now,seq,pwm_tick,position,rotor
-            zero=row(now);g.origin=position;before(g,zero)
+            nonlocal now,seq,pwm_tick,position,rotor,frame_offset
+            # Native register and raw angle at ARM may capture opposite sides of
+            # the same one-count boundary. The new lease gets its own frame.
+            if adjacent:
+                frame_offset=-frame_offset
+            zero=row(now);g.origin=position+int(frame_offset>0);before(g,zero)
             initial_position,initial_rotor=position,rotor
             seq+=1;pwm_tick=now+6000;deadline=now+300000
             steps=2 if duty==40 else 4
@@ -177,6 +198,32 @@ class DirectCheck(unittest.TestCase):
         self.assertEqual(r["handoff"]["native_readback"],998)
         self.assertTrue(all(x["released_stop"]["window_ms"]>=150 for x in r["pulses"]))
         with self.assertRaisesRegex(ValueError,"native pose"):self.run_synthetic(drift=3)
+
+    def test_adjacent_raw_codes_across_zero_through_released_starts_and_reversals(self):
+        for interval in (2,9):
+            with self.subTest(one_in=interval):
+                report=self.run_synthetic(adjacent=interval)
+                self.assertEqual(report["sensors"]["output"]["stationary_span_counts"],1)
+                self.assertEqual(report["sensors"]["motor"]["stationary_span_counts"],0)
+                self.assertEqual({m["direction"] for m in report["moves"]},{-1,1})
+                for pulse in report["pulses"]:
+                    proof=pulse["released_stop"]
+                    self.assertEqual((proof["motor_span"],proof["output_span"]),(0,1))
+                    self.assertGreaterEqual(proof["window_ms"],150)
+                with self.assertRaisesRegex(ValueError,"travel|reserve"):
+                    self.run_synthetic(adjacent=interval,low=993)
+                self.assertTrue(all("applied_pwm" not in p for p in self.last_report["pulses"]))
+                with self.assertRaisesRegex(ValueError,"enough retained travel"):
+                    self.run_synthetic(adjacent=interval,motor_sign=0,output_scale=0)
+                self.assertFalse(self.last_report["moves"])
+
+    def test_adjacent_raw_code_across_physical_travel_boundary_is_rejected(self):
+        limits=SimpleNamespace(lo=0,hi=16,output_zero=128)
+        self.assertEqual(direct.checked_output(limits,dict(native=0,output_raw=128)),0)
+        with self.assertRaisesRegex(ValueError,"disagrees"):
+            direct.checked_output(limits,dict(native=0,output_raw=127))
+        with self.assertRaisesRegex(ValueError,"travel"):
+            direct.checked_output(limits,dict(native=16,output_raw=145))
 
     def test_opposite_motor_stuck_output_and_total_excess_do_not_pass(self):
         with self.assertRaisesRegex(ValueError,"opposite"):self.run_synthetic(motor_sign=-1)
