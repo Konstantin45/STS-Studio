@@ -1229,7 +1229,7 @@ const CalibrationGuide = (() => {
     el('guided-sequence-options').hidden=!available || !sameUnit || Boolean(tracker?.active);
     el('guided-filter-label').hidden=!device?.as5600_diagnostics;
     el('guided-full-turn-label').hidden=!outputMap || afterOutput;
-    el('wizard-setup').hidden=!stage || Boolean(tracker?.active);
+    el('wizard-setup').hidden=!loadStage || !device?.loaded_output_sweep || Boolean(tracker?.active);
     if (tracker?.active) {
       text('wizard-run-reason','');
       el('wizard-run-reason').hidden=true;
