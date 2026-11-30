@@ -200,7 +200,7 @@ def carry_encoder_epoch(run,setup):
 def save_encoder_epoch(run,setup):
     health=run.metrics.get("encoder_health",{})
     if health.get("state")=="ok" and health.get("method")=="timed_direct_pwm":
-        run.metrics["direct_encoder_epoch"]=dict(errors=health["baseline_errors"].copy(),generation=setup["generation"],
+        run.metrics["direct_encoder_epoch"]=dict(run_id=run.id,uid=run.uid,errors=health["baseline_errors"].copy(),generation=setup["generation"],
             crc32=setup["base_crc32"],recovery_tx=run.metrics.get("post_flash_encoders",{}).get("tx"))
 
 

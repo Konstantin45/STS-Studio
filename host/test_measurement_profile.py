@@ -24,7 +24,7 @@ class MeasurementConditions(unittest.TestCase):
         self.port=object()
         self.uid='01'*12
         self.session=SimpleNamespace(lock=threading.RLock(),serial=self.port,selected=1,closed=threading.Event())
-        self.run=SimpleNamespace(session=self.session,start_port=self.port,node=1,uid=self.uid,tx=None,
+        self.run=SimpleNamespace(session=self.session,start_port=self.port,id="test-run",node=1,uid=self.uid,tx=None,
             stop=threading.Event(),metrics={},active=dict(generation=7,payload_hex=self.base.hex()),lo=45,hi=55,cap=100)
         self.enterContext(patch.object(measurement.profiles,'_identity',return_value=(bytes.fromhex(self.uid),{})))
         self.enterContext(patch.object(measurement.profiles,'_status',side_effect=self.status))
