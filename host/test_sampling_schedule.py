@@ -28,6 +28,15 @@ class SamplingScheduleTests(unittest.TestCase):
         return guard
 
     def test_blocked_status_formatter_does_not_block_a5_owner(self):
+        self.check_blocked_formatter(flow.wizard_evidence,"individual","state")
+
+    def test_blocked_trace_formatter_does_not_block_sample_or_a5_owner(self):
+        self.check_blocked_formatter(Trace,"view","state")
+
+    def test_blocked_csv_export_does_not_block_sample_or_a5_owner(self):
+        self.check_blocked_formatter(Trace,"csv","export")
+
+    def check_blocked_formatter(self,target,attribute,command):
         session=studio.Session()
         self.addCleanup(session.close)
         run=flow.Run(session,{},1,"unit","returns","bare",32)
@@ -37,6 +46,9 @@ class SamplingScheduleTests(unittest.TestCase):
         acknowledged=threading.Event()
         failures=[]
         guard=Motion(run,io.StringIO())
+        run.lo,run.hi=0,100
+        guard.origin=guard.raw_origin=20
+        guard.archive_deferred=True
         guard.check=Mock()
         guard.seq=1
         reply=struct.pack("<3sBIHBBIIHHIHH",b"SM\1",0,guard.token,1,2,0,
@@ -49,15 +61,17 @@ class SamplingScheduleTests(unittest.TestCase):
             guard.guard_io=dict(host_write_start_ns=1,host_read_end_ns=2)
             return reply
         def status():
-            try:session.run("state",{"compact":True})
+            try:session.run(command,{"compact":True})
             except BaseException as error:failures.append(error)
         def renew():
             try:
+                guard.sample("leg",25,49)
                 guard._command(struct.pack("<BIH",4,guard.token,guard.seq),2)
                 acknowledged.set()
             except BaseException as error:failures.append(error)
-        with patch.object(flow.wizard_evidence,"individual",side_effect=format_status),patch.object(
-                guard,"_exchange_guard",side_effect=exchange):
+        with patch.object(target,attribute,side_effect=format_status),patch.object(
+                guard,"_exchange_guard",side_effect=exchange),patch(
+                "calibration_motion.device.read_calibration_snapshot",return_value=snapshot()):
             display=threading.Thread(target=status)
             display.start()
             try:
@@ -75,6 +89,65 @@ class SamplingScheduleTests(unittest.TestCase):
                 finish_formatting.set()
                 display.join(2)
         self.assertFalse(failures,failures)
+        self.assertEqual(len(guard.sample_rows),1)
+
+    def test_contended_publication_drops_only_ui_point_and_preserves_all_measurements(self):
+        stream=io.StringIO()
+        guard=self.guard(stream)
+        guard.archive_deferred=True
+        held=threading.Event()
+        release=threading.Event()
+        recorded=threading.Event()
+        failures=[]
+        def reader():
+            with guard.session.lock:
+                held.set()
+                release.wait(2)
+        def sample():
+            try:
+                guard.record(snapshot(),"leg",25,49)
+                guard.record(snapshot(66_000),"leg",25,49)
+                recorded.set()
+            except BaseException as error:failures.append(error)
+        display=threading.Thread(target=reader)
+        owner=threading.Thread(target=sample)
+        display.start()
+        try:
+            self.assertTrue(held.wait(1))
+            owner.start()
+            self.assertTrue(recorded.wait(1),"UI publication waited for the reader")
+            self.assertEqual(guard.session.trace.count,0)
+            guard.run.plot_sample.assert_not_called()
+            self.assertTrue(all(t["publish_skipped"] and t["publish_lock_acquired_ns"] is None
+                                for t in guard.sample_timings))
+            self.assertEqual(guard.last_good_sample["tick"],66_000)
+        finally:
+            release.set()
+            owner.join(2)
+            display.join(2)
+        self.assertFalse(failures,failures)
+        guard.record(snapshot(72_000),"leg",25,49)
+        self.assertEqual(guard.session.trace.count,1)
+        guard.run.plot_sample.assert_called_once()
+        self.assertFalse(guard.sample_timings[-1]["publish_skipped"])
+        # Every raw timestamp remains in the complete archive, even when two
+        # UI points were skipped. Nothing is interpolated or backdated.
+        self.assertEqual([row[3] for row in guard.sample_rows],[60_000,66_000,72_000])
+        guard.flush_samples()
+        self.assertEqual([line.split(",")[3] for line in stream.getvalue().splitlines()],
+                         ["60000","66000","72000"])
+
+    def test_trace_snapshot_remains_consistent_after_source_append(self):
+        trace=Trace(2)
+        trace.append((60_000,59_990,100,59_980,20),output_zero=10)
+        detached=trace.snapshot()
+        before=detached.view()
+        archived=detached.csv()
+        for tick in (66_000,72_000):
+            trace.append((tick,tick-10,200,tick-20,21),output_zero=10)
+        self.assertEqual(detached.view(),before)
+        self.assertEqual(detached.csv(),archived)
+        self.assertEqual(trace.count,3)
 
     def test_active_samples_survive_error_without_touching_disk_before_release(self):
         active=[True]

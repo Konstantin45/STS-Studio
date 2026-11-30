@@ -253,7 +253,8 @@ class Session:
                 analysis["deferred"] = True
             if live and args.get("compact"):
                 run = {k:v for k,v in run.items() if k!="metrics"}
-            return dict(
+            trace = self.trace.snapshot()
+            result = dict(
                 source=self.source,
                 routed_moves=True,
                 actual_output_turns=self.actual_output_turns(),
@@ -275,9 +276,12 @@ class Session:
                 maintenance=self.maintenance,
                 analysis=analysis,
                 calibration=run,
-                trace=self.trace.view(0 if live and args.get("compact") else 2048,
-                                      last_seconds=30 if args.get("chart_window") else None),
             )
+        # Chart reduction may examine every retained sample. It must not hold
+        # the same lock used to renew an active device command.
+        result["trace"] = trace.view(0 if live and args.get("compact") else 2048,
+                                     last_seconds=30 if args.get("chart_window") else None)
+        return result
 
     def run(self, command, args):
         if command == "state":
@@ -300,6 +304,10 @@ class Session:
                 uid = self.devices.get(node, {}).get("uid")
             return {"runs": list_runs(session_file().parent/"calibrations", node, uid,
                                       include_stage_results=True)}
+        if command == "export":
+            with self.lock:
+                trace = self.trace.snapshot()
+            return {"csv": trace.csv()}
         with self.lock:
             flow = calibration()
             if command == "view":
@@ -310,8 +318,6 @@ class Session:
                     raise ValueError("Choose a workspace view.")
                 self.view = name
                 return {"view": name}
-            if command == "export":
-                return {"csv": self.trace.csv()}
             if command == "archive_open":
                 import calibration_replay
                 if flow and flow.busy(self):

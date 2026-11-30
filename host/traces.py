@@ -3,6 +3,7 @@
 import csv
 import io
 import math
+from copy import copy
 from collections import deque
 from uuid import uuid4
 from device import MASK, TICK_HZ
@@ -102,6 +103,14 @@ class Trace:
         self.output_zeros.append(output_zero)
         self.raw.append(row)
         self.points.append(point)
+
+    def snapshot(self):
+        """Detach retained samples under their owner's lock; format after release."""
+        result = copy(self)
+        result.raw = self.raw.copy()
+        result.points = self.points.copy()
+        result.output_zeros = self.output_zeros.copy()
+        return result
 
     def view(self, maximum=2048, last_seconds=None):
         framed = bool(self.points) and self.known_zeros == len(self.points)

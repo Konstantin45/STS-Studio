@@ -569,15 +569,23 @@ class Motion:
             raise ValueError(f"{issue} Measured {native}, canonical {canonical}, local reference {relative}, "
                              f"guard [{self.run.lo}, {self.run.hi}], device tick {tick}.")
         publish_requested=perf_counter_ns()
-        with self.session.lock:
-            publish_acquired=perf_counter_ns()
-            self.session.trace.append(row, output_zero=self.run.output_zero if common else (self.raw_origin-self.origin) % 4096)
-            self.session.details=errors
-            self.run.plot_sample(label,row,native,goal,pwm)
+        publish_acquired=None
+        # The complete measurement and its checks above belong to this lease.
+        # UI publication is optional: waiting for a reader here can consume a
+        # PWM command's remaining deadline before the next renewal is sent.
+        if self.session.lock.acquire(blocking=False):
+            try:
+                publish_acquired=perf_counter_ns()
+                self.session.trace.append(row, output_zero=self.run.output_zero if common else (self.raw_origin-self.origin) % 4096)
+                self.session.details=errors
+                self.run.plot_sample(label,row,native,goal,pwm)
+            finally:
+                self.session.lock.release()
         self.sample_timings.append(dict(segment=label,tick=tick,host_sample_start_ns=sample_start,
             **(self.read_lock_timing or {}),host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
             host_buffered_ns=buffered,publish_lock_requested_ns=publish_requested,
-            publish_lock_acquired_ns=publish_acquired,host_sample_end_ns=perf_counter_ns()))
+            publish_lock_acquired_ns=publish_acquired,publish_skipped=publish_acquired is None,
+            host_sample_end_ns=perf_counter_ns()))
         return rec
 
     def move(self, goal, speed, label, observe=None, *, settling_extension_s=0, output_comparison_distance=None,
