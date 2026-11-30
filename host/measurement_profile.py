@@ -213,8 +213,8 @@ def carry_encoder_epoch(run,setup):
             raise ValueError("The saved profile changed without a verified filter-only transaction after encoder qualification.")
         checked=commit.get("encoder_recovery")
         if checked is None:
-            from encoder_health import rest_frames,stationary
-            rows=rest_frames(run,"pwm-prepare-after-filter-commit",.4)
+            from encoder_health import fresh_rest_frames,stationary
+            rows=fresh_rest_frames(run,"pwm-prepare-after-filter-commit",.4)
             if (not rows or any(r["applied_pwm"] for r in rows)
                     or len({(r["pwm_tick"],r["pwm_seq"]) for r in rows})!=1):
                 raise ValueError("The encoder recovery after the filter commit requires continuously released drive.")

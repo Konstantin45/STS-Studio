@@ -55,8 +55,9 @@ def stationary_window(run,label,detail,noise,previous=None,*,arrival=None):
         ev=dict(motor_span=max(motor)-min(motor),output_span=max(raw)-min(raw),motor_limit=noise,band=band,
                 moving=state[26],pending=state[24],start_tick=rows[0]["tick"],end_tick=rows[-1]["tick"])
         observations.append(ev)
+        ev['acquisition']=checks
         for axis in checks:
-            if checks[axis]["state"]=="fault":
+            if checks[axis]["state"]=="fault" and checks[axis].get('issue')!='stale_samples':
                 raise ValueError(checks[axis]["reason"])
             ticks=[r[axis+"_tick"] for r in rows]
             ev[axis+"_ms"]=drive_range.delta(ticks[-1],ticks[0])/6000

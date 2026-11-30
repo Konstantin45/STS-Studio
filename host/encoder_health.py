@@ -56,16 +56,18 @@ def stationary(frames, axis):
     distinct = len(set(ticks))
     duration = (ticks[-1] - ticks[0]) & device.MASK
     span = max(deltas) - min(deltas)
-    state, reason, action = "ok", "Acquisition advanced without new errors.", ""
-    if max(ages) > 60_000 or distinct < 2 or any(difference(b, a, 2**32) < 0 for a, b in zip(ticks, ticks[1:])):
-        state, reason, action = "fault", "Acquisition clock is stale or restarted.", "Check sensor power and I²C wiring."
+    state, reason, action, issue = "ok", "Acquisition advanced without new errors.", "", None
+    if any(age >= 2**31 for age in ages) or any(difference(b, a, 2**32) < 0 for a, b in zip(ticks, ticks[1:])):
+        state, reason, action, issue = "fault", "Acquisition clock restarted or disagrees with device time.", "Check sensor acquisition before motion.", "clock_restart"
     elif any(a != b for a, b in zip(errors, errors[1:])):
-        state, reason, action = "fault", "Acquisition error counter changed.", "Check the sensor connection and repeat."
+        state, reason, action, issue = "fault", "Acquisition error counter changed.", "Check the sensor connection and repeat.", "counter_changed"
+    elif max(ages) > 60_000 or distinct < 2:
+        state, reason, action, issue = "fault", "The observation includes stale encoder samples.", "Wait for a complete fresh observation while torque is released.", "stale_samples"
     elif distinct < 12 or duration < device.TICK_HZ * .28:
         state, reason, action = "inconclusive", "Too few independent stationary observations.", "Repeat with an idle serial link."
     elif span > (24 if motor else 2):
         state, reason, action = "warning", "The released shaft moved or its reading varied at rest.", "Check for vibration and magnet alignment."
-    return dict(name=name, state=state, reason=reason, action=action, stationary_span_counts=span,
+    return dict(name=name, state=state, reason=reason, action=action, issue=issue, stationary_span_counts=span,
                 stationary_samples=distinct, errors_delta=(errors[-1]-errors[0]) & device.MASK,
                 max_age_ms=round(max(ages) * 1000 / device.TICK_HZ, 3), stationary_ms=round(duration/6000, 2))
 
@@ -202,8 +204,31 @@ def new_report(run):
     return report
 
 
+def fresh_rest_frames(run, label, seconds):
+    """Replace a stale released observation with a whole new window, without commands."""
+    previous=None
+    attempts=run.metrics.setdefault('released_freshness',{}).setdefault(label,[])
+    for attempt in range(1,10):
+        frames=rest_frames(run,label if attempt==1 else f'{label}-fresh-{attempt}',seconds)
+        if not frames:
+            raise ValueError('No released encoder observations.')
+        if previous is not None:
+            from encoder_positioning import same_release
+            same_release(previous,frames)
+        checks={axis:stationary(frames,axis) for axis in ('motor','output')}
+        attempts.append(dict(start_tick=frames[0]['tick'],end_tick=frames[-1]['tick'],checks=checks))
+        if (any(c['state']=='fault' and c.get('issue')!='stale_samples' for c in checks.values()) or
+                not any(c.get('issue')=='stale_samples' for c in checks.values())):
+            return frames
+        if previous is None:
+            from encoder_positioning import same_release
+            same_release(frames[0],frames)
+        previous=frames[-1]
+    return frames  # The caller rejects persistent staleness using the recorded checks.
+
+
 def checked_rest(run, report, label="encoder-health-rest", recovery=None):
-    frames = rest_frames(run, label, .4)
+    frames = fresh_rest_frames(run, label, .4)
     for axis in report["sensors"]:
         sensor=report["sensors"][axis]=stationary(frames,axis)
         key=axis+"_errors"

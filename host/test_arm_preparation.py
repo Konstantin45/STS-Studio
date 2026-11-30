@@ -77,6 +77,40 @@ class ReleasedArmPreparation(unittest.TestCase):
         self.assertEqual(evidence['state'],'prepared')
         self.assertGreater(evidence['last_released_snapshot']['motor_tick'],self.event['device_tick'])
 
+    def test_actual_be404_uses_real_stationary_wait_after_stale_first_window(self):
+        import json
+        from pathlib import Path
+        import encoder_health
+        import released_condition
+        from test_released_freshness import fresh_after
+        data=json.loads((Path(__file__).parent/'testdata/released_be404_stale_start.json').read_text())
+        self.first=data['first_snapshot']
+        self.event=data['refusal']
+        self.guard.token=self.event['expected_token']
+        self.exc=motion.ArmUnhealthy('unhealthy',self.event)
+        self.status=bytes.fromhex(data['released_status_hex'])
+        self.run.arm=lambda:self.guard
+        self.run.output_zero=85
+        ordinary=self.read
+        def read(address,size):
+            if (address,size)==(40,27):
+                regs=bytearray(27);regs[15]=1
+                return bytes(regs)
+            return ordinary(address,size)
+        self.guard.read.side_effect=read
+        fresh=fresh_after(data['rows'][-1])
+        with patch.object(prep,'stationary_window',released_condition.stationary_window), \
+             patch.object(encoder_health,'rest_frames',side_effect=[data['rows'],fresh]) as record, \
+             patch.object(released_condition.drive_range,'confirm_quiet_frame',
+                          return_value=dict(register_native=2047,canonical=[2048])):
+            result=prep.reprepare(self.guard,self.exc)
+        self.assertEqual(result['state'],'prepared')
+        self.assertEqual(record.call_count,2)
+        self.assertEqual(result['rest_windows'][0]['acquisition']['motor']['issue'],'stale_samples')
+        self.assertTrue(result['rest_windows'][1]['verified'])
+        self.assertEqual(result['last_released_snapshot'],fresh[-1])
+        self.assertEqual(self.order,['preview'])
+
     def test_persistent_staleness_or_restarted_device_clock_never_retries_arm(self):
         self.last['motor_tick']=999_000
         with self.assertRaises(ValueError): prep.reprepare(self.guard,self.exc)
