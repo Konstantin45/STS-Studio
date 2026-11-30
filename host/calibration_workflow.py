@@ -29,7 +29,7 @@ import measurement_profile
 from guided_calibration import Guide, PRECISION_STAGES, planned_steps, validate_request, working_arc
 import wizard_evidence
 import calibration_step_control as step_control
-from guided_calibration import stage_failure
+from guided_calibration import record_recovery, stage_failure
 
 COMMANDS=("calibrate","calibration_status","calibration_stop","calibrate_load_confirm","calibrate_step",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns","fixed_output")
@@ -37,6 +37,16 @@ TRACKING_STAGES=("controller","rotor",*PRECISION_STAGES)
 
 class ReturnSampleGap(ValueError):
     """A gap in the acquired waveform prevents scoring this return pair."""
+
+
+def _add_guided_evidence(view,metrics,*,archived):
+    """Keep the wizard status and the physical outcome available if a chart cannot be built."""
+    try:
+        view["steps"]=wizard_evidence.attach(view["steps"],metrics,archived=archived,expand_legacy=False)
+    except (TypeError,ValueError,KeyError,IndexError,ArithmeticError) as exc:
+        view["display_warning"]=f"Some measurement details could not be displayed ({type(exc).__name__}: {exc})."
+        if view["display_warning"] not in view.get("message",""):
+            view["message"]=(view.get("message","")+" "+view["display_warning"]).strip()
 
 
 def status(session):
@@ -47,7 +57,7 @@ def status(session):
         result=run.view.copy()
         if run.guide:
             result.update(run.guide.snapshot())
-            result["steps"]=wizard_evidence.attach(result["steps"],run.metrics,archived=result["state"]!="running",expand_legacy=False)
+            _add_guided_evidence(result,run.metrics,archived=result["state"]!="running")
             if result.get("waiting_operator") or result.get("waiting_step"):
                 result["remaining_s"]=None
         else:
@@ -400,14 +410,18 @@ class Run:
             if domain is None:
                 raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
             recording=0
+            retry_reasons=[]
             for attempt in (1, 2):
                 try:
                     for positioning in range(2):
                         recording+=1
                         try:
                             with self.arm() as guard:
-                                return guard.excitation(level,signs,f"{label}-attempt-{recording}",
-                                                        dwell_ms=dwell_ms,launch_interval=domain)
+                                series=f"{label}-attempt-{recording}"
+                                rows=guard.excitation(level,signs,series,dwell_ms=dwell_ms,launch_interval=domain)
+                            for reason in retry_reasons:
+                                record_recovery(self.metrics,"drive",reason,f"{series} completed from a verified released start.")
+                            return rows
                         except (InsufficientPulseRoom,drive_range.LaunchPositionMiss) as exc:
                             self.metrics.setdefault("off_center_pwm_starts",[]).append(
                                 dict(series=label,origin=guard.origin,reason=str(exc)))
@@ -425,12 +439,14 @@ class Run:
                 except drive_range.UnsettledStart as exc:
                     if attempt==2:
                         raise
+                    retry_reasons.append(str(exc))
                     self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
                 except PulseExpired:
                     # The guard has confirmed torque-off. Restart this level as a separate recording.
                     self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
                     if attempt == 2:
                         raise PulseExpired(f"PWM {level} expired twice. Motor released. Check the host connection before retrying.")
+                    retry_reasons.append(f"The PWM lease expired during {label}. The incomplete recording was discarded.")
                     self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording",retry=True)
 
     def drive(self):
@@ -1072,6 +1088,7 @@ class Run:
         self.complete_trial()
 
     def recorded_returns(self, label, reverse, preview, *, endpoints_only=False):
+        retry_reasons=[]
         for attempt in range(1,4):
             self.check()
             recording=label if attempt==1 else f"{label}-attempt-{attempt}"
@@ -1086,6 +1103,7 @@ class Run:
                 result=self.returns(recording,reverse,endpoints_only=endpoints_only)
             except (ReturnSampleGap,PositionLeaseExpired) as exc:
                 self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=str(exc)))
+                retry_reasons.append(str(exc))
                 if attempt==3:
                     raise
                 if isinstance(exc,PositionLeaseExpired):
@@ -1094,6 +1112,9 @@ class Run:
                     self.recenter()
             else:
                 self.metrics.setdefault("accepted_return_recordings",{})[label]=recording
+                stage=getattr(self,"comparison_stage","") or "returns"
+                for reason in retry_reasons:
+                    record_recovery(self.metrics,stage,reason,f"Recorded both approaches again in {recording}.")
                 return result
             finally:
                 self.expected_profile=None
@@ -1369,8 +1390,9 @@ class Run:
                 if self.guide:
                     self.guide.close(state,message)
                     self.view.update(self.guide.snapshot())
-                    self.view["steps"]=wizard_evidence.attach(self.view["steps"],self.metrics,archived=True,expand_legacy=False)
                 self.view.update(state=state,message=message,phase="finished",metrics=self.metrics)
+                if self.guide:
+                    _add_guided_evidence(self.view,self.metrics,archived=True)
                 if state=="completed" or (state=="rejected" and not self.guide):
                     self.view["progress"]=1.
                 if self.directory.is_dir():

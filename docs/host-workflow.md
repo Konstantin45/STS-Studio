@@ -22,6 +22,10 @@ Use a stable device list at the left, the selected task in the center and live r
 
 ## Calibration and plots
 
+At rest, an AS5600 can alternate between two neighboring codes. One code spans 0.08789°. Studio accepts that span when both encoders have fresh timestamps and the motor is quiet. The raw readings stay in the trace.
+
+If a gap leaves too little evidence, the wizard can record a fresh stationary window or repeat the affected pulse or return pair. A warning on a completed step identifies the discarded observation and the replacement that passed. A measured miss stays in the comparison. Repeated gaps, changes in encoder health and exhausted travel are reported with the affected stage.
+
 During a run, show target and output angle, motor angle referred to the output through the configured ratio, velocity and applied PWM. Keep raw motor angle available with its own units. Use device sample timestamps on the time axis. Mark missing samples, clock restarts and gaps. Align asynchronous encoder samples only within the method's valid time window. Graphs may be decimated for display while the recording retains all valid samples. Cross-device sample alignment additionally requires a common time reference or a measured clock relationship.
 
 Each stage presents its own evidence. Motor identification shows measured and predicted speed. Rotor compensation shows phase, direction, correction and residual. Output calibration shows coverage, interpolated regions and independent verification. Return tests show both approach directions. Mounted tuning records joint pose and load configuration separately from the bare-servo baseline. For an optical motor sensor, show the raw A/B signals and their calibration. For a digital angle sensor, show angle and health.

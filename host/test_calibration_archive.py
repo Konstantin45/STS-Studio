@@ -15,6 +15,19 @@ from calibration_replay import execute
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_unavailable_chart_does_not_overwrite_the_physical_verdict(self):
+        from unittest.mock import patch
+        from calibration_workflow import _add_guided_evidence
+        view=dict(state="rejected",message="The working range was not confirmed.",
+                  steps=[dict(id="range",state="rejected")])
+        with patch("wizard_evidence.attach",side_effect=TypeError("missing range")):
+            for _ in range(2):
+                _add_guided_evidence(view,{},archived=True)
+        self.assertEqual(view["steps"],[dict(id="range",state="rejected")])
+        self.assertEqual(view["state"],"rejected")
+        self.assertEqual(view["message"].count(view["display_warning"]),1)
+        self.assertIn("working range",view["message"])
+
     def test_motor_fit_and_independent_validation_have_distinct_outcomes(self):
         from wizard_tasks import observations
         rejected = dict(status="rejected", qualified_for_control=False, reason="Speed prediction missed its target.")

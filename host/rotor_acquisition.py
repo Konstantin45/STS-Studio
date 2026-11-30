@@ -11,6 +11,7 @@ import profile_transactions as profiles
 from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_selected_windows
 from calibration_motion import EndpointNotSettled
 from bare_sweep import BareSweep
+from guided_calibration import record_recovery
 
 SWEEP_SPEEDS = (24, 32, 40, 24)
 REFERENCE_SPEEDS = (6, 8, 10, 6)
@@ -401,6 +402,8 @@ def _acquire(run, old):
         record["gain_trial"] = evidence
         # Run a fresh set of eight. Any second miss or cleanup failure propagates.
         passes = _attempt(run, old, capture, record, "rotor-trial", conf, endpoint)
+        record_recovery(run.metrics,"rotor",exc,
+                        "Recorded all eight rotor sweeps again with the independently qualified trial gains.")
     record["fit_recording_prefix"] = record["attempts"][-1]["prefix"]
     from rotor_turns import finish
     finish(run)

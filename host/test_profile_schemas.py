@@ -201,6 +201,9 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(run.returns.call_args_list[1].args, ('pair-attempt-2', True))
         self.assertEqual(run.metrics['accepted_return_recordings'], {'pair':'pair-attempt-2'})
         self.assertEqual(run.metrics['discarded_returns'][0]['recording'], 'pair')
+        warning,=run.metrics['measurement_retries']['returns']
+        self.assertEqual(warning['reason'],'58 ms')
+        self.assertIn('pair-attempt-2',warning['recovery'])
         run.returns.side_effect = ValueError('Servo fault')
         with self.assertRaisesRegex(ValueError, 'Servo fault'):
             flow.Run.recorded_returns(run, 'bad', False, False)

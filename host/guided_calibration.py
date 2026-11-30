@@ -3,6 +3,12 @@ import time
 
 PRECISION_STAGES=("observer","trajectory_feedforward","backlash")
 
+
+def record_recovery(metrics, stage, reason, recovery):
+    """Record a discarded observation only after its replacement passed."""
+    metrics.setdefault("measurement_retries", {}).setdefault(stage, []).append(
+        dict(reason=str(reason), recovery=recovery))
+
 # Approximate wall times from the 1 Mbps bench, including the optional map comparison.
 STAGES = {
     "preflight": ("Preflight", "Verify servo and travel limits", 2,
@@ -268,6 +274,7 @@ class Guide:
         self.stage_start = time.monotonic()
         self.fraction = 0.0
         self.steps[key]["state"] = "running"
+        self.steps[key].pop("warnings", None)
 
     def update(self, phase, step, total):
         fraction = step / total if total else 0.
@@ -344,6 +351,9 @@ class Guide:
                     self.steps[stage].update(state="retained" if decision["state"]=="retained" else "verified",
                                              detail=decision["reason"])
         self.steps[key].update(state=state, detail=detail,fraction=1.,retry=False)
+        warnings = metrics.get("measurement_retries", {}).get(key)
+        if warnings and state not in ("skipped","rejected","inconclusive"):
+            self.steps[key]["warnings"] = list(warnings)
         self.fraction = 1.0
 
     def close(self, state, message):

@@ -183,6 +183,7 @@ def _collect_revolutions(run, *, motor_reference=False):
                     if motor_reference:
                         from bare_sweep import BareSweep
                         lease = BareSweep(run,run.stream)
+                        lease.stage = "output_map"
                     else:
                         lease = run.arm()
                     with lease as guard:

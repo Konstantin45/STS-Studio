@@ -6,10 +6,11 @@ import time
 import device
 from calibration_motion import Motion
 from drive_range import delta, start_noise_limit
+from guided_calibration import record_recovery
 from loaded_output_sweep import LoadedOutputSweep, MOTOR_TICKS_PER_OUTPUT_COUNT
 
 
-def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_limit=2, initial=(), observe=None):
+def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_limit=2, initial=(), observe=None, stage="encoders"):
     status=guard.release_receipt if pulse_status is None else pulse_status
     reason=1 if pulse_status is None else 2
     if (not status or len(status)!=32 or status[:4]!=b"SM\1\0" or struct.unpack_from("<IH",status,4)!=(guard.token,guard.seq)
@@ -80,6 +81,10 @@ def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_lim
             if guard.read(40,1)!=b"\0":
                 raise ValueError("Torque was enabled during the bare-shaft stop check.")
             proof["stop_to_rest_ms"]=elapsed/6000
+            if proof["rest_window_restarts"]:
+                record_recovery(guard.run.metrics,stage,
+                    f"{label}: the largest encoder sample gap after release was {proof['max_sample_gap_ms']:.1f} ms (limit 15 ms).",
+                    f"A fresh {duration/6000:.0f} ms window confirmed both shafts at rest with torque off.")
             return tail
     raise ValueError("Both released shafts did not demonstrate 150 ms of rest within one second.")
 
@@ -89,6 +94,7 @@ class BareSweep(LoadedOutputSweep):
     position_status_size = 33
     next_start = None
     record_rotor = False
+    stage = "rotor"
 
     def __enter__(self):
         if self.run.fixture!="bare":
@@ -162,7 +168,7 @@ class BareSweep(LoadedOutputSweep):
         return True
 
     def _released_rest(self):
-        tail=verify_released_rest(self,self.endpoint,self.leg)
+        tail=verify_released_rest(self,self.endpoint,self.leg,stage=self.stage)
         if self.next_start is not None:
             lo,hi=self.next_start
             native=self.read(56,2)

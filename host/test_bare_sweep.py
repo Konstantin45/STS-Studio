@@ -88,6 +88,7 @@ class BareSweepTests(unittest.TestCase):
             clock[0]+=.008
             index=round(clock[0]/.008)
             t=stop+int(clock[0]*6_000_000)+(400000 if case=="late" else 0)
+            if case=="gap" and index>8: t+=96_000
             if case=="device_deadline" and index>3: t+=5_700_000
             native=1673+int(index%2==0)
             rotor=185511+min(index*25,175)
@@ -112,6 +113,16 @@ class BareSweepTests(unittest.TestCase):
         saved=json.loads((self.directory/"sweep-endpoints.jsonl").read_text())
         self.assertEqual(saved,self.guard.endpoint)
         self.assertEqual(self.guard.sample.call_args.args,("rotor-1-1-release","",0))
+
+    def test_two_adjacent_codes_are_quiet_and_only_a_replaced_gap_needs_a_warning(self):
+        self.run_release()
+        self.assertNotIn("measurement_retries",self.guard.run.metrics)
+        self.guard.stage="output_map"
+        self.run_release("gap")
+        warnings=self.guard.run.metrics["measurement_retries"]
+        self.assertEqual(list(warnings),["output_map"])
+        self.assertIn("24.0 ms",warnings["output_map"][0]["reason"])
+        self.assertEqual(self.guard.endpoint["released_stop"]["output_span"],1)
 
     def test_released_native_and_raw_must_still_be_in_the_next_start_area(self):
         self.guard.next_start=(1672,1674)
