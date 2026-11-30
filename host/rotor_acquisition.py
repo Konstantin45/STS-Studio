@@ -59,7 +59,9 @@ def measurement_gains(run, capture, record):
             raise ValueError("The motor-only acquisition gains exceed the qualified controller ranges.")
         capture[2:5]=bytes(gains)
     source=run.metrics.get("prerequisite_source",{})
-    record.update(gain_source="Held-out motor model, temporary acquisition settings",
+    record.update(gain_source=("Held-out motor model, temporary acquisition settings" if proposed else
+                               "Installed gains verified against the held-out motor model"),
+                  gain_reason=tuning.get("reason",""),
                   model_source_run=source.get("model_run_id") or source.get("run_id") or
                                    run.metrics.get("resumed_drive",{}).get("source_run") or run.id,
                   motor_period_s=periods[0],output_period_s=periods[1],model_pwm=model["qualified_pwm"],
