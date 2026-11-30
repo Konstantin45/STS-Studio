@@ -188,20 +188,6 @@ def _corroborate(run,folder,result,rows,confirmed,sensor):
         confirmed[row["id"]]=(folder,metrics)
 
 
-def _match_confirmations(folder,metrics,confirmed):
-    """A positive retest can corroborate the original chain, never substitute a new fit."""
-    if "range" in confirmed:
-        newer=confirmed["range"][1]["drive_range"]
-        if newer["working_pwm"]!=metrics.get("drive_range",{}).get("working_pwm"):
-            raise ValueError("The working PWM interval changed in the repeated range test.")
-    if "drive" in confirmed:
-        before=_read_record(folder,"motor-model.json")
-        later=_read_record(confirmed["drive"][0],"motor-model.json")
-        inputs=("continuous_a","continuous_b","emf","friction","curve","qualified_pwm")
-        if any(before[key]!=later[key] for key in inputs):
-            raise ValueError("The repeated motor model has different coefficients or operating limits; its controller needs qualification.")
-
-
 def _refit_model(run,folder):
     import drive_resume
     import drive_range
@@ -246,9 +232,17 @@ def _saved_model(run,folders,sensor):
         _corroborate(run,folder,result,measured,confirmation,sensor)
         if "drive" in {s["id"] for s in measured}:
             latest_range=confirmation.get("range")
-            if latest_range and latest_range[1]["drive_range"]["working_pwm"]!=metrics["drive_range"]["working_pwm"]:
-                raise ValueError("The newer measured PWM range differs from the model. Run Motor model again.")
             model,periods=_refit_model(run,folder)
+            domain=model["qualified_pwm"]
+            current=latest_range[1]["drive_range"]["working_pwm"] if latest_range else metrics["drive_range"]["working_pwm"]
+            operating=[max(domain[0],current[0]),min(domain[1],current[1])]
+            if operating[0]>=operating[1]:
+                raise ValueError("The accepted PWM range and motor model have no shared duty interval. Record Motor model in the current range.")
+            model=dict(model,operating_pwm=operating)
+            range_source=(metrics.get("prerequisite_source",{}).get("stage_sources",{}).get("range") or folder.name)
+            run.metrics["model_operating_domain"]=dict(model_run_id=folder.name,
+                range_run_id=latest_range[0].name if latest_range else range_source,
+                qualified_pwm=list(domain),working_pwm=list(current),operating_pwm=operating)
             return folder,model,periods
     raise ValueError("No completed, independently validated motor model is available. Run Motor model with the shaft free.")
 
@@ -590,17 +584,21 @@ def require_prerequisites(run):
                 reject(f"{STAGES[key][0]} did not pass in the most recent matching commissioning run.")
         if ordered!=required:
             reject("Earlier stages were not verified in commissioning order.")
-        try:
-            _match_confirmations(folder,metrics,confirmed)
-        except read_error as exc:
-            reject(str(exc))
-        run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=original_required,output_sensor_configuration=conf)
+        # New calculations consume independently accepted newer measurements;
+        # matching a historical numerical value is not an acceptance criterion.
+        run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=original_required,output_sensor_configuration=conf,
+            stage_sources={key:confirmed[key][0].name if key in confirmed else folder.name for key in original_required})
+        if "drive" in confirmed:
+            run.metrics["prerequisite_source"]["model_run_id"]=confirmed["drive"][0].name
         if imported:
             source,run.drive_model,run.drive_periods=imported
             stage_sources={k:source.name if k in ("range","drive") else folder.name for k in original_required}
             model_evidence=_read_record(source,"result.json")["metrics"].get("prerequisite_source",{}).get("stage_sources",{})
             if "range" in stage_sources and "range" in model_evidence:
                 stage_sources["range"]=model_evidence["range"]
+            operating=run.metrics.get("model_operating_domain",{})
+            if "range" in stage_sources and operating.get("range_run_id"):
+                stage_sources["range"]=operating["range_run_id"]
             run.metrics["prerequisite_source"].update(model_run_id=source.name,stage_sources=stage_sources)
         if encoder_parent:
             run.metrics["prerequisite_source"]["stage_sources"]["encoders"]=encoder_parent.name

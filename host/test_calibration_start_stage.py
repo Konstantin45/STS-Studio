@@ -300,7 +300,7 @@ class SelectedStageTests(unittest.TestCase):
         separate=self.launch(test_stage="drive",request_id="measure-motor")
         self.assertEqual(self.finish_run(separate)["state"],"completed")
         self.calls.clear()
-        model=dict(qualified_for_control=True)
+        model=dict(qualified_for_control=True,qualified_pwm=[45,60])
         with patch.object(flow.step_control,"_refit_model",return_value=(model,(.0005,.001))) as replay:
             end=self.finish_run(self.launch(start_stage="controller",full_turn_output=True))
         self.assertEqual(replay.call_args.args[1],separate.directory.resolve())
@@ -340,12 +340,19 @@ class SelectedStageTests(unittest.TestCase):
             if probe["level"]==45:probe["level"]=55
         flow._save(measured.directory/"drive-range.json",current)
         flow._save(measured.directory/"result.json",record)
-        # An old plant must not silently acquire new operating limits.
-        with patch.object(flow.step_control,"_refit_model") as replay:
-            blocked=self.finish_run(self.launch(test_stage="controller",request_id="old-model-new-range"))
-        self.assertEqual(blocked["state"],"rejected")
-        self.assertIn("newer measured PWM range differs",blocked["message"])
-        replay.assert_not_called()
+        # Keep the original qualified model domain and consume its intersection
+        # with the newer accepted range; no invented extrapolation is needed.
+        model=dict(qualified_for_control=True,qualified_pwm=[45,60])
+        with patch.object(flow.step_control,"_refit_model",return_value=(model,(.0005,.001))) as replay:
+            reused=self.finish_run(self.launch(test_stage="controller",request_id="old-model-new-range"))
+        self.assertEqual(reused["state"],"completed",reused["message"])
+        replay.assert_called_once()
+        self.assertEqual(reused["metrics"]["model_operating_domain"]["operating_pwm"],[55,60])
+        self.assertEqual(model["qualified_pwm"],[45,60])
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(model,qualified_pwm=[30,40]),(.0005,.001))):
+            outside=self.finish_run(self.launch(test_stage="controller",request_id="no-model-domain"))
+        self.assertEqual(outside["state"],"rejected")
+        self.assertIn("no shared duty interval",outside["message"])
         self.calls.clear()
         def record_new(run,levels,longs,source):
             self.calls.append("drive")
@@ -359,6 +366,19 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(self.calls,["preflight","drive","controller","rotor","returns","verify"])
         sources=ended["metrics"]["prerequisite_source"]["stage_sources"]
         self.assertEqual(sources,{"encoders":baseline.name,"output_filter":baseline.name,"range":measured.id})
+
+    def test_new_calculation_uses_latest_accepted_model_receipt_without_old_coefficient_equality(self):
+        baseline=self.complete_baseline()
+        fresh=self.launch(test_stage="drive",request_id="updated-model")
+        self.assertEqual(self.finish_run(fresh)["state"],"completed")
+        flow._save(baseline/"motor-model.json",dict(continuous_a=100,qualified_pwm=[45,60]))
+        flow._save(fresh.directory/"motor-model.json",dict(continuous_a=130,qualified_pwm=[45,60]))
+        ended=self.finish_run(self.launch(start_stage="rotor",request_id="consume-updated-model"))
+        self.assertEqual(ended["state"],"completed",ended["message"])
+        receipt=ended["metrics"]["prerequisite_source"]
+        self.assertEqual(receipt["model_run_id"],fresh.id)
+        self.assertEqual(receipt["stage_sources"]["drive"],fresh.id)
+        self.assertEqual(receipt["stage_sources"]["encoders"],baseline.name)
 
     def test_local_model_preserves_other_compatible_stage_results_with_details(self):
         source=self.complete_baseline()
@@ -443,7 +463,7 @@ class SelectedStageTests(unittest.TestCase):
             self.assertEqual(end["state"],"completed",end["message"])
             recordings[key]=run.id
         self.calls.clear()
-        with patch.object(flow.step_control,"_refit_model",return_value=({"qualified_for_control":True},(.0005,.001))):
+        with patch.object(flow.step_control,"_refit_model",return_value=({"qualified_for_control":True,"qualified_pwm":[45,60]},(.0005,.001))):
             end=self.finish_run(self.launch(test_stage="controller",request_id="gains"))
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","controller","verify"])
@@ -472,7 +492,7 @@ class SelectedStageTests(unittest.TestCase):
 
     def test_standalone_gains_uses_saved_fit_without_silent_motor_pulses(self):
         origin=self.complete_baseline()
-        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True),(.0005,.001))):
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True,qualified_pwm=[45,60]),(.0005,.001))):
             end=self.finish_run(self.launch(test_stage="controller"))
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","controller","verify"])
@@ -500,7 +520,7 @@ class SelectedStageTests(unittest.TestCase):
                 sensor_conf=lambda:self.sensor_conf,gui_stage=lambda key:None)
         current=run()
         self.assertTrue(flow.step_control._source(current,folder)[1])
-        with patch.object(flow.step_control,"_refit_model",return_value=({"qualified_for_control":True},(.0005,.001))) as refit:
+        with patch.object(flow.step_control,"_refit_model",return_value=({"qualified_for_control":True,"qualified_pwm":[45,60]},(.0005,.001))) as refit:
             flow.step_control.require_prerequisites(current)
             self.assertEqual(current.metrics["prerequisite_source"]["model_run_id"],folder.name)
             refit.assert_called_once()
@@ -549,7 +569,7 @@ class SelectedStageTests(unittest.TestCase):
             return SimpleNamespace(uid=UID,node=1,args={"test_stage":"controller"},guide=flow.Guide(None,test_stage="controller"),
                 directory=folder.parent/("0"*32),metrics={"commissioning_basis":self.basis},active=active,
                 sensor_conf=lambda:4,gui_stage=lambda key:None)
-        with patch.object(flow.step_control,"_saved_model",return_value=(folder,{"qualified_for_control":True},(.0005,.001))):
+        with patch.object(flow.step_control,"_saved_model",return_value=(folder,{"qualified_for_control":True,"qualified_pwm":[45,60]},(.0005,.001))):
             current=run()
             flow.step_control.require_prerequisites(current)
             self.assertEqual(current.metrics["prerequisite_source"]["stage_sources"]["encoders"],encoder.id)
@@ -812,7 +832,7 @@ class SelectedStageTests(unittest.TestCase):
         self.bad_coverage=True
         self.finish_run(self.launch(test_stage="rotor",request_id="rotor-fail"))
         self.bad_coverage=False
-        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True),(.0005,.001))):
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True,qualified_pwm=[45,60]),(.0005,.001))):
             self.calls.clear()
             end=self.finish_run(self.launch(test_stage="controller",request_id="independent-gains"))
         self.assertEqual(end["state"],"completed",end["message"])
@@ -826,7 +846,7 @@ class SelectedStageTests(unittest.TestCase):
         passed=self.launch(test_stage="encoders",request_id="confirmed-sensors")
         self.finish_run(passed)
         self.calls.clear()
-        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True),(.0005,.001))):
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True,qualified_pwm=[45,60]),(.0005,.001))):
             end=self.finish_run(self.launch(test_stage="controller",request_id="try-gains"))
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(end["metrics"]["prerequisite_source"]["confirming_runs"]["encoders"],passed.id)
