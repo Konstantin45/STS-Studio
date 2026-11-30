@@ -9,6 +9,7 @@ import device
 import profile_transactions as profiles
 from calibration import output_map
 from calibration._servoproject import SystemIdentificationObject
+from calibration.controller import model_operating_pwm
 
 
 def corrected_native(payload, row, output_zero):
@@ -72,10 +73,13 @@ def _drive_profile(model, payload):
     lower, upper = model['qualified_pwm']
     levels = sorted(r['level'] for r in model['validation'])
     if (len(levels) < 4 or len(set(levels)) != len(levels) or [levels[0], levels[-1]] != [lower, upper]
-            or not 0 <= lower < upper <= 250 or upper > payload[5]*10
+            or not 0 <= lower < upper <= 250
             or any(r['samples'] < 32 or not 0 <= r['model_rmse'] < r['sign_mean_rmse']
                    for r in model['validation'])):
         raise ValueError("The recorded drive range or its held-out errors are insufficient.")
+    lower,upper=model_operating_pwm(model)
+    if upper>payload[5]*10:
+        raise ValueError("The current drive interval exceeds the profile's PWM limit.")
     a, b, emf = (model[k] for k in ('continuous_a','continuous_b','emf'))
     damping=model.get('transient_fit',{}).get('damping_fit',{})
     if damping.get('moving_coast_qualified') is False:
@@ -90,8 +94,9 @@ def _drive_profile(model, payload):
         v, u = (np.asarray(row[k], dtype=float) for k in ('observed','applied_pwm'))
         if (v.ndim != 1 or v.shape != u.shape or not np.all(np.isfinite(v)) or not np.all(np.isfinite(u))):
             raise ValueError("Held-out shaft speeds and duty samples must be aligned.")
-        forward.extend(v[(v>0)&(u>0)])
-        reverse.extend(-v[(v<0)&(u<0)])
+        in_domain=(np.abs(u)>=lower)&(np.abs(u)<=upper)
+        forward.extend(v[(v>0)&(u>0)&in_domain])
+        reverse.extend(-v[(v<0)&(u<0)&in_domain])
     if min(len(forward),len(reverse)) < 12:
         raise ValueError("Both driven directions need independent speed coverage.")
     speed = min(4095, int(min(np.percentile(forward,95), np.percentile(reverse,95))))
@@ -148,6 +153,7 @@ def drive_candidate(run, model, payload):
         return payload
     report.update(state='candidate',reason='Quantized drive model is ready for matched return tests.',
                   qualified_pwm=[candidate[422],candidate[417]], speed_limit=int.from_bytes(candidate[420:422],'little'),
+                  model_qualified_pwm=list(model['qualified_pwm']),operating_pwm=model_operating_pwm(model),
                   slope_factors=list(slope_factors(candidate)))
     return candidate
 

@@ -46,7 +46,7 @@ def measurement_gains(run, capture, record):
     model=getattr(run,"drive_model",None)
     if not model or model.get("qualified_for_control") is not True or model.get("status")!="fitted":
         raise ValueError("Rotor measurement requires the independently verified motor model for this servo.")
-    from calibration.controller import GAIN_NAMES
+    from calibration.controller import GAIN_NAMES, model_operating_pwm
     periods=run.sample_periods()
     tuning=run.tune_candidate(capture,periods=periods)
     proposed=tuning.get("candidate_gains") if tuning.get("state")=="proposed" else None
@@ -65,6 +65,7 @@ def measurement_gains(run, capture, record):
                   model_source_run=source.get("model_run_id") or source.get("run_id") or
                                    run.metrics.get("resumed_drive",{}).get("source_run") or run.id,
                   motor_period_s=periods[0],output_period_s=periods[1],model_pwm=model["qualified_pwm"],
+                  model_operating_pwm=model_operating_pwm(model),
                   acquisition_pole=pole,acquisition_gains=list(capture[2:5]))
 
 

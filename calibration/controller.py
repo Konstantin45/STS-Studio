@@ -10,6 +10,18 @@ from .drive import validation_bands
 GAIN_NAMES = ("position_gain", "velocity_kp", "velocity_ki")
 
 
+def model_operating_pwm(model):
+    """Use a current operating subset without rewriting the measured model domain."""
+    qualified=model["qualified_pwm"]
+    operating=model.get("operating_pwm",qualified)
+    if (not isinstance(qualified,(list,tuple)) or not isinstance(operating,(list,tuple))
+            or len(qualified)!=2 or len(operating)!=2
+            or any(type(value) is not int for value in (*qualified,*operating))
+            or not 0<qualified[0]<=operating[0]<operating[1]<=qualified[1]<=1000):
+        raise ValueError("The current PWM interval is not a nonempty subset of the measured motor domain.")
+    return list(operating)
+
+
 def _worst_pole(a, b, dt, alpha, gains, command_slope=1., velocity_slope=0.):
     """ZOH motor, sampled velocity filter and PI with integral updated before PWM."""
     kp, p, i = gains
@@ -41,6 +53,11 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
         report["reason"] = reason
         return report
 
+    try:
+        operating=model_operating_pwm(model)
+    except ValueError as exc:
+        return retain(str(exc))
+    report["operating_pwm"]=operating
     if payload[1] != 1:
         return retain("Gain tuning requires Dual feedback to be selected.")
     if not (motor_period_s is not None and .00035 <= motor_period_s <= .00075 and
@@ -67,7 +84,7 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
 
     # Recover the same signed linearization used by the upstream motor simulator.
     linear = SystemIdentificationObject.getPwmLinearizer(model["curve"])
-    low, high = model["qualified_pwm"]
+    low, high = operating
     if low <= 0 or high <= low or high > 1000:
         return retain("The identified duty range is invalid for this board.")
     duties = np.arange(low, high + 1)

@@ -1044,8 +1044,11 @@ class Run:
                     raise ReturnSampleGap(str(exc)) from exc
                 levels=(getattr(self,"drive_model",None) or {}).get("qualified_pwm")
                 if levels:
+                    from calibration.controller import model_operating_pwm
+                    qualified=levels
+                    levels=model_operating_pwm(self.drive_model)
                     observed=[abs(s["applied_pwm"]) for s in rows]
-                    endpoint["model_pwm_samples"]=dict(interval=list(levels),total=len(rows),
+                    endpoint["model_pwm_samples"]=dict(interval=list(levels),model_qualified_pwm=list(qualified),total=len(rows),
                         below=sum(u<levels[0] for u in observed),inside=sum(levels[0]<=u<=levels[1] for u in observed),
                         above=sum(u>levels[1] for u in observed))
             if endpoints_only:
