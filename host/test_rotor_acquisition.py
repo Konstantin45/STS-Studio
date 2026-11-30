@@ -279,6 +279,33 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertNotIn("measurement_retries",self.run.metrics)
         self.convert.assert_not_called()
 
+    def test_six_independent_legs_may_be_recaptured_but_a_seventh_stops_the_series(self):
+        self.setup_run()
+        missing={f"rotor-{sweep}-{n}" for sweep in ("1","1-repeat") for n in (1,2,3,4)}
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            if label in missing:
+                raise capture.RotorMonitoringGap(dict(tick=1000),dict(tick=551000,native=500,rotor=3000),550000)
+            return [dict(label=label)]
+        def quiet(guard,point,label,*,stage):
+            point["released_stop"]=dict(window_ms=180)
+            return [dict(tick=1600000,native=500,output_raw=500)]
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(
+                capture,"verify_released_rest",side_effect=quiet),self.assertRaises(capture.RotorMonitoringGap):
+            capture.acquire(self.run,self.payload)
+        retries=self.run.metrics["rotor_acquisition"]["attempts"][0]["leg_recaptures"]
+        self.assertEqual(len({r["recording"] for r in retries if r["state"]=="captured"}),6)
+        self.assertEqual(self.arm_count,13)
+        self.assertEqual((self.live,self.tx),(self.payload,None))
+
+    def test_widely_spaced_known_low_pwm_still_needs_three_real_samples_per_half_window(self):
+        watch=capture.SweepDriveWatch(120,{})
+        row=dict(native=2095,pwm_tick=0,pwm_seq=4,applied_pwm=18)
+        with self.assertRaisesRegex(capture.RotorMonitoringGap,"three measured"):
+            for tick in (6000,486000,966000,1446000):
+                watch.observe(dict(row,tick=tick))
+        self.assertIn("three measured",watch.proof["gap"]["window_issue"])
+
     def test_native_floor_detected_from_device_clock_in_both_directions(self):
         for sign in (-1,1):
             for actual in (6,50):

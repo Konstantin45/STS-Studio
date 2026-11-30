@@ -11,15 +11,15 @@ import device
 import measurement_profile
 import profile_transactions as profiles
 from calibration.analysis import ROTOR_MIN_SAMPLES, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SCHEDULE, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_phase_counts, rotor_selected_windows
-from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S
+from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S, ReturnSampleGap
 from bare_sweep import BareSweep, verify_released_rest
 from guided_calibration import record_recovery
 
 SWEEP_SPEEDS = (24, 32, 40, 24)
 REFERENCE_SPEEDS = (6, 8, 10, 6)
 END_MARGIN = 6
-MAX_LEG_RECAPTURES = 2
-MAX_POSITION_RETRIES = 2
+MAX_RECOVERIES_PER_SERIES = 6
+MAX_RETRIES_PER_MOVE = 2
 
 
 def automatic_paths(native_limits):
@@ -65,11 +65,13 @@ def measurement_gains(run, capture, record):
 
 
 class RotorMonitoringGap(ValueError):
-    def __init__(self,previous,current,gap):
-        super().__init__(f"Rotor drive monitoring lost PWM coverage for {gap/6000:.3f} ms. "
+    def __init__(self,previous,current,gap,*,window_issue=None):
+        super().__init__(window_issue or f"Rotor drive monitoring lost PWM coverage for {gap/6000:.3f} ms. "
                          "Intervals over 30 ms require a fully observed low-effort PWM history and at most 90 ms.")
         self.current=current
         self.proof=dict(previous_tick=previous["tick"],current_tick=current["tick"],gap_ms=gap/6000)
+        if window_issue:
+            self.proof["window_issue"]=window_issue
         if previous.get("host_read_end_ns") and current.get("host_read_start_ns") and current.get("host_read_end_ns"):
             self.proof.update(before_request_ms=(current["host_read_start_ns"]-previous["host_read_end_ns"])/1e6,
                               read_ms=(current["host_read_end_ns"]-current["host_read_start_ns"])/1e6)
@@ -102,13 +104,21 @@ class SweepDriveWatch:
                 self.proof["resolved_intervals"]=self.proof.get("resolved_intervals",0)+1
                 self.proof["max_resolved_interval_ms"]=max(self.proof.get("max_resolved_interval_ms",0),gap/6000)
         self.rows.append(row)
-        while ((tick-self.rows[0]["tick"])&device.MASK)>1_380_000:
+        # Keep the genuine acquisition bracketing the beginning of the 200 ms
+        # monitor. Sparse but monotone delivery must still trigger a coverage check.
+        while len(self.rows)>1 and ((tick-self.rows[1]["tick"])&device.MASK)>=1_200_000:
             self.rows.pop(0)
         if ((tick-self.rows[0]["tick"])&device.MASK)<1_200_000:
             return
         if self.last_check is not None and ((tick-self.last_check)&device.MASK)<600_000:
             return
-        effort=terminal_effort(self.rows,self.limit,row["native"])
+        try:
+            effort=terminal_effort(self.rows,self.limit,row["native"])
+        except ReturnSampleGap as exc:
+            previous=self.rows[-2]
+            incomplete=RotorMonitoringGap(previous,row,(tick-previous["tick"])&device.MASK,window_issue=str(exc))
+            self.proof["gap"]=incomplete.proof
+            raise incomplete from exc
         self.last_check=tick
         self.proof["checked_windows"]+=1
         if effort["state"]=="hunting" or all(2*w["at_limit"]>=w["samples"] for w in effort["windows"]):
@@ -435,6 +445,7 @@ def _confirm_sensor_continuity(run, endpoint):
 
 def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
     attempt = dict(prefix=prefix, gains=list(capture[2:5]),capture_flags=capture[7],rotor_percent=capture[6],
+                   recapture_limits=dict(per_series=MAX_RECOVERIES_PER_SERIES, per_move=MAX_RETRIES_PER_MOVE),
                    capture_crc32=zlib.crc32(capture), verified_segments=0)
     record["attempts"].append(attempt)
     try:
@@ -497,7 +508,7 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                         event["state"]="released_in_area"
                         record_recovery(run.metrics,"rotor",gap,f"Both released shafts settled inside the start area for {label}.")
                         return
-                    if sum(r.get("state")=="retry_started" for r in repairs)>=MAX_POSITION_RETRIES:
+                    if extra>=MAX_RETRIES_PER_MOVE or sum(r.get("state")=="retry_started" for r in repairs)>=MAX_RECOVERIES_PER_SERIES:
                         event["state"]="outside_start_area"
                         raise
                     event["state"]="retry_started"
@@ -528,13 +539,14 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                 leg=f"{label}-{n+1}"
                 replacement=None
                 options={}
+                replacements=0
                 while True:
                     try:
                         part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,leg_index=n,**options)
                     except RotorMonitoringGap as gap:
                         interrupted=record["reference"][leg]
                         retries=attempt.setdefault("leg_recaptures",[])
-                        if (len(retries)>=MAX_LEG_RECAPTURES or "released_stop" not in gap.proof
+                        if (len(retries)>=MAX_RECOVERIES_PER_SERIES or replacements>=MAX_RETRIES_PER_MOVE or "released_stop" not in gap.proof
                                 or interrupted["state"]!="incomplete"):
                             raise
                         run.check()
@@ -544,11 +556,11 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                         if previous_errors is not None and error_counts!=previous_errors:
                             raise ValueError("Encoder errors changed during an interrupted rotor leg.") from gap
                         previous_errors=error_counts
-                        number=2 if replacement else 1
+                        replacements+=1
                         start=replacement["start"] if replacement else interrupted["origin"]
                         if replacement:
                             replacement["state"]="interrupted"
-                        physical=leg+("-recapture" if number==1 else "-recapture-2")
+                        physical=leg+("-recapture" if replacements==1 else "-recapture-2")
                         replacement=dict(leg=leg,start=start,recording=physical,interrupted_recording=interrupted.get("recording",leg),
                                          state="incomplete",reason=str(gap),evidence=gap.proof)
                         retries.append(replacement)
@@ -557,8 +569,8 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                         if max(run.lo,start-margin)<=low<=high<=min(run.hi,start+margin):
                             replacement["positioning"]="already_in_start_area"
                         else:
-                            position(start,leg+("-reposition" if number==1 else "-reposition-2"),speed,reverse)
-                        options=dict(retry_start=start,recapture_number=number)
+                            position(start,leg+("-reposition" if replacements==1 else "-reposition-2"),speed,reverse)
+                        options=dict(retry_start=start,recapture_number=replacements)
                         continue
                     if replacement:
                         if errors!=previous_errors:

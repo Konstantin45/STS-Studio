@@ -113,7 +113,9 @@ def verified_series(result, experiment, active, parts):
     labels = [f"{sweep}-{leg}" for _,_,sweep in sweep_labels(acquisition,prefix) for leg in (1,2,3,4)]
     recordings={}
     recaptures=attempts[0].get("leg_recaptures",[])
-    if len(recaptures)>2 or any(r.get("leg") not in labels for r in recaptures):
+    limits=attempts[0].get("recapture_limits")
+    if ((limits is not None and limits!={"per_series":6,"per_move":2})
+            or len(recaptures)>(6 if limits else 2) or any(r.get("leg") not in labels for r in recaptures)):
         raise ValueError("The rotor recapture budget or independent leg order is invalid.")
     parts=list(parts)
     part_labels=[label for label,_ in parts]
@@ -122,6 +124,8 @@ def verified_series(result, experiment, active, parts):
         recording=ref.get("recording",label)
         history=[r for r in recaptures if r["leg"]==label]
         previous=label
+        if len(history)>2:
+            raise ValueError("The rotor recapture budget for an individual leg was exceeded.")
         for number,event in enumerate(history,1):
             replacement=label+("-recapture" if number==1 else "-recapture-2")
             if (event.get("interrupted_recording",label)!=previous or event.get("recording")!=replacement
