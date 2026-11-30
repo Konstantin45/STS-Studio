@@ -169,6 +169,65 @@ class PrecisionCommissioningTests(unittest.TestCase):
             self.assertEqual(self.run.active['payload_hex'],self.base.hex())
             self.assertEqual(observations(self.run.metrics)['observer']['holdout'][0],'inconclusive')
 
+    def test_uncertain_feedforward_still_needs_free_fixture_settling_activity_and_physical_benefit(self):
+        from calibration.tests.test_feedforward_uncertainty import fixture,training
+        from calibration.feedforward import capture_uncertainty
+        from calibration_workflow import matched_rejection
+        from test_controller_tracking import leg
+        levels,recordings,clusters,evidence,parameters=fixture()
+        evidence['capture_uncertainty']=capture_uncertainty(clusters,levels,evidence['bands'],recordings,verified_motor_counters=True,training_recordings=training(recordings))
+        key='trajectory_feedforward'
+        report=dict(state='trial_only',reason='Independent whole captures are inconclusive.',parameters=parameters,validation=evidence)
+        self.run.metrics['precision_identification']=dict(uid=self.run.uid,run_id=self.run.id,
+            basis=self.run.metrics['commissioning_basis'],proposals={key:report})
+        self.run.fixture='mounted'
+        with patch.object(commissioning,'checkpoint') as checkpoint:
+            precision.qualify(self.run,key)
+            checkpoint.assert_not_called()
+        self.run.fixture='bare'
+        scopes=[]
+        healthy=False
+        improving=False
+        complete_activity=True
+        @contextmanager
+        def preview(run,payload,label):
+            scopes.append(payload)
+            yield
+        def record(label,*_):
+            candidate='candidate' in label
+            self.run.metrics.setdefault('accepted_return_recordings',{})[label]=label
+            self.run.metrics.setdefault('precision_activity',{})[label]=(12 if complete_activity else 4) if candidate else 0
+            duty=20 if improving and candidate else 30
+            pair={side:leg(side,effort=duty) for side in ('above','below')}
+            window=dict(samples=20,at_limit=0,reversals=0,minimum=duty,maximum=duty)
+            for endpoint in pair.values():
+                endpoint.update(settled=healthy,quiet_ms=180 if healthy else 70,
+                    terminal_effort={part:dict(state='clear',limit_pwm=120,windows=[window,window]) for part in ('departure','return')})
+            return pair
+        self.run.recorded_returns=record
+        def compare(run,stage,candidate):
+            pairs=precision.compare(run,stage,candidate)
+            reason=run.metrics[stage].get('trial_stop') or matched_rejection(run,pairs,stage)
+            if not run.metrics[stage]['activity_passed']: reason=reason or 'Both signed feedforward directions were not active.'
+            if not reason: run.active.update(payload_hex=candidate.hex(),generation=12)
+            run.metrics['commissioning']={stage:dict(accepted=not reason,reason=reason or 'Physical comparison improved.')}
+            return not reason
+        with patch.object(commissioning,'checkpoint',side_effect=compare),patch.object(precision.measurement_profile,'using',side_effect=preview):
+            precision.qualify(self.run,key)
+            self.assertEqual(scopes,[self.base])
+            self.assertEqual(self.run.metrics[key]['state'],'retained')
+            healthy=True
+            precision.qualify(self.run,key)
+            self.assertEqual(self.run.metrics[key]['state'],'retained')
+            self.assertEqual(self.run.active['payload_hex'],self.base.hex())
+            improving=True;complete_activity=False
+            precision.qualify(self.run,key)
+            self.assertEqual(self.run.metrics[key]['state'],'retained')
+            complete_activity=True
+            precision.qualify(self.run,key)
+            self.assertEqual(self.run.metrics[key]['state'],'verified',self.run.metrics[key]['reason'])
+            self.assertEqual(bytes.fromhex(self.run.active['payload_hex'])[7],33)
+
     def test_both_signed_loads_must_pass_separately(self):
         self.run.metrics['backlash']={}
         fixtures=[]

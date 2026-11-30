@@ -170,13 +170,16 @@ def qualify(run,key):
         report.update(_load_sources(run) if key=='backlash' else _drive_proposal(run,key))
         report['fit_reason']=report['reason']
         report['fit_state']=report['state']
-        if key=='observer' and report['fit_state']=='trial_only':
+        if key in ('observer','trajectory_feedforward') and report['fit_state']=='trial_only':
             if run.fixture!='bare':
-                report.update(state='retained',reason='A temporary observer comparison requires the free-shaft fixture.')
+                report.update(state='retained',reason='A temporary precision comparison requires the free-shaft fixture.')
                 return
-            from calibration.precision import supports_sparse_observer_trial
-            if not supports_sparse_observer_trial(report.get('validation',{}),report.get('parameters')):
-                report.update(state='retained',reason='No complete, counter-verified sparse motor recording supports a preview.')
+            if key=='observer':
+                from calibration.precision import supports_sparse_observer_trial as supported
+            else:
+                from calibration.feedforward import supports_feedforward_trial as supported
+            if not supported(report.get('validation',{}),report.get('parameters')):
+                report.update(state='retained',reason='The independent motor evidence does not support a temporary precision comparison.')
                 return
         elif report['state']!='proposed':
             report['state']='retained'
@@ -231,7 +234,7 @@ def _pairs(run,key,base,candidate,suffix):
                 flags=run.metrics['precision_activity'][source]
                 wanted=ACTIVITY[key] if payload[7]&FEATURE_BITS[key] else 0
                 activity[label]=dict(recording=source,flags=flags,required=wanted,passed=flags&ACTIVITY[key]==wanted)
-                if key=='observer' and run.metrics[key].get('fit_state')=='trial_only':
+                if key in ('observer','trajectory_feedforward') and run.metrics[key].get('fit_state')=='trial_only':
                     from controller_evidence import assess
                     pair=results[name][-1]
                     health=assess([pair],expected_pairs=1)

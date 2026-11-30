@@ -10,12 +10,12 @@ from .drive import _blocks
 from .kalman import process_noise, quantize_gain, stable_intervals, steady_gain
 
 
-def _segments(recordings):
+def _segments(recordings, *, capture_ids=None):
     """Keep original motor timestamps and all observed PWM edges. Split at missing evidence."""
     result = defaultdict(list)
     identities = set()
     for level, recorded in recordings.items():
-        for source in _blocks(recorded):
+        for capture,source in enumerate(_blocks(recorded)):
             if len(source) < 3:
                 continue
 
@@ -50,15 +50,17 @@ def _segments(recordings):
                 if np.any(np.diff(edges[change]) <= 0):
                     raise ValueError("Applied PWM edge times are not strictly ordered.")
                 result[int(level)].append((t[samples] / 6e6, x[samples], edges[change] / 6e6, u[change]))
+                if capture_ids is not None:
+                    capture_ids[int(level)].append(capture)
     return result, identities
 
 
-def _dynamics(segments, *, timed=False):
+def _dynamics(segments, *, timed=False,capture_ids=None):
     """Fit two real-time centered secants on a constant physical input plateau."""
     rows = []
     block = 0
     for level, parts in sorted(segments.items()):
-        for t, x, edges, pwm in parts:
+        for index,(t, x, edges, pwm) in enumerate(parts):
             block += 1
             for mid in range(1, len(t) - 1):
                 left = np.searchsorted(t, t[mid] - 0.012, side="right") - 1
@@ -73,7 +75,8 @@ def _dynamics(segments, *, timed=False):
                 v1 = (x[mid] - x[left]) / d1
                 v2 = (x[right] - x[mid]) / d2
                 row = (level, pwm[first], (v2 - v1) * 2 / (d1 + d2), (v1 * d2 + v2 * d1) / (d1 + d2))
-                rows.append(row + (block, t[mid]) if timed else row)
+                capture=capture_ids[level][index] if capture_ids is not None else block
+                rows.append(row + (capture, t[mid]) if timed else row)
     if not rows:
         raise ValueError("No resolved same-duty acceleration windows were recorded.")
     return np.array(rows)
@@ -407,12 +410,13 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
         ):
             raise ValueError("Both passes must cover the same qualified PWM range.")
         train, first = _segments(training)
-        test, second = _segments(validation)
+        captures=defaultdict(list)
+        test, second = _segments(validation,capture_ids=captures)
         if first & second:
             raise ValueError("The claimed independent passes reuse actual motor/PWM acquisitions.")
         timed = _dynamics(train, timed=True)
         train_rows = timed[:, :4]
-        test_rows = _dynamics(test)
+        test_rows = _dynamics(test,timed=True,capture_ids=captures)
         _check_directions(train_rows, levels)
         aq, bq = _fit_plant(train)
         a, b = aq / 16, bq / 16
@@ -482,10 +486,19 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
         static = float(np.dot(v, train_rows[:, 1]) / np.dot(v, v))
         cap = min(60, levels[-1])
         scores = defaultdict(list)
-        for level, u, acc, velocity in test_rows:
+        clusters=defaultdict(list)
+        continuous=defaultdict(list)
+        both_truncated=defaultdict(list)
+        for level, u, acc, velocity,capture,_ in test_rows:
+            raw=(acc+a*velocity)/b
             pred = float(np.clip(np.trunc((acc + a * velocity) / b), -cap, cap))
             baseline = float(np.clip(np.rint(static * velocity), -cap, cap))
-            scores[int(level), int(np.sign(u))].append((u - pred, u - baseline))
+            key=int(level),int(np.sign(u))
+            error=(u-pred,u-baseline)
+            scores[key].append(error)
+            clusters[(*key,int(capture))].append(error)
+            continuous[key].append((u-float(np.clip(raw,-cap,cap)),u-float(np.clip(static*velocity,-cap,cap))))
+            both_truncated[key].append((u-pred,u-float(np.clip(np.trunc(static*velocity),-cap,cap))))
         checks = _bands(scores, levels)
         forward = _retained(
             "The inverse-dynamics duty estimate did not improve every held-out band and direction."
@@ -495,13 +508,25 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
             bands=checks,
             existing_static_gain=static,
             feedforward_cap=cap,
+            fit_parameters=base,
+            model_qualified=True,model_validation=model["validation_method"],
+            duty_quantization=dict(candidate="truncate_toward_zero",baseline="nearest_integer",
+                note="Duty conversion uses firmware truncation; measured secants do not reconstruct the native planner.",
+                continuous_bands=_bands(continuous,levels),both_truncated_bands=_bands(both_truncated,levels)),
         )
+        from .feedforward import capture_uncertainty,supports_feedforward_trial
+        forward["validation"]["capture_uncertainty"]=capture_uncertainty(clusters,levels,checks,validation,
+            verified_motor_counters=verified_motor_counters,training_recordings=training)
         if all(r["candidate_rmse"] < r["baseline_rmse"] for r in checks):
             forward.update(
                 state="proposed",
                 reason="Inverse-dynamics PWM passed; compare the actual planner on matched movements.",
                 parameters=dict(base, feedforward_limit_pwm=cap),
             )
+        elif supports_feedforward_trial(forward["validation"],dict(base,feedforward_limit_pwm=cap)):
+            forward.update(state="trial_only",parameters=dict(base,feedforward_limit_pwm=cap),
+                reason="Whole-capture repeat variability leaves the non-improving bands inconclusive. "
+                       "Compare the frozen candidate on matched free-shaft movements before accepting it.")
         return dict(observer=observer, trajectory_feedforward=forward)
     except (KeyError, TypeError, IndexError, ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
         return {key: _retained(str(exc)) for key in ("observer", "trajectory_feedforward")}
