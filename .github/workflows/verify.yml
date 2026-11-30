@@ -17,6 +17,7 @@ jobs:
       - run: python -m pip install -r host/requirements.txt
       - run: python -m unittest discover -s host -p "test_*.py"
       - run: node --test host/tests/shaft_chart.test.cjs host/tests/overview_controls.test.cjs host/tests/calibration_guide.test.cjs host/tests/device_registers.test.cjs host/tests/connection_status.test.cjs host/tests/studio_render.test.cjs
+      - run: node --test host/tests/controller_settings.test.cjs
       - run: python -m unittest discover -s calibration/tests -p "test_*.py"
 
   firmware:
@@ -35,6 +36,7 @@ jobs:
       - run: python firmware/tests/test_planner_snapshot.py build/firmware
       - run: python firmware/tests/test_numeric_bounds.py build/firmware
       - run: python firmware/tests/test_baud_table.py build/firmware
+      - run: python firmware/tests/test_full_map_status.py build/firmware
       - run: python -m unittest discover -s host -p test_maintenance.py
         env:
           STS_STUDIO_TEST_ELF: build/firmware

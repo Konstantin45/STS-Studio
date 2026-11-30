@@ -59,7 +59,8 @@ const ControllerSettings = (() => {
     if (type==='dual' && r) rows=dual ? [
       ['Dual feedback',current ? 'Selected' : 'Available · not selected'],
       ['Rotor map',dual.map_percent ? (current ? 'Enabled' : 'Configured, inactive')+' · '+dual.map_percent+'%' : 'Off · 0%'],
-      ['Rotor map contribution',dual.map_pwm+' PWM'],
+      ['Rotor map contribution',dual.map_pwm_exact ? dual.map_pwm+' PWM' :
+        'Full range unavailable · legacy 8-bit value '+dual.legacy_map_pwm],
       ['Dual feedback fault',dual.fault ? 'Fault '+dual.fault : 'Clear'],
       ...Object.entries(gains).map(([key,label]) => [label+' · runtime / saved',
         dual[key]+' / '+(saved?.[key] ?? 'Unavailable')])

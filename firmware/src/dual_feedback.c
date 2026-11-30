@@ -21,7 +21,7 @@ static uint8_t map_percent,boot_percent;
 static uint32_t planner_at;
 static int planner_speed16, planner_fraction; /* Native goal's fractional position, Q16 counts. */
 static const int8_t *rotor_map;
-static int8_t map_pwm;
+static int16_t map_pwm;
 static uint8_t warm, fault, alarm_at_trip, have_output, regulating;
 static uint32_t motor_at, output_at, previous_control;
 static int32_t velocity16, velocity_remainder, target16, integral256, integral_remainder, candidate;
@@ -473,7 +473,7 @@ static int velocity_effort(int error16,uint32_t elapsed)
         if (planned<0 && v<=16) direction=-polarity;
         feedforward=polarity*rotor_effort(encoder_motor_angle(),direction);
     }
-    map_pwm=(int8_t)-feedforward;
+    map_pwm=-feedforward;
     if(features&2) {
         int speed_request=limit(reference_speed,4095);
         int gain=speed_request<0 ? options[3] : options[2];
@@ -525,7 +525,7 @@ int dual_precision_status(uint8_t *out,unsigned len)
 
 int dual_status(uint8_t *out, unsigned size)
 {
-    if (size!=32 && size!=36 && size!=40) return -1;
+    if (size!=32 && size!=36 && (size&~2u)!=40) return -1;
     memcpy(out,"DF\1",4);
     out[3]=alarm_at_trip;
     memcpy(out+4,config,5);
@@ -535,9 +535,10 @@ int dual_status(uint8_t *out, unsigned size)
     int32_t fields[]={velocity16,target16,candidate,*(int16_t *)(pwm_ctrl_arr+PWM_OUTPUT),integral256};
     memcpy(out+12,fields,sizeof fields);
     if (size>=36) {uint32_t error=encoder_output_error;memcpy(out+32,&error,4);}
-    if (size==40) {
+    if (size>=40) {
         out[36]=map_percent; out[37]=(uint8_t)map_pwm;
         out[38]=1; out[39]=boot_percent;
     }
+    if (size==42) memcpy(out+40,&map_pwm,2);
     return size;
 }

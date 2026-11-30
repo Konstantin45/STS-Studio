@@ -27,12 +27,16 @@ def read(session, node):
     if (len(identity) != 40 or identity[:4] != b"SC\x01\0" or identity[35] != node
             or identity[4:16].hex() != dev.get("uid")):
         raise ValueError("The servo UID changed. Scan the bus again.")
-    raw = read_registers(port, node, 0xa0, 40, allow_alarm_status=True)
-    if len(raw) != 40 or raw[:3] != b"DF\x01" or raw[4] > 1:
+    full_map = bool(identity[39] & 1)
+    size = 42 if full_map else 40
+    raw = read_registers(port, node, 0xa0, size, allow_alarm_status=True)
+    if len(raw) != size or raw[:3] != b"DF\x01" or raw[4] > 1:
         raise ValueError("Unsupported dual-feedback status.")
     result["dual"] = dict(mode=raw[4], position_gain=raw[5], velocity_kp=raw[6], velocity_ki=raw[7],
                           pwm_limit=10*raw[8], fault=raw[9], regulating=bool(raw[11]), map_percent=raw[36],
-                          map_pwm=int.from_bytes(raw[37:38], "little", signed=True))
+                          map_pwm=int.from_bytes(raw[40:42], "little", signed=True) if full_map else None,
+                          map_pwm_exact=full_map,
+                          legacy_map_pwm=int.from_bytes(raw[37:38], "little", signed=True))
     fresh = False
     if identity[23] & 2:
         profile = session.profile

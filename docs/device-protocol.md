@@ -17,6 +17,18 @@ An inventory scan is read-only. Use IDs 0–253 for unicast, reserve 254 for the
 
 ## Device identity and timing
 
+Capability descriptor 0xA2 byte 39 bit 0 advertises a 42-byte DF1 controller
+status read from 0xA0. Bytes 0–39 remain identical to the existing 40-byte
+response. Bytes 40–41 contain the full signed little-endian int16 rotor-map
+contribution in PWM units, before the final output/current cap. Legacy byte 37
+retains its low eight bits for compatibility and can wrap outside −128..127;
+it must not be presented as an exact full-range contribution. New hosts select
+42 bytes from the fresh, UID-checked capability descriptor. Old descriptors
+select the supported 40-byte response and label the map byte as legacy. A
+malformed response from an advertised extension remains an error. The new
+read is optional, performs no writes, and does not change profile formats or
+controller math.
+
 Keep the current 0xA0 controller interface and 0xA1 snapshots backward compatible. A 60-byte snapshot contains encoder angles, acquisition counters and acquisition times. Its 70-byte variant adds a PWM change counter, the signed output and the device tick for the observed timer change. Each timer tick is 1/6 MHz on the inspected image. The 32-bit timer wraps in about 716 seconds. Sequence gaps, resets, stale samples and ambiguous time intervals must be marked in recordings. Use acquisition times for fitting. Record host arrival time separately for transport diagnostics. Clocks on different servos have independent origins.
 
 The read-only capability descriptor gives the firmware schema, board profile, flash and SRAM capacity, unit UID, bus ID, sensor roles, supported control options and limits. A separate register identifies the firmware build. The board profile declares which shaft each sensor measures. The host should segment recordings on every reconnect or observed device reset. A startup epoch shared across multiple servos is a future extension. Display the packaging suffix as a declared or inspected board property. Legacy firmware can still expose standard controls when it has no descriptor.

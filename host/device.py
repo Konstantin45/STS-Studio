@@ -139,7 +139,8 @@ def profile_support(description):
     return dict(profile_bytes=size, max_profile_schema=schema, precision_mask=mask,
                 output_correction=bool(mask & 4), drive_compensation=bool(mask & 8),
                 planner_velocity=bool(mask & 128), observer=bool(mask & 16), trajectory_feedforward=bool(mask & 32), backlash=bool(mask & 64),
-                as5600_diagnostics=bool(description[38] & 8), loaded_output_sweep=bool(description[38] & 32))
+                as5600_diagnostics=bool(description[38] & 8), loaded_output_sweep=bool(description[38] & 32),
+                full_map_diagnostic=bool(description[39] & 1))
 
 
 def supports_relative_turns(description):

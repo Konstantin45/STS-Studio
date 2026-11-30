@@ -42,11 +42,13 @@ class ControllerSettingsTests(unittest.TestCase):
         self.dual[36] = 100
         self.banks = {3: self.regs, 0xA2: self.identity, 0xA0: self.dual}
         self.reads = []
+        self.requests = []
         def read(port, node, address, length, *, allow_alarm_status):
             self.assertIs(port, self.session.serial)
             self.assertEqual(node, 1)
             self.assertTrue(allow_alarm_status)
             self.reads.append(address)
+            self.requests.append((address,length))
             return bytes(self.banks[address])
         self.enterContext(patch.object(controller_settings, "read_registers", side_effect=read))
         self.saved = dict(id=1, uid=self.uid.hex(), generation=7, parameters={"mode": 0, "map_percent": 25})
@@ -76,6 +78,35 @@ class ControllerSettingsTests(unittest.TestCase):
         self.session.profile = dict(self.saved, generation=7)
         self.assertEqual(controller_settings.read(self.session, 1)["saved"]["generation"], 8)
         self.assertEqual(self.profile.call_count, 2)
+
+    def test_old_firmware_is_read_with_supported_length_and_never_claims_full_range(self):
+        self.session.devices[1].update(caps=63, uid=self.uid.hex())
+        self.dual[37]=2  # This byte could mean +2 or wrapped -254.
+        row=controller_settings.read(self.session,1)['dual']
+        self.assertIn((0xa0,40),self.requests)
+        self.assertNotIn((0xa0,42),self.requests)
+        self.assertIsNone(row['map_pwm'])
+        self.assertFalse(row['map_pwm_exact'])
+        self.assertEqual(row['legacy_map_pwm'],2)
+
+    def test_advertised_full_map_uses_signed_extension_and_preserves_old_byte(self):
+        self.session.devices[1].update(caps=63, uid=self.uid.hex())
+        self.identity[39]=1
+        for value in (-256,-254,-129,-128,0,127,128,254,256):
+            self.dual[37]=value&255
+            self.banks[0xa0]=self.dual+struct.pack('<h',value)
+            row=controller_settings.read(self.session,1)['dual']
+            self.assertEqual(row['map_pwm'],value)
+            self.assertTrue(row['map_pwm_exact'])
+            self.assertEqual(row['legacy_map_pwm'],(value+128)%256-128)
+        self.assertIn((0xa0,42),self.requests)
+        self.assertNotIn((0xa0,40),self.requests)
+
+    def test_advertised_extension_must_not_silently_accept_a_legacy_reply(self):
+        self.session.devices[1].update(caps=63, uid=self.uid.hex())
+        self.identity[39]=1
+        with self.assertRaisesRegex(ValueError,'Unsupported dual-feedback'):
+            controller_settings.read(self.session,1)
 
     def test_extended_independent_feature_bits_only_with_advertisement(self):
         self.session.devices[1].update(caps=127, uid=self.uid.hex())
