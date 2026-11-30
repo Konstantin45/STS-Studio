@@ -72,7 +72,7 @@ def measurement_gains(run, capture, record):
 class RotorMonitoringGap(ValueError):
     def __init__(self,previous,current,gap,*,window_issue=None):
         super().__init__(window_issue or f"Rotor drive monitoring lost PWM coverage for {gap/6000:.3f} ms. "
-                         "Intervals over 30 ms require a fully observed low-effort PWM history and at most 90 ms.")
+                         "Low-effort samples allow at most 45 ms; longer intervals require fully observed PWM history and at most 90 ms.")
         self.current=current
         self.proof=dict(previous_tick=previous["tick"],current_tick=current["tick"],gap_ms=gap/6000)
         if window_issue:
@@ -85,14 +85,15 @@ class RotorMonitoringGap(ValueError):
 class SweepDriveWatch:
     """Guard a temporary measurement controller while moving with its real PWM ceiling."""
     def __init__(self,limit,proof):
+        from controller_evidence import EFFORT_SAMPLE_POLICY
         self.limit=limit
         self.proof=proof
         self.rows=[]
         self.last_check=None
-        self.proof.update(checked_windows=0,limit_pwm=limit)
+        self.proof.update(checked_windows=0,limit_pwm=limit,sample_policy=EFFORT_SAMPLE_POLICY)
 
     def observe(self,row):
-        from controller_evidence import resolved_effort_gap, terminal_effort
+        from controller_evidence import effort_interval, terminal_effort
         tick=row["tick"]
         if abs(row["applied_pwm"])>self.limit:
             raise ValueError("Motor-only rotor measurement exceeded the verified PWM limit.")
@@ -102,12 +103,17 @@ class SweepDriveWatch:
                 raise ValueError("Rotor drive monitoring lost monotonic device time.")
             if gap>180_000:
                 previous=self.rows[-1]
-                if not resolved_effort_gap(previous,row,self.limit):
+                kind=effort_interval(previous,row,self.limit)
+                if kind=="missing":
                     exc=RotorMonitoringGap(previous,row,gap)
                     self.proof["gap"]=exc.proof
                     raise exc
-                self.proof["resolved_intervals"]=self.proof.get("resolved_intervals",0)+1
-                self.proof["max_resolved_interval_ms"]=max(self.proof.get("max_resolved_interval_ms",0),gap/6000)
+                category="sampled_jitter" if kind=="sampled_jitter" else "resolved"
+                self.proof[category+"_intervals"]=self.proof.get(category+"_intervals",0)+1
+                key="max_"+category+"_interval_ms"
+                self.proof[key]=max(self.proof.get(key,0),gap/6000)
+            else:
+                effort_interval(self.rows[-1],row,self.limit)
         self.rows.append(row)
         # Keep the genuine acquisition bracketing the beginning of the 200 ms
         # monitor. Sparse but monotone delivery must still trigger a coverage check.

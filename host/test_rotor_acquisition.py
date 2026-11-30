@@ -138,7 +138,8 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertAlmostEqual(proof["max_resolved_interval_ms"],31.1621667,places=5)
         watch=capture.SweepDriveWatch(120,{})
         watch.observe(a)
-        watch.observe(dict(a,tick=a["tick"]+138694))
+        # This intermediate timestamp follows the sole recorded PWM edge.
+        watch.observe(dict(b,tick=a["tick"]+138694))
         watch.observe(b)
         for invalid in (b["tick"],b["tick"]-1):
             with self.assertRaisesRegex(ValueError,"monotonic"):
@@ -309,8 +310,9 @@ class RotorAcquisitionTests(unittest.TestCase):
             (3629135756,3629021317,639295,18,-2233615,2095,2180)]]
         watch=capture.SweepDriveWatch(120,{})
         watch.observe(record[0])
-        with self.assertRaises(capture.RotorMonitoringGap):
-            watch.observe(record[1])
+        watch.observe(record[1])
+        self.assertEqual(watch.proof["sampled_jitter_intervals"],1)
+        self.assertEqual(watch.proof["checked_windows"],0)  # Two samples do not qualify a window.
         watch=capture.SweepDriveWatch(120,{})
         for row in position:watch.observe(row)
         self.assertEqual(watch.proof["resolved_intervals"],1)

@@ -6,6 +6,10 @@ import device
 from calibration_motion import ReturnSampleGap
 
 
+SAMPLED_EFFORT_GAP_TICKS = device.TICK_HZ * 45 // 1000
+EFFORT_SAMPLE_POLICY = "low_effort_45ms_windows_v1"
+
+
 def resolved_effort_gap(previous, row, limit):
     """A 30–90 ms interval whose entire PWM history is known and below half the cap."""
     span = (row["tick"] - previous["tick"]) & device.MASK
@@ -19,6 +23,29 @@ def resolved_effort_gap(previous, row, limit):
         return before == after and previous["pwm_tick"] == row["pwm_tick"]
     edge = (row["pwm_tick"] - previous["tick"]) & device.MASK
     return edges == 1 and before != after and 0 < edge <= span
+
+
+def effort_interval(previous, row, limit):
+    """Classify supervision samples without reconstructing unobserved PWM edges."""
+    gap=(row["tick"]-previous["tick"])&device.MASK
+    changes=(row["pwm_seq"]-previous["pwm_seq"])&device.MASK
+    if (not 0<gap<1<<31 or changes>=1<<31 or
+            (not changes and (row["applied_pwm"],row["pwm_tick"])!=(previous["applied_pwm"],previous["pwm_tick"])) or
+            (changes and ((row["pwm_tick"]-previous["tick"])&device.MASK)>gap)):
+        raise ValueError("The applied PWM change and its device timestamp do not agree.")
+    peak=max(abs(previous["applied_pwm"]),abs(row["applied_pwm"]))
+    if peak>limit:
+        raise ValueError("The applied PWM exceeded its verified ceiling.")
+    if gap<=device.TICK_HZ*30//1000:
+        return "sampled"
+    if resolved_effort_gap(previous,row,limit):
+        return "resolved"
+    # The 25 ms planner schedule can delay a DS2 by a few ms. These are
+    # sampled low-effort observations, not a recovered instantaneous waveform.
+    # Each actual 100 ms window must still contain at least three samples.
+    if gap<=SAMPLED_EFFORT_GAP_TICKS and 2*peak<limit:
+        return "sampled_jitter"
+    return "missing"
 
 
 def terminal_effort(rows, limit, goal, *, angles=None):
@@ -37,15 +64,12 @@ def terminal_effort(rows, limit, goal, *, angles=None):
         raise ValueError("The applied PWM exceeded its verified ceiling.")
     missing = []
     resolved = []
+    jitter = []
     for prev,row in zip(evidence,evidence[1:]):
         gap = (row["tick"]-prev["tick"]) & device.MASK
-        changes = (row["pwm_seq"]-prev["pwm_seq"]) & device.MASK
-        if (not 0<gap<1<<31 or changes >= 1<<31 or
-                (not changes and (row["applied_pwm"], row["pwm_tick"]) != (prev["applied_pwm"], prev["pwm_tick"])) or
-                (changes and ((row["pwm_tick"]-prev["tick"]) & device.MASK) > gap)):
-            raise ValueError("The applied PWM change and its device timestamp do not agree.")
-        if gap > .03*device.TICK_HZ:
-            (resolved if resolved_effort_gap(prev,row,limit) else missing).append(gap)
+        kind=effort_interval(prev,row,limit)
+        if kind!="sampled":
+            {"resolved":resolved,"sampled_jitter":jitter,"missing":missing}[kind].append(gap)
     if missing:
         raise ReturnSampleGap(f"The controller effort history is unresolved across {max(missing)/6000:.1f} ms.")
     if span<.17*device.TICK_HZ and evidence is tail:
@@ -67,6 +91,8 @@ def terminal_effort(rows, limit, goal, *, angles=None):
     positions = angles[-len(tail):] if angles is not None else [r["native"] for r in tail]
     limited = pinned and max(positions)-min(positions)<=1 and abs(statistics.median(positions)-goal)>2
     return dict(state="hunting" if hunting else "limited" if limited else "clear",limit_pwm=limit,windows=windows,
+                sample_policy=EFFORT_SAMPLE_POLICY,
+                sampled_jitter_intervals=len(jitter),max_sampled_jitter_gap_ms=max(jitter,default=0)/6000,
                 resolved_intervals=len(resolved),max_resolved_gap_ms=max(resolved,default=0)/6000)
 
 

@@ -67,7 +67,9 @@ class ControllerEvidenceTests(unittest.TestCase):
         rec=terminal_effort(rows,120,2096)
         self.assertEqual(rec["state"],"clear")
         self.assertEqual(rec["resolved_intervals"],1)
-        for change in (dict(pwm_seq=639296),dict(applied_pwm=60)):
+        jitter=terminal_effort(rows[:26]+[dict(r,pwm_seq=639296) for r in rows[26:]],120,2096)
+        self.assertEqual((jitter["sampled_jitter_intervals"],jitter["resolved_intervals"]),(1,0))
+        for change in (dict(applied_pwm=60),):
             trial=rows[:26]+[dict(r,**change) for r in rows[26:]]
             with self.assertRaises(ReturnSampleGap):
                 terminal_effort(trial,120,2096)
