@@ -344,7 +344,7 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","rotor","verify"])
 
-    def test_individual_modern_rotor_reuses_the_full_run_measurement_controller(self):
+    def test_modern_rotor_standalone_and_sequence_reuse_the_full_run_model(self):
         from calibration.tests.test_controller import measured_motor
         from rotor_acquisition import measurement_gains
         from test_profile_schemas import extended
@@ -353,10 +353,14 @@ class SelectedStageTests(unittest.TestCase):
         captures=[]
         def modern_preflight(run):
             self.preflight(run)
+            from rotor_acquisition import supports_prior_measurement
             payload=extended()
-            run.active.update(payload_hex=payload.hex(),crc32=zlib.crc32(payload))
+            run.active.update(payload_hex=payload.hex(),crc32=zlib.crc32(payload),loaded_output_sweep=True)
+            run.metrics["rotor_firmware_identity"]=dict(run_id=run.id,uid=run.uid,id=run.node,
+                build_id="8329aef5be0d28f6b5aa5114cabdb4d3",board=1,motor=1,output=2,timed=2,clock=6_000_000)
             flow._save(run.directory/"active-before.json",run.active)
-            run.rotor_first=True
+            run.rotor_first=supports_prior_measurement(run)
+            self.assertTrue(run.rotor_first)
             run.guide.use_rotor_first()
         def record_model(run,*args):
             self.record_drive_model(run,*args)
@@ -406,6 +410,24 @@ class SelectedStageTests(unittest.TestCase):
                 result=self.finish_run(self.launch(test_stage="rotor",request_id=case))
                 self.assertEqual(result["state"],"rejected",result["message"])
                 self.assertEqual(self.calls,["preflight","interrupted_readback"])
+
+        # Starting a sequence at Rotor recalculates its entire tail after reading
+        # the actual owner's build; a similarly named single-test request stops at readback.
+        import precision_commissioning
+        flow._save(original/"result.json",previous)
+        self.calls.clear()
+        def precision(run,key):
+            self.assertEqual(run.metrics["prerequisite_source"]["model_run_id"],original.name)
+            self.calls.append(key)
+            run.metrics[key]=dict(state="retained",reason="Measured profile retained.")
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(model),periods)), \
+                patch.object(precision_commissioning,"qualify",side_effect=precision):
+            result=self.finish_run(self.launch(start_stage="rotor",full_turn_output=True,request_id="continue-from-rotor"))
+        self.assertEqual(result["state"],"completed",result["message"])
+        expected=["preflight","rotor","controller","observer","trajectory_feedforward","output_map","backlash","returns","verify"]
+        self.assertEqual(self.calls,expected)
+        self.assertEqual([s["id"] for s in result["steps"]],expected)
+        self.assertEqual(result["test_plans"]["rotor"],["preflight","rotor","verify"])
 
     def test_individual_success_cannot_qualify_a_missing_commissioning_prefix(self):
         self.finish_run(self.launch(test_stage="encoders",request_id="diagnostic"))

@@ -480,6 +480,22 @@ test('mounted returns and clamped pulses validate their fixture inline on the ba
   assert.match(el('wizard-explanation').textContent,/requires temporary profile trials/i);
 });
 
+test('Rotor spells out the selected sequence and single-test routes before motion',()=>{
+  const {render,el,device,selectStage}=fixture();
+  device.output_correction=true;
+  const plans={rotor:['preflight','rotor','verify']};
+  render({test_plans:plans});
+  selectStage('Rotor map');
+  assert.match(el('wizard-launch-plan').textContent,/Preflight checks the stage order.*\nRun test · Preflight → Rotor map → Readback/);
+  const sequence=['preflight','encoders','output_filter','range','drive','rotor','controller','observer',
+    'trajectory_feedforward','output_map','backlash','returns','verify'];
+  render({uid:device.uid,sequence,test_plans:plans,steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]});
+  selectStage('Rotor map');
+  assert.match(el('wizard-launch-plan').textContent,/Start calibration · Preflight → Rotor map → Gains → Observer → Feedforward → Backlash → Returns → Readback/);
+  el('guided-full-turn').checked=true;el('guided-full-turn').onchange();
+  assert.match(el('wizard-launch-plan').textContent,/Feedforward → Output map → Backlash/);
+});
+
 test('select a stage once, then start its sequence or just that test without choosing progression', async()=>{
   const {el,selectStage,start,runTest,complete,calls}=fixture();
   assert.match(el('wizard-explanation').textContent,/stationary.*remove the lever/i);

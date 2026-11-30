@@ -893,7 +893,8 @@ const CalibrationGuide = (() => {
     if (device?.uid!==launchDevice?.uid) { liveContext={}; sequenceForUnit=null; }
     if (cal.test_plans) testPlans=cal.test_plans;
     if (device?.uid && (!cal.uid || cal.uid===device.uid)) {
-      if (cal.sequence) sequenceForUnit={uid:device.uid,order:cal.sequence};
+      if (cal.sequence && cal.steps?.some(s=>s.id==='preflight' && ['completed','verified','warning'].includes(s.state)))
+        sequenceForUnit={uid:device.uid,order:cal.sequence};
       if (cal.history_context) liveContext=cal.history_context;
     }
     launchDevice=device;
@@ -1038,8 +1039,19 @@ const CalibrationGuide = (() => {
     if (s) describeStage(s,eligible,mounted,loaded,unavailable);
     const plan=el('wizard-launch-plan');
     plan.hidden=!eligible || tracker.active || !testPlans[stage]?.length || Boolean(unavailable);
-    if (!plan.hidden) text('wizard-launch-plan','Run test · '+testPlans[stage].map(id=>
-      railStages.find(s=>s[0]===id)?.[1] || id).join(' → '));
+    if (!plan.hidden) {
+      const labels=ids=>ids.map(id=>railStages.find(s=>s[0]===id)?.[1] || id).join(' → ');
+      let description='Run test · '+labels(testPlans[stage]);
+      if (stage==='rotor' && available) {
+        const order=sequenceForUnit?.uid===device.uid ? sequenceForUnit.order : null;
+        const next=order?.indexOf(stage) ?? -1;
+        const fullTurn=device.output_correction && el('guided-full-turn').checked;
+        const sequence=next>=0 ? labels(['preflight',...order.slice(next).filter(id=>id!=='output_map' || fullTurn)]) :
+          'Preflight checks the stage order for this servo. Calibration continues from Rotor map through Readback.';
+        description='Start calibration · '+sequence+'\n'+description;
+      }
+      text('wizard-launch-plan',description);
+    }
     if (tracker?.active) return;
     const single=el('wizard-rerun'),sequence=el('guided-open');
     single.hidden=!eligible || Boolean(unavailable);
@@ -1161,7 +1173,7 @@ const CalibrationGuide = (() => {
     el('wizard-follow').onclick=()=>{inspected=null; repaint();};
     el('wizard-rerun').onclick=()=>tracker?.active ? advance('repeat') : launch(true);
     el('guided-open').onclick=()=>launch(false);
-    for (const id of ['guided-fixture','guided-use-load','guided-resume-drive'])
+    for (const id of ['guided-fixture','guided-use-load','guided-resume-drive','guided-full-turn'])
       el(id).onchange=()=>{ showError(''); updateLaunchControls(); };
   }
 

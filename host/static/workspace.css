@@ -62,7 +62,7 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 #wizard-rail .wizard-group h3 { margin:0 0 5px; padding:3px 6px 6px; border-bottom:2px solid var(--line); font-weight:600; font-family:inherit; font-size:13px; line-height:1.3; }
 #wizard-rail .wizard-group:has([aria-current=step]) h3 { color:#115643; border-color:#288266; }
 #wizard-rail .wizard-group ol { margin:0; padding:0; display:grid; gap:2px; list-style:none; }
-#wizard-launch-plan { margin:4px 0; color:#40564f; font-size:13px; }
+#wizard-launch-plan { white-space:pre-line; margin:4px 0; color:#40564f; font-size:13px; }
 #wizard-rail .wizard-prior-label { grid-column:2; color:#50645a; font-size:11px; line-height:1.15; font-weight:600; }
 #wizard-rail .wizard-prior-label[data-tone=failed] { color:#8b2d23; }
 #wizard-rail .wizard-prior-label[data-tone=changed] { color:#84561b; }
