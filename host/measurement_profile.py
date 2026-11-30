@@ -69,6 +69,9 @@ def stage_released(guard,setup):
             run.tx=profiles.stage_candidate(_port(run),run.node,run.uid,setup['generation'],setup['payload'])
     if run.tx is not None and run.tx!=getattr(run,'ready_profile_tx',None):
         guard.wait_after_staging(run.tx)
+        recovery=run.metrics.get("post_flash_encoders",{})
+        if run.ready_profile_tx==run.tx and recovery.get("tx")==run.tx:
+            setup["record"]["encoder_recovery_tx"]=run.tx
 
 
 def prepare(guard,setup):
@@ -130,6 +133,63 @@ def using(run,payload,label,*,direct_pwm_only=False):
                     run.ready_profile_tx=None
                 _released(run,setup)
             record['restored']=True
+
+
+def carry_encoder_epoch(run,setup):
+    """Bind a direct stage to this run's tested encoders or an intervening verified flash recovery."""
+    original=run.metrics.get("direct_encoder_epoch")
+    if not original:
+        return
+    expected=original["errors"]
+    recovery=run.metrics.get("post_flash_encoders",{})
+    if (original["generation"],original["crc32"])!=(setup["generation"],setup["base_crc32"]):
+        # A physical filter-only commit is the sole allowed durable change between
+        # these stages. Re-establish a measured quiet epoch once, after its readback.
+        report=run.metrics.get("as5600",{})
+        commit=report.get("filter_commit",{})
+        if (report.get("state")!="applied" or not commit.get("tx") or not commit.get("filter_only")
+                or (commit.get("before_generation"),commit.get("before_crc32"))!=(original["generation"],original["crc32"])
+                or (report.get("generation"),commit.get("crc32"))!=(setup["generation"],setup["base_crc32"])):
+            raise ValueError("The saved profile changed without a verified filter-only transaction after encoder qualification.")
+        checked=commit.get("encoder_recovery")
+        if checked is None:
+            from encoder_health import rest_frames,stationary
+            rows=rest_frames(run,"pwm-prepare-after-filter-commit",.4)
+            if (not rows or any(r["applied_pwm"] for r in rows)
+                    or len({(r["pwm_tick"],r["pwm_seq"]) for r in rows})!=1):
+                raise ValueError("The encoder recovery after the filter commit requires continuously released drive.")
+            for axis in ("motor","output"):
+                if stationary(rows,axis)["state"]!="ok":
+                    raise ValueError(f"The {axis} encoder did not confirm a quiet, fresh recovery after the filter commit.")
+            run.check_drive_release(run.lo,run.hi)
+            checked=commit["encoder_recovery"]=dict(errors={k:rows[-1][k] for k in ("motor_errors","output_errors")},
+                start_tick=rows[0]["tick"],end_tick=rows[-1]["tick"],samples=len(rows))
+        expected=checked["errors"]
+        source="verified filter commit and released sensor recovery"
+    elif recovery.get("tx")!=original["recovery_tx"]:
+        records=run.metrics.get("measurement_profiles",{}).get("output_filter",[])
+        evidence=next((r for r in reversed(records) if r.get("encoder_recovery_tx")==recovery.get("tx")
+                       and r.get("restored") and r.get("generation")==original["generation"]
+                       and r.get("base_crc32")==original["crc32"] and r.get("crc32")!=original["crc32"]),None)
+        if (not evidence or recovery.get("tx") is None or recovery.get("frames",0)<3
+                or recovery.get("warm",0)<16 or recovery.get("stable_ticks",0)<750_000
+                or max(recovery.get("motor_age",12000),recovery.get("output_age",12000))>=12_000):
+            raise ValueError("Missing verified recovery of both encoders for the intervening profile transaction.")
+        expected={key:recovery[key] for key in ("motor_errors","output_errors")}
+        source="verified filter flash recovery"
+    else:
+        source="released encoder check"
+    from drive_range import check_errors
+    check_errors(run,expected)
+    setup["record"]["counter_source"]=source
+    setup["record"]["expected_errors"]=expected.copy()
+
+
+def save_encoder_epoch(run,setup):
+    health=run.metrics.get("encoder_health",{})
+    if health.get("state")=="ok" and health.get("method")=="timed_direct_pwm":
+        run.metrics["direct_encoder_epoch"]=dict(errors=health["baseline_errors"].copy(),generation=setup["generation"],
+            crc32=setup["base_crc32"],recovery_tx=run.metrics.get("post_flash_encoders",{}).get("tx"))
 
 
 def compare_controllers(run,candidate):

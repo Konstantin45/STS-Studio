@@ -156,6 +156,62 @@ class MeasurementConditions(unittest.TestCase):
         self.assertEqual(self.preview.call_count,2)
         self.assertEqual(self.discard.call_count,2)
 
+    def test_range_inherits_counters_from_completed_encoders_across_a_read_only_filter(self):
+        from calibration_workflow import Run
+        from drive_range import RangeRejected,check_errors
+        self.run.fixture="bare"
+        self.run.arm=self.lease
+        self.session.devices={1:dict(uid=self.uid,board=1,motor=1,output=2,timed=2,caps=16,clock=6_000_000)}
+        health=dict(state="ok",method="timed_direct_pwm",baseline_errors=dict(motor_errors=1,output_errors=0))
+        Run.measure_upstream(self.run,"encoders",lambda:self.run.metrics.update(encoder_health=health))
+        Run.measure_upstream(self.run,"output_filter",lambda:None)
+        with self.assertRaisesRegex(RangeRejected,"error counters changed"):
+            Run.measure_upstream(self.run,"range",lambda:check_errors(self.run,dict(motor_errors=2,output_errors=4)))
+        self.assertEqual(self.commands,[])
+        self.stage.assert_not_called()
+        with self.assertRaisesRegex(ValueError,"verified recovery"):
+            self.run.metrics["post_flash_encoders"]=dict(tx=111,motor_errors=2,output_errors=4)
+            Run.measure_upstream(self.run,"range",lambda:self.fail("Unverified transaction should stop"))
+
+    def test_only_matched_filter_stage_and_verified_two_encoder_recovery_start_a_new_epoch(self):
+        from drive_range import check_errors,RangeRejected
+        errors=dict(motor_errors=1,output_errors=0)
+        self.run.metrics["direct_encoder_epoch"]=dict(generation=7,crc32=97,recovery_tx=None,errors=errors)
+        recovery=dict(tx=22,frames=4,warm=16,stable_ticks=770_000,motor_age=3000,output_age=5000,
+                      motor_errors=2,output_errors=4)
+        self.run.metrics["post_flash_encoders"]=recovery
+        staged=dict(encoder_recovery_tx=22,restored=True,generation=7,base_crc32=97,crc32=202)
+        self.run.metrics["measurement_profiles"]=dict(output_filter=[staged])
+        setup=dict(generation=7,base_crc32=97,record={})
+        for field,value in (("restored",False),("encoder_recovery_tx",23)):
+            with self.subTest(field=field),patch.dict(staged,{field:value}),self.assertRaisesRegex(ValueError,"verified recovery"):
+                measurement.carry_encoder_epoch(self.run,setup)
+        with patch.dict(recovery,output_age=13000),self.assertRaisesRegex(ValueError,"verified recovery"):
+            measurement.carry_encoder_epoch(self.run,setup)
+        measurement.carry_encoder_epoch(self.run,setup)
+        self.assertEqual(setup["record"]["counter_source"],"verified filter flash recovery")
+        with self.assertRaises(RangeRejected):
+            check_errors(self.run,dict(motor_errors=2,output_errors=5))
+
+    def test_filter_commit_needs_matching_readback_and_fresh_both_axis_rest(self):
+        setup=dict(generation=8,base_crc32=202,record={})
+        self.run.metrics["direct_encoder_epoch"]=dict(generation=7,crc32=97,recovery_tx=None,errors=dict(motor_errors=1,output_errors=0))
+        commit=dict(tx=22,before_generation=7,before_crc32=97,crc32=202,filter_only=True)
+        self.run.metrics["as5600"]=dict(state="applied",generation=8,filter_commit=commit)
+        self.run.check_drive_release=lambda *_:None
+        rows=[dict(tick=i*30000,motor_tick=i*30000,output_tick=i*30000,output_raw=50,rotor=100,
+                   applied_pwm=0,pwm_tick=100,pwm_seq=1,motor_errors=2,output_errors=4) for i in range(82)]
+        with patch("encoder_health.rest_frames",return_value=rows) as rest:
+            with patch.dict(commit,tx=None),self.assertRaisesRegex(ValueError,"verified filter-only"):
+                measurement.carry_encoder_epoch(self.run,setup)
+            with patch.dict(rows[40],output_errors=3),self.assertRaisesRegex(ValueError,"output encoder"):
+                measurement.carry_encoder_epoch(self.run,setup)
+            self.assertNotIn("encoder_recovery",commit)
+            measurement.carry_encoder_epoch(self.run,setup)
+            measurement.carry_encoder_epoch(self.run,setup)
+            self.assertEqual(rest.call_count,2)
+        self.assertEqual(commit["encoder_recovery"]["errors"],dict(motor_errors=2,output_errors=4))
+
     def test_each_arm_reapplies_verified_upstream_profile_and_restores_after_release(self):
         upstream=measurement.upstream(self.base)
         self.assertEqual(upstream[:8],bytes((3,1,6,24,5,12,0,1)))

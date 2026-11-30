@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import uuid
+import zlib
 from collections import deque
 
 import device
@@ -961,7 +962,12 @@ class Run:
                 # Read identity, committed/live CRC, flags, fault and torque before
                 # the first passive DS2 window. Mode 2 bypasses positional corrections.
                 measurement_profile.stage_released(self.arm(),setup)
-            return operation()
+                if key in ("range","drive"):
+                    measurement_profile.carry_encoder_epoch(self,setup)
+            result=operation()
+            if direct and key=="encoders":
+                measurement_profile.save_encoder_epoch(self,setup)
+            return result
 
     def measure_output(self):
         self.output_only()
@@ -1089,6 +1095,7 @@ class Run:
             if self.candidate is not None:
                 self.check()
                 self.check_output_sensor("before_commit")
+                committed_tx=self.tx
                 saved=profiles.commit_candidate(port,self.node,self.tx,self.uid,self.active["generation"],self.candidate)
                 self.tx=None
                 self.metrics["profile_decision"]=f"Committed and verified generation {saved['generation']}"
@@ -1115,7 +1122,11 @@ class Run:
                 as5600_trial.publish(self,"as5600",report)
                 readback=as5600_trial.verify_profile_conf(self,True)
                 report.update(state="applied",reason="1 LSB hysteresis passed the repeated tests and was verified from the servo profile and AS5600 CONF.",
-                              active_conf=readback["conf"],generation=saved["generation"])
+                              active_conf=readback["conf"],generation=saved["generation"],
+                              filter_commit=dict(tx=committed_tx,before_generation=self.active["generation"],
+                                  before_crc32=zlib.crc32(bytes.fromhex(self.active["payload_hex"])),
+                                  crc32=zlib.crc32(bytes.fromhex(saved["payload_hex"])),
+                                  filter_only=(matched_candidate is None)))
                 as5600_trial.publish(self,"as5600",report)
             self.session.profile=saved
             receipt = dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"],
