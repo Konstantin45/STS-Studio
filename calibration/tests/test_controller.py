@@ -1,5 +1,8 @@
 """Physical units, independent motor replay and profile qualification."""
 import unittest
+import json
+import math
+from pathlib import Path
 import numpy as np
 
 from calibration._servoproject import calcParamsAndPwmLists
@@ -19,28 +22,104 @@ def gains(model, *, payload=bytes([2,1,6,24,5,12,100,1]), periods=(.0005,.001), 
 
 
 class ControllerTests(unittest.TestCase):
-    def test_fast_natural_decay_can_retain_proven_stable_installed_gains(self):
+    def test_fast_natural_decay_can_nominate_a_bounded_positive_projection(self):
         # With the velocity-filter bandwidth cap, two equal desired poles may
         # require negative P even though the existing positive PI is stable.
         # This is the rotor-preparation failure in the 2026-11-30 bench run.
         model=dict(measured_motor(),continuous_a=133.8661398056836,continuous_b=242.0785405155)
         result=gains(model,payload=bytes([4,1,9,1,7,12,100,129]))
-        self.assertEqual(result["state"],"retained")
-        self.assertIsNone(result["candidate_gains"])
-        self.assertIn("Installed gains remain stable",result["reason"])
+        self.assertEqual(result["state"],"proposed")
+        self.assertEqual(result["candidate_gains"],dict(position_gain=11,velocity_kp=1,velocity_ki=10))
+        self.assertIn("requires matched physical returns",result["reason"])
         self.assertLess(result["baseline_worst_discrete_pole"],1)
         self.assertGreater(result["baseline_worst_discrete_pole"],0)
-        self.assertEqual(result["worst_discrete_pole"],result["baseline_worst_discrete_pole"])
-        self.assertEqual(result["selected_gains"],"installed")
-        # Retention must never imply that every original controller is safe.
+        self.assertLess(result["worst_discrete_pole"],1)
+        self.assertFalse(result["gain_design"]["positive_repeated_poles_feasible"])
+        self.assertNotIn("selected_gains",result)
+        # A valid projected controller does not qualify unstable installed gains.
         unstable=gains(dict(model,continuous_b=10000.),payload=bytes([4,1,64,64,120,12,100,129]))
         self.assertGreater(unstable["baseline_worst_discrete_pole"],1)
-        self.assertIn("do not qualify",unstable["reason"])
-        self.assertNotIn("worst_discrete_pole",unstable)
+        self.assertNotIn("selected_gains",unstable)
+        self.assertEqual(unstable["state"],"proposed")
+        self.assertLess(unstable["worst_discrete_pole"],1)
         # An invalid independent model still cannot qualify any fallback.
         model["validation"][0]["model_rmse"]=100.
         rejected=gains(model)
         self.assertNotIn("baseline_worst_discrete_pole",rejected)
+
+    def test_recorded_be404_boundary_preserves_model_and_only_nominates_a_trial(self):
+        data=json.loads((Path(__file__).parent/'data/controller_be404_pole_boundary.json').read_text())
+        model=data['model']
+        before=json.dumps(model,sort_keys=True)
+        payload=bytes.fromhex(data['payload_header_hex'])
+        periods=(data['motor_period_s'],data['output_period_s'])
+        result=gains(model,payload=payload,periods=periods)
+        self.assertEqual(result['state'],'proposed')
+        self.assertEqual(result['candidate_gains'],dict(position_gain=9,velocity_kp=1,velocity_ki=7))
+        design=result['gain_design']
+        self.assertAlmostEqual(design['unconstrained_gains']['velocity_kp'],-.021399068064727744,places=10)
+        self.assertAlmostEqual(design['median_decay_per_s'],134.70979973062862,places=8)
+        self.assertAlmostEqual(result['baseline_worst_discrete_pole'],.9982919306480318,places=12)
+        self.assertAlmostEqual(result['worst_discrete_pole'],.9968460884169097,places=12)
+        self.assertEqual(design['register_bounds'],dict(position_gain=[1,9],velocity_kp=[1,18],velocity_ki=[1,7]))
+        self.assertIn('matched physical returns',result['reason'])
+        self.assertEqual(json.dumps(model,sort_keys=True),before)
+        # Moving through raw P=0 must not suppress the same positive integer
+        # controller on one side of a small model-coefficient variation.
+        other=gains(dict(model,continuous_a=model['continuous_a']-1.18),payload=payload,periods=periods)
+        self.assertTrue(other['gain_design']['positive_repeated_poles_feasible'])
+        self.assertEqual(other['candidate_gains'],result['candidate_gains'])
+
+    def test_projection_must_pass_all_correction_corners_before_a_trial(self):
+        model=dict(measured_motor(),continuous_a=134.7,continuous_b=422.4)
+        result=gains(model,payload=bytes([4,1,6,12,5,12,100,129]),velocity_slope_bound=.5)
+        # One velocity-feedback slope destabilizes the projected low P while
+        # the installed controller remains stable over that same full envelope.
+        self.assertGreater(result['gain_design']['projected_worst_discrete_pole'],1)
+        self.assertEqual(result['state'],'retained')
+        self.assertIsNone(result['candidate_gains'])
+        self.assertEqual(result['selected_gains'],'installed')
+        self.assertLess(result['worst_discrete_pole'],1)
+        self.assertIn('projection is unstable',result['reason'])
+        # The same infeasible integer proposal must retain the stable incumbent
+        # on either side of raw P=0; its sign cannot decide whether ABBA proceeds.
+        for decay in (133.52,133.54):
+            with self.subTest(decay=decay):
+                boundary=gains(dict(model,continuous_a=decay),
+                    payload=bytes([4,1,6,12,5,12,100,129]),velocity_slope_bound=.5)
+                self.assertEqual(boundary['state'],'retained')
+                self.assertEqual(boundary['selected_gains'],'installed')
+                self.assertLess(boundary['worst_discrete_pole'],1)
+                self.assertGreater(boundary['gain_design']['projected_worst_discrete_pole'],1)
+
+    def test_zero_velocity_p_boundary_and_unrepresentable_target(self):
+        dt=.0005
+        omega=-math.log(7/8)/(4*dt)
+        model=dict(measured_motor(),continuous_a=2*omega,continuous_b=422.4)
+        result=gains(model,payload=bytes([4,1,6,12,5,12,100,129]))
+        self.assertLess(abs(result['gain_design']['unconstrained_gains']['velocity_kp']),1e-10)
+        self.assertEqual(result['state'],'proposed')
+        self.assertEqual(result['candidate_gains']['velocity_kp'],1)
+        # A positive float can still underflow the discrete input coefficient.
+        # That cannot nominate a representable PI or produce non-finite JSON.
+        result=gains(dict(model,continuous_b=5e-324))
+        self.assertEqual(result['state'],'retained')
+        self.assertIsNone(result['candidate_gains'])
+        self.assertIsNone(result['gain_design']['unconstrained_gains']['velocity_kp'])
+        json.dumps(result,allow_nan=False)
+
+    def test_invalid_plant_domain_and_cadence_cannot_use_the_projection(self):
+        model=dict(measured_motor(),continuous_a=134.7,continuous_b=422.4)
+        for changes,periods in ((dict(continuous_b=-1),(.0005,.001)),
+                                (dict(continuous_a=float('nan')),(.0005,.001)),
+                                (dict(operating_pwm=[10,60]),(.0005,.001)),
+                                (dict(validation_method='legacy_reset'),(.0005,.001)),
+                                ({},(.005,.001))):
+            with self.subTest(changes=changes,periods=periods):
+                result=gains(dict(model,**changes),periods=periods)
+                self.assertEqual(result['state'],'retained')
+                self.assertIsNone(result['candidate_gains'])
+                self.assertNotIn('gain_design',result)
 
     def test_raw_sensor_cadence_quantization_and_emf_bound(self):
         m=measured_motor()

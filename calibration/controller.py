@@ -126,23 +126,51 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
     ad = math.exp(-a*dt)
     bd = b * -math.expm1(-a*dt) / a
     pole = math.exp(-omega*dt)
-    raw = (omega/6, 8*(ad-pole**2)/bd, (-math.expm1(-omega*dt))**2/(bd*dt))
-    if min(raw) <= 0 or not all(math.isfinite(v) for v in raw):
+    raw = ((omega/6, 8*(ad-pole**2)/bd, (-math.expm1(-omega*dt))**2/(bd*dt))
+           if bd>0 and math.isfinite(bd) and bd*dt>0 else (omega/6,math.nan,math.nan))
+    finite=all(math.isfinite(v) for v in raw)
+    positive=finite and min(raw)>0
+    design=report["gain_design"]=dict(method="bounded_positive_projection_v1",
+        unconstrained_gains={name:value if math.isfinite(value) else None for name,value in zip(GAIN_NAMES,raw)},
+        requested_speed_pole_rad_s=omega,requested_speed_pole=pole,
+        median_decay_per_s=a,median_input_gain=b,
+        positive_repeated_poles_feasible=positive,
+        minimum_speed_pole_for_positive_kp_rad_s=a/2,
+        velocity_filter_bandwidth_limit_rad_s=1/(4*time_constant),
+        sampling_bandwidth_limit_rad_s=1/(10*dt))
+    if not positive:
+        design["infeasible_reason"]=("The bandwidth-limited repeated speed poles require a nonpositive "
+            "velocity P coefficient." if finite and raw[1]<=0 else
+            "The requested pole placement has nonpositive or non-finite coefficients.")
+    # An infeasible equal-pole P target need not make the nearest positive
+    # register setting unusable. Project it onto the same integer box used for
+    # all other proposals, then test the complete sampled and filtered loop.
+    # Non-finite coefficients or an invalid position/integral target still do
+    # not define a candidate. Do not alter the filter to imitate upstream's clamp.
+    if not finite or raw[0]<=0 or raw[2]<=0:
         if math.isfinite(baseline_pole) and 0 < baseline_pole < 1:
             # The selected controller is now the installed one. Downstream gain
             # qualification still requires its normal matched physical returns.
             report.update(worst_discrete_pole=baseline_pole, selected_gains="installed")
-            return retain("The desired repeated speed poles require nonpositive gains. "
+            return retain("The desired speed poles do not define finite positive position and integral gains. "
                           "Installed gains remain stable across the measured PWM interval.")
         return retain("The desired speed poles require coefficients outside the positive-gain controller, "
                       "and installed gains do not qualify as stable in the measured PWM interval.")
     # Retain effort caps. Limit upward changes to one bounded step from the installed profile.
     candidate = tuple(max(1, min(limit, old + max(1,old//2), round(value)))
                       for value,old,limit in zip(raw,original,(64,64,120)))
+    design.update(projected_gains=dict(zip(GAIN_NAMES,candidate)),
+        register_bounds={name:[1,min(limit,old+max(1,old//2))]
+                         for name,old,limit in zip(GAIN_NAMES,original,(64,64,120))})
     worst = worst_pole(candidate)
+    design["projected_worst_discrete_pole"]=worst
     report.update(requested_speed_pole_rad_s=omega, worst_discrete_pole=worst,
                   baseline_worst_discrete_pole=baseline_pole)
     if not math.isfinite(worst) or worst >= 1:
+        if math.isfinite(baseline_pole) and 0<baseline_pole<1:
+            report.update(worst_discrete_pole=baseline_pole,selected_gains="installed")
+            return retain("The bounded positive gain projection is unstable in the measured duty range. "
+                          "Installed gains remain stable across that interval.")
         return retain("The quantized closed loop is unstable in the measured duty range.")
     # Prepare one alternative before physical comparisons: partially restore the
     # installed velocity damping, keeping position gain, integral and PWM limits fixed.
@@ -157,6 +185,9 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
                                      varied_gain="velocity_kp")
     if candidate == original:
         return retain("The measured model selects the installed quantized gains.")
-    report.update(state="proposed", reason="Model-derived gains require matched physical returns.",
+    reason=("The repeated-pole target requires nonpositive velocity P; its bounded positive gain projection "
+            "is stable in the sampled model and requires matched physical returns." if not positive else
+            "Model-derived gains require matched physical returns.")
+    report.update(state="proposed", reason=reason,
                   candidate_gains=dict(zip(GAIN_NAMES,candidate)))
     return report
