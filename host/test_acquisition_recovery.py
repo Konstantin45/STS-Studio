@@ -108,6 +108,66 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         from drive_range import check_errors
         check_errors(self.run,epoch['errors'])
 
+    def test_completed_pulse_rest_uses_original_ack_and_existing_stop_without_new_stop(self):
+        proof=bytearray(stop(self.guard.token,2));struct.pack_into('<I',proof,16,1_024_000)
+        ack=bytearray(proof);ack[10:12]=b'\3\0';struct.pack_into('<I',ack,12,800_000)
+        self.guard.last_guard_ack=(bytes(ack),100,200)
+        self.guard.release_receipt=bytes(proof)
+        self.guard.armed=False
+        self.guard.record(snapshot(1_000_000),'capture',2048,0)
+        with self.assertRaises(recovery.AcquisitionInterrupted) as caught:
+            self.guard.record(snapshot(1_024_000,me=1,mc=1008,oc=504),'capture-release',2048,0)
+        error=caught.exception
+        self.assertEqual(error.release_proof,bytes(proof))
+        self.owner_status=bytes(proof)
+        self.assertTrue(self.recover(error)['verified'])
+        for defect in ('move','sequence','token','deadline','late','missing'):
+            with self.subTest(defect=defect):
+                bad=recovery.AcquisitionInterrupted(str(error),kind=error.kind,before=error.before,
+                    after=error.after,context=error.context)
+                bad.release_proof=error.release_proof
+                changed=bytearray(ack)
+                if defect=='move':changed[10]=2
+                if defect=='sequence':changed[8]+=1
+                if defect=='token':changed[4]^=1
+                if defect=='deadline':changed[16]^=1
+                if defect=='late':
+                    receipt=bytearray(proof);struct.pack_into('<I',receipt,24,1_040_000)
+                    bad.release_proof=bytes(receipt)
+                bad.context['guard_ack_hex']=None if defect=='missing' else changed.hex()
+                with self.assertRaisesRegex(ValueError,'verified torque release'):
+                    recovery._validate_context(self.run,bad,None)
+        self.guard.release_receipt=stop(self.guard.token+1)
+        detached=recovery.counter_error(self.guard,error.before,error.after,'capture-release')
+        self.assertIsNone(detached.release_proof)
+
+    def test_completed_pulse_alarm_reply_still_requires_decoded_new_as_error(self):
+        proof=bytearray(stop(self.guard.token,2));struct.pack_into('<I',proof,16,1_024_000)
+        ack=bytearray(proof);ack[10:12]=b'\3\0';struct.pack_into('<I',ack,12,800_000)
+        self.guard.last_guard_ack=(bytes(ack),100,200)
+        self.guard.record(snapshot(1_000_000),'capture',2048,0)
+        exc=status_error(0xA5,proof)
+        with patch.object(self.guard,'read',return_value=snapshot(1_024_000,oe=1,mc=1008,oc=504)):
+            self.assertIsInstance(recovery.status_alarm(self.guard,exc),recovery.AcquisitionInterrupted)
+        with patch.object(self.guard,'sample',return_value=None):
+            self.assertIsNone(recovery.status_alarm(self.guard,exc))
+
+    def test_encoder_positioning_recovery_uses_its_exact_temporary_cap_and_restores_original(self):
+        import encoder_health
+        self.run.cap=60
+        exc=self.interrupted();exc.context['segment']='encoder-prepare-position-release'
+        self.run.cap=120
+        self.run.metrics['encoder_health']={'positioning':{'pwm_ceiling':60}}
+        def barrier(run,error,label,expected_profile):
+            self.assertEqual(run.cap,60)
+            recovery._validate_context(run,error,expected_profile)
+            return {'verified':True}
+        with patch.object(recovery,'recover',side_effect=barrier):
+            self.assertTrue(encoder_health._recover_experiment(self.run,exc,'retry',expected_profile=None)['verified'])
+        self.assertEqual(self.run.cap,120)
+        exc.context['segment']='encoder-health-pulse'
+        with self.assertRaises(ValueError):encoder_health._recover_experiment(self.run,exc,'retry',expected_profile=None)
+
     def test_barrier_observes_original_armed_travel_after_caller_restored_its_window(self):
         exc=self.interrupted()
         self.run.lo,self.run.hi=2000,2010

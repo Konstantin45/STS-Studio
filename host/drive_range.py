@@ -863,11 +863,25 @@ def released_pulse(run,level,physical_sign,width_ms,label,*,before=None,observe=
                 observe(guard,row)
             if delta(row["tick"],deadline)>=device.TICK_HZ//100:
                 break
-        end=guard.read(0xa5,32)
+        try:
+            end=guard.read(0xa5,32)
+            torque=guard.read(40,1)
+        except device.STSReadError as exc:
+            from acquisition_recovery import AcquisitionInterrupted,delta as unsigned_delta,status_alarm
+            interrupted=status_alarm(guard,exc)
+            if interrupted is not None:
+                raise interrupted from exc
+            if (exc.node==guard.node and (exc.address,exc.length)==(40,1) and exc.data_reply and exc.status==2):
+                try:
+                    guard.sample(label,'',0)
+                except AcquisitionInterrupted as failure:
+                    if unsigned_delta(failure.after['output_errors'],failure.before['output_errors'])==1:
+                        raise failure from exc
+            raise
         if (len(end)!=32 or end[:4]!=b"SM\1\0" or struct.unpack_from("<IH",end,4)!=(guard.token,guard.seq)
                 or end[10:12]!=bytes((4,2)) or int.from_bytes(end[16:20],"little")!=deadline
                 or not 0<=delta(int.from_bytes(end[24:28],"little"),deadline)<=12_000
-                or guard.read(40,1)!=b"\0"):
+                or torque!=b"\0"):
             raise RangeRejected("The servo did not confirm the expected timed release of this direct pulse.")
     return guard,zero,samples,end
 

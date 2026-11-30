@@ -269,6 +269,30 @@ def boundary_pose(run,record,report):
 
 
 def measure(run):
+    from acquisition_experiments import repeat
+    expected_conf=None
+    def restored(report,attempt):
+        nonlocal expected_conf
+        original=report.get('baseline_conf')
+        if type(original) is not int or report.get('state')=='unverified':
+            raise ValueError('The original AS5600 configuration is unverified; the experiment cannot repeat.')
+        observed=Diagnostic(run).wait(original,trial=False)
+        if observed['conf']!=original or observed['flags']&6:
+            raise ValueError('The interrupted AS5600 trial did not restore its original configuration.')
+        attempt['restored_conf']=observed['conf']
+        expected_conf=original
+        folder=run.directory.resolve()
+        source=(folder/'as5600-samples.csv').resolve()
+        target=(folder/'as5600-samples-attempt-1.csv').resolve()
+        if source.parent!=folder or target.parent!=folder or target.exists():
+            raise ValueError('The incomplete AS5600 recording cannot be preserved as a separate attempt.')
+        if source.exists():
+            source.rename(target)
+            attempt['sensor_recording']=target.name
+    return repeat(run,'output_filter','as5600',lambda:_measure_attempt(run,expected_conf=expected_conf),before_retry=restored)
+
+
+def _measure_attempt(run,*,expected_conf=None):
     dev = getattr(run.session,"devices",{}).get(run.node,{})
     report = dict(state="skipped",reason="Firmware provides timed shaft readings only. AS5600 registers unavailable.",runs=[])
     publish(run,"as5600",report)
@@ -279,6 +303,8 @@ def measure(run):
     if base["flags"] & 6:
         raise ValueError("An AS5600 setting trial or restore already owns the servo")
     original = base["conf"]
+    if expected_conf is not None and original!=expected_conf:
+        raise ValueError('The original AS5600 configuration changed before repeating the experiment.')
     candidate = (original & ~HYST) | 4
     report.update(state="running",reason="Comparing HYST at rest and during small reversals.",
                   baseline_conf=original,trial_conf=candidate,active_conf=original,

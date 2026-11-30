@@ -264,6 +264,9 @@ def qualify_direct(run,report,frames):
             if sensor["state"]=="ok":
                 sensor.update(state="inconclusive",reason="The full bidirectional encoder check was incomplete.")
         summarize(run,report)
+        from acquisition_recovery import AcquisitionInterrupted
+        if isinstance(exc,AcquisitionInterrupted):
+            raise
         raise ValueError(f"Direct encoder check stopped: {exc}") from exc
     summarize(run,report)
     if report["state"] in ("fault","inconclusive"):
@@ -272,8 +275,33 @@ def qualify_direct(run,report,frames):
 
 def measure_guided(run):
     import encoder_direct
+    from acquisition_experiments import repeat
     if not encoder_direct.supported(run):
-        return run.measure_upstream("encoders",lambda:measure(run))
+        return run.measure_upstream("encoders",lambda:repeat(run,'encoders','encoder_health',lambda:measure(run)))
+    return repeat(run,'encoders','encoder_health',lambda:_measure_guided_attempt(run),recover_attempt=_recover_experiment)
+
+
+def _recover_experiment(run,error,label,*,expected_profile):
+    from acquisition_recovery import geometry,recover
+    from encoder_positioning import LABEL
+    original=run.cap
+    if error.context['geometry']!=geometry(run):
+        # Entry positioning deliberately lowers the cap and restores it before
+        # propagating an error. Reobserve its exact lower-cap lease, torque off.
+        expected=geometry(run)
+        expected['cap']=min(original,60)
+        detail=run.metrics.get('encoder_health',{}).get('positioning',{})
+        if (error.context['geometry']!=expected or not str(error.context['segment']).startswith(LABEL)
+                or detail.get('pwm_ceiling')!=expected['cap']):
+            raise ValueError('The interrupted encoder experiment changed its approved conditions.') from error
+        run.cap=expected['cap']
+    try:
+        return recover(run,error,label,expected_profile=expected_profile)
+    finally:
+        run.cap=original
+
+
+def _measure_guided_attempt(run):
     import encoder_positioning
     report=new_report(run)
     original=bytes.fromhex(run.active["payload_hex"])
@@ -370,6 +398,9 @@ def measure(run):
                 action="Inspect the motion guard and both shaft traces.")
             sensor["partial_motion_counts"]=observed
         summarize(run, report)
+        from acquisition_recovery import AcquisitionInterrupted
+        if isinstance(exc,AcquisitionInterrupted):
+            raise
         raise ValueError(f"Encoder motion check stopped: {exc}") from exc
     assess_moves(report, endpoints)
     summarize(run, report)

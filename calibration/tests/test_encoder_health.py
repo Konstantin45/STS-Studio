@@ -211,6 +211,48 @@ class EncoderTests(unittest.TestCase):
         self.assertGreaterEqual(self.board.log.count(3),2)
         self.assertEqual(self.run.metrics["direct_encoder_epoch"]["generation"],13)
 
+    def test_direct_encoder_repeats_whole_experiment_after_completed_pulse_sensor_error(self):
+        import device
+        import drive_range
+        import encoder_direct
+        from acquisition_recovery import AcquisitionInterrupted
+        original=encoder_direct.qualify
+        self.edge_board(4086)
+        self.qualify.side_effect=original
+        self.run.progress=lambda *args,**kwargs:None
+        read=device.read_registers
+        pulse=drive_range.released_pulse
+        interrupted=False
+        def sensor(port,node,address,size):
+            data=read(port,node,address,size)
+            if address==0xA1 and interrupted:
+                data=bytearray(data);struct.pack_into('<I',data,16,1)
+            return data
+        def record(*args,**kwargs):
+            nonlocal interrupted
+            result=pulse(*args,**kwargs)
+            if not interrupted:
+                interrupted=True
+                result[0].sample('encoder-health-interrupted-release','',0)
+            return result
+        def recover(run,error,*args,**kwargs):
+            self.assertIsInstance(error,AcquisitionInterrupted)
+            self.assertEqual(error.release_proof[10],4)
+            self.assertIn(error.release_proof[11],(1,2))
+            self.assertEqual(self.board.torque,0)
+            self.assertNotIn('direct_encoder_epoch',run.metrics)
+            return {'id':'new-direct-epoch'}
+        with patch('device.read_registers',sensor),patch.object(drive_range,'released_pulse',record), \
+                patch.object(health,'_recover_experiment',side_effect=recover) as recovery:
+            health.measure_guided(self.run)
+        recovery.assert_called_once()
+        self.assertEqual(self.qualify.call_count,2)
+        attempts=self.run.metrics['acquisition_experiments']['encoders']
+        self.assertEqual([a['report']['state'] for a in attempts],['inconclusive','ok'])
+        self.assertEqual(len(attempts[0]['report']['moves']),0)
+        self.assertEqual(len(attempts[1]['report']['moves']),2)
+        self.assertEqual(self.run.metrics['direct_encoder_epoch']['errors']['motor_errors'],1)
+
     def test_old_build_inside_usable_area_needs_no_positioning(self):
         caps=self.edge_board(33,known_build=False)
         health.measure_guided(self.run)
@@ -241,12 +283,14 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(self.run.metrics["encoder_health"]["positioning"]["state"],"failed")
 
     def test_edge_post_stop_acquisition_error_aborts_without_measuring(self):
-        from acquisition_recovery import AcquisitionInterrupted, one_error
+        from acquisition_recovery import AcquisitionInterrupted,one_error
         self.edge_board(4088,post_error=True)
-        with self.assertRaises(AcquisitionInterrupted) as stopped:
-            health.measure_guided(self.run)
-        self.assertEqual(stopped.exception.kind,"counter_changed")
-        self.assertTrue(one_error(stopped.exception.before,stopped.exception.after))
+        # The attempt must fail before the outer whole-experiment retry barrier.
+        with self.assertRaises(AcquisitionInterrupted) as caught:
+            health._measure_guided_attempt(self.run)
+        self.assertEqual(caught.exception.kind,'counter_changed')
+        self.assertTrue(one_error(caught.exception.before,caught.exception.after))
+        self.assertIsNotNone(caught.exception.release_proof)
         self.qualify.assert_not_called()
         self.assertEqual((self.board.log[-1],self.board.torque,self.run.cap),(5,0,120))
 
@@ -538,6 +582,42 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual((self.board.trial,self.board.torque,report["active_conf"]),(False,0,self.board.base_conf))
         self.assertNotIn("as5600_live",self.run.view)
         self.assertIn("as5600-trial-2-negative",(self.run.directory/"as5600-samples.csv").read_text())
+
+    def test_interrupted_hyst_restores_conf_then_repeats_all_four_blocks(self):
+        from acquisition_recovery import AcquisitionInterrupted
+        health.measure(self.run)
+        self.run.active={'payload_hex':(bytes((4,1,6,24,5,12,0,1))+bytes(438)).hex()}
+        capture=trial.Recorder.capture
+        interrupted=False
+        def record(recorder,row):
+            nonlocal interrupted
+            capture(recorder,row)
+            if recorder.segment=='as5600-trial-1-approach' and not interrupted:
+                interrupted=True
+                raise AcquisitionInterrupted('one sensor error',kind='counter_changed',before={},after={},context={})
+        def recover(*args,**kwargs):
+            self.assertFalse(self.board.trial)
+            self.assertEqual(self.board.torque,0)
+            self.assertEqual(trial.Diagnostic(self.run).wait()['conf'],self.board.base_conf)
+            return {'id':'fresh-restored-epoch'}
+        with patch.object(trial.Recorder,'capture',record),patch('acquisition_experiments.recover',side_effect=recover) as recovery:
+            trial.measure(self.run)
+        recovery.assert_called_once()
+        attempts=self.run.metrics['acquisition_experiments']['output_filter']
+        self.assertEqual([len(a['report']['runs']) for a in attempts],[4,12])
+        self.assertEqual([a['report']['state'] for a in attempts],['interrupted','retained'])
+        self.assertEqual(attempts[0]['restored_conf'],self.board.base_conf)
+        self.assertTrue((self.run.directory/'as5600-samples-attempt-1.csv').exists())
+        current=(self.run.directory/'as5600-samples.csv').read_text()
+        self.assertIn('as5600-baseline-1-rest',current)
+        self.assertIn('as5600-baseline-2-negative',current)
+        self.assertEqual((self.board.trial,self.board.torque),(False,0))
+
+    def test_hyst_retry_checks_original_conf_again_before_any_motion(self):
+        with patch.object(trial,'EncoderMotion') as motion:
+            with self.assertRaisesRegex(ValueError,'configuration changed'):
+                trial._measure_attempt(self.run,expected_conf=self.board.base_conf+4)
+        motion.assert_not_called()
 
     def test_stable_three_count_offset_passes_using_two_measured_reversals(self):
         self.board.arrival_offset=3

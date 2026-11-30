@@ -51,6 +51,7 @@ def context(guard,label):
                 generation=run.active['generation'],base_crc32=zlib.crc32(base),payload_hex=bytes(payload).hex(),
                 tx=getattr(run,'tx',None),output_zero=run.output_zero,travel=[run.lo,run.hi],
                 geometry=geometry(run),
+                guard_ack_hex=guard.last_guard_ack[0].hex() if getattr(guard,'last_guard_ack',None) else None,
                 basis=deepcopy(run.metrics.get('commissioning_basis')))
 
 
@@ -65,8 +66,28 @@ def counter_error(guard,before,after,label):
         bound=context(guard,label)
     except (AttributeError,KeyError,TypeError):
         return None  # Missing identity evidence never grants automatic recovery.
-    return AcquisitionInterrupted(f'One encoder acquisition failed during {label}; the incomplete recording was discarded.',
+    error=AcquisitionInterrupted(f'One encoder acquisition failed during {label}; the incomplete recording was discarded.',
         kind='counter_changed',before=before,after=after,context=bound)
+    # A counter can first be observed during the passive tail after a successful
+    # STOP. Reuse that exact receipt; never send a second, now-unowned STOP.
+    receipt=getattr(guard,'release_receipt',None)
+    if (not getattr(guard,'armed',True) and receipt and len(receipt)==32 and receipt[:4]==b'SM\1\0'
+            and struct.unpack_from('<IH',receipt,4)==(guard.token,guard.seq) and receipt[10]==4):
+        error.release_proof=bytes(receipt)
+    return error
+
+
+def completed_pulse(context,proof):
+    """A normal PWM deadline is not a position keepalive expiry."""
+    try:
+        ack=bytes.fromhex(context.get('guard_ack_hex') or '')
+        return (len(ack)==32 and ack[:4]==b'SM\1\0' and ack[10:12]==b'\3\0'
+                and ack[4:10]==proof[4:10] and ack[28:32]==proof[28:32]
+                and ack[16:20]==proof[16:20]
+                and 0<delta(int.from_bytes(ack[16:20],'little'),int.from_bytes(ack[12:16],'little'))<=360_000
+                and delta(int.from_bytes(proof[24:28],'little'),int.from_bytes(proof[16:20],'little'))<=12_000)
+    except (TypeError,ValueError):
+        return False
 
 
 def sensor_error(guard,event):
@@ -111,7 +132,9 @@ def status_alarm(guard,error):
     interrupted=sensor_error(guard,event)
     if interrupted is not None:
         return interrupted
-    if (event.get('token')!=guard.token or event.get('state') not in (1,2,3)
+    pulse=(event.get('state')==4 and event.get('reason')==2 and
+           completed_pulse(context(guard,guard.segment),raw))
+    if (event.get('token')!=guard.token or (event.get('state') not in (1,2,3) and not pulse)
             or not getattr(guard,'last_good_sample',None)):
         return None
     try:
@@ -146,6 +169,8 @@ def _validate_context(run,error,expected_profile):
     proof=error.release_proof
     reasons=(1,3,5) if (error.kind=='counter_changed' and
                         delta(error.after['output_errors'],error.before['output_errors'])==1) else (1,3)
+    if proof and len(proof)==32 and completed_pulse(c,proof):
+        reasons=(*reasons,2)
     if (not proof or len(proof)!=32 or proof[:4]!=b'SM\1\0' or proof[10]!=4
             or proof[11] not in reasons or int.from_bytes(proof[4:8],'little')!=c['token']
             or list(struct.unpack_from('<HH',proof,28))!=c['travel']):
