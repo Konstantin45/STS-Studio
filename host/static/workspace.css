@@ -50,9 +50,6 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 #guided-sequence-options { margin:8px 0 14px; }
 #guided-sequence-options h3, #guided-options h3 { font-size:13px; margin:8px 0; }
 #guided-options { margin:8px 0 14px; }
-#wizard-transition { margin:0 4px 5px; padding:3px 6px; min-height:22px; font-size:13px; font-weight:600; color:#3e574d; line-height:1.35; }
-#wizard-transition[data-tone=active] { background:#e0f2e9; color:#125844; border-radius:4px; }
-#wizard-transition[data-tone=red] { color:#8b2d23; background:#fceeea; border-radius:4px; }
 #wizard-interruption { margin:0 0 10px; padding:10px 16px; border:1px solid #dfb2a9; border-inline-start:4px solid #a64834; border-radius:7px; background:#fff6f2; }
 #wizard-interruption p { margin:4px 0; font-size:14px; line-height:1.45; }
 #wizard-inspect-stop { margin-top:4px; }
@@ -143,7 +140,6 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
   #wizard-rail .wizard-state-label { grid-column:2; }
 }
 @media(max-width:640px) {
-  #wizard-transition { min-height:2.9em; }
   #wizard-rail { grid-auto-columns:minmax(120px,38%); gap:5px; scrollbar-width:thin; }
   #wizard-tracker { padding:3px; }
   #wizard-detail { padding:12px; }

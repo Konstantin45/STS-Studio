@@ -75,7 +75,7 @@ function fixture(storage=new Map()) {
     complete:()=>complete(),fail:message=>fail(new Error(message))};
 }
 
-test('successful recovery remains visible while a later rejection keeps the red outcome',()=>{
+test('successful retries remain in recorded data without cluttering the interface',()=>{
   const {render,el,stageButton,selectStage}=fixture();
   const warnings=[{reason:'The approach stalled.',recovery:'A new approach with verified trial gains passed.'}];
   const pre={id:'preflight',label:'Verify device',state:'completed',tasks:preflightChecks,warnings};
@@ -84,14 +84,11 @@ test('successful recovery remains visible while a later rejection keeps the red 
   render(cal,true);
   const circle=stageButton('Preflight');
   selectStage('Preflight');
-  assert.equal(circle.children[0].textContent,'!');
-  assert.equal(circle.dataset.tone,'amber');
-  assert.match(circle.children[2].textContent,/passed with warning/i);
-  assert.match(el('wizard-inspected').textContent,/passed with warning/i);
-  const list=el('wizard-warning-list').children;
-  assert.equal(el('wizard-warning-title').textContent,'Automatic retry succeeded');
-  assert.equal(list[0].children[0].textContent,warnings[0].recovery);
-  assert.equal(list[0].children[1].textContent,'Earlier issue · '+warnings[0].reason);
+  assert.equal(circle.dataset.tone,'green');
+  assert.match(circle.children[2].textContent,/complete/i);
+  assert.equal(el('wizard-warnings').hidden,true);
+  assert.equal(el('wizard-warning-list').children.length,0);
+  assert.equal(pre.warnings[0].recovery,warnings[0].recovery);
   for (const state of ['failed','rejected']) {
     render({...cal,steps:[{...pre,state,retry:true},enc]},true);
     assert.equal(circle.dataset.tone,'red');
@@ -216,43 +213,30 @@ test('stage buttons survive full runs, focused tests, and archived snapshots',()
   assert.equal(calls.length,0);
 });
 
-test('the transition names the operation, survives polls and inspection, and resets for another run',()=>{
+test('the rail follows operations without a separate transition message',()=>{
   const {el,guide,render,stageButton,selectStage,calls}=fixture();
-  const transition=el('wizard-transition');
-  assert.match(page,/<[^>]*(?:id="wizard-transition"[^>]*role="status"|role="status"[^>]*id="wizard-transition")[^>]*>/);
-  assert.match(transition.textContent,/ready to calibrate/i);
+  assert.doesNotMatch(page,/id="wizard-transition"/);
   const pre={id:'preflight',label:'Servo checks',state:'running',tasks:preflightChecks};
   const enc={id:'encoders',label:'Sensor test',state:'pending',tasks:encoderChecks};
   const read={id:'verify',label:'Final checks',state:'pending'};
   const run={guided:true,uid:'physical-unit',run_id:'first',state:'running',current_stage:'preflight',steps:[pre,enc,read]};
   render(run,true);
-  assert.match(transition.textContent,/preflight.*running/i);
   const next={...run,current_stage:'encoders',steps:[{...pre,state:'completed'},{...enc,state:'running'},read]};
   render(next,true);
-  assert.match(transition.textContent,/preflight.*complet.*encoders.*running/i);
-  const line=transition.textContent;
   selectStage('PWM range');
   render({...next,stage_progress:.44},true);
-  assert.equal(transition.textContent,line);
   assert.equal(guide.inspectedStage(),'range');
   assert.equal(stageButton('Encoders')['aria-current'],'step');
   render({...next,current_stage:'verify',steps:[{...pre,state:'completed'},{...enc,state:'completed'},{...read,state:'running'}]},true);
-  assert.match(transition.textContent,/encoders.*complet.*readback.*running/i);
   const finished={...run,state:'completed',current_stage:'verify',
     steps:[{...pre,state:'completed'},{...enc,state:'completed'},{...read,state:'verified'}]};
   render(finished,false);
-  assert.match(transition.textContent,/calibration complete.*readback/i);
-  assert.doesNotMatch(transition.textContent,/running/i);
   render({...run,run_id:'second'},true);
-  assert.match(transition.textContent,/preflight.*running/i);
-  assert.doesNotMatch(transition.textContent,/readback|encoders/i);
   assert.equal(guide.inspectedStage(),'preflight');
   render({...run,run_id:'second',state:'stopped',steps:[{...pre,state:'stopped'},enc,read]},false);
   guide.renderResult({guided:true,archive:{run_id:'saved',uid:'physical-unit',outcome:'stopped'},
     steps:[{...pre,state:'completed'},{...enc,state:'running'},read]}, {},'physical-unit');
-  assert.equal(transition.hidden,true);
   assert.equal(el('wizard-interruption').hidden,false);
-  assert.doesNotMatch(transition.textContent,/running/i);
   assert.equal(calls.length,0);
 });
 
@@ -452,7 +436,7 @@ test('the c40 motor retries are separate from the rotor stop in current and arch
     assert.equal(el('wizard-warnings').hidden,true);
     assert.match(el('wizard-inspected').textContent,/complete/i);
     const facts=el('wizard-facts').children.map(n=>n.textContent);
-    for(const recovered of recoveries) assert.ok(facts.includes(reason+' '+recovered));
+    for(const recovered of recoveries) assert.ok(!facts.includes(reason+' '+recovered));
     assert.equal(el('wizard-interruption').hidden,false);
     assert.equal(el('wizard-stop-title').textContent,'Calibration stopped at Rotor map · Failed');
     assert.equal(el('wizard-stop-reason').textContent,stop);
@@ -1026,7 +1010,6 @@ test('continuation keeps focus at the selected stage during internal preflight a
   assert.equal(guide.inspectedStage(),'rotor');
   assert.equal(stageButton('Rotor map')['aria-current'],'step');
   assert.equal(stageButton('Preflight')['aria-current'],'false');
-  assert.match(el('wizard-transition').textContent,/Rotor map checking prerequisites/);
   assert.match(stageButton('Encoders').children[2].textContent,/Previous complete/);
   assert.notEqual(stageButton('Encoders').dataset.tone,'green');
   const earlier={id:'encoders',state:'completed',detail:'Both sensors measured.',reused:true,source_run:source,

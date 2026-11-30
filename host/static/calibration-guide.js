@@ -4,7 +4,7 @@ const CalibrationGuide = (() => {
   let available = false, basicAvailable=false, launchContext=null, submitting=false, resumable=null;
   let launchDevice=null, launchIdentity=null, launchUid=null, request=null;
   let tracker=null, inspected=null, railNodes=[], redrawScope=null;
-  let observedRun=null, transitionFrom=null, lastActive=null, selectedArchive=null, latestArchive=null;
+  let observedRun=null, lastActive=null, selectedArchive=null, latestArchive=null;
   let resetView=null,lastRunId=null;
   const stageHistory=new Map(), archivesByUnit=new Map();
   let liveContext={}, sequenceForUnit=null, railOrder='';
@@ -59,26 +59,20 @@ const CalibrationGuide = (() => {
   function visualStatus(step) {
     if (step.state==='prior' && step.previousResult)
       return ['?','Previous '+visualStatus(step.previousResult)[1].toLowerCase(),'amber'];
-    if (step.warnings?.some(w=>w?.kind!=='recovered_sampling') && ['completed','verified','retained'].includes(step.state))
+    if (step.warnings?.some(w=>w?.reason && !w.recovery && w.kind!=='recovered_sampling') && ['completed','verified','retained'].includes(step.state))
       return ['!',step.state==='retained'?'Kept with warning':'Passed with warning','amber'];
     return statuses[step.retry && step.state==='running'?'retry':step.state] || ['·',step.state || 'Waiting','gray'];
   }
   function renderStageReport(step) {
-    const warnings=(step.warnings || []).filter(w=>w?.reason && w.kind!=='recovered_sampling');
+    const warnings=(step.warnings || []).filter(w=>w?.reason && !w.recovery && w.kind!=='recovered_sampling');
     const pane=el('wizard-warnings'),list=el('wizard-warning-list'),warningKey=JSON.stringify(warnings);
     pane.hidden=!warnings.length;
-    const recovered=warnings.filter(w=>w.recovery).length;
-    const finished=['completed','verified','retained'].includes(step.state);
-    text('wizard-warning-title',recovered && recovered===warnings.length ?
-      (finished?(recovered===1?'Automatic retry succeeded':'Automatic retries succeeded'):'Earlier successful retries'):'Warnings');
+    text('wizard-warning-title','Warnings');
     if (list.dataset.key!==warningKey) {
       list.dataset.key=warningKey;
       list.replaceChildren(...warnings.map(w=>{
         const li=document.createElement('li'),outcome=document.createElement('strong');
-        outcome.textContent=w.recovery || w.reason;li.append(outcome);
-        if (w.recovery) {
-          const issue=document.createElement('span');issue.textContent='Earlier issue · '+w.reason;li.append(issue);
-        }
+        outcome.textContent=w.reason;li.append(outcome);
         return li;
       }));
     }
@@ -424,7 +418,7 @@ const CalibrationGuide = (() => {
   function resetWizard() {
     if (!launchUid || tracker?.active || submitting || el('wizard-reset').disabled) return;
     setResetView({run:lastRunId});
-    selectedArchive=awaitingArchive=observedRun=inspected=transitionFrom=lastActive=resumable=request=null;
+    selectedArchive=awaitingArchive=observedRun=inspected=lastActive=resumable=request=null;
     showError('');
     paintTracker({},launchIdentity,false,true);
     el('guided-result').hidden=true;
@@ -474,7 +468,7 @@ const CalibrationGuide = (() => {
   function paintTracker(raw, key, active=false, preview=false) {
     const uid=raw.archive?.uid || raw.uid || launchDevice?.uid;
     const same=tracker?.key===key && tracker.uid===uid;
-    if (!same) { inspected=null; transitionFrom=null; lastActive=null; }
+    if (!same) { inspected=null; lastActive=null; }
     if (active) selectedArchive=null;
     const archived=Boolean(raw.archive);
     const reviewing=archived && (selectedArchive===key ||
@@ -591,24 +585,7 @@ const CalibrationGuide = (() => {
     const current=steps.indexOf(currentStep);
     const focused=inspected===null?current:steps.findIndex(s=>s.id===inspected);
     const runState=raw.archive?.outcome || raw.state;
-    const phaseName=s=>s.short+' '+visualStatus(s)[1].toLowerCase();
-    let noticeText=preview?'Ready to calibrate':'';
-    if (active) {
-      if (lastActive && lastActive!==currentStep.id) transitionFrom=lastActive;
-      lastActive=currentStep.id;
-      const previous=steps.find(s=>s.id===transitionFrom);
-      const now=checking?'checking prerequisites':waitingOperator?'waiting for load':waitingStep?'waiting for operator':'running';
-      noticeText=(previous?phaseName(previous)+' → ':'')+currentStep.short+' '+now;
-    } else if (!preview && !failed && !['failed','rejected','stopped'].includes(runState)) {
-      const outcome=runState==='completed'?'complete':(runState==='snapshot'?'partially recorded':runState);
-      const prefix=reviewing?'Recorded run':'Calibration';
-      const date=Date.parse(raw.archive?.completed_at);
-      noticeText=prefix+(outcome?' '+outcome:'')+' · '+currentStep.short+
-        (reviewing && Number.isFinite(date)?' · '+new Date(date).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}):'');
-    }
-    text('wizard-transition',noticeText);
-    el('wizard-transition').hidden=!noticeText || preview;
-    el('wizard-transition').dataset.tone=active?'active':failed?'red':'idle';
+    if (active) lastActive=currentStep.id;
     const failureState=['failed','rejected','stopped'].includes(runState);
     const runReason=failureState && (raw.summary?.decision || raw.message);
     const failureMessage=(!active && !preview && (failureState || failed)) ?
@@ -638,9 +615,6 @@ const CalibrationGuide = (() => {
       'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+' · '+past.run.slice(0,8)+' · '+s.historyBadge.note+
       (past.detail?' '+past.detail:''):'');
     const measurements=drawOperations(s,item,active);
-    for (const entry of s.warnings || []) {
-      if (entry.kind==='recovered_sampling') measurements.push(['Automatic sampling retry',entry.reason+' '+entry.recovery]);
-    }
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
     if (s.criterion) measurements.push(['Acceptance criterion',s.criterion]);

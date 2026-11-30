@@ -172,7 +172,7 @@ def completion_message(result):
     for key, row in steps.items():
         label = STAGES[key][0].lower()
         trial = trials.get("output" if key == "output_map" else key) or {}
-        if (any(classify_recovery(w).get("kind")!="recovered_sampling" for w in row.get("warnings",[]) if isinstance(w,dict))
+        if (any(not w.get("recovery") and classify_recovery(w).get("kind")!="recovered_sampling" for w in row.get("warnings",[]) if isinstance(w,dict))
                 or row.get("state") == "warning" or trial.get("effort_warnings")):
             warnings.append(STAGES[key][0])
         if row.get("state") == "retained":
