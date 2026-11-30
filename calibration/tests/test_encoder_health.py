@@ -439,19 +439,28 @@ class EncoderTests(unittest.TestCase):
         proof=center.prepare_stage(r,"range")
         r.ready_profile_tx=r.tx=119
         r.measurement_setup=dict(generation=proof["generation"],base_crc32=proof["crc32"],record={"encoder_recovery_tx":119})
-        # A new addressed physical acquisition follows staging during the same
-        # boot; both encoder counters and PWM epoch restart from the new origin.
-        r.metrics["post_flash_encoders"]=dict(tx=119,tick=proof["reference_tick"]+100,motor_errors=1,output_errors=2,
+        # Flash can add I2C errors. Both acquisition clocks continue within the
+        # same boot and a torque-off transaction leaves the actual PWM edge intact.
+        recovered=r.metrics["post_flash_encoders"]=dict(tx=119,tick=proof["reference_tick"]+900_000,motor_errors=1,output_errors=2,
             warm=20,frames=5,stable_ticks=790_000,applied_pwm=0,rotor=proof["motor_reference"],
-            output_raw=(proof["achieved_reference"]+84)%4096,motor_tick=900,output_tick=800,motor_count=2,output_count=1,
-            pwm_seq=16,pwm_tick=88)
-        row=dict(tick=proof["reference_tick"]+3_000_000,motor_tick=1900,output_tick=1800,motor_sample_count=52,
-                 output_sample_count=50,rotor=proof["motor_reference"],output_raw=(proof["achieved_reference"]+84)%4096,
-                 motor_errors=1,output_errors=2,pwm_seq=16,pwm_tick=88)
+            output_raw=(proof["achieved_reference"]+84)%4096,motor_age=1200,output_age=2400,
+            motor_tick=proof["reference_tick"]+898800,output_tick=proof["reference_tick"]+897600,
+            motor_count=proof["sensor_counts"][0]+290,output_count=proof["sensor_counts"][1]+145,
+            pwm_seq=proof["pwm_seq"],pwm_tick=proof["pwm_tick"])
+        row=dict(tick=recovered["tick"]+100000,motor_tick=recovered["motor_tick"]+100000,output_tick=recovered["output_tick"]+100000,
+                 motor_sample_count=recovered["motor_count"]+32,output_sample_count=recovered["output_count"]+16,
+                 rotor=proof["motor_reference"],output_raw=recovered["output_raw"],motor_errors=1,output_errors=2,
+                 pwm_seq=proof["pwm_seq"],pwm_tick=proof["pwm_tick"])
         guard=SimpleNamespace(run=r)
-        with patch.object(center,"stationary_window",return_value=([row],[2048])):
+        with patch.object(center,"stationary_window",return_value=([row],[2048])), \
+             patch.object(measurement_profile,"verify_staged_start",return_value=({"tx":119},None)):
             center.before_first_arm(guard,proof)
             self.assertEqual(proof["first_arm"]["recovery_tx"],119)
+            for key in ("pwm_seq","pwm_tick","motor_count","output_tick","motor_age"):
+                bad={"pwm_seq":row["pwm_seq"]+2,"pwm_tick":row["tick"],"motor_count":proof["sensor_counts"][0],
+                     "output_tick":proof["sensor_ticks"][1],"motor_age":12000}
+                with self.subTest(key=key),patch.dict(recovered,{key:bad[key]}),self.assertRaisesRegex(ValueError,"verified profile transaction"):
+                    center.before_first_arm(guard,proof)
             r.measurement_setup["record"]["encoder_recovery_tx"]=120
             with self.assertRaisesRegex(ValueError,"verified profile transaction"):
                 center.before_first_arm(guard,proof)

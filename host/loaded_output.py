@@ -173,7 +173,9 @@ def _collect(run,sign,writer,file,raw_profile):
                         preview=profiles.preview_candidate(run.session.serial,run.node,run.tx)
                         if preview!=dict(crc32=zlib.crc32(raw_profile),generation=run.active["generation"]):
                             raise ValueError("The verified output-map bypass changed.")
-                with LoadedOutputSweep(run,run.stream) as guard:
+                motion=LoadedOutputSweep(run,run.stream)
+                motion.capture_profile=raw_profile
+                with motion as guard:
                     # ARM binds this lease to the UID. The active checksum and
                     # generation do not include volatile Dual feedback settings.
                     measurement_profile._verify_live(guard.read,raw_profile,run.active["generation"])

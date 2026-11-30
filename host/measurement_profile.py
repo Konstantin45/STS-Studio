@@ -97,6 +97,40 @@ def prepare(guard,setup):
                 raise ValueError("The measurement preview does not match its expected CRC and generation.")
 
 
+def verify_staged_start(guard,receipt):
+    """Bind the first measurement lease to the exact A3 transaction and A7 bank."""
+    run=guard.run
+    base=bytes.fromhex(run.active["payload_hex"])
+    setup=getattr(run,"measurement_setup",None)
+    capture=setup["payload"] if setup else getattr(guard,"capture_profile",None)
+    staged=capture if capture is not None else getattr(run,"staged_payload",None)
+    live=capture if capture is not None else getattr(run,"expected_profile",None)
+    if not staged or live is None or live not in (staged,base):
+        raise ValueError("No explicit staged and live profile for the first measurement lease.")
+    recovery=run.metrics.get("post_flash_encoders",{})
+    tx=run.tx
+    generation=receipt["generation"]
+    base_crc=receipt["crc32"]
+    if (not tx or run.ready_profile_tx!=tx or recovery.get("tx")!=tx or
+            (recovery.get("uid"),recovery.get("node"),recovery.get("generation"),recovery.get("base_crc32"))!=
+            (run.uid,run.node,generation,base_crc) or run.active["generation"]!=generation or zlib.crc32(base)!=base_crc):
+        raise ValueError("The released encoder recovery belongs to a different staging transaction or saved profile.")
+    with run.session.lock:
+        guard.check()
+        port=_port(run)
+        uid,_=profiles._identity(port,run.node)
+        status=profiles._status(port,run.node)
+        banks=guard.read(0xA7,16)
+    preview=live==staged
+    live_crc,staged_crc=zlib.crc32(live),zlib.crc32(staged)
+    if (uid.hex()!=run.uid or status["stage_tx"]!=tx or status["generation"]!=generation or
+            status["crc32"]!=base_crc or status["flags"]&11!=(11 if preview else 3) or
+            banks!=b"PX\1\0"+struct.pack("<III",live_crc,staged_crc,generation)):
+        raise ValueError("Servo identity, staged transaction, preview state or live profile differs from the prepared measurement.")
+    return dict(tx=tx,uid=run.uid,node=run.node,generation=generation,base_crc32=base_crc,
+                staged_crc32=staged_crc,live_crc32=live_crc,preview=preview),live
+
+
 def _verify_live(read,payload,generation):
     data=read(0xA7,16)
     status=read(0xA0,40)

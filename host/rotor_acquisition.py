@@ -299,7 +299,9 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
         if retry_start is not None:
             reference["recording"]=leg+"-recapture"
     physical=reference.get("recording",leg) if reference else leg
-    with _archive_partial(run,leg,reference), BareSweep(run, run.stream) as guard:
+    motion=BareSweep(run,run.stream)
+    motion.capture_profile=capture_profile
+    with _archive_partial(run,leg,reference), motion as guard:
         with run.session.lock:
             _settings(_port(run), run.node, capture_profile)
         if capture_profile[7]&128:

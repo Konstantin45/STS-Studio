@@ -211,7 +211,8 @@ class Motion:
                     self.check()
                     if time.monotonic()>=deadline:
                         break
-                    recovery=dict(tx=tx,tick=now,motor_errors=counters[0],output_errors=counters[1],
+                    recovery=dict(tx=tx,node=self.node,uid=uid.hex(),generation=status["generation"],
+                        base_crc32=status["crc32"],tick=now,motor_errors=counters[0],output_errors=counters[1],
                         warm=dual[10],frames=frames,stable_ticks=(now-first)&device.MASK,motor_age=ages[0],
                         output_age=ages[1],output_i2c_status_replies=status_polls,
                         motor_tick=mt,output_tick=ot,motor_count=mc,output_count=oc,rotor=row[2],output_raw=row[4],

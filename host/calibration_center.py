@@ -152,11 +152,19 @@ def before_first_arm(guard,receipt):
         expected=receipt["errors"]
         counts,ticks=receipt["sensor_counts"],receipt["sensor_ticks"]
         edge=(receipt["pwm_seq"],receipt["pwm_tick"])
-        if recovery.get("tx")!=receipt["recovery_tx"]:
-            if (not setup or setup["base_crc32"]!=receipt["crc32"] or run.tx is None or run.tx!=run.ready_profile_tx
-                    or setup["generation"]!=receipt["generation"] or setup["record"].get("encoder_recovery_tx")!=run.tx
-                    or recovery.get("tx")!=run.tx or recovery.get("frames",0)<3 or recovery.get("stable_ticks",0)<750_000
+        if getattr(run,"tx",None) is not None:
+            frame["staged_profile"],_=measurement_profile.verify_staged_start(guard,receipt)
+        if "staged_profile" in frame or recovery.get("tx")!=receipt["recovery_tx"]:
+            if ("staged_profile" not in frame or (setup and (setup["base_crc32"]!=receipt["crc32"] or
+                    setup["generation"]!=receipt["generation"] or setup["record"].get("encoder_recovery_tx")!=run.tx))
+                    or recovery.get("frames",0)<3 or recovery.get("stable_ticks",0)<750_000
                     or recovery.get("warm",0)<16 or recovery.get("applied_pwm")!=0
+                    or max(recovery.get("motor_age",12000),recovery.get("output_age",12000))>=12_000
+                    or (recovery["pwm_seq"],recovery["pwm_tick"])!=edge
+                    or any(drive_range.delta(recovery[k],v)<0 for k,v in expected.items())
+                    or any(drive_range.delta(recovery[axis+"_tick"],tick)<=0 or
+                           drive_range.delta(recovery[axis+"_count"],count)<=0 for axis,tick,count in
+                           zip(("motor","output"),ticks,counts))
                     or drive_range.delta(recovery["tick"],receipt["reference_tick"])<=0
                     or drive_range.delta(last["tick"],recovery["tick"])<=0
                     or abs(drive_range.delta(recovery["rotor"],receipt["motor_reference"]))>noise
@@ -165,7 +173,6 @@ def before_first_arm(guard,receipt):
             expected={k:recovery[k] for k in expected}
             counts=[recovery["motor_count"],recovery["output_count"]]
             ticks=[recovery["motor_tick"],recovery["output_tick"]]
-            edge=(recovery["pwm_seq"],recovery["pwm_tick"])
             frame["recovery_tx"]=run.tx
         lo,hi=receipt["accepted_counts"]
         actual=drive_range.canonical_output(run,last["output_raw"])
@@ -190,8 +197,13 @@ def after_first_arm(guard,receipt,rows):
     try:
         zero=guard.sample("prepare-first-arm-zero","",0)
         run=guard.run
-        if not getattr(run,"measurement_setup",None):
+        if "staged_profile" in frame or getattr(run,"tx",None) is not None:
+            actual,payload=measurement_profile.verify_staged_start(guard,receipt)
+            if actual!=frame.get("staged_profile"):
+                raise ValueError("The staged measurement profile changed during the first ARM.")
+        elif not getattr(run,"measurement_setup",None):
             payload=getattr(run,"expected_profile",None) or bytes.fromhex(run.active["payload_hex"])
+        if not getattr(run,"measurement_setup",None):
             measurement_profile._verify_live(guard.read,payload,receipt["generation"])
         last=rows[-1]
         raw=[r["output_raw"] for r in rows if 0<=drive_range.delta(last["tick"],r["tick"])<=600_000]

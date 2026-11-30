@@ -1174,6 +1174,8 @@ class Run:
             self.check()
             recording=label if attempt==1 else f"{label}-attempt-{attempt}"
             if preview:
+                if self.tx is not None and self.tx!=getattr(self,"ready_profile_tx",None):
+                    self.arm().wait_after_staging(self.tx)
                 with self.session.lock:
                     profiles.preview_candidate(self.session.serial,self.node,self.tx)
             if as5600_trial.qualified(self):
