@@ -170,7 +170,18 @@ def qualify(run,key):
         report.update(_load_sources(run) if key=='backlash' else _drive_proposal(run,key))
         report['fit_reason']=report['reason']
         report['fit_state']=report['state']
-        if report['state']!='proposed' or not report.get('parameters'):
+        if key=='observer' and report['fit_state']=='trial_only':
+            if run.fixture!='bare':
+                report.update(state='retained',reason='A temporary observer comparison requires the free-shaft fixture.')
+                return
+            from calibration.precision import supports_sparse_observer_trial
+            if not supports_sparse_observer_trial(report.get('validation',{}),report.get('parameters')):
+                report.update(state='retained',reason='No complete, counter-verified sparse motor recording supports a preview.')
+                return
+        elif report['state']!='proposed':
+            report['state']='retained'
+            return
+        if not report.get('parameters'):
             report['state']='retained'
             return
         if key=='backlash':
@@ -218,6 +229,13 @@ def _pairs(run,key,base,candidate,suffix):
                 flags=run.metrics['precision_activity'][source]
                 wanted=ACTIVITY[key] if payload[7]&FEATURE_BITS[key] else 0
                 activity[label]=dict(recording=source,flags=flags,required=wanted,passed=flags&ACTIVITY[key]==wanted)
+                if key=='observer' and run.metrics[key].get('fit_state')=='trial_only':
+                    from controller_evidence import assess
+                    pair=results[name][-1]
+                    health=assess([pair],expected_pairs=1)
+                    if health['state']!='clear':
+                        run.metrics[key]['trial_stop']=f"{name.title()} return pair {i+1}: {health['reason']}"
+                        return results
     return results
 
 
@@ -257,5 +275,5 @@ def compare(run,key,candidate):
         if not all(r['passed'] for r in report['directional_effort']):
             problems.append('The repeated holding PWM did not distinguish the two applied loads at the same target.')
         report['load_comparison_issue']=' '.join(problems)
-    report['activity_passed']=all(row['passed'] for row in report['activity'].values())
+    report['activity_passed']=not report.get('trial_stop') and all(row['passed'] for row in report['activity'].values())
     return runs

@@ -739,7 +739,9 @@ class Run:
         if any(self.active.get(key) for key in PRECISION_STAGES[:2]):
             from calibration.precision import identify_drive_features
             proposals=identify_drive_features(result,*repeats,motor_period_s=self.drive_periods[0],
-                carry_velocity_fraction=bool(self.session.devices.get(self.node,{}).get("planner_velocity")))
+                carry_velocity_fraction=bool(self.session.devices.get(self.node,{}).get("planner_velocity")),
+                # The v1 resume fingerprint covers angles and device times, but omits the MT acquisition counter.
+                verified_motor_counters="resumed_drive" not in self.metrics)
             self.metrics["precision_identification"]=dict(proposals=proposals,uid=self.uid,run_id=self.id,
                 basis=self.metrics.get("commissioning_basis"),source_generation=self.active["generation"])
             _save(self.directory/"precision-identification.json",self.metrics["precision_identification"])
@@ -1207,7 +1209,7 @@ class Run:
         _save(self.directory/"matched-comparison.json",runs)
         self.metrics["comparison"]=runs
         if stage in PRECISION_STAGES and self.metrics[stage].get("activity_passed") is not True:
-            self.metrics["profile_decision"]="Existing profile retained. The trial did not exercise the correction in both directions on every candidate pair."
+            self.metrics["profile_decision"]=self.metrics[stage].get("trial_stop") or "Existing profile retained. The trial did not exercise the correction in both directions on every candidate pair."
             return
         failure=(self.metrics.get(stage,{}).get("load_comparison_issue","") if stage=="backlash" else
                  matched_rejection(self,runs,stage))

@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from calibration.precision import identify_backlash, identify_drive_features
+from calibration.precision import _bands, _observer, _segments, _skipped_motor_updates, identify_backlash, identify_drive_features
 from calibration.kalman import device_step
 
 
@@ -106,6 +106,42 @@ class PrecisionTests(unittest.TestCase):
         self.assertIn("Sparse", evidence["replay"])
         self.assertEqual(evidence["training_choices"][0]["inflation"], 1.0)
         self.assertEqual(evidence["selected_design"]["stability"]["tested_intervals"], 8501)
+
+    def test_native_and_decimated_replay_can_disagree_for_the_same_holdout(self):
+        train, full = motors(0, 0.0005), motors(1, 0.0005)
+        for group in (train, full):
+            for rows in group.values():
+                for i, row in enumerate(rows):
+                    row["motor_sample_count"] = (0xFFFFFF00 + i) & 0xffffffff
+        train = {k: rows[::8] for k, rows in train.items()}
+        observed = {k: rows[1::8] for k, rows in full.items()}
+        archival = identify_drive_features(self.model, train, observed, carry_velocity_fraction=True)
+        self.assertEqual(archival["observer"]["state"], "retained")
+        fit = identify_drive_features(self.model, train, observed, carry_velocity_fraction=True,
+                                      verified_motor_counters=True)
+        predictor = fit["observer"]
+        self.assertEqual(predictor["state"], "trial_only")
+        measured = predictor["validation"]
+        self.assertEqual(measured["capture"]["minimum_motor_counter_advance"], 8)
+        self.assertEqual(measured["native_prediction"], "unverified")
+        self.assertLess(sum(z["candidate_rmse"] < z["baseline_rmse"] for z in measured["bands"]), 6)
+        # The identical frozen candidate wins every band when evaluated against
+        # the actual 2-kHz observations of the same independent shaft trajectory.
+        p = predictor["parameters"]
+        raw, _ = _segments(full)
+        native = _bands(_observer(raw, p["decay_q4"]/16, p["input_gain_q4"]/16, p, p["pwm_min"],
+                                  p["pwm_max"], p["speed_limit_counts_s"], 0.0005, True), sorted(raw))
+        self.assertTrue(all(z["candidate_rmse"] < z["baseline_rmse"] for z in native))
+        # One true adjacent acquisition, a missing counter or an invalid PWM
+        # edge precludes claiming that every holdout band lacks native data.
+        level = next(iter(observed))
+        observed[level].insert(1, full[level][2])
+        self.assertEqual(_skipped_motor_updates(observed), 1)
+        observed[level].pop(1)
+        observed[level][2] = dict(observed[level][2], pwm_seq=9999)
+        self.assertIsNone(_skipped_motor_updates(observed))
+        observed[level][2].pop("motor_sample_count")
+        self.assertIsNone(_skipped_motor_updates(observed))
 
     def test_integer_update_matches_signed_arm_samples_and_reseeds(self):
         # Snapshots from the compiled schema-4 GD32 at successive motor acquisition edges.

@@ -145,7 +145,10 @@ def observations(metrics):
             for confirmation in result.get("confirmations",[]):
                 if confirmation.get("phase") in ("positive","negative","remove"):
                     put(key,confirmation["phase"],"completed","Operator confirmed setup.")
-        if result.get("fit_state") in ("retained","proposed"):
+        if key=="observer" and result.get("fit_state")=="trial_only":
+            put(key,"fit","completed","Quantized candidate from the independently qualified motor model.")
+            put(key,"holdout","inconclusive",result.get("fit_reason","Native-rate prediction could not be resolved."))
+        elif result.get("fit_state") in ("retained","proposed"):
             fitted=result["fit_state"]=="proposed" and bool(result.get("parameters"))
             put(key,"fit","completed" if fitted else "retained")
             state,detail=precision_holdout(key,result.get("validation") or {},fitted)

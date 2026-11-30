@@ -238,6 +238,61 @@ def _observer(parts, a, b, gains, low, high, vmax, motor_dt, carry_velocity_frac
     return scores
 
 
+def _skipped_motor_updates(recordings):
+    """Return the smallest observed MT counter advance across the entire independent pass."""
+    smallest = None
+    for blocks in recordings.values():
+        for rows in _blocks(blocks):
+            for left, right in zip(rows, rows[1:]):
+                try:
+                    count = (int(right["motor_sample_count"]) - int(left["motor_sample_count"])) & 0xffffffff
+                    ticks = (int(right["motor_tick"]) - int(left["motor_tick"])) & 0xffffffff
+                    pwm_steps = (int(right["pwm_seq"]) - int(left["pwm_seq"])) & 0xffffffff
+                except (KeyError, TypeError, ValueError):
+                    return None
+                if not ticks and not count:
+                    continue
+                # Same bounds as the firmware's accepted motor acquisition. A reset,
+                # missing duty edge, or unexplained counter cannot justify a preview.
+                if pwm_steps > 1 or not 0 < count < 2**31 or not 500*count <= ticks <= 9000*count:
+                    return None
+                smallest = count if smallest is None else min(smallest, count)
+    return smallest
+
+
+def supports_sparse_observer_trial(evidence, parameters):
+    """An unresolved host recording can nominate one bounded free-shaft trial."""
+    c = evidence.get("capture", {})
+    rows = evidence.get("bands", [])
+    design = evidence.get("selected_design", {})
+    fit = evidence.get("fit_parameters", {})
+    gains = design.get("quantized_gains", {})
+    stability = design.get("stability", {})
+    radii = (stability.get("active_radius"), stability.get("kinematic_radius"))
+    if (not parameters or not fit or not gains or parameters != dict(fit, **gains)
+            or stability.get("ticks") != [500, 9000] or stability.get("tested_intervals") != 8501
+            or not all(type(x) in (int, float) and 0 <= x < 1 for x in radii)
+            or type(c.get("intervals")) is not int or c["intervals"] <= 0
+            or c.get("sparse_intervals") != c["intervals"]
+            or type(c.get("minimum_motor_counter_advance")) is not int
+            or c["minimum_motor_counter_advance"] < 2 or len(rows) != 6):
+        return False
+    groups = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        values = (row.get("candidate_rmse"), row.get("baseline_rmse"))
+        limits = (row.get("low"), row.get("high"))
+        if (not all(type(n) in (int, float) and math.isfinite(n) and n >= 0 for n in values)
+                or values[0] >= 1 or not all(type(n) is int for n in limits)
+                or row.get("direction") not in (-1, 1)
+                or type(row.get("windows")) is not int or row["windows"] < 12):
+            return False
+        groups.add((*limits, row["direction"]))
+    bands = {(lo, hi) for lo, hi, _ in groups}
+    return len(bands) == 3 and groups == {(lo, hi, side) for lo, hi in bands for side in (-1, 1)}
+
+
 def _bands(scores, levels):
     rows = []
     for group in np.array_split(levels, 3):
@@ -331,7 +386,8 @@ def _design_observer(parts, a, b, noise, base, levels, motor_dt, evidence, carry
     return best[1]
 
 
-def identify_drive_features(model, training, validation, *, motor_period_s=0.0005, carry_velocity_fraction=False):
+def identify_drive_features(model, training, validation, *, motor_period_s=0.0005, carry_velocity_fraction=False,
+                            verified_motor_counters=False):
     """Calculate quantized candidates without changing the servo. Both still require physical comparison."""
     try:
         if (
@@ -397,10 +453,25 @@ def identify_drive_features(model, training, validation, *, motor_period_s=0.000
             gains = _design_observer(train, a, b, noise, base, levels, motor_period_s, evidence, carry_velocity_fraction)
             checks = _bands(_observer(test, a, b, gains, levels[0], levels[-1], vmax, motor_period_s, carry_velocity_fraction), levels)
             evidence["bands"] = checks
+            fully_sparse = missed == len(intervals)
+            min_step = _skipped_motor_updates(validation) if fully_sparse and verified_motor_counters else None
+            evidence["capture"]["minimum_motor_counter_advance"] = min_step
+            evidence["native_prediction"] = "unverified" if missed else "measured"
             if all(r["candidate_rmse"] < r["baseline_rmse"] for r in checks):
                 observer.update(
                     state="proposed",
-                    reason="Independent position prediction passed; verify closed-loop response.",
+                    reason="Independent recorded-position prediction passed; verify closed-loop response.",
+                    parameters=dict(base, **gains),
+                )
+            elif supports_sparse_observer_trial(evidence, dict(base, **gains)):
+                # No contiguous native observations exist. A sparse loss cannot
+                # determine the native winner. A full output count is the firmware's
+                # innovation reseed boundary; a band this poor is excluded even here.
+                observer.update(
+                    state="trial_only",
+                    reason=(f"The host read the motor every {np.median(intervals)*1000:.2f} ms "
+                            f"(motor period {motor_period_s*1000:.2f} ms). The recording cannot settle "
+                            "native prediction accuracy. Test the candidate on matched free-shaft returns."),
                     parameters=dict(base, **gains),
                 )
         except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:

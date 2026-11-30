@@ -40,7 +40,7 @@ def terminal_effort(rows, limit, goal, *, angles=None):
     return dict(state="hunting" if hunting else "limited" if limited else "clear",limit_pwm=limit,windows=windows)
 
 
-def assess(pairs):
+def assess(pairs, *, expected_pairs=2):
     """A single sampled kick never disqualifies an otherwise settled return."""
     issues=[]
     missing=False
@@ -62,7 +62,7 @@ def assess(pairs):
             quiet=endpoint.get("quiet_ms")
             missing |= not (type(quiet) in (int,float) and math.isfinite(quiet) and quiet>=0
                             and type(endpoint.get("settled")) is bool and endpoint["settled"]==(quiet>=150))
-    if len(pairs)!=2 or missing:
+    if len(pairs)!=expected_pairs or missing:
         return dict(state="unavailable",reason="Incomplete endpoint or applied PWM evidence.",issues=issues)
     for issue in sorted(issues,key=lambda i:i["state"]!="limited"):
         counts=issue["windows"]
@@ -74,4 +74,4 @@ def assess(pairs):
             f"{issue['limit_pwm']/10:g}% in the last 200 ms."),issues=issues)
     if not all(one["settled"] for pair in pairs for one in pair.values()):
         return dict(state="unsettled",reason="One or more approaches had less than 150 ms of quiet.",issues=[])
-    return dict(state="clear",reason="All four approaches settled without sustained effort at the limit.",issues=[])
+    return dict(state="clear",reason="All measured approaches settled without sustained effort at the limit.",issues=[])

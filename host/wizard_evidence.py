@@ -181,13 +181,19 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         sources=report.get("source_runs",[])
         if sources: add(k,"Source runs",", ".join(sources))
         validation=report.get("validation",{})
+        cadence=(validation.get("capture") or {}).get("median_interval_ms")
+        sparse=k=="observer" and validation.get("native_prediction")=="unverified" and measured(cadence)
+        if sparse:
+            add(k,"Native-rate prediction",f"Unverified. Median interval between recorded motor positions: {cadence:.2f} ms.")
         for direction,label in ((1,"Increasing"),(-1,"Decreasing")):
             bands=[b for b in validation.get("bands",[]) if b.get("direction")==direction]
             unit="output counts" if k=="observer" else "PWM counts"
             if bands:
                 reference="Constant-speed prediction" if k=="observer" else "Speed-only PWM estimate"
                 candidate="Observer prediction" if k=="observer" else "Inverse-dynamics PWM estimate"
-                chart(k,label+" drive · held-out prediction error","PWM (%)",unit,
+                title=(f"{label} drive · recorded prediction error ({cadence:.2f} ms)" if sparse else
+                       label+" drive · held-out prediction error")
+                chart(k,title,"PWM (%)",unit,
                       [(b["low"]+b["high"])/20 for b in bands],
                       [(name,[b.get(field) for b in bands]) for name,field in ((reference,"baseline_rmse"),(candidate,"candidate_rmse"))])
         geometry=validation.get("calibrated_loads_nm",[])

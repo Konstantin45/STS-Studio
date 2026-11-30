@@ -288,6 +288,18 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(facts()["Pulses with verified rest"],"0 of 1")
             self.assertNotIn("Shortest verified rest",facts())
 
+    def test_sparse_observer_graph_keeps_recorded_cadence_separate_from_physical_result(self):
+        from wizard_evidence import attach
+        band=dict(direction=1,low=50,high=53,candidate_rmse=.03,baseline_rmse=.02)
+        metrics=dict(observer=dict(fit_state="trial_only",fit_reason="Requires a physical comparison.",
+                                   state="retained",reason="The same endpoint error repeated.",
+                                   validation=dict(native_prediction="unverified",capture=dict(median_interval_ms=4.0),bands=[band])))
+        for archived in (False,True):
+            step=attach([dict(id="observer",state="retained")],metrics,archived=archived)[0]
+            self.assertIn("4.00 ms",step["plots"][0]["title"])
+            self.assertIn("Unverified",dict(step["facts"])["Native-rate prediction"])
+            self.assertEqual(step["tasks"]["holdout"][0],"inconclusive")
+
     def test_precision_predictions_label_their_actual_baseline_without_physical_trial(self):
         from wizard_evidence import attach
         band=dict(direction=1,low=50,high=53,candidate_rmse=.01,baseline_rmse=.02)

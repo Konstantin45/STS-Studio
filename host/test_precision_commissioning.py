@@ -108,6 +108,67 @@ class PrecisionCommissioningTests(unittest.TestCase):
         self.assertEqual(self.run.metrics[key]['state'],'retained')
         self.assertEqual(self.run.active['payload_hex'],self.base.hex())
 
+    def test_sparse_observer_preview_requires_a_free_healthy_baseline_and_real_improvement(self):
+        from calibration_workflow import matched_rejection
+        from test_controller_tracking import leg
+        from wizard_tasks import observations
+        candidate=profiles.with_precision_feature(self.base,'observer',model())
+        report=dict(state='trial_only',reason='Native-rate prediction unverified.',parameters=model(),
+                    validation=dict(capture=dict(intervals=60,sparse_intervals=60,minimum_motor_counter_advance=8),
+                                    fit_parameters={k:model()[k] for k in profiles.PLANT_FIELDS},
+                                    selected_design=dict(quantized_gains={k:model()[k] for k in ('kx_q15','kv_q8','kd_q1')},
+                                                         stability=dict(ticks=[500,9000],tested_intervals=8501,
+                                                                        active_radius=.99,kinematic_radius=.98)),
+                                    bands=[dict(low=lo,high=hi,direction=s,windows=20,candidate_rmse=.2,baseline_rmse=.1)
+                                           for lo,hi in ((30,38),(39,47),(48,55)) for s in (-1,1)]))
+        self.run.metrics['precision_identification']=dict(uid=self.run.uid,run_id=self.run.id,
+                    basis=self.run.metrics['commissioning_basis'],proposals={'observer':report})
+
+        self.run.fixture='mounted'
+        with patch.object(commissioning,'checkpoint') as checkpoint:
+            precision.qualify(self.run,'observer')
+            checkpoint.assert_not_called()
+
+        self.run.fixture='bare'
+        readouts=[]
+        healthy=False
+        @contextmanager
+        def preview(run,payload,label):
+            readouts.append(payload)
+            yield
+        def record(label,*_):
+            metrics=self.run.metrics
+            metrics.setdefault('accepted_return_recordings',{})[label]=label
+            metrics.setdefault('precision_activity',{})[label]=3 if 'candidate' in label else 0
+            result={side:leg(side) for side in ('above','below')}
+            window=dict(samples=20,at_limit=0,reversals=0,minimum=30,maximum=30)
+            for endpoint in result.values():
+                endpoint['settled']=healthy
+                endpoint['quiet_ms']=170 if healthy else 60
+                endpoint['terminal_effort']={key:dict(state='clear',limit_pwm=120,windows=[window,window])
+                                             for key in ('departure','return')}
+            return result
+        self.run.recorded_returns=record
+        def compare(run,key,proposed):
+            pairs=precision.compare(run,key,proposed)
+            r=run.metrics[key]
+            why=r.get('trial_stop') or matched_rejection(run,pairs,key)
+            self.assertTrue(why)
+            run.metrics['commissioning']={key:dict(accepted=False,reason=why)}
+            return False
+        with patch.object(commissioning,'checkpoint',side_effect=compare), patch.object(precision.measurement_profile,'using',side_effect=preview):
+            precision.qualify(self.run,'observer')
+            self.assertEqual(readouts,[self.base])
+            self.assertIn('150 ms',self.run.metrics['observer']['reason'])
+            healthy=True
+            readouts.clear()
+            precision.qualify(self.run,'observer')
+            self.assertEqual(readouts,[self.base,candidate,self.base])
+            self.assertIn('No resolved improvement',self.run.metrics['observer']['reason'])
+            self.assertTrue(self.run.metrics['observer']['activity_passed'])
+            self.assertEqual(self.run.active['payload_hex'],self.base.hex())
+            self.assertEqual(observations(self.run.metrics)['observer']['holdout'][0],'inconclusive')
+
     def test_both_signed_loads_must_pass_separately(self):
         self.run.metrics['backlash']={}
         fixtures=[]
