@@ -27,9 +27,7 @@ let archiveScope = '', archiveData = [];
 let registerVisit = '', registerAttempt = '', registerRead = null, registerError = '';
 const registerDrafts = new Map();
 let registerSaveButtons = [];
-const angleModes = {'fit-y':'fit', 'full-turn':'full'};
-const storedMode = localStorage.getItem('shaft-view');
-let angleMode = Object.values(angleModes).includes(storedMode) ? storedMode : 'fit';
+const angleMode = 'fit';
 function notice(message) {
   $('notification').textContent = message;
   $('notification').hidden = !message;
@@ -258,7 +256,6 @@ function render() {
   $('pause').disabled = !live || !t.count;
   $('pause').textContent = paused ? 'Resume view' : 'Pause view';
   $('export').disabled = !t.count;
-  for (const [id, mode] of Object.entries(angleModes)) $(id).setAttribute('aria-pressed', String(angleMode === mode));
   const inspected = plot?.cursor;
   $('cursor').hidden = !inspected;
   $('cursor').textContent = inspected
@@ -842,13 +839,6 @@ $('change-id').onsubmit = async (e) => {
     $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id + '. EEPROM locked.';
   }
 };
-for (const [id, mode] of Object.entries(angleModes)) {
-  $(id).onclick = () => {
-    angleMode = mode;
-    localStorage.setItem('shaft-view', mode);
-    if (state) render();
-  };
-}
 $('pause').onclick = () => {
   paused = !paused;
   frozen = paused ? state.trace : null;

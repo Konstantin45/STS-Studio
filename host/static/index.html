@@ -61,22 +61,16 @@
                 <label class="ov-fader-label">
                   <input id="ov-fader" type="range" min="1" max="359" step="1" value="6" disabled aria-label="Speed for next move" title="Speed for the next move" aria-orientation="vertical" />
                 </label>
-                <label id="ov-target-field"><span id="ov-target-label">Target (°)</span><input id="ov-target" form="ov-motion" type="number" min="0" max="359" step="1" value="0" required /></label>
+                <div id="ov-target-field" class="ov-number-field"><div class="ov-target-heading"><label id="ov-target-label" for="ov-target">Target (°)</label><button type="button" id="ov-route" class="outline" aria-label="Shortest path" aria-pressed="false" title="Choose the shortest arc or follow the 0–359° scale." disabled><span id="ov-route-icon" aria-hidden="true">↔</span><span id="ov-route-name" class="sr-only">Scale</span></button></div><input id="ov-target" form="ov-motion" type="number" min="0" max="359" step="1" value="0" required /></div>
                 <label id="ov-turns-field"><span>Turns</span><input id="ov-turns" form="ov-motion" type="number" min="-2047" max="2047" step="1" value="0" required disabled title="Extra output turns per Enter. Positive and negative values choose the direction to the final angle." /></label>
                 <label id="ov-speed-field"><span id="ov-speed-label">Speed (°/s)</span><input id="ov-speed" form="ov-motion" type="number" min="1" max="359" step="1" value="6" required /></label>
-                <button type="button" id="ov-enable" class="outline" disabled>Enable</button>
+                <div class="ov-mode-action"><select id="ov-mode" aria-label="Operating mode" title="Operating mode" disabled>
+                  <option value="0">Position</option><option value="1">Speed</option><option value="2">PWM</option>
+                  <option value="3">Multi-turn</option><option value="4">Current</option>
+                </select><button type="button" id="ov-enable" class="outline" disabled>Enable</button></div>
               </div>
               <div class="ov-fields">
-                <div class="overview-commands">
-                  <form id="ov-motion">
-                    <button type="button" id="ov-route" class="outline" aria-label="Shortest path" aria-pressed="false" disabled><span id="ov-route-icon" aria-hidden="true">↔</span><span id="ov-route-name">Scale</span></button>
-                    <button id="ov-go" class="primary" hidden>Set drive</button>
-                  </form>
-                  <label>Operating mode<select id="ov-mode" disabled>
-                    <option value="0">Position</option><option value="1">Speed</option><option value="2">PWM</option>
-                    <option value="3">Multi-turn</option><option value="4">Current</option>
-                  </select></label>
-                </div>
+                <form id="ov-motion" class="overview-commands"><button id="ov-go" class="primary" hidden>Set drive</button></form>
                 <div class="overview-settings">
                   <label>Position loop (RAM)<select id="ov-loop" disabled><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label>
                   <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option value="41">Acceleration (°/s²)</option></select></label>
@@ -101,10 +95,6 @@
                 <p id="trace-name">No recording loaded</p>
               </div>
               <div class="chart-actions">
-                <div class="angle-scale" role="group" aria-label="Vertical angle scale">
-                  <button type="button" id="fit-y" aria-pressed="true" title="Fit each shaft to its visible single-turn angles">Fit Y</button>
-                  <button type="button" id="full-turn" aria-pressed="false" title="Show each shaft on a fixed single-turn scale">0–360°</button>
-                </div>
                 <button id="pause" class="outline" disabled>Pause view</button>
                 <details id="trace-files"><summary aria-label="Trace files" title="Trace files">⋯</summary>
                   <div>
@@ -132,7 +122,7 @@
               <h1>Devices</h1>
             </div>
           </div>
-          <div class="card form-card">
+          <div class="card form-card" id="device-connection">
             <h3>Serial connection</h3>
             <form id="connect">
               <label
@@ -147,7 +137,7 @@
               ><button class="primary" id="connection">Connect</button>
             </form>
           </div>
-          <div class="card form-card">
+          <div class="card form-card" id="device-chain">
             <h3>Servo chain</h3>
             <form id="scan">
               <label>First ID<input type="number" id="first" value="0" min="0" max="253" required /></label>
@@ -157,7 +147,7 @@
             <p id="scan-status" role="status" hidden></p>
             <div id="inventory"></div>
           </div>
-          <div class="card form-card">
+          <div class="card form-card" id="device-details">
             <h3>Device details</h3>
             <dl id="device-detail"></dl>
             <form id="change-id">

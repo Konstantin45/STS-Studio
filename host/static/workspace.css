@@ -246,9 +246,6 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 .shaft-legend > :last-child { text-align:right; }
 #monitor .card-head:has(.chart-actions), .chart-actions { flex-wrap:wrap; }
 .chart-actions button { white-space:nowrap; }
-.angle-scale { display: flex; background: #edf3ef; border: 1px solid var(--line); border-radius: 5px; padding: 2px; }
-.angle-scale button { min-height: 26px; padding: 3px 8px; background: transparent; border: 0; border-radius: 3px; color: var(--muted); }
-.angle-scale button[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 3px #183c3126; }
 @media (max-width: 490px) {
   #monitor .card-head { flex-wrap: wrap; gap: 5px; }
   .shaft-legend span { display: flex; align-items: baseline; flex-wrap: wrap; }
@@ -259,10 +256,11 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
   aside { min-height: calc(100dvh - 52px); position: sticky; top: 0; align-self: start; }
 }
 @media (min-width: 920px) {
-  #devices:not([hidden]) { display: grid; grid-template-columns: minmax(0,0.8fr) minmax(0,1.2fr); grid-template-rows: auto auto 1fr; align-items: start; gap: 10px; }
+  #devices:not([hidden]) { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); grid-template-rows: auto auto auto; align-items: start; gap: 10px; }
   #devices > .section-head { position: absolute; }
   #devices > .card { grid-column: 1; min-width: 0; }
-  #devices > #device-registers { grid-column: 2; grid-row: 1 / span 3; }
+  #devices > #device-details { grid-column:2; grid-row:1 / span 2; }
+  #devices > #device-registers { grid-column:1 / -1; grid-row:3; }
   #devices #connect { display:grid;grid-template-columns:minmax(120px,1fr) auto; }
   #devices #connect input,#devices #connect select {width:100%;}
   #devices #connect .primary {justify-self:start;}

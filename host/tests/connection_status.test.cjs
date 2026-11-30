@@ -5,13 +5,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../static/studio.js'), 'utf8');
-function fixture(replies) {
+function fixture(replies, oldScale='') {
   const elements = new Map(), commands = [];
   function element(id) {
     if (!elements.has(id)) elements.set(id, {textContent: '', hidden: true});
     return elements.get(id);
   }
-  const storage = {getItem() {return '';}};
+  const storage = {getItem(key) {return key==='shaft-view'?oldScale:'';}};
   const ctx = vm.createContext({
     document: {getElementById: element, querySelectorAll: () => []},
     location: {hash: ''}, window: {addEventListener() {}},
@@ -30,6 +30,10 @@ function fixture(replies) {
   return {element, commands, run: code => vm.runInContext(code, ctx)};
 }
 const live = () => ({trace: {points: []}, calibration: {state: 'running'}});
+
+test('the shaft chart always fits the visible angles even with a saved old scale preference',()=>{
+  for(const oldScale of ['full','multi','fit']) assert.equal(fixture([],oldScale).run('angleMode'),'fit');
+});
 test('a missed status poll clears on recovery and preserves the separate command notice', async () => {
   const ui = fixture([new Error('Failed to fetch'), live()]);
   await ui.run("notice('Motion interlock active.'); tick()");
