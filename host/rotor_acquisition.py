@@ -11,9 +11,11 @@ import device
 import measurement_profile
 import profile_transactions as profiles
 from calibration.analysis import ROTOR_MIN_SAMPLES, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SCHEDULE, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_phase_counts, rotor_selected_windows
-from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S, ReturnSampleGap
+from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S, PositionLeaseExpired, ReturnSampleGap
 from bare_sweep import BareSweep, verify_released_rest
+from drive_range import delta, start_noise_limit
 from guided_calibration import record_recovery
+from released_condition import stationary_window
 
 SWEEP_SPEEDS = (24, 32, 40, 24)
 REFERENCE_SPEEDS = (6, 8, 10, 6)
@@ -303,6 +305,55 @@ def _stop_after_gap(guard,leg,exc):
                      released_counts=[min(positions),max(positions)],released_tick=tail[-1]["tick"])
 
 
+def _rest_after_expiry(guard,leg,exc):
+    """Discard an expired MOVE and establish a new released pose, never an arrival."""
+    event=getattr(exc,"event",None) or {}
+    proof=exc.proof=dict(kind="position_lease_expired",expiry=event)
+    run=guard.run
+    guard.check_stop_owner=True
+    if (event.get("deadline_kind")!="command" or event.get("operation") not in ("command 4","position end")
+            or (event.get("token"),event.get("expected_token"),event.get("expected_sequence"))!=
+               (guard.token,guard.token,guard.seq)
+            or (event.get("state"),event.get("reason"))!=(4,2)
+            or (event.get("result"),event.get("sequence")) not in ((4,guard.seq-1),(0,guard.seq))
+            or (event.get("origin"),event.get("raw_origin"))!=(guard.origin,guard.raw_origin)
+            or (event.get("low"),event.get("high"))!=(run.lo,run.hi)):
+        raise ValueError("Rotor recovery requires the original position lease's verified command deadline.") from exc
+    def stopped(status,*,released=False):
+        return (len(status) in (32,33) and status[:3]==b"SM\1" and status[3] in ((0,) if released else (0,4))
+                and int.from_bytes(status[4:8],"little")==guard.token
+                and int.from_bytes(status[8:10],"little")==event["sequence"]
+                and status[10:12]==b"\4\2" and int.from_bytes(status[24:28],"little")==event["stop_tick"]
+                and (len(status)==32 or status[32]==0))
+    status=guard.read(0xA5,33)
+    if len(status)!=33 or not stopped(status):
+        raise ValueError("The expired rotor lease changed owner, sequence or stop reason before release.") from exc
+    # A rejected keepalive did not advance the device sequence. STOP preserves
+    # that sequence and the original expiry time; it cannot prove a fresh arrival.
+    guard.seq=event["sequence"]
+    errors=dict(guard.errors or {})
+    if set(errors)!={"motor_errors","output_errors"}:
+        raise ValueError("The expired rotor leg has no verified encoder error baseline.") from exc
+    guard.release()
+    if not stopped(guard.release_receipt or b"",released=True):
+        raise ValueError("The original expired rotor lease was not confirmed released.") from exc
+    proof["release_status_hex"]=guard.release_receipt.hex()
+    rows,positions=stationary_window(run,leg+"-expired",proof,start_noise_limit(run.metrics))
+    positions.extend(guard.origin+(r["output_raw"]-guard.raw_origin+2048)%4096-2048 for r in rows)
+    if (any(any(r.get(k)!=v for k,v in errors.items()) for r in rows)
+            or any(delta(r[k],event["stop_tick"])<=0 for r in rows for k in ("tick","motor_tick","output_tick"))
+            or not run.lo<=min(positions)<=max(positions)<=run.hi):
+        raise ValueError("The new released rotor pose has changed encoder errors, stale clocks or out-of-range travel.") from exc
+    after=guard.read(0xA5,33)
+    if (len(after)!=33 or not stopped(after,released=True) or delta(int.from_bytes(after[12:16],"little"),rows[-1]["tick"])<=0
+            or guard.read(40,1)!=b"\0"):
+        raise ValueError("Rotor lease ownership or torque changed during the released recovery window.") from exc
+    quiet=proof["rest_windows"][-1]
+    proof.update(released_stop=dict(stop_tick=event["stop_tick"],reacquired_after_expiry=True,
+                     first_observed_tick=rows[0]["tick"],window_ms=min(quiet["motor_ms"],quiet["output_ms"])),
+                 encoder_errors=errors,released_counts=[min(positions),max(positions)],released_tick=rows[-1]["tick"])
+
+
 def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, leg_index=None,
           retry_start=None, reposition=None, recapture_number=1):
     with run.session.lock:
@@ -358,6 +409,12 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
             rows=_referenced_move(run,guard,reference["goal"],speed,physical,reference)
         except RotorMonitoringGap as exc:
             _stop_after_gap(guard,physical,exc)
+            raise
+        except PositionLeaseExpired as exc:
+            try:
+                _rest_after_expiry(guard,physical,exc)
+            finally:
+                reference["lease_expiry"]=getattr(exc,"proof",{})
             raise
     if reposition is not None:
         reference.update(state="positioned",windows=[],turns=[])
@@ -490,7 +547,7 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                 try:
                     _,errors=_legs(run,speed,reverse,physical,capture,
                                    expected_errors=previous_errors,reposition=goal)
-                except RotorMonitoringGap as gap:
+                except (RotorMonitoringGap,PositionLeaseExpired) as gap:
                     proof=gap.proof
                     if "released_counts" not in proof or "released_stop" not in proof:
                         raise
@@ -543,7 +600,7 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                 while True:
                     try:
                         part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,leg_index=n,**options)
-                    except RotorMonitoringGap as gap:
+                    except (RotorMonitoringGap,PositionLeaseExpired) as gap:
                         interrupted=record["reference"][leg]
                         retries=attempt.setdefault("leg_recaptures",[])
                         if (len(retries)>=MAX_RECOVERIES_PER_SERIES or replacements>=MAX_RETRIES_PER_MOVE or "released_stop" not in gap.proof

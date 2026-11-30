@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import rotor_acquisition as capture
-from calibration_motion import EndpointNotSettled
+from calibration_motion import EndpointNotSettled, PositionLeaseExpired
 
 
 class RotorAcquisitionTests(unittest.TestCase):
@@ -191,6 +191,109 @@ class RotorAcquisitionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"moving"):
                 capture._stop_after_gap(guard,"gap",gap)
         self.assertNotIn("released_stop",gap.proof)
+
+    def test_expiry_recovery_uses_new_released_pose_and_preserves_actual_stop_sequence(self):
+        event=dict(operation="command 4",deadline_kind="command",token=41,expected_token=41,
+            sequence=74,expected_sequence=75,result=4,state=4,reason=2,stop_tick=1_000_000,
+            origin=500,raw_origin=500,low=480,high=520)
+        def status(result,now,token=41):
+            return struct.pack("<3sBIHBBIIHHIHHB",b"SM\1",result,token,74,4,2,now,990_000,
+                               500,500,1_000_000,480,520,0)
+        def make():
+            run=SimpleNamespace(lo=480,hi=520,metrics={})
+            guard=SimpleNamespace(run=run,token=41,seq=75,origin=500,raw_origin=500,
+                errors=dict(motor_errors=1,output_errors=0),release_receipt=None)
+            guard.read=Mock(side_effect=[status(4,1_100_000),status(0,4_100_000),b"\0"])
+            def release():
+                self.assertEqual(guard.seq,74)
+                guard.release_receipt=status(0,1_200_000)[:32]
+            guard.release=Mock(side_effect=release)
+            exc=PositionLeaseExpired("position keepalive expired")
+            exc.event=dict(event)
+            return guard,exc
+        rows=[dict(tick=t,motor_tick=t-100,output_tick=t-200,output_raw=p,motor_errors=1,output_errors=0)
+              for t,p in ((1_400_000,508),(4_000_000,509))]
+        def quiet(run,label,proof,noise):
+            proof["rest_windows"]=[dict(motor_ms=433,output_ms=433,verified=True)]
+            return rows[:],[508,509]
+        guard,exc=make()
+        with patch.object(capture,"stationary_window",side_effect=quiet) as rest:
+            capture._rest_after_expiry(guard,"rotor-1-2",exc)
+        self.assertEqual(guard.seq,74)
+        self.assertEqual(exc.proof["released_counts"],[508,509])
+        self.assertEqual(exc.proof["released_stop"],dict(stop_tick=1_000_000,reacquired_after_expiry=True,
+                         first_observed_tick=1_400_000,window_ms=433))
+        self.assertTrue(guard.check_stop_owner)
+        self.assertNotIn("peak_coast_output",exc.proof["released_stop"])
+        rest.assert_called_once()
+        for change in ("hard_deadline","foreign","sequence","counter","clock","travel","rest","owner_after"):
+            with self.subTest(change=change):
+                guard,exc=make()
+                original=[dict(r) for r in rows]
+                if change=="hard_deadline": exc.event["deadline_kind"]="12 s lease"
+                if change=="foreign": exc.event["token"]=77
+                if change=="sequence": exc.event["sequence"]=73
+                if change=="counter": rows[0]["motor_errors"]=2
+                if change=="clock": rows[0]["motor_tick"]=900_000
+                if change=="travel": rows[0]["output_raw"]=521
+                if change=="owner_after": guard.read.side_effect=[status(4,1_100_000),status(0,4_100_000,77)]
+                try:
+                    with patch.object(capture,"stationary_window",side_effect=ValueError("not quiet") if change=="rest" else quiet):
+                        with self.assertRaises(ValueError):
+                            capture._rest_after_expiry(guard,"rotor-1-2",exc)
+                    self.assertNotIn("released_stop",exc.proof)
+                    if change in ("hard_deadline","foreign","sequence"):
+                        guard.release.assert_not_called()
+                finally:
+                    rows[:]=original
+
+    def test_expired_leg_and_positioning_are_discarded_before_fresh_recapture(self):
+        import json
+        self.setup_run()
+        run=self.run
+        run.lo,run.hi=480,520
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            if label in ("rotor-1-1","rotor-1-1-reposition"):
+                raise PositionLeaseExpired("The position keepalive expired")
+            return [dict(label=label)]
+        def released(guard,label,exc):
+            pose=501 if label.endswith("-reposition") else 510
+            exc.proof=dict(kind="position_lease_expired",encoder_errors=dict(guard.errors),released_tick=3_000_000,
+                released_counts=[pose,pose],released_stop=dict(window_ms=410,reacquired_after_expiry=True))
+        with patch.object(capture,"_referenced_move",side_effect=movement) as moves,patch.object(
+                capture,"_rest_after_expiry",side_effect=released) as rest:
+            capture.acquire(run,self.payload)
+        self.assertEqual(rest.call_count,2)
+        labels=[call.args[4] for call in moves.call_args_list]
+        self.assertEqual(labels[:4],["rotor-1-1","rotor-1-1-reposition","rotor-1-1-recapture","rotor-1-2"])
+        record=run.metrics["rotor_acquisition"]
+        self.assertEqual(record["verified_segments"],8)
+        self.assertEqual(record["reference"]["rotor-1-1"]["recording"],"rotor-1-1-recapture")
+        partial=json.loads((run.directory/"rotor-reference.jsonl").read_text().splitlines()[0])
+        self.assertEqual((partial["state"],partial["windows"]),("incomplete",[]))
+        self.assertTrue(partial["lease_expiry"]["released_stop"]["reacquired_after_expiry"])
+        scored=[row["label"] for call in self.convert.call_args_list for leg in call.args[0] for row in leg]
+        self.assertNotIn("rotor-1-1",scored)
+        self.assertFalse(any("reposition" in label for label in scored))
+        self.assertEqual(scored.count("rotor-1-1-recapture"),1)
+        self.assertEqual((self.live,self.tx),(self.payload,None))
+
+    def test_repeated_position_expiry_exhausts_existing_leg_budget(self):
+        self.setup_run()
+        def movement(unit,guard,goal,speed,label,ref):
+            ref.update(origin=500,planner_observations=[])
+            raise PositionLeaseExpired("The position keepalive expired")
+        def released(guard,label,exc):
+            exc.proof=dict(kind="position_lease_expired",encoder_errors=dict(guard.errors),
+                released_counts=[500,500],released_stop=dict(window_ms=410,reacquired_after_expiry=True))
+        with patch.object(capture,"_referenced_move",side_effect=movement),patch.object(
+                capture,"_rest_after_expiry",side_effect=released),self.assertRaises(PositionLeaseExpired):
+            capture.acquire(self.run,self.payload)
+        self.assertEqual(self.arm_count,3)
+        self.convert.assert_not_called()
+        self.assertNotIn("measurement_retries",self.run.metrics)
+        self.assertEqual((self.live,self.tx),(self.payload,None))
 
     def test_c22f_rotor_effort_and_interrupted_positioning_handoff(self):
         # Last DS2 observations in the interrupted 2096 -> 2048 leg and
