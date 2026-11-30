@@ -108,6 +108,23 @@ class ControllerSettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Unsupported dual-feedback'):
             controller_settings.read(self.session,1)
 
+    def test_signed_controller_fields_and_scales_for_both_status_lengths(self):
+        self.session.devices[1].update(caps=63, uid=self.uid.hex())
+        for full in (False,True):
+            self.identity[39]=int(full)
+            for values in ((-321,1234,-120,-37,-257),(-2**31,2**31-1,-1,1,-2**31)):
+                struct.pack_into('<5i',self.dual,12,*values)
+                self.banks[0xa0]=self.dual+(struct.pack('<h',-254) if full else b'')
+                control=controller_settings.read(self.session,1)['dual']['control_sample']
+                self.assertEqual(tuple(control[k] for k in (
+                    'velocity_q4_counts_s','target_q4_counts_s','candidate_native_pwm',
+                    'output_native_pwm','integral_q8_pwm')),values)
+                self.assertEqual((control['velocity_counts_s'],control['target_counts_s'],control['integral_pwm']),
+                                 (values[0]/16,values[1]/16,values[4]/256))
+                self.assertIsNone(control['acquisition_tick'])
+                self.assertFalse(control['acquisition_atomic'])
+                self.assertIn('before configured polarity',control['pwm_convention'])
+
     def test_extended_independent_feature_bits_only_with_advertisement(self):
         self.session.devices[1].update(caps=127, uid=self.uid.hex())
         self.identity[23], self.identity[36], self.identity[37] = 127, 2, 1

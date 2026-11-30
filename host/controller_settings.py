@@ -32,11 +32,23 @@ def read(session, node):
     raw = read_registers(port, node, 0xa0, size, allow_alarm_status=True)
     if len(raw) != size or raw[:3] != b"DF\x01" or raw[4] > 1:
         raise ValueError("Unsupported dual-feedback status.")
+    velocity16, target16, candidate, output, integral256 = struct.unpack_from('<5i',raw,12)
     result["dual"] = dict(mode=raw[4], position_gain=raw[5], velocity_kp=raw[6], velocity_ki=raw[7],
                           pwm_limit=10*raw[8], fault=raw[9], regulating=bool(raw[11]), map_percent=raw[36],
                           map_pwm=int.from_bytes(raw[40:42], "little", signed=True) if full_map else None,
                           map_pwm_exact=full_map,
                           legacy_map_pwm=int.from_bytes(raw[37:38], "little", signed=True))
+    # DF reports live controller fields, without an acquisition tick or an
+    # atomic sensor-sample contract. PWM values precede configured polarity
+    # and the final physical timer/gate, unlike DS3's timestamped applied PWM.
+    result['dual']['control_sample'] = dict(
+        velocity_q4_counts_s=velocity16, target_q4_counts_s=target16,
+        candidate_native_pwm=candidate, output_native_pwm=output,
+        integral_q8_pwm=integral256,
+        velocity_counts_s=velocity16/16, target_counts_s=target16/16,
+        integral_pwm=integral256/256,
+        acquisition_tick=None, acquisition_atomic=False,
+        pwm_convention='Native command before configured polarity and physical timer/gate')
     fresh = False
     if identity[23] & 2:
         profile = session.profile
