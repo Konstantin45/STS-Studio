@@ -5,6 +5,7 @@ import time
 import zlib
 
 import device
+from calibration_motion import POSITION_KEEPALIVE_S
 
 
 def coordinate_frame(zero,table=None):
@@ -32,10 +33,13 @@ class Reference:
             before,value=self.pending
             self.reads.append([before,value,tick])
             self.pending=None
-        interval_ms=100 if self.reads and self.reads[-1][1]==self.guard.run.center else 14
-        if self.reads and ((tick-self.reads[-1][0])&device.MASK)<interval_ms*6000:
+        # Poll every DS2 during travel. Two consecutive r67 observations bound
+        # one crossing; leaving an idle interval before each renewal blinded
+        # every matched return even with timely shaft samples.
+        if (self.reads and self.reads[-1][1]==self.guard.run.center and
+                ((tick-self.reads[-1][0])&device.MASK)<100*6000):
             return
-        if time.monotonic()-self.guard.last_renewal>=.060:
+        if time.monotonic()-self.guard.last_renewal>=POSITION_KEEPALIVE_S:
             return
         raw=self.guard.read(67,2)
         if len(raw)!=2 or int.from_bytes(raw,"little")>4095:
@@ -86,13 +90,19 @@ def tracking(reads,rows,angles,goal,departure,frame=None):
         left=next(i for i in range(len(refs)-1) if refs[i][1]>d>=refs[i+1][1])
         early,late=refs[left][0],refs[left+1][2]
         i,j=bisect_right(times,early)-1,bisect_left(times,late)
-        if i<0 or j>=len(times) or late-early>300000 or times[j]-times[i]>420000:
-            raise ValueError("The planner crossing lacks a bounded pair of device-time shaft observations.")
+        target=goal+sign*d
+        if i<0 or j>=len(times):
+            missing="before" if i<0 else "after"
+            raise ValueError(f"At planner count {target}, the output encoder has no device-time sample "
+                             f"{missing} the reference bracket ({(late-early)/6000:.1f} ms).")
+        if late-early>300000 or times[j]-times[i]>420000:
+            raise ValueError(f"At planner count {target}, the reference time bracket spans "
+                             f"{(late-early)/6000:.1f} ms (limit 50 ms). Surrounding output "
+                             f"samples span {(times[j]-times[i])/6000:.1f} ms (limit 70 ms).")
         if first_window is None:
             first_window=(early,late)
         # Both bins are integer encoder counts. The planner code is known at its
         # crossing; the shaft may be anywhere in the observed bins (half-count each side).
-        target=goal+sign*d
         observed=angles[i:j+1]
         half_quantum=(frame or {}).get("quantum_counts",1.)/2
         low,high=min(observed)-half_quantum,max(observed)+half_quantum

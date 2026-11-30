@@ -1103,10 +1103,12 @@ class Run:
                     self.expected_profile=self.staged_payload if preview else bytes.fromhex(self.active["payload_hex"])
                 result=self.returns(recording,reverse,endpoints_only=endpoints_only)
             except (ReturnSampleGap,PositionLeaseExpired) as exc:
-                self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=str(exc)))
-                retry_reasons.append(str(exc))
+                reason=str(exc) if attempt<3 else f"Matched return {label} stopped after {attempt} attempts. {exc}"
+                self.metrics.setdefault("discarded_returns",[]).append(dict(recording=recording,reason=reason,
+                    kind="return_sample_gap" if isinstance(exc,ReturnSampleGap) else "position_lease_expired"))
+                retry_reasons.append(reason)
                 if attempt==3:
-                    raise
+                    raise type(exc)(reason) from exc
                 if isinstance(exc,PositionLeaseExpired):
                     # The motion guard verified torque off. Re-establish the
                     # initial approach before recording a whole new pair.

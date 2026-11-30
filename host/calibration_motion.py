@@ -11,6 +11,9 @@ import measurement_profile
 import profile_transactions as profiles
 
 
+POSITION_KEEPALIVE_S = .080
+
+
 class Cancelled(Exception):
     pass
 
@@ -443,7 +446,7 @@ class Motion:
         rows=[]
         endpoint_verified=False
         while time.monotonic()<deadline:
-            if time.monotonic()-self.last_renewal>=.080:
+            if time.monotonic()-self.last_renewal>=POSITION_KEEPALIVE_S:
                 self.seq+=1
                 self._command(struct.pack("<BIH",4,self.token,self.seq),2)
             row=self.sample(label,goal,0)

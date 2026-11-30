@@ -3,9 +3,9 @@ import tempfile
 import time
 from pathlib import Path
 from types import MethodType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from controller_tracking import tracking, rejection
+from controller_tracking import Reference, tracking, rejection
 
 
 def leg(side, lead=0, start_error=0, effort=30):
@@ -30,6 +30,61 @@ def leg(side, lead=0, start_error=0, effort=30):
 
 
 class ControllerTrackingTests(unittest.TestCase):
+    def test_reference_acquisition_covers_both_directions_across_position_keepalives(self):
+        for sign in (-1,1):
+            for cycle in (3,4,5):
+                with self.subTest(sign=sign,cycle=cycle):
+                    ms=8                   # MOVE acknowledgement received
+                    renewed=0
+                    rows,angles,read_times=[],[],[]
+                    def position():
+                        return 2000+sign*max(0,12-ms*32//1000)
+                    def read(address,size):
+                        nonlocal ms
+                        self.assertEqual((address,size),(67,2))
+                        read_times.append((ms,ms-renewed))
+                        ms+=3
+                        return position().to_bytes(2,"little")
+                    guard=SimpleNamespace(read=read,run=SimpleNamespace(center=2000),last_renewal=0.)
+                    reference=Reference(guard)
+                    with patch("controller_tracking.time.monotonic",side_effect=lambda:ms/1000):
+                        reference.observe({})               # pre-MOVE sample
+                        while ms<720:
+                            if ms-renewed>=80:
+                                renewed=ms
+                                guard.last_renewal=ms/1000
+                                ms+=8                       # guard command and checked readback
+                            ms+=cycle                       # timed dual-encoder snapshot
+                            row=dict(tick=ms*6000,output_tick=(ms-1)*6000,applied_pwm=30)
+                            rows.append(row)
+                            angles.append(position())
+                            reference.observe(row)
+                    self.assertTrue(any(60<=age<80 and t<375 for t,age in read_times))
+                    self.assertTrue(all(age<80 for _,age in read_times))
+                    self.assertLessEqual(sum(t>420 for t,_ in read_times),4)
+                    result=tracking(reference.reads,rows,angles,2000,2000+12*sign)
+                    self.assertEqual(len(result["points"]),6)
+                    self.assertLessEqual(max(p["bracket_ms"] for p in result["points"]),50)
+
+    def test_rejected_crossing_names_the_target_and_actual_device_clock_bounds(self):
+        raw=[[6_000,2012,12_000],[60_000,2007,102_000],[367_200,2006,409_800],[470_000,2000,475_000]]
+        rows=[dict(output_tick=t,tick=t,applied_pwm=0) for t in range(0,600_000,24_000)]
+        with self.assertRaisesRegex(ValueError,r"planner count 2006.*58.3 ms.*50 ms.*64.0 ms.*70 ms"):
+            tracking(raw,rows,[2006]*len(rows),2000,2012)
+
+    def test_exhausted_whole_pair_retries_archive_the_same_failure_the_operator_sees(self):
+        from calibration_workflow import Run, ReturnSampleGap
+        reason="At planner count 2006, the reference time bracket spans 58.3 ms (limit 50 ms)."
+        run=SimpleNamespace(check=Mock(),staged_payload=None,metrics={},
+                            returns=Mock(side_effect=ReturnSampleGap(reason)))
+        with self.assertRaisesRegex(ReturnSampleGap,"stopped after 3 attempts") as result:
+            Run.recorded_returns(run,"compare-controller-1-active",False,False)
+        records=run.metrics["discarded_returns"]
+        self.assertEqual(len(records),3)
+        self.assertEqual(records[-1]["kind"],"return_sample_gap")
+        self.assertEqual(records[-1]["reason"],str(result.exception))
+        self.assertIn(reason,str(result.exception))
+
     def test_all_profile_writers_record_the_reference_on_both_returns_with_one_shared_zero(self):
         from calibration_workflow import Run
         for stage in ("controller","rotor","observer","trajectory_feedforward","backlash"):
