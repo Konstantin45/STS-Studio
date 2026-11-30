@@ -89,7 +89,6 @@ def qualify_controller(run):
         run.finish(checkpoint=True)
         run.active = run.session.profile
         run.candidate = None
-        _save(run.directory / "sensor-profile.json", run.active)
     original = bytes.fromhex(run.active["payload_hex"])
     first_dual=not original[1]
     starting=original

@@ -1281,6 +1281,8 @@ class Run:
                                   before_crc32=zlib.crc32(bytes.fromhex(self.active["payload_hex"])),
                                   crc32=zlib.crc32(bytes.fromhex(saved["payload_hex"])),
                                   filter_only=(matched_candidate is None)))
+                if matched_candidate is None:
+                    _save(self.directory/"sensor-profile.json",saved)
                 as5600_trial.publish(self,"as5600",report)
             self.session.profile=saved
             receipt = dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"],

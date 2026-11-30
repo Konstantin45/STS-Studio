@@ -382,6 +382,36 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(run.metrics["device_readback"]["purpose"],"final")
             self.assertEqual(set(wizard_tasks.observations(run.metrics)["verify"]),{"profile","torque","lock","alarm"})
 
+    def test_filter_receipt_requires_the_committed_preference_and_live_conf(self):
+        import zlib
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,selected=3,closed=threading.Event(),lock=threading.RLock())
+        raw=bytes((1,1,6,24,5,12,0,0))+bytes(256)
+        before=dict(uid=servo.uid,generation=7,payload_hex=raw.hex(),crc32=zlib.crc32(raw))
+        candidate=workflow.as5600_trial.with_preference(raw)
+        after=dict(before,generation=8,payload_hex=candidate.hex(),crc32=zlib.crc32(candidate))
+        for confirms in (True,False):
+            with self.subTest(confirms=confirms), tempfile.TemporaryDirectory() as tmp:
+                run=workflow.Run(session,{},3,servo.uid,"output_filter","bare",32)
+                run.directory=Path(tmp)
+                run.active=before
+                run.metrics["as5600"]=dict(state="qualified",baseline_conf=0,trial_conf=4)
+                receipt=run.directory/"sensor-profile.json"
+                with patch("device.read_registers",servo.read), patch("profile_transactions._read",return_value=before), \
+                        patch("profile_transactions.stage_candidate",return_value=37), \
+                        patch("profile_transactions.commit_candidate",return_value=after) as commit, \
+                        patch("as5600_trial.verify_profile_conf",side_effect=[{"conf":4} if confirms else ValueError("CONF not verified")]):
+                    if confirms:
+                        run.complete_trial()
+                        self.assertEqual(json.loads(receipt.read_bytes()),after)
+                        self.assertEqual(run.metrics["as5600"]["active_conf"],4)
+                        self.assertTrue(workflow.step_control._profile_chain(run.directory,run.metrics,before,after))
+                    else:
+                        with self.assertRaisesRegex(ValueError,"CONF not verified"):
+                            run.complete_trial()
+                        self.assertFalse(receipt.exists())
+                    commit.assert_called_once_with(servo,3,37,servo.uid,7,candidate)
+
     def test_pwm_block_counter_advances_only_after_a_completed_excitation(self):
         with tempfile.TemporaryDirectory() as directory:
             run=SimpleNamespace(metrics={},directory=Path(directory),stream=io.StringIO(),progress=lambda *args:None,
