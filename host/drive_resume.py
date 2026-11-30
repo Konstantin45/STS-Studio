@@ -106,7 +106,7 @@ def offer_recording(directory,result):
              near_final_block and not interrupted_controller_capture(result)))
 
 
-def load(root,key,node,uid,profile,now=None,*,qualified_model=False):
+def load(root,key,node,uid,profile,now=None,*,qualified_model=False,evidence_run=None):
     if not isinstance(key,str) or not RUN_ID.fullmatch(key):
         raise ValueError("Invalid motor recording run ID.")
     root=root.resolve(strict=True)
@@ -121,6 +121,11 @@ def load(root,key,node,uid,profile,now=None,*,qualified_model=False):
     def read(name):
         return json.loads(file(name).read_text(encoding="utf8"))
     result,experiment=read("result.json"),read("experiment.json")
+    if qualified_model and evidence_run is not None:
+        from calibration_profile_chain import identity,measurement_run
+        if identity(profile)!=identity(evidence_run.active):
+            raise ValueError("The requested motor replay differs from its verified prerequisite context.")
+        profile=measurement_run(evidence_run,source,result,("drive",)).active
     stages=("drive","controller","sequence") if qualified_model else ("sequence",)
     states=("completed","rejected","failed","stopped") if qualified_model else ("failed",)
     if (result.get("run_id")!=key or result.get("state") not in states or not result.get("guided") or
@@ -157,17 +162,21 @@ def load(root,key,node,uid,profile,now=None,*,qualified_model=False):
         range_measured=steps.get("range")=="completed"
         if not range_measured and released_solo and "range" not in steps:
             link=result["metrics"].get("prerequisite_source",{})
-            parent_id=link.get("run_id")
+            from calibration_step_control import _input_chain
+            explicit_chain=bool(evidence_run is not None and _input_chain(evidence_run))
+            parent_id=link.get("stage_sources",{}).get("range") if explicit_chain else link.get("run_id")
+            range_link=("range" in link.get("stages",[]) if explicit_chain else
+                        link.get("stages")==["range"] and link.get("stage_sources")=={"range":parent_id})
             if (isinstance(parent_id,str) and RUN_ID.fullmatch(parent_id) and parent_id!=key
                     and type(link.get("output_sensor_configuration")) is int
                     and link["output_sensor_configuration"]==local_evidence.sensor_configuration(result["metrics"])
-                    and link.get("stages")==["range"] and link.get("stage_sources")=={"range":parent_id}):
+                    and range_link):
                 parent=(root/parent_id).resolve(strict=True)
                 if parent.parent!=root or parent.name!=parent_id:
                     raise ValueError("The linked PWM range lies outside this servo's archive.")
                 prior=local_evidence.read(parent,"result.json")
                 local_evidence.verify_setup(parent,prior,node,profile,result["metrics"].get("commissioning_basis"),
-                                            link.get("output_sensor_configuration"))
+                                            link.get("output_sensor_configuration"),chain_stages=("range",),run=evidence_run)
                 range_measured=(any(s.get("id")=="range" and s.get("state") in ("completed","verified") for s in prior["steps"])
                                 and local_evidence.measured_range(parent,prior,experiment["pwm_ceiling"])==
                                 {k:v for k,v in measured.items() if k!="capture_window"})

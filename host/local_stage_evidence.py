@@ -41,7 +41,13 @@ def _direct_profile_chain(folder,result,before,after,stages):
     return True
 
 
-def verify_setup(folder,result,node,profile,basis,sensor,*,chain_stages=()):
+def verify_setup(folder,result,node,profile,basis,sensor,*,chain_stages=(),run=None):
+    if run is not None:
+        from calibration_profile_chain import measurement_run
+        from calibration_step_control import same_chain
+        if not same_chain(run,result):
+            raise ValueError("The measurement belongs to another calibration chain.")
+        profile=measurement_run(run,folder,result,chain_stages,sensor=sensor).active
     metrics=result["metrics"]
     if (result.get("run_id")!=folder.name or result.get("uid")!=profile["uid"] or result.get("id")!=node
             or result.get("fixture")!="bare" or result.get("guided") is not True
@@ -52,11 +58,17 @@ def verify_setup(folder,result,node,profile,basis,sensor,*,chain_stages=()):
     readback=metrics.get("device_readback",{})
     before,after=(read(folder,name) for name in ("active-before.json","active-after.json"))
     same_before=all(before.get(k)==profile[k] for k in fields)
+    chained=False
+    if not same_before and run is not None and chain_stages:
+        from calibration_step_control import _input_chain,_profile_chain
+        direct=set(chain_stages)&{"encoders","range","drive"}
+        chained=bool(_input_chain(run) and _profile_chain(folder,metrics,before,after,result)
+                     and (not direct or _direct_profile_chain(folder,result,before,after,direct)))
     if (readback.get("purpose") not in (None,"final","after_interruption")
             or [readback.get(k) for k in ("torque","lock","alarm","generation")]!=[0,1,0,profile["generation"]]
             or zlib.crc32(bytes.fromhex(profile["payload_hex"]))!=profile["crc32"]
             or any(after.get(k)!=profile[k] for k in fields)
-            or (not same_before and not _direct_profile_chain(folder,result,before,after,chain_stages))):
+            or (not same_before and not chained and not _direct_profile_chain(folder,result,before,after,chain_stages))):
         raise ValueError("The recording does not verify release and the same saved profile.")
     if type(sensor) is not int or sensor!=sensor_configuration(metrics):
         raise ValueError("The recording does not verify the current output sensor settings.")

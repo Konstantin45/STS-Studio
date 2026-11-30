@@ -99,7 +99,7 @@ def record_prerequisite_steps(run):
             seen.update(step["id"] for step in measured)
             if not measured:
                 continue
-            verified = _source(run,path.parent,result)
+            verified = _source(run,path.parent,result,stages=[step["id"] for step in measured])
             observed_sensor = metrics.get("as5600",{}).get("active_conf", metrics.get("selected_stage_sensor_conf"))
             if not verified or not verified[1] or type(sensor) is not int or observed_sensor != sensor:
                 continue

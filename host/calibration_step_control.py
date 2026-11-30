@@ -60,7 +60,7 @@ def same_chain(run,result):
     return not chain or result.get("run_id")==chain or result.get("chain_id")==chain
 
 
-def _source(run,folder,result=None):
+def _source(run,folder,result=None,*,stages=None):
     if result is None:
         result=_read_record(folder,"result.json")
     if (not same_chain(run,result) or result.get("run_id")!=folder.name or result.get("id")!=run.node or result.get("uid")!=run.uid or
@@ -76,8 +76,15 @@ def _source(run,folder,result=None):
         after=_read_record(folder,"active-after.json")
     except (ValueError,OSError):
         after={}
+    profile=run.active
+    if after and any(after.get(k)!=profile[k] for k in fields) and _input_chain(run):
+        from calibration_profile_chain import measurement_run
+        selected=stages if stages is not None else [row["id"] for row in result.get("steps",[])
+            if row.get("state") in ("completed","verified","retained") and row.get("id") not in ("preflight","verify")]
+        selected=[key for key in selected if any(row.get("id")==key for row in result.get("steps",[]))]
+        profile=measurement_run(run,folder,result,selected).active
     readback=metrics.get("device_readback",{})
-    same_final=all(after.get(k)==run.active[k] for k in fields)
+    same_final=all(after.get(k)==profile[k] for k in fields)
     if (not same_final and run.args.get('test_stage')=='backlash' and after.get('uid')==run.uid
             and type(after.get('generation')) is int and after['generation']<run.active['generation']):
         # A subsequent loaded output sweep can legitimately store a different
@@ -89,7 +96,7 @@ def _source(run,folder,result=None):
                     and zlib.crc32(then)==after['crc32'])
     verified=(same_final and readback.get("purpose") in (None,"final","after_interruption")
               and [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,after.get("generation")])
-    if any(before.get(k)!=run.active[k] for k in fields) and not (verified and _profile_chain(folder,metrics,before,after,result)):
+    if any(before.get(k)!=profile[k] for k in fields) and not (verified and _profile_chain(folder,metrics,before,after,result)):
         return None
     return result,verified
 
@@ -198,7 +205,7 @@ def _corroborate(run,folder,result,rows,confirmed,sensor):
                 or (key=="controller" and not _controller_proven(run,folder,metrics))):
             raise ValueError(f"{STAGES[key][0]} did not pass when measured again and supersedes its earlier result.")
     local_evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor,
-                                chain_stages=[row["id"] for row in checks])
+                                chain_stages=[row["id"] for row in checks],run=run)
     if any(row["id"] in ("range","drive") for row in checks):
         current_range=confirmed.get("range",(folder,metrics))[1]["drive_range"]
         attempts.check_range(run,current_range["working_pwm"])
@@ -213,7 +220,7 @@ def _refit_model(run,folder):
     from calibration import motor_model
     saved=_read_record(folder,"motor-model.json")
     acquisition=_read_record(folder,"motor-acquisition.json")
-    wave=drive_resume.load(folder.parent,folder.name,run.node,run.uid,run.active,qualified_model=True)
+    wave=drive_resume.load(folder.parent,folder.name,run.node,run.uid,run.active,qualified_model=True,evidence_run=run)
     if (wave["zero"]!=run.output_zero or wave["experiment"]["pwm_ceiling"]!=run.cap or
             acquisition["working_pwm"]!=wave["measured"]["working_pwm"] or
             acquisition["long_levels"]!=sorted(wave["longs"]) or
@@ -423,7 +430,7 @@ def _filter_encoder_basis(run,folder,metrics,sensor):
 
 def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
-    single=run.args.get("test_stage")
+    single=run.args.get("test_stage") or ("output_map" if run.args.get("output_only") else None)
     chain=_input_chain(run)
     order=getattr(run.guide,"sequence",SEQUENCE)
     if single=="backlash" and "backlash" not in order:
@@ -562,7 +569,7 @@ def require_prerequisites(run):
                 reject(str(exc))
             continue
         try:
-            source=_source(run,folder,result)
+            source=_source(run,folder,result,stages=[key for key in required if key not in confirmed])
         except read_error:
             source=None
         if source is None:
@@ -691,6 +698,8 @@ def require_prerequisites(run):
             confirming_runs={key:value[0].name for key,value in confirmed.items()})
         if imported:
             run.metrics["prerequisite_source"]["model_run_id"]=imported[0].name
+        elif "drive" in confirmed:
+            run.metrics["prerequisite_source"]["model_run_id"]=confirmed["drive"][0].name
         if "encoders" in confirmed:
             health=confirmed["encoders"][1]["encoder_health"]
             if start=="output_filter":

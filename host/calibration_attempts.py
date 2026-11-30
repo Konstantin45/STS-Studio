@@ -77,7 +77,8 @@ def incomplete_stages(run,folder,result,sensor):
         if not isinstance(probes,list) or any(type(p.get("working")) is not bool or type(p.get("level")) is not int
                 or all(p.get(k)==v for k,v in pending.items()) for p in probes):
             return {}
-        evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor)
+        evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor,
+                              chain_stages=("range",),run=run)
         before,after=(evidence.read(folder,name) for name in ("active-before.json","active-after.json"))
         if any(before.get(k)!=after.get(k) for k in ("uid","generation","crc32","payload_hex")):
             return {}
