@@ -38,7 +38,7 @@ def archived_context(directory, result):
 
 def reuse_record(metrics):
     source = (metrics or {}).get("prerequisite_source") or {}
-    return {key: source[key] for key in ("run_id", "stages", "stage_sources", "confirming_runs") if source.get(key)}
+    return {key: source[key] for key in ("run_id", "stages", "stage_sources", "confirming_runs", "history_sources") if source.get(key)}
 
 
 def record_prerequisite_steps(run):
@@ -65,6 +65,47 @@ def record_prerequisite_steps(run):
         except (OSError, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
             # A missing display report must not invent a pass or alter the measured plan.
             continue
+    # Display the other measured stages as well as the inputs this particular
+    # local test consumes. Each source is checked against the current servo;
+    # a newer measured failure blocks fallback to an older green result.
+    from calibration_step_control import _source, _unmeasured_filter_archive_failure
+    from guided_calibration import stage_failure
+    source = run.metrics.setdefault("prerequisite_source", dict(source))
+    sensor = run.metrics.get("selected_stage_sensor_conf")
+    seen = {row["id"] for row in rows} | set(getattr(run.guide, "steps", {}))
+    candidates = sorted(run.directory.parent.glob("*/result.json"), key=lambda path:path.stat().st_mtime_ns, reverse=True)
+    history_sources = {}
+    for path in candidates:
+        if path.parent == run.directory:
+            continue
+        try:
+            result = json.loads(path.read_bytes())
+            if result.get("uid") != run.uid or result.get("id") != run.node or not result.get("guided"):
+                continue
+            metrics = result.get("metrics", {})
+            if metrics.get("prerequisite_rejection") or _unmeasured_filter_archive_failure(run,path.parent,result,sensor):
+                continue
+            measured = [step for step in result.get("steps", []) if step.get("id") not in seen
+                        and step.get("state") not in (None,"pending","not_run","skipped")]
+            seen.update(step["id"] for step in measured)
+            if not measured:
+                continue
+            verified = _source(run,path.parent,result)
+            observed_sensor = metrics.get("as5600",{}).get("active_conf", metrics.get("selected_stage_sensor_conf"))
+            if not verified or not verified[1] or type(sensor) is not int or observed_sensor != sensor:
+                continue
+            for step in measured:
+                if step.get("state") not in ("completed","verified","retained") or stage_failure(step["id"],metrics):
+                    continue
+                row = attach([step],metrics,archived=True,expand_legacy=False)[0]
+                row.update(source_run=path.parent.name,reused=True,verified_history=True,
+                           history_context=archived_context(path.parent,result))
+                rows.append(row)
+                history_sources[step["id"]] = path.parent.name
+        except (OSError,ValueError,TypeError,KeyError,IndexError,ArithmeticError):
+            continue
+    if history_sources:
+        source["history_sources"] = history_sources
     run.metrics["prerequisite_steps"] = rows
 
 
@@ -75,7 +116,8 @@ def reused_steps(metrics):
     for row in (metrics or {}).get("prerequisite_steps", []):
         key = row.get("id")
         origin = source.get("stage_sources", {}).get(key) or source.get("run_id")
-        if (key in source.get("stages", []) and row.get("source_run") == origin
+        historical = row.get("verified_history") is True and source.get("history_sources", {}).get(key) == row.get("source_run")
+        if ((key in source.get("stages", []) and row.get("source_run") == origin or historical)
                 and row.get("reused") is True and row.get("state") in ("completed", "verified", "retained")):
             rows.append(dict(row))
     return rows

@@ -31,8 +31,8 @@ const CalibrationGuide = (() => {
     const reused=source?.stages?.includes(row.id) && [source.stage_sources?.[row.id] || source.run_id,source.confirming_runs?.[row.id]].includes(prior.run);
     if (changed.length) return {label:['failed','rejected'].includes(prior.state)?'Prior failure · recheck':'Recheck',tone:'changed',note:'Changed since that test: '+changed.map(k=>fieldNames[k]).join(', ')+'.'};
     const [mark,label]=visualStatus(prior);
-    return {label:mark+' '+(reused?'Reused':('Prior '+label.toLowerCase())),tone:reused?'reused':['rejected','failed'].includes(prior.state)?'failed':'prior',
-      note:reused?'This run verified and reused that prerequisite.':'Earlier measurement on this servo.'};
+    return {label:mark+' Prior '+label.toLowerCase(),tone:['rejected','failed'].includes(prior.state)?'failed':'prior',
+      note:reused?'The saved measurement was checked against this servo.':'Earlier measurement on this servo.'};
   }
   const outcomes=new Set(['completed','verified','retained','warning','inconclusive','failed','rejected','stopped']);
   let waitingOperator=null, confirmingToken=null, waitingStep=null, submittedStep=null;
@@ -57,6 +57,7 @@ const CalibrationGuide = (() => {
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
   function visualStatus(step) {
+    if (step.internalCheck) return ['?',step.internalCheck==='verify'?'Verifying':'Preparing','active'];
     if (step.state==='prior' && step.previousResult)
       return ['?','Previous '+visualStatus(step.previousResult)[1].toLowerCase(),'amber'];
     if (step.warnings?.some(w=>w?.reason && !w.recovery && w.kind!=='recovered_sampling') && ['completed','verified','retained'].includes(step.state))
@@ -476,9 +477,12 @@ const CalibrationGuide = (() => {
     const inSession=!preview && !reviewing && uid && uid===launchDevice?.uid;
     const recorded=new Map((raw.steps || []).filter(s=>s.id).map(s=>[s.id,evidencedStep(s)]));
     const oldCompare=recorded.get('compare');
-    const continuing=raw.start_stage && raw.start_stage!=='preflight';
+    const selectedStage=raw.start_stage || raw.test_stage;
+    const continuing=selectedStage && selectedStage!=='preflight';
     const checking=Boolean(active && continuing && raw.current_stage==='preflight');
-    let currentId=checking?raw.start_stage:raw.current_stage;
+    const localStage=raw.test_stage && !['preflight','verify'].includes(raw.test_stage)?raw.test_stage:null;
+    const localInternal=localStage && ['preflight','verify'].includes(raw.current_stage);
+    let currentId=localStage || (checking?selectedStage:raw.current_stage);
     if (oldCompare) {
       const owner=comparisonOwner(raw) || 'rotor';
       const parent=recorded.get(owner) || {id:owner,state:oldCompare.state};
@@ -517,8 +521,12 @@ const CalibrationGuide = (() => {
     const source=raw.prerequisite_source || raw.metrics?.prerequisite_source;
     for (const step of raw.prerequisite_steps || raw.metrics?.prerequisite_steps || []) {
       const origin=source?.stage_sources?.[step.id] || source?.run_id;
-      if (!recorded.has(step.id) && source?.stages?.includes(step.id) && step.reused===true && step.source_run===origin)
-        recorded.set(step.id,evidencedStep(step));
+      const historical=step.verified_history===true && source?.history_sources?.[step.id]===step.source_run;
+      if (!recorded.has(step.id) && step.reused===true && (historical || source?.stages?.includes(step.id) && step.source_run===origin)) {
+        const compatibility=historical?historyBadge({id:step.id,previousResult:{...step,context:step.history_context}},
+          raw.history_context || (!archived?liveContext:{}),null):null;
+        if (compatibility?.tone!=='changed') recorded.set(step.id,evidencedStep(step));
+      }
     }
     const sequence=raw.sequence || (!archived && sequenceForUnit && sequenceForUnit.uid===uid ? sequenceForUnit.order : null);
     const order=new Map((sequence || []).map((id,i)=>[id,i]));
@@ -534,8 +542,13 @@ const CalibrationGuide = (() => {
         else row.detail='Outside the selected sequence.';
       }
       if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
-      if (checking && id==='preflight') Object.assign(row,{state:'outside',detail:'Checking the connection and saved prerequisites before continuing.'});
-      if (checking && id===raw.start_stage) Object.assign(row,{state:'running',fraction:0,detail:'Checking the connection and saved prerequisites.'});
+      if ((checking && id==='preflight') || (active && localInternal && id===raw.current_stage))
+        Object.assign(row,{state:'outside',detail:''});
+      if (active && (checking || localInternal) && id===selectedStage)
+        Object.assign(row,{state:'running',fraction:0,internalCheck:raw.current_stage,
+          detail:raw.current_stage==='verify'?'Verifying saved settings and torque release.':'Checking the servo and saved measurements.'});
+      if (!active && localInternal && id===localStage && ['failed','rejected','stopped'].includes(raw.archive?.outcome || raw.state))
+        Object.assign(row,{state:raw.archive?.outcome || raw.state,detail:raw.message || raw.summary?.decision || '',fraction:0});
       const past=preview && resetView ? null : history[id];
       if (past && past.run!==key && ['outside','pending','not_run','skipped'].includes(row.state)) {
         row.previousResult=past;
@@ -544,8 +557,7 @@ const CalibrationGuide = (() => {
           Object.assign(row,{state:'prior',tasks:past.tasks,facts:past.facts,plots:past.plots,detail:past.detail});
         }
       }
-      if (row.reused) row.historyBadge={label:'Reused',tone:'reused',
-        note:'This run verified the saved prerequisite from '+row.source_run.slice(0,8)+'.'};
+      if (row.reused) delete row.historyBadge;
       return row;
     });
     const item={...raw,steps};
@@ -572,8 +584,8 @@ const CalibrationGuide = (() => {
     }
     tracker={raw,item,key,uid,active,preview};
     const failures=steps.filter(s=>['failed','rejected','stopped'].includes(s.state));
-    const failed=failures.find(s=>s.id===raw.final_phase) || failures.find(s=>s.id===currentId) || failures[0];
-    const currentStep=(!active && failed) || steps.find(s=>s.id===currentId) || steps.find(s=>s.state==='running') ||
+    const failed=(localStage && failures.find(s=>s.id===localStage)) || failures.find(s=>s.id===raw.final_phase) || failures.find(s=>s.id===currentId) || failures[0];
+    const currentStep=(localStage && steps.find(s=>s.id===localStage)) || (!active && failed) || steps.find(s=>s.id===currentId) || steps.find(s=>s.state==='running') ||
       steps.filter(s=>!['pending','outside','not_run','skipped'].includes(s.state)).at(-1) || steps[0];
     if (active && currentStep.id!==lastActive && inspected===null) {
       const rail=el('wizard-rail'), button=railNodes.find(r=>r.id===currentStep.id)?.button;
@@ -608,12 +620,10 @@ const CalibrationGuide = (() => {
     const state=visualStatus(s)[1];
     renderStageReport(s);
     text('wizard-inspected',s.label+' · '+state+
-      (['running','partial'].includes(s.state) && fraction(s.fraction)!==null?' · '+Math.round(s.fraction*100)+'%':''));
+      (['running','partial'].includes(s.state) && !s.internalCheck && fraction(s.fraction)!==null?' · '+Math.round(s.fraction*100)+'%':''));
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
-    const past=s.previousResult;
-    text('wizard-previous',s.reused?'Verified prerequisite from run '+s.source_run.slice(0,8)+'. Original measurements are shown below.':past?(s.state==='pending'?'Queued in this run. ':s.state==='not_run'?'Not reached in this run. ':preview?'':'Outside this run. ')+
-      'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+' · '+past.run.slice(0,8)+' · '+s.historyBadge.note+
-      (past.detail?' '+past.detail:''):'');
+    text('wizard-previous','');
+    el('wizard-previous').hidden=true;
     const measurements=drawOperations(s,item,active);
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
@@ -984,8 +994,8 @@ const CalibrationGuide = (() => {
     el('guided-time').hidden=!guided || ![cal.elapsed_s,cal.remaining_s,cal.max_minutes].some(Number.isFinite);
     if (guided) {
       const steps = cal.steps || [];
-      text('guided-phase', cal.start_stage && cal.start_stage!=='preflight' && cal.current_stage==='preflight' ?
-        'Checking prerequisites for '+(tracker.item.steps.find(s=>s.id===cal.start_stage)?.short || cal.start_stage) : cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
+      text('guided-phase', (cal.test_stage && ['preflight','verify'].includes(cal.current_stage) || cal.start_stage && cal.start_stage!=='preflight' && cal.current_stage==='preflight') ?
+        (cal.current_stage==='verify'?'Verifying ':'Preparing ')+(tracker.item.steps.find(s=>s.id===(cal.start_stage || cal.test_stage))?.short || cal.start_stage || cal.test_stage) : cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
         steps.find(s => s.state === 'running')?.label || 'Calibration in progress');
       const timing = [];
       if (Number.isFinite(cal.elapsed_s)) timing.push(duration(cal.elapsed_s) + ' elapsed');

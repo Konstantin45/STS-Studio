@@ -433,6 +433,15 @@ def require_prerequisites(run):
         if sensor & HYST != 4:
             standalone_input="encoders"
     if not required and not resume and not standalone_input:
+        if single and run.metrics.get("commissioning_basis"):
+            if sensor is None:
+                try:
+                    sensor=run.sensor_conf()
+                    run.metrics["selected_stage_sensor_conf"]=sensor
+                except (OSError,ValueError):
+                    pass
+            from calibration_history import record_prerequisite_steps
+            record_prerequisite_steps(run)
         return
     def reject(message):
         run.gui_stage(single or start or "range")

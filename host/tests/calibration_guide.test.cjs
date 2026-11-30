@@ -250,9 +250,9 @@ test('the live rail remembers independent tests for this physical servo and keep
   const rotor={...outcome('rotor','rotor-test','running'),state:'running',current_stage:'rotor'};
   render(encoders,false);render(rotor,true);
   const encoded=stageButton('Encoders');
-  assert.equal(encoded.dataset.tone,'gray');
+  assert.equal(encoded.dataset.tone,'amber');
   selectStage('Encoders');
-  assert.match(el('wizard-previous').textContent,/previous run.*complet/i);
+  assert.equal(el('wizard-previous').textContent,'');
   assert.equal(stageButton('Rotor map')['aria-current'],'step');
   assert.match(stageButton('Gains').children[2].textContent,/not run|outside/i);
 
@@ -261,26 +261,26 @@ test('the live rail remembers independent tests for this physical servo and keep
   render(outcome('rotor','rotor-test','retained'),false);
   guide.inspectArchive(recorded.archive.run_id);
   guide.renderResult(recorded,{},device.uid);
-  assert.match(stageButton('Encoders').children[2].textContent,/not run|outside/i);
+  assert.match(stageButton('Encoders').children[2].textContent,/previous|not run|outside/i);
   assert.notEqual(stageButton('Encoders').dataset.tone,'green');
 
   const failed=outcome('encoders','repeat-encoders','failed');
   render({...failed,state:'running',steps:[{id:'encoders',label:'Encoders',state:'running'}]},true);
   render(failed,false);render({...rotor,run_id:'fresh-rotor'},true);
-  assert.equal(stageButton('Encoders').dataset.tone,'gray');
+  assert.equal(stageButton('Encoders').dataset.tone,'amber');
   selectStage('Encoders');
-  assert.match(el('wizard-previous').textContent,/previous run.*fail/i);
+  assert.equal(el('wizard-previous').textContent,'');
   const old={guided:true,test_stage:'encoders',archive:{uid:device.uid,run_id:'encoder-test',outcome:'completed',completed_at:'2026-01-01T15:00:00Z'},steps:encoders.steps};
   render(outcome('rotor','fresh-rotor','retained'),false);
   guide.inspectArchive(old.archive.run_id);
   guide.renderResult(old,{},device.uid);
   assert.equal(stageButton('Encoders').dataset.tone,'green');
   render({...rotor,run_id:'another-rotor'},true);
-  assert.equal(stageButton('Encoders').dataset.tone,'gray');
+  assert.equal(stageButton('Encoders').dataset.tone,'amber');
 
   device.uid='second-physical-unit';
   render({...rotor,uid:device.uid,run_id:'unit-two'},true);
-  assert.match(stageButton('Encoders').children[2].textContent,/not run|outside/i);
+  assert.match(stageButton('Encoders').children[2].textContent,/previous|not run|outside/i);
   assert.equal(calls.length,0);
 });
 
@@ -293,11 +293,11 @@ test('restored archive history uses the latest measured result per stage and phy
   guide.loadHistory(device.uid,[foreign,later,earlier]);
   assert.equal(stageButton('Encoders').dataset.tone,'gray');
   selectStage('Encoders');
-  assert.match(el('wizard-previous').textContent,/previous run.*verified/i);
+  assert.equal(el('wizard-previous').textContent,'');
   assert.equal(stageButton('Rotor map').dataset.tone,'gray');
   guide.loadHistory(device.uid,[earlier]);
   selectStage('Rotor map');
-  assert.match(el('wizard-previous').textContent,/previous run.*fail/i);
+  assert.equal(el('wizard-previous').textContent,'');
 });
 
 test('a previous rotor result cannot mark a pending or blocked rotor step as passed',()=>{
@@ -340,9 +340,10 @@ test('all stages keep their rail mark and operation list scoped to the displayed
       assert.ok(tasks().length>0,label);
       assert.ok(tasks().every(row=>row.dataset.tone==='gray'),label+' operation states');
     }
-    assert.equal(status(),'Outside run',label);
-    gray();
-    assert.match(el('wizard-previous').textContent,/previous run.*verified/i,label);
+    assert.equal(status(),'Previous verified',label);
+    assert.equal(stageButton(label).dataset.tone,'amber');
+    assert.ok(tasks().every(row=>row.dataset.tone==='gray'));
+    assert.equal(el('wizard-previous').textContent,'');
     for (const state of ['pending','not_run']) {
       render({...active,steps:[{id:other,state:'running'},{...old,state}]},true);
       selectStage(label);
@@ -976,9 +977,9 @@ test('groups preserve order, earlier receipts and prerequisite attribution when 
   assert.equal(stageButton('Gains').dataset.tone,'gray');
   render({...newRun,run_id:'other-run',test_stage:'controller',history_context:{...ctx,gains:'new'},
     prerequisite_source:{stages:['drive'],run_id:'earlier-chain',confirming_runs:{drive:'first-run'}}},true);
-  assert.equal(previous('Gains').textContent,'Recheck');
-  assert.match(previous('Motor model').textContent,/reused/i);
-  selectStage('Gains');assert.match(el('wizard-previous').textContent,/controller gains/);
+  assert.equal(stageButton('Gains').dataset.tone,'active');
+  assert.match(previous('Motor model').textContent,/prior verified/i);
+  selectStage('Gains');assert.equal(el('wizard-previous').textContent,'');
   render({...newRun,state:'completed',steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]},false);
   selectStage('Gains');assert.equal(el('wizard-rerun').disabled,false);
 });
@@ -993,7 +994,7 @@ test('a saved single-test run keeps earlier receipts and does not borrow from it
   guide.renderResult({guided:true,archive:{...middle,outcome:'completed'},steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]},{},uid);
   selectStage('Rotor map');
   assert.match(stageButton('Rotor map').children[3].textContent,/prior failed/i);
-  assert.match(el('wizard-previous').textContent,/original/);
+  assert.equal(el('wizard-previous').textContent,'');
   assert.doesNotMatch(el('wizard-previous').textContent,/later/);
 });
 
@@ -1019,10 +1020,10 @@ test('continuation keeps focus at the selected stage during internal preflight a
   render(live,true);selectStage('Encoders');
   assert.equal(stageButton('Encoders').dataset.tone,'green');
   assert.equal(stageButton('Encoders').children[2].textContent,'Complete');
-  assert.equal(stageButton('Encoders').children[3].textContent,'Reused');
+  assert.equal(stageButton('Encoders').children[3].textContent,'');
   assert.ok(el('wizard-tasks').children.every(row=>row.children[2].textContent==='Verified'));
   assert.match(el('wizard-facts').children.map(n=>n.textContent).join('|'),/AS5600\|Rest span 1 count/);
-  assert.match(el('wizard-previous').textContent,/Verified prerequisite from run aaaaaaaa/);
+  assert.equal(el('wizard-previous').textContent,'');
   assert.equal(guide.stagePlots([],true)[0].title,'Motor encoder travel');
   // The same self-contained receipt survives refresh and archive display without a history cache.
   const fresh=fixture();
@@ -1054,4 +1055,64 @@ test('Fixed output remains local and a full restart requires selecting Preflight
   let running=runTest();assert.equal(calls[0].args.test_stage,'fixed_output');complete();await running;
   selectStage('Preflight');running=start();assert.equal(calls[1].args.start_stage,undefined);
   assert.equal(calls[1].args.test_stage,undefined);complete();await running;
+});
+
+
+test('a local test keeps compatible earlier measurements and stays selected through checks and completion',()=>{
+  const {render,guide,stageButton,selectStage,el}=fixture();
+  const origin='b'.repeat(32),ctx={build:'042',sensor_conf:4,working_pwm:[45,60]};
+  const prior=(id,keys)=>({id,state:'completed',reused:true,source_run:origin,verified_history:id!=='range',history_context:ctx,
+    tasks:verifiedChecks(...keys),facts:[[id+' observation','Recorded measurement']]});
+  const priorSteps=[prior('encoders',['motor','output','moves']),prior('output_filter',['baseline','decision']),
+    prior('range',['positive','negative','interval'])];
+  const source={run_id:origin,stages:['range'],history_sources:{encoders:origin,output_filter:origin}};
+  const base={uid:'physical-unit',guided:true,run_id:'local-drive',test_stage:'drive',history_context:ctx,
+    prerequisite_source:source,prerequisite_steps:priorSteps};
+  for (const phase of ['preflight','drive','verify']) {
+    const done=phase==='verify';
+    render({...base,state:'running',current_stage:phase,steps:[
+      {id:'preflight',state:phase==='preflight'?'running':'completed',tasks:preflightChecks},
+      {id:'drive',state:done?'completed':phase==='drive'?'running':'pending',tasks:done?verifiedChecks('record','fit','holdout'):{}},
+      {id:'verify',state:done?'running':'pending'}]},true);
+    assert.equal(guide.inspectedStage(),'drive');
+    assert.equal(stageButton('Motor model')['aria-current'],'step');
+    assert.notEqual(stageButton('Preflight')['aria-current'],'step');
+    assert.notEqual(stageButton('Readback')['aria-current'],'step');
+    for (const name of ['Encoders','Hysteresis','PWM range']) assert.equal(stageButton(name).dataset.tone,'green');
+    assert.equal(el('wizard-previous').textContent,'');
+    assert.equal(el('wizard-previous').hidden,true);
+  }
+  const finished={...base,state:'completed',current_stage:'verify',steps:[
+    {id:'preflight',state:'completed',tasks:preflightChecks},
+    {id:'drive',state:'completed',tasks:verifiedChecks('record','fit','holdout'),facts:[['Fit','16 / 16 levels']]},
+    {id:'verify',state:'completed',tasks:verifiedChecks('profile','torque','lock','alarm')}]};
+  render(finished,false);assert.equal(guide.inspectedStage(),'drive');
+  assert.match(el('wizard-facts').children.map(n=>n.textContent).join('|'),/16 \/ 16 levels/);
+  selectStage('Encoders');assert.match(el('wizard-facts').children.map(n=>n.textContent).join('|'),/Recorded measurement/);
+  assert.equal(el('wizard-previous').textContent,'');
+  assert.ok(!el('wizard-rail').children.flatMap(g=>g.children[1].children).some(li=>/reus/i.test(li.children[0].children.map(x=>x.textContent).join(' '))));
+  const archived=fixture();archived.guide.renderResult({...finished,archive:{uid:'physical-unit',run_id:'local-drive',outcome:'completed'}},{},'physical-unit');
+  assert.equal(archived.guide.inspectedStage(),'drive');
+  assert.equal(archived.stageButton('Encoders').dataset.tone,'green');
+});
+
+test('a local test cannot keep a prior green result after its measurement settings change',()=>{
+  const {render,stageButton}=fixture();const origin='b'.repeat(32);
+  const step={id:'encoders',state:'completed',reused:true,verified_history:true,source_run:origin,
+    history_context:{build:'041'},tasks:encoderChecks};
+  render({uid:'physical-unit',guided:true,run_id:'local',test_stage:'drive',current_stage:'drive',history_context:{build:'042'},
+    prerequisite_source:{history_sources:{encoders:origin}},prerequisite_steps:[step],steps:[{id:'drive',state:'running'}]},true);
+  assert.notEqual(stageButton('Encoders').dataset.tone,'green');
+});
+
+
+test('a failed internal check is reported on its selected local test',()=>{
+  for (const check of ['preflight','verify']) {
+    const {render,guide,el}=fixture();
+    render({guided:true,uid:'physical-unit',run_id:'local-'+check,test_stage:'rotor',state:'failed',current_stage:check,
+      final_phase:check,message:'Readback failed.',steps:[{id:check,state:'failed'},
+        {id:'rotor',state:check==='preflight'?'not_run':'retained'}]},false);
+    assert.equal(guide.inspectedStage(),'rotor');
+    assert.match(el('wizard-stop-title').textContent,/Rotor map/);
+  }
 });

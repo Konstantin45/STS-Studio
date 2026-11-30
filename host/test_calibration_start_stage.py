@@ -328,6 +328,28 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual((archived["capture_window"]["allowed_low"],archived["capture_window"]["allowed_high"]),(1900,2100))
         self.assertNotIn("capture_window",original)
 
+    def test_local_model_preserves_other_compatible_stage_results_with_details(self):
+        source=self.complete_baseline()
+        run=self.launch(test_stage="drive",request_id="local-model-with-history")
+        end=self.finish_run(run)
+        self.assertEqual(end["state"],"completed",end["message"])
+        prior={row["id"]:row for row in end["metrics"]["prerequisite_steps"]}
+        self.assertEqual(prior["encoders"]["source_run"],source.name)
+        self.assertEqual(prior["output_filter"]["source_run"],source.name)
+        self.assertEqual(prior["range"]["source_run"],source.name)
+        self.assertTrue(prior["encoders"]["tasks"])
+        self.assertTrue(prior["output_filter"]["facts"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["stages"],["range"])
+        # A more recent real sensor failure must not resurrect the earlier pass.
+        bad=self.launch(test_stage="encoders",request_id="new-sensor-failure")
+        self.finish_run(bad)
+        failed=json.loads((bad.directory/"result.json").read_bytes())
+        next(row for row in failed["steps"] if row["id"]=="encoders")["state"]="failed"
+        flow._save(bad.directory/"result.json",failed)
+        end=self.finish_run(self.launch(test_stage="drive",request_id="local-model-after-failure"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertNotIn("encoders",{row["id"] for row in end["metrics"]["prerequisite_steps"]})
+
     def test_solo_filter_needs_measured_encoders_only_for_a_physical_comparison(self):
         self.assertEqual(flow.status(self.session)["test_plans"]["output_filter"],["preflight","output_filter","verify"])
         for conf,keep,expected in ((4,False,"completed"),(0,True,"completed"),(0,False,"rejected")):
