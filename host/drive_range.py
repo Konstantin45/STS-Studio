@@ -162,6 +162,82 @@ def check_errors(run,errors):
         raise RangeRejected(f"Encoder error counters changed between released PWM measurements: {first} to {pair}.")
 
 
+def canonical_output(run,raw):
+    return (raw-run.output_zero)%4096
+
+
+def direct_start_origins(run,guard,quiet_raw,zero,proof):
+    """Compare AS codes in the saved frame and keep the device's own travel limits."""
+    def reject(reason):
+        proof.update(state="rejected",reason=reason)
+        raise RangeRejected(reason)
+    quiet_raw=list(quiet_raw)
+    if any(type(raw) is not int or not 0<=raw<4096 for raw in (*quiet_raw,guard.raw_origin,zero["output_raw"])):
+        reject("A released or armed AS5600 value is outside its 12-bit range.")
+    quiet=[canonical_output(run,raw) for raw in quiet_raw]
+    if not quiet:
+        reject("No released AS5600 samples for the direct start.")
+    arm=canonical_output(run,guard.raw_origin)
+    current=canonical_output(run,zero["output_raw"])
+    band=[min(quiet),max(quiet),arm,current]
+    origins=[guard.origin,zero["native"],arm,current]
+    proof.update(released_canonical=band[:2],arm_native=guard.origin,arm_raw=guard.raw_origin,
+                 arm_canonical=arm,zero_native=zero["native"],zero_raw=zero["output_raw"],zero_canonical=current)
+    if max(band)-min(band)>1:
+        reject(f"The output moved across released and armed AS readings {band} (one count allowed).")
+    if abs(guard.origin-arm)>1 or abs(zero["native"]-current)>1:
+        reject(f"The armed native and AS coordinates disagree: ARM {guard.origin}/{arm}, "
+               f"sample {zero['native']}/{current} (one count allowed).")
+    if zero["native"]!=guard.origin+encoder_health.difference(zero["output_raw"],guard.raw_origin,4096):
+        reject("The zero sample does not share the confirmed ARM reference.")
+    if not run.lo<=min(origins)<=max(origins)<=run.hi:
+        reject(f"Armed output readings {origins} exceed approved travel {run.lo} to {run.hi}.")
+    return origins
+
+
+def checked_direct_start(run,guard,rows,zero,noise,label):
+    last=rows[-1]
+    bracket=last.get("native_bracket",{})
+    proof=run.metrics["last_pwm_start_check"]=dict(segment=label,state="checking",native_bracket=bracket,
+        arm_status_tick=getattr(guard,"arm_status_tick",None),arm_native=guard.origin,arm_raw=guard.raw_origin)
+    fields=("tick","motor_tick","output_tick","rotor","motor_raw","output_raw","native","applied_pwm","pwm_tick","pwm_seq",
+            "motor_sample_count","output_sample_count","motor_errors","output_errors")
+    proof.update(released={k:last[k] for k in fields if k in last},zero={k:zero[k] for k in fields if k in zero})
+    try:
+        if len(proof["released"])!=len(fields) or len(proof["zero"])!=len(fields):
+            raise UnsettledStart("Missing released or armed DS2 fields for direct PWM.")
+        check_errors(run,guard.errors)
+        if any(row["rotor"]%MOTOR_CPR!=row["motor_raw"] for row in (last,zero)):
+            raise RangeRejected("The multi-turn motor counter disagrees with the observed rotor phase.")
+        if any(not 0<=delta(row["tick"],row[k])<=60_000 for row in (last,zero) for k in ("motor_tick","output_tick")):
+            raise UnsettledStart("A released or armed shaft acquisition is stale.")
+        if any(zero[k]!=last[k] for k in ("motor_errors","output_errors")):
+            raise RangeRejected("Encoder error counters changed before the direct pulse.")
+        if zero["applied_pwm"] or last["applied_pwm"] or any(zero[k]!=last[k] for k in ("pwm_tick","pwm_seq")):
+            raise RangeRejected("The PWM edge changed between torque-off observation and the armed zero.")
+        mt=delta(zero["rotor"],last["rotor"])
+        limit=max(8,4*noise+4)
+        proof.update(motor_change_ticks=mt,motor_limit_ticks=limit)
+        if abs(mt)>limit:
+            raise RangeRejected(f"The released motor moved {mt} ticks before the direct pulse (limit {limit}).")
+        arm_tick=proof["arm_status_tick"]
+        if (bracket.get("verified") is not True or bracket.get("released_tick")!=last["tick"] or
+                type(arm_tick) is not int or not 0<delta(arm_tick,bracket["after_tick"])<=device.TICK_HZ or
+                not 0<delta(zero["tick"],arm_tick)<=device.TICK_HZ or not 0<delta(zero["tick"],last["tick"])<=device.TICK_HZ or
+                any(delta(zero[k],last[k])<=0 for k in ("motor_tick","output_tick","motor_sample_count","output_sample_count"))):
+            raise UnsettledStart("No fresh, clock-consistent released register bracket for this armed zero.")
+        raw=[r["output_raw"] for r in rows if 0<=delta(last["tick"],r["tick"])<=device.TICK_HZ*.080]
+        origins=direct_start_origins(run,guard,raw+bracket["raw"],zero,proof)
+        if abs(guard.origin-bracket["register_native"])>1:
+            raise RangeRejected(f"Native register changed from {bracket['register_native']} to ARM {guard.origin} "
+                                "(one count allowed).")
+    except (ValueError,OSError) as exc:
+        proof.update(state="rejected",reason=str(exc))
+        raise
+    proof["state"]="verified"
+    return origins
+
+
 def confirm_quiet_frame(run,label,last,noise):
     """Bracket an independent native register read by fresh quiet DS2 captures."""
     reader=run.arm()
@@ -180,7 +256,7 @@ def confirm_quiet_frame(run,label,last,noise):
         raise RangeRejected("Drive effort changed during the native-position readback.")
     positions=[(r["output_raw"]-run.output_zero)%4096 for r in (last,left,right)]
     dt=delta(right["tick"],left["tick"])
-    proof=dict(segment=label,register_native=native,canonical=positions,raw=[r["output_raw"] for r in (left,right)],
+    proof=dict(segment=label,released_tick=last["tick"],register_native=native,canonical=positions,raw=[r["output_raw"] for r in (left,right)],
                before_tick=left["tick"],after_tick=right["tick"],elapsed_ticks=dt)
     run.metrics["last_released_frame_check"]=proof
     if (not 0<dt<=180_000 or not 0<delta(left["tick"],last["tick"])<=600_000
@@ -228,6 +304,7 @@ def measured_rest(run,label):
             _,noise=stationary(rows)
             if direct_native_frame(run) or run.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2":
                 rest["native_bracket"]=confirm_quiet_frame(run,label,rows[-1],start_noise_limit(run.metrics))
+                rows[-1]["native_bracket"]=rest["native_bracket"]
             if first_problem is not None:
                 guide=getattr(run,"guide",None)
                 stage=guide.plan[guide.index] if guide else ("range" if "threshold-" in label else "drive")
@@ -392,19 +469,23 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         attempts.append(trial)
         def before(guard,zero):
             check_deadline()
-            check_errors(run,guard.errors)
-            if ((zero["pwm_seq"],zero["pwm_tick"])!=(rows[-1]["pwm_seq"],rows[-1]["pwm_tick"])
-                    or abs(delta(zero["rotor"],rows[-1]["rotor"]))>max(8,4*noise+4)
-                    or abs(zero["native"]-pos)>1 or abs(guard.origin-pos)>1):
-                raise RangeRejected("Shaft moved between the released observation and the direct preparation pulse.")
-            origins=[guard.origin,zero["native"]]
             if direct_native_frame(run):
-                origins.extend((raw-run.output_zero)%4096 for raw in (guard.raw_origin,zero["output_raw"]))
+                origins=checked_direct_start(run,guard,rows,zero,noise,pulse_label)
+            else:
+                check_errors(run,guard.errors)
+                if ((zero["pwm_seq"],zero["pwm_tick"])!=(rows[-1]["pwm_seq"],rows[-1]["pwm_tick"])
+                        or abs(delta(zero["rotor"],rows[-1]["rotor"]))>max(8,4*noise+4)
+                        or abs(zero["native"]-pos)>1 or abs(guard.origin-pos)>1):
+                    raise RangeRejected("Shaft moved between the released observation and the direct preparation pulse.")
+                origins=[guard.origin,zero["native"]]
             available=run.hi-max(origins) if direction>0 else min(origins)-run.lo
             if phase_only or shifting:
                 available=min(run.hi-max(origins),min(origins)-run.lo)
             if available<reserve:
-                raise RangeRejected(f"New ARM origin {guard.origin} has only {available} counts for direct preparation.")
+                reason=f"New ARM origin {guard.origin} has only {available} counts for direct preparation (needs {reserve})."
+                if direct_native_frame(run):
+                    run.metrics["last_pwm_start_check"].update(state="rejected",reason=reason)
+                raise RangeRejected(reason)
         pulse_label=f"{label}-direct-{index+1}"
         guard,zero,samples,status=released_pulse(run,level,direction,width,pulse_label,before=before)
         if not any(r["applied_pwm"]==direction*level for r in samples):
@@ -427,11 +508,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
             slow_phase_pulses=0
         trial.update(released_end_counts=rest["native"],end_motor_raw=rest["motor_phase"],
                      **response,stop_tick=int.from_bytes(status[24:28],"little"),
-                     released_excursion_counts=max(
-                         max(abs(r["native"]-guard.origin),
-                             abs(encoder_health.difference(r["output_raw"],zero["output_raw"],4096)),
-                             math.ceil(abs(delta(r["rotor"],zero["rotor"]))/MOTOR_COUNTS_PER_OUTPUT_COUNT))
-                         for r in samples+rows))
+                     released_excursion_counts=preparation_excursion(samples,rows,guard,zero,direct_native_frame(run)))
         if shifting:
             margin=max(8,4*noise+4)
             separated=min(phase_separation(rest["motor_phase"],ref) for ref in shift_from)
@@ -491,6 +568,15 @@ def preparation_response(zero,samples,released,sign,level,noise):
         raise RangeRejected("Released shafts travelled opposite the preparation drive beyond the resolved recoil allowance.")
     return dict(powered_motor_peak_ticks=peak,signed_motor_travel=rest_motor,signed_output_travel=raw_output,
                 recoil_ticks=max(0,peak-rest_motor),output_advanced=raw_output>0)
+
+
+def preparation_excursion(samples,released,guard,zero,common):
+    def excursion(row):
+        arm_delta=(encoder_health.difference(row["output_raw"],guard.raw_origin,4096) if common
+                   else row["native"]-guard.origin)
+        return max(abs(arm_delta),abs(encoder_health.difference(row["output_raw"],zero["output_raw"],4096)),
+                   math.ceil(abs(delta(row["rotor"],zero["rotor"]))/MOTOR_COUNTS_PER_OUTPUT_COUNT))
+    return max(excursion(row) for row in (*samples,*released))
 
 
 @contextmanager
@@ -594,26 +680,39 @@ def probe(run,level,sign,repeat,attempt=1):
 def measure_probe(run,level,sign,repeat,label,initial):
     rest,noise,start_goal,bounds,previous=threshold_start(run,level,sign,repeat,label,initial)
     def before(guard,check):
-        check_errors(run,guard.errors)
-        if ((check["pwm_seq"],check["pwm_tick"])!=(rest[-1]["pwm_seq"],rest[-1]["pwm_tick"])
-                or abs(delta(check["rotor"],rest[-1]["rotor"]))>max(8,4*noise+4)):
-            raise RangeRejected("The released rotor moved before the threshold pulse.")
-        origins=[guard.origin,check["native"]]
         if direct_native_frame(run):
-            origins.extend((raw-run.output_zero)%4096 for raw in (guard.raw_origin,check["output_raw"]))
+            origins=checked_direct_start(run,guard,rest,check,noise,label)
+        else:
+            check_errors(run,guard.errors)
+            if ((check["pwm_seq"],check["pwm_tick"])!=(rest[-1]["pwm_seq"],rest[-1]["pwm_tick"])
+                    or abs(delta(check["rotor"],rest[-1]["rotor"]))>max(8,4*noise+4)):
+                raise RangeRejected("The released rotor moved before the threshold pulse.")
+            origins=[guard.origin,check["native"]]
         if not bounds[0]<=min(origins)<=max(origins)<=bounds[1]:
-            raise LaunchPositionMiss(f"Released output readings {origins} exceed the threshold launch interval {bounds} before PWM.")
+            reason=f"Released output readings {origins} exceed the threshold launch interval {bounds} before PWM."
+            if direct_native_frame(run):
+                run.metrics["last_pwm_start_check"].update(state="rejected",reason=reason)
+            raise LaunchPositionMiss(reason)
         if previous and phase_separation(check["motor_raw"],previous["start_motor_raw"])<ROTOR_PHASE_SECTOR+noise+previous["noise_counts"]:
-            raise PhaseUnavailable("The final rotor acquisition did not confirm the independent phase before PWM.")
+            reason="The final rotor acquisition did not confirm the independent phase before PWM."
+            if direct_native_frame(run):
+                run.metrics["last_pwm_start_check"].update(state="rejected",reason=reason)
+            raise PhaseUnavailable(reason)
     guard,check,samples,_=released_pulse(run,level,sign,PULSE_MS,label,before=before)
     pulse_io=guard.pulse_io
     result=assess(rest,samples,level,sign)
     # Measure the output excursion from the released origin, including the
-    # sampled coast after the 50 ms pulse. Use native counts in the ARM frame.
-    result["start_excursion_counts"]=max(abs(row["native"]-guard.origin) for row in samples)
+    # sampled coast after the 50 ms pulse. Reserve against both launch anchors;
+    # only motion after the last pre-command sample can establish polarity.
+    if direct_native_frame(run):
+        result["start_excursion_counts"]=max(abs(encoder_health.difference(r["output_raw"],anchor,4096))
+                                             for r in samples for anchor in (check["output_raw"],guard.raw_origin))
+        result["signed_output_travel_counts"]=sign*encoder_health.difference(samples[-1]["output_raw"],check["output_raw"],4096)
+    else:
+        result["start_excursion_counts"]=max(abs(row["native"]-guard.origin) for row in samples)
+        result["signed_output_travel_counts"]=sign*(samples[-1]["native"]-guard.origin)
     result["repeat"]=repeat
     result["released_start_counts"]=start_goal
-    result["signed_output_travel_counts"]=sign*(samples[-1]["native"]-guard.origin)
     result["start_native_counts"]=check["native"]
     result["start_output_tick"]=check["output_tick"]
     result['start_motor_raw']=check['motor_raw']

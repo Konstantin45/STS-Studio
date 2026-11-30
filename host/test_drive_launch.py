@@ -20,6 +20,105 @@ def measured_range():
 
 
 class DriveLaunchTests(unittest.TestCase):
+    def d880_start(self):
+        # Last released DS2, its native register bracket and final zero are
+        # recorded. This archive did not save the rejected lease's A5 origin.
+        run=SimpleNamespace(lo=4031,hi=4095,output_zero=85,measurement_setup=dict(label="range",direct_pwm_only=True),
+            metrics=dict(drive_range=dict(threshold_window=dict(origin_policy="released_native_v2")),
+                         pwm_start_errors=[3,0]))
+        quiet=dict(tick=1467883871,motor_tick=1467882399,rotor=515404,output_tick=1467883275,
+                   output_raw=77,native=4088,motor_raw=7500,pwm_tick=1466661480,pwm_seq=548666,
+                   applied_pwm=0,motor_sample_count=13372892,output_sample_count=6686823,motor_errors=3,output_errors=0)
+        bracket=dict(verified=True,released_tick=quiet["tick"],register_native=4087,canonical=[4088,4088,4088],
+                     raw=[77,77],before_tick=1467950167,after_tick=1467992401)
+        rows=[dict(quiet,tick=1467853744,output_raw=76,native=4087),dict(quiet,native_bracket=bracket)]
+        zero=dict(quiet,tick=1468293980,motor_tick=1468293572,output_tick=1468291409,output_raw=76,
+                  native=4086,motor_sample_count=13373029,output_sample_count=6686891)
+        arm=SimpleNamespace(origin=4087,raw_origin=77,arm_status_tick=1468140000,  # Simulated A5 reply between the real DS2 frames.
+                            errors=dict(motor_errors=3,output_errors=0),pulse_io=None)
+        return run,arm,rows,zero
+
+    def test_d880_same_frame_accepts_only_consistent_arm_reconstructions(self):
+        for origin,raw_origin in ((4087,77),(4086,76)):
+            run,arm,rows,zero=self.d880_start()
+            arm.origin,arm.raw_origin=origin,raw_origin
+            origins=drive_range.checked_direct_start(run,arm,rows,zero,0,"d880")
+            self.assertEqual(origins,[origin,4086,(raw_origin-85)%4096,4087])
+            evidence=run.metrics["last_pwm_start_check"]
+            self.assertEqual((evidence["state"],evidence["released_canonical"]),("verified",[4087,4088]))
+            self.assertEqual(evidence["native_bracket"]["register_native"],4087)
+            self.assertEqual((evidence["zero"]["tick"],evidence["arm_raw"]),(1468293980,raw_origin))
+        # Reverse the one-count offset and the direction of the raw transition.
+        run,arm,rows,zero=self.d880_start()
+        rows[-1].update(output_raw=76,native=4087)
+        rows[-1]["native_bracket"].update(register_native=4088,raw=[76,76])
+        arm.origin,arm.raw_origin=4088,76
+        zero.update(output_raw=77,native=4089)
+        self.assertEqual(drive_range.checked_direct_start(run,arm,rows,zero,0,"mirror"),[4088,4089,4087,4088])
+        shift=2**32-arm.arm_status_tick+5
+        for obs in [*rows,zero]:
+            for key in ("tick","motor_tick","output_tick","pwm_tick"):
+                obs[key]=(obs[key]+shift)%2**32
+        bracket=rows[-1]["native_bracket"]
+        for key in ("released_tick","before_tick","after_tick"):
+            bracket[key]=(bracket[key]+shift)%2**32
+        arm.arm_status_tick=5
+        self.assertEqual(drive_range.checked_direct_start(run,arm,rows,zero,0,"wrap"),[4088,4089,4087,4088])
+
+    def test_common_frame_cannot_hide_actual_motion_stale_data_or_lost_clearance(self):
+        for changes,part in ((dict(output_raw=75,native=4085),"AS readings"),
+                             (dict(rotor=515413,motor_raw=7509),"motor moved"),(dict(pwm_seq=548667),"PWM edge"),
+                             (dict(motor_raw=7501),"rotor phase"),(dict(motor_tick=1468000000),"stale"),
+                             (dict(output_errors=1),"error counters"),(dict(motor_sample_count=13372892),"clock"),
+                             (dict(native=4085),"coordinates disagree")):
+            run,arm,rows,zero=self.d880_start()
+            with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,part):
+                drive_range.checked_direct_start(run,arm,rows,dict(zero,**changes),0,"changed")
+            self.assertEqual(run.metrics["last_pwm_start_check"]["state"],"rejected")
+        for source,field,v,reason in (("bracket","released_tick",99,"bracket"),("bracket","register_native",4089,"register changed"),
+                                     ("guard","arm_status_tick",1467980000,"clock"),("guard","arm_status_tick",1468300000,"clock"),
+                                     ("guard","origin",4085,"coordinates disagree"),("run","lo",4087,"approved travel")):
+            run,arm,rows,zero=self.d880_start()
+            if source=="bracket":rows[-1]["native_bracket"][field]=v
+            else:setattr(run if source=="run" else arm,field,v)
+            with self.subTest(source=source,field=field),self.assertRaisesRegex(ValueError,reason):
+                drive_range.checked_direct_start(run,arm,rows,zero,0,"changed")
+
+    def test_d880_preparation_allows_adjacent_codes_before_the_command(self):
+        run,arm,rows,zero=self.d880_start()
+        run.metrics["drive_range"]["probes"]=[dict(level=45,working=True,physical_sign=-1,displacement_motor_counts=1200,
+                                                  signed_output_travel_counts=2,start_excursion_counts=2)]
+        rest=dict(native=4088,motor_phase=7500,released_output_counts=[4087,4088],native_bracket=rows[-1]["native_bracket"])
+        def pulse(run,level,sign,width,label,*,before):
+            before(arm,zero)
+            raise RuntimeError("verified before PWM")
+        with patch.object(drive_range,"released_pulse",side_effect=pulse),self.assertRaisesRegex(RuntimeError,"verified before PWM"):
+            drive_range.prepare_launch(run,(4040,4086),"threshold",initial=(rows,rest,0))
+        self.assertEqual(run.metrics["last_pwm_start_check"]["state"],"verified")
+
+    def test_direct_threshold_scores_signed_motion_from_pre_pwm_raw_and_preserves_arm_reserve(self):
+        run,arm,rows,zero=self.d880_start()
+        def pulse(run,level,sign,width,label,*,before):
+            before(arm,zero)
+            return arm,zero,[dict(zero)],bytes(32)
+        with patch.object(drive_range,"threshold_start",return_value=(rows,0,4088,(4086,4088),None)),\
+             patch.object(drive_range,"released_pulse",side_effect=pulse),patch.object(drive_range,"assess",return_value={}):
+            result=drive_range.measure_probe(run,45,-1,1,"threshold",None)
+        self.assertEqual((result["signed_output_travel_counts"],result["start_excursion_counts"]),(0,1))
+        # The canonical zero is within 4087..4088 but the device-relative
+        # sample is outside. Neither estimate may lose travel protection.
+        with patch.object(drive_range,"threshold_start",return_value=(rows,0,4088,(4087,4088),None)),\
+             patch.object(drive_range,"released_pulse",side_effect=pulse),self.assertRaises(drive_range.LaunchPositionMiss):
+            drive_range.measure_probe(run,45,-1,1,"threshold",None)
+        self.assertEqual(run.metrics["last_pwm_start_check"]["state"],"rejected")
+
+    def test_d365_coasting_excursion_uses_raw_anchors_across_lease_boundaries(self):
+        # Actual A5 and DS2 of d3653.../pwm-prepare-drive-1-56-block-1-attempt-1-direct-8.
+        arm=SimpleNamespace(origin=4058,raw_origin=48)
+        zero=dict(tick=3848374336,output_raw=47,native=4057,rotor=474537)
+        powered=[dict(output_raw=44,native=4054,rotor=470326)]
+        stopped=[dict(tick=3849478179,output_raw=43,native=4054,rotor=469156)]
+        self.assertEqual(drive_range.preparation_excursion(powered,stopped,arm,zero,True),5)
     def test_threshold_offsets_qualify_using_measured_rotor_phase_including_wrap(self):
         prior=dict(level=50,physical_sign=1,repeat=3,working=False,start_motor_raw=200,start_excursion_counts=3,noise_counts=0)
         run=Mock(lo=1601,center=1633,hi=1665,metrics={'drive_range':{'probes':[prior]}})

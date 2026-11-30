@@ -309,6 +309,7 @@ class Motion:
             status=self._command(struct.pack("<BI12sHHB",1,self.token,bytes.fromhex(self.run.uid),
                                              self.run.lo,self.run.hi,self.run.cap),1)
             self.origin,self.raw_origin=struct.unpack_from("<HH",status,20)
+            self.arm_status_tick=int.from_bytes(status[12:16],"little")
             if direct_native_frame(self.run) and struct.unpack_from("<HH",status,28)!=(self.run.lo,self.run.hi):
                 raise ValueError("The firmware did not confirm the requested local direct-PWM travel bounds.")
             if not self.run.lo<=self.origin<=self.run.hi:
