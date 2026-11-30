@@ -376,7 +376,13 @@ class Run:
             checks["guard"] = "Torque released, settings locked, no active alarm."
         _save(self.directory/"experiment.json",dict(id=self.node,uid=self.uid,stage=self.stage,fixture=self.fixture,
               low=self.lo,center=self.center,high=self.hi,pwm_ceiling=self.cap,
-              clock_hz=6000000,motor_cpr=16384,output_cpr=4096,gear_ratio=345))
+              clock_hz=6000000,motor_cpr=16384,output_cpr=4096,gear_ratio=345,
+              native_limits=list(self.native_limits),full_turn_bare=self.full_turn_bare()))
+
+    def full_turn_bare(self):
+        return bool(self.guide and self.fixture=="bare" and self.args.get("full_turn_output") is True
+                    and not self.args.get("loaded_output") and not self.args.get("loaded_backlash")
+                    and "radius_counts" not in self.args and "center_counts" not in self.args)
 
     def recenter(self,goal=None,*,launch_interval=None,force_move=False):
         goal=self.center if goal is None else goal
@@ -410,7 +416,10 @@ class Run:
                             self.check_drive_release(self.lo,self.hi)
                             self.progress("drive",step,self.drive_total,
                                 f"{exc} Preparing a released start with measured direct PWM.",retry=True)
-                            drive_range.prepare_launch(self,domain,f"pwm-prepare-{label}-attempt-{attempt}")
+                            # Leave room for AS quantization and independent ARM/native anchoring.
+                            inset=min(2,max(0,(domain[1]-domain[0]-2)//2))
+                            interior=(domain[0]+inset,domain[1]-inset)
+                            drive_range.prepare_launch(self,interior,f"pwm-prepare-{label}-attempt-{attempt}")
                 except drive_range.LaunchPositionMiss:
                     raise
                 except drive_range.UnsettledStart as exc:
@@ -440,6 +449,9 @@ class Run:
             src=drive_resume.load(self.directory.parent,key,self.node,self.uid,self.active)
             previous=src["experiment"]
             capture_low,capture_high=src["capture_limits"]
+            if src.get("measured",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2":
+                if not Run.full_turn_bare(self) or tuple(self.native_limits)!=(capture_low,capture_high):
+                    raise ValueError("Resume this motor recording with the same explicit full-turn travel and native limits.")
             if "radius_counts" in self.args and (capture_low<self.lo or capture_high>self.hi):
                 raise ValueError("The saved motor acquisition extends beyond the explicitly selected travel.")
             if (self.radius!=(previous["high"]-previous["low"])//2 or abs(previous["center"]-self.center)>(capture_high-capture_low)//2 or
@@ -474,9 +486,12 @@ class Run:
         if self.guide and self.fixture=="bare" and "radius_counts" not in self.args:
             lower,upper=self.native_limits
             max_radius=min(100,self.center-lower,upper-self.center)
+        free_travel=self.native_limits if Run.full_turn_bare(self) else None
+        if free_travel is not None:
+            max_radius=min(100,(free_travel[1]-free_travel[0])//2)
         report=self.metrics["drive_range"]
         window=drive_range.capture_window(report,self.center,self.radius,max_radius,self.args.get("low_duty_capture","extended"),
-                                          released_origins=bool(self.guide and self.fixture=="bare" and "radius_counts" not in self.args))
+                                          released_origins=bool(self.guide and self.fixture=="bare" and "radius_counts" not in self.args),free_travel=free_travel)
         report["capture_window"]=window
         range_report(report)
         return levels,set(levels) if window["mode"]=="extended" else set(),None
@@ -505,12 +520,32 @@ class Run:
         self.fit_drive(repeats,levels,long_levels)
         self.progress('drive',self.drive_total,self.drive_total,'Motor model result saved. Checking released shaft position')
         self.lo,self.hi=capture
+        resume_window=original
+        initial_center=self.center
         try:
-            self.final_drive_recenter(original)
+            if window.get("origin_policy")=="released_native_v2":
+                _,rest,_=drive_range.measured_rest(self,"pwm-handoff-origin")
+                observed=(rest["output_raw"]-self.output_zero)%4096
+                if abs(observed-rest["native"])>1:
+                    raise ValueError("The canonical released output disagrees with the native handoff reference.")
+                center,radius=working_arc(observed,*capture)
+                self.center,self.lo,self.hi=center,center-radius,center+radius
+                self.final_drive_recenter((self.lo,self.hi))
+                handoff=dict(low=self.lo,center=center,high=self.hi,previous_center=initial_center,
+                             previous_window=list(original),measured_origin=observed)
+                self.metrics["post_drive_window"]=handoff
+                archive=self.directory/"experiment.json"
+                experiment=json.loads(archive.read_text(encoding="utf8"))
+                experiment["post_drive_window"]=handoff
+                _save(archive,experiment)
+                resume_window=self.lo,self.hi
+            else:
+                self.final_drive_recenter(original)
         except (OSError,ValueError) as exc:
+            self.center=initial_center
             raise ValueError(f'Motor model result saved. Parking for the next stage failed: {exc}') from exc
         finally:
-            self.lo,self.hi=original
+            self.lo,self.hi=resume_window
 
     def record_drive_blocks(self,levels,long_levels):
         import drive_resume
@@ -527,6 +562,9 @@ class Run:
                 rows=self.drive_level(level,signs,label,step,dwell)
                 repeats[rep].setdefault(level,[]).append(rows)
             if rows:
+                recorded=self.metrics.get("drive_capture_windows",{}).get(label)
+                if isinstance(recorded,dict):
+                    recorded.update(drive_range.block_positions(rows,self.output_zero))
                 progress["completed"]+=1
                 self.stream.flush()
                 _save(self.directory/"drive-block-progress.json",progress)
@@ -585,7 +623,16 @@ class Run:
                 for row in rows:
                     drive_range.check_errors(self,row)
                 evidence=drive_range.park_evidence(rows,normal_window,reserve,drive_range.start_noise_limit(self.metrics))
-                self.check_drive_release(*interval)
+                raw=self.check_drive_release(*interval)
+                if measured.get("capture_window",{}).get("origin_policy")=="released_native_v2":
+                    common=[dict(r,native=(r["output_raw"]-self.output_zero)%4096) for r in rows]
+                    checked=drive_range.park_evidence(common,normal_window,reserve,drive_range.start_noise_limit(self.metrics))
+                    fresh,_=device.decode_snapshot(raw)
+                    if not interval[0]<=(fresh[4]-self.output_zero)%4096<=interval[1]:
+                        raise drive_range.LaunchPositionMiss("The canonical readback moved outside the verified handoff interval.")
+                    evidence["canonical_output_counts"]=checked["released_output_counts"]
+                    evidence["native_bracket"]=drive_range.confirm_quiet_frame(self,"pwm-park-readback",rows[-1],
+                                                                               drive_range.start_noise_limit(self.metrics))
             except (OSError,ValueError) as exc:
                 park["attempts"].append(str(exc))
                 park.update(state="failed",reason=str(exc))
@@ -611,6 +658,13 @@ class Run:
         window=self.metrics.get("drive_range",{}).get("capture_window")
         if window:
             acquisition["capture_window"]=window
+        if window and window.get("origin_policy")=="released_native_v2":
+            import drive_resume
+            positions={"training":[],"validation":[]}
+            for rep,level,part,label,_,_ in drive_resume.schedule(levels,long_levels):
+                recorded=repeats[rep][level] if part is None else repeats[rep][level][part]
+                positions[("training","validation")[rep]].append(dict(block=label,**drive_range.block_positions(recorded,self.output_zero)))
+            acquisition["shaft_travel"]=positions
         if "motor_start_conditions" in self.metrics:
             acquisition["motor_start_conditions"]=self.metrics["motor_start_conditions"]
         if "resumed_drive" in self.metrics:

@@ -115,6 +115,11 @@ def _profile_chain(folder,metrics,before,after):
     return (generation==after['generation'] and after['payload_hex']==payload.hex() and after['crc32']==zlib.crc32(payload))
 
 
+def _controller_center(folder):
+    experiment=_read_record(folder,"experiment.json")
+    return experiment.get("post_drive_window",experiment)["center"]
+
+
 def _controller_proven(run,folder,metrics):
     from controller_evidence import assess
     from controller_tracking import workload_issue
@@ -143,7 +148,7 @@ def _controller_proven(run,folder,metrics):
             stored=bytes.fromhex(physical['stored'])
             comparisons=physical["comparisons"]
             if (not comparisons.get("active") or
-                    workload_issue(comparisons,_read_record(folder,"experiment.json")["center"])):
+                    workload_issue(comparisons,_controller_center(folder))):
                 return False
             return (tuning.get('state')=='verified' and stored[1:6]==bytes.fromhex(payload)[1:6]
                     and checkpoint.get('generation')==physical['generation']==physical['base_generation']+1

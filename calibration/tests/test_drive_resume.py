@@ -154,10 +154,11 @@ class ResumeTests(unittest.TestCase):
                 edge=clk
                 for _ in range(dwell//4):
                     row=dict.fromkeys(self.header,0)
-                    row.update(stage=label+"-attempt-3",requested_pwm=sign*level,applied_pwm=-sign*level,native=start,
+                    row.update(stage=label+"-attempt-3",requested_pwm=sign*level,applied_pwm=-sign*level,native=start,output_raw=start,
                                pwm_seq=seq,pwm_tick=edge,tick=clk,motor_tick=clk,rotor=clk//20)
                     clk+=24000
                     wave.append(row)
+            starts[label].update(resume.drive_range.block_positions(wave,0))
             repeats[rep].setdefault(level,[]).append(wave)
             rows.extend(wave)
         self.samples(rows)
@@ -176,6 +177,21 @@ class ResumeTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError,"explicitly selected travel"):
             Run.prepare_drive_range(run)
         run.check_drive_release.assert_not_called()
+        starts[key]["high"]-=1
+        self.write("result",result)
+        measured["capture_window"]=resume.drive_range.capture_window(measured,1000,32,100,"extended",
+                                                    released_origins=True,free_travel=(0,4095))
+        self.write("drive-range",measured)
+        with self.assertRaisesRegex(ValueError,"full-turn travel"):
+            self.load()
+        experiment=json.loads((self.dir/"experiment.json").read_bytes())
+        experiment.update(native_limits=[0,4095],full_turn_bare=True)
+        self.write("experiment",experiment)
+        self.assertEqual(self.load()["capture_limits"],(0,4095))
+        starts[key]["signed_motor_change"]+=1
+        self.write("result",result)
+        with self.assertRaisesRegex(ValueError,"phase evidence"):
+            self.load()
 
     def test_current_stepper_preserves_resume_after_motor_capture_only(self):
         result=json.loads((self.dir/"result.json").read_bytes())

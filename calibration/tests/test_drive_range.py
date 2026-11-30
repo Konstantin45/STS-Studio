@@ -244,7 +244,7 @@ class DriveRangeTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(InsufficientPulseRoom,r"ARM origin 1625 leaves 35 counts of travel.*35\.56"):
                         workflow.Run.drive_level(run,60,[1,-1],"drive-2-60-block-1",33,84)
-                self.assertEqual(events[:4],[("arm",1631),("release",1631),("prepare",(1626,1630)),("arm",second_origin)])
+                self.assertEqual(events[:4],[("arm",1631),("release",1631),("prepare",(1627,1629)),("arm",second_origin)])
                 self.assertEqual([e for e in events if e[0]=="pwm"],[("pwm",1628)]*6 if should_pass else [])
                 self.assertEqual(events[-1],("release",second_origin))
                 self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1631)
@@ -284,6 +284,26 @@ class DriveRangeTests(unittest.TestCase):
                     self.assertEqual(observed,([] if resumed else [("capture",963,1037)])+
                                      [("fit",968,1032),("park",963,1037,(968,1032))])
                 self.assertEqual((run.lo,run.hi),(968,1032))
+
+    def test_full_turn_handoff_reanchors_all_subsequent_moves_at_one_released_pose(self):
+        window=dict(low=1595,high=1669,allowed_low=0,allowed_high=4095,origin_policy="released_native_v2")
+        with tempfile.TemporaryDirectory() as tmp:
+            run=Mock(center=1632,lo=1600,hi=1664,output_zero=85,directory=Path(tmp),metrics={"drive_range":{"capture_window":window}})
+            (run.directory/"experiment.json").write_text(json.dumps({"center":1632}),encoding="utf8")
+            run.record_drive_blocks.return_value=[[{}],[{}]]
+            stops=[]
+            run.final_drive_recenter.side_effect=lambda bounds:stops.append((bounds,run.center,(run.lo,run.hi)))
+            with patch.object(drive_range,"measured_rest",return_value=([],dict(native=1899,output_raw=1985),0)):
+                workflow.Run.record_drive_model(run,[50],{50},None)
+            self.assertEqual(stops,[((1868,1932),1900,(1868,1932))])
+            self.assertEqual((run.lo,run.center,run.hi),(1868,1900,1932))
+            saved=json.loads((run.directory/"experiment.json").read_text())
+            self.assertEqual((saved["center"],saved["post_drive_window"]["center"]),(1632,1900))
+        for opts in ({},{"full_turn_output":False},{"full_turn_output":True,"radius_counts":32},
+                     {"full_turn_output":True,"loaded_output":True}):
+            run=Mock(guide=True,fixture="bare",args=opts)
+            self.assertFalse(workflow.Run.full_turn_bare(run))
+        self.assertFalse(workflow.Run.full_turn_bare(Mock(guide=True,fixture="mounted",args={"full_turn_output":True})))
 
     def test_handoff_failure_keeps_the_completed_fit_and_restores_the_normal_bounds(self):
         run=Mock(lo=968,hi=1032,metrics={"drive_range":{"capture_window":{"low":963,"high":1037}}})

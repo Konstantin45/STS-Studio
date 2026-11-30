@@ -142,6 +142,80 @@ class DriveLaunchTests(unittest.TestCase):
             drive_range.local_window(window,1723)
         run.recenter.assert_not_called()
 
+    def test_e588127_full_turn_uses_the_raw_zero_and_keeps_a5_locally_bounded(self):
+        data=measured_range()
+        for probe in data["probes"]:
+            if probe["level"]==60:probe["start_excursion_counts"]=4
+        window=drive_range.capture_window(data,1632,32,100,"extended",released_origins=True,free_travel=(0,4095))
+        self.assertEqual((window["allowed_low"],window["allowed_high"]),(0,4095))
+        run=Mock(center=1632,lo=0,hi=4095,output_zero=85,metrics={"drive_range":{"capture_window":window}})
+        rows=[dict(motor_tick=8000,output_tick=7300)]
+        # The released read reported 1700. The raw 1786 is 1701 in the fixed frame.
+        rest=dict(native=1700,output_raw=1786,motor_phase=7731)
+        with patch.object(drive_range,"measured_rest",return_value=(rows,rest,0)):
+            with drive_range.capture_at_rest(run,"held-out") as center:
+                self.assertEqual(center,1701)
+                self.assertEqual(run.hi-run.lo,window["high"]-window["low"])
+                self.assertGreaterEqual(min(1701-run.lo,run.hi-1702),30.64)
+            self.assertEqual((run.lo,run.hi),(0,4095))
+            rest["native"]=1697
+            with self.assertRaisesRegex(drive_range.UnsettledStart,"differ by more than one"):
+                with drive_range.capture_at_rest(run,"other"): pass
+        near=drive_range.local_window(window,4084)
+        self.assertEqual(near[1],4095)
+        self.assertLessEqual(near[1]-near[0],200)
+        old=drive_range.capture_window(data,1632,32,100,"extended",released_origins=True)
+        self.assertEqual((old["allowed_low"],old["allowed_high"]),(1532,1732))
+
+    def test_18c7519f_passive_coast_does_not_pair_a_later_raw_with_earlier_r56(self):
+        import threading
+        from types import SimpleNamespace
+        run=SimpleNamespace(lo=1690,hi=1764,output_zero=85,metrics=dict(drive_range={
+            "capture_window":{"origin_policy":"released_native_v2"}}),
+            measurement_setup=dict(label="drive",direct_pwm_only=True),plot_sample=Mock())
+        guard=Motion.__new__(Motion)
+        guard.run=run
+        guard.session=SimpleNamespace(lock=threading.RLock(),trace=Mock())
+        guard.writer=Mock()
+        guard.origin=1727  # earlier R56
+        guard.raw_origin=1816  # first DS2, four real counts further along
+        guard.snapshot_host_times=None
+        guard.errors=None
+        def wire(raw,t):
+            return b"DS\2\0"+struct.pack("<14IIIh",6_000_000,t,1,0,t-10,0,2,0,t-5,0,
+                                       567,raw*65536+567,0,0,0,0,0)
+        idle=guard.record(wire(1816,1_000_000),"free","",0,passive=True)
+        self.assertEqual(idle["native"],1731)
+        self.assertFalse("last_travel_failure" in run.metrics)
+        with self.assertRaisesRegex(ValueError,"1731, local reference 1727"):
+            guard.record(wire(1816,1_024_000),"powered","",60)
+        self.assertEqual(guard.writer.writerow.call_count,2)
+        self.assertEqual(run.metrics["last_travel_failure"]["output_raw"],1816)
+        with self.assertRaisesRegex(ValueError,"exceeds"):
+            guard.record(wire(1855,1_048_000),"free","",0,passive=True)
+        self.assertTrue(run.metrics["last_travel_failure"]["passive"])
+
+    def test_released_r56_read_needs_fresh_bracketing_motor_and_output_and_idle_drive(self):
+        last=dict(tick=100000,motor_tick=99500,output_tick=99700,rotor=5000,output_raw=1816,
+                  pwm_seq=99,pwm_tick=50000,native=1731,applied_pwm=0)
+        left=dict(last,tick=130000,motor_tick=129500,output_tick=129700)
+        right=dict(left,tick=180000,motor_tick=179500,output_tick=179700,output_raw=1817,native=1732)
+        for native,change,reason in ((1731,{},None),(1727,{},"disagrees"),(1731,{"rotor":5004},"quiet and fresh"),
+                                    (1731,{"output_tick":129700},"quiet and fresh"),(1731,{"applied_pwm":60},"effort")):
+            run=Mock(lo=1690,hi=1764,output_zero=85,metrics={})
+            reader=run.arm.return_value
+            reader.errors=dict(motor_errors=1,output_errors=0)
+            reader.read.side_effect=[b"\0",b"ds2",native.to_bytes(2,"little"),b"ds2",b"\0"]
+            reader.record.side_effect=[left,dict(right,**change)]
+            if reason:
+                with self.assertRaisesRegex(ValueError,reason):
+                    drive_range.confirm_quiet_frame(run,"origin",last,1)
+            else:
+                check=drive_range.confirm_quiet_frame(run,"origin",last,1)
+                self.assertTrue(check["verified"])
+                self.assertEqual((check["register_native"],check["canonical"]),(1731,[1731,1731,1732]))
+            self.assertEqual([c.args for c in reader.read.call_args_list],[(40,1),(0xa1,70),(56,2),(0xa1,70),(40,1)])
+
     def test_5b6a827_margin_and_motor_rest_are_independent_requirements(self):
         # Archive 5b6a827: the eight floor probes sampled native 1631..1634.
         # The 22nd preparation stopped at native 1636; ceiling peak was 1731 MT counts.
@@ -197,7 +271,7 @@ class DriveLaunchTests(unittest.TestCase):
         with patch.object(drive_range,"prepare_launch") as prepare:
             self.assertEqual(Run.drive_level(run,59,[1,-1],"block",3,84),["new run"])
         run.check_drive_release.assert_called_once_with(1605,1687)
-        prepare.assert_called_once_with(run,(1638,1654),"pwm-prepare-block-attempt-1")
+        prepare.assert_called_once_with(run,(1640,1652),"pwm-prepare-block-attempt-1")
         self.assertEqual([c[0] for c in guard.method_calls],["excitation","excitation"])
         self.assertEqual(guard.excitation.call_args.kwargs["launch_interval"],(1638,1654))
         self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1649)

@@ -225,7 +225,7 @@ def _evaluate(run,folder,original,target_version,current=False):
         return None
     if current and run.stream is not None:
         run.stream.flush()
-    rms,tail,verified_rows=_compare(folder,metrics,checkpoint["comparisons"],experiment["center"],run.cap,
+    rms,tail,verified_rows=_compare(folder,metrics,checkpoint["comparisons"],experiment.get("post_drive_window",experiment)["center"],run.cap,
                                     target_version in TIMED_SAMPLE_BUILDS)
     if any(pair["candidate"]>=pair["active"] for pair in rms.values()):
         raise EffortNotReduced(proposed[2:5],source_version,"Candidate RMS PWM did not decrease on every matched return.")

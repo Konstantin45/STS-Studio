@@ -295,6 +295,10 @@ class Motion:
             status=self._command(struct.pack("<BI12sHHB",1,self.token,bytes.fromhex(self.run.uid),
                                              self.run.lo,self.run.hi,self.run.cap),1)
             self.origin,self.raw_origin=struct.unpack_from("<HH",status,20)
+            if (setup and setup.get("label")=="drive" and setup.get("direct_pwm_only") is True and
+                    self.run.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2"
+                    and struct.unpack_from("<HH",status,28)!=(self.run.lo,self.run.hi)):
+                raise ValueError("The firmware did not confirm the requested local direct-PWM travel bounds.")
             if not self.run.lo<=self.origin<=self.run.hi:
                 raise ValueError("Servo reported an origin outside the selected range")
             if setup:
@@ -357,9 +361,19 @@ class Motion:
         self.errors=errors
         edge,pwm_seq,pwm=struct.unpack_from("<IIh",raw,60)
         tick,mt,rotor,ot,angle=row
-        native=self.origin+((angle-self.raw_origin+2048)%4096-2048)
+        relative=self.origin+((angle-self.raw_origin+2048)%4096-2048)
+        setup=getattr(self.run,"measurement_setup",None)
+        common=(setup and setup.get("label")=="drive" and setup.get("direct_pwm_only") is True and
+                self.run.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2")
+        canonical=(angle-self.run.output_zero)%4096 if common else None
+        # A passive R56 read and the first raw sample can straddle a real coast.
+        # Only the device's armed origin may define an independent relative frame.
+        native=canonical if common and passive else relative
+        issue=None
         if not self.run.lo<=native<=self.run.hi:
-            raise ValueError("Measured travel outside the armed range")
+            issue="Measured travel outside the approved range."
+        if common and (not self.run.lo<=canonical<=self.run.hi or not passive and abs(canonical-relative)>1):
+            issue="Raw output referenced to the saved zero exceeds or disagrees with the armed travel."
         rec=dict(tick=tick,motor_tick=mt,rotor=rotor,output_tick=ot,output_raw=angle,
                  motor_raw=int.from_bytes(raw[48:50],"little"),pwm_tick=edge,pwm_seq=pwm_seq,
                  applied_pwm=pwm,native=native)
@@ -374,8 +388,15 @@ class Motion:
         rec.update(host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
                    motor_sample_count=motor_sample,output_sample_count=output_sample)
         self.writer.writerow([label,goal,duty,*rec.values()])
+        if issue:
+            detail=dict(segment=label,passive=passive,canonical=canonical,relative=relative,origin=self.origin,
+                        raw_origin=self.raw_origin,output_raw=angle,output_tick=ot,tick=tick,applied_pwm=pwm,
+                        travel=[self.run.lo,self.run.hi])
+            self.run.metrics["last_travel_failure"]=detail
+            raise ValueError(f"{issue} Measured {native}, canonical {canonical}, local reference {relative}, "
+                             f"guard [{self.run.lo}, {self.run.hi}], device tick {tick}.")
         with self.session.lock:
-            self.session.trace.append(row, output_zero=(self.raw_origin-self.origin) % 4096)
+            self.session.trace.append(row, output_zero=self.run.output_zero if common else (self.raw_origin-self.origin) % 4096)
             self.session.details=errors
             self.run.plot_sample(label,row,native,goal,pwm)
         return rec
@@ -565,6 +586,14 @@ class Motion:
         evidence=self.run.metrics['motor_start_conditions'][label]
         if launch_interval is not None:
             try:
+                window=self.run.metrics.get("drive_range",{}).get("capture_window",{})
+                if window.get("origin_policy")=="released_native_v2":
+                    canonical=[dict(r,native=(r["output_raw"]-self.run.output_zero)%4096) for r in rows]
+                    if any(abs(c["native"]-r["native"])>1 for c,r in zip(canonical,rows)):
+                        raise UnsettledStart("Canonical and A5-relative positions disagree at the released launch.")
+                    common=released_launch(canonical,travel=(self.run.lo,self.run.hi),reserve=required)
+                    evidence["canonical_output_counts"]=common["released_output_counts"]
+                    evidence["canonical_travel_remaining_counts"]=common["minimum_travel_remaining_counts"]
                 evidence.update(released_launch(rows,travel=(self.run.lo,self.run.hi),reserve=required),
                                 arm_native_counts=self.origin)
             except UnsettledStart as exc:

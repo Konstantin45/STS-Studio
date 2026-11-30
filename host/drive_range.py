@@ -154,6 +154,43 @@ def check_errors(run,errors):
         raise RangeRejected(f"Encoder error counters changed between released PWM measurements: {first} to {pair}.")
 
 
+def confirm_quiet_frame(run,label,last,noise):
+    """Bracket an independent native register read by fresh quiet DS2 captures."""
+    reader=run.arm()
+    reader.origin=last["native"]
+    reader.raw_origin=last["output_raw"]
+    if reader.read(40,1)!=b"\0":
+        raise RangeRejected("Torque was enabled before the released frame check.")
+    def capture(side):
+        sample=reader.record(reader.read(0xa1,70),label+"-frame-"+side,"",0,passive=True)
+        check_errors(run,reader.errors)
+        return sample
+    left=capture("left")
+    native=int.from_bytes(reader.read(56,2),"little")
+    right=capture("right")
+    if reader.read(40,1)!=b"\0" or any(r["applied_pwm"] for r in (left,right)):
+        raise RangeRejected("Drive effort changed during the native-position readback.")
+    positions=[(r["output_raw"]-run.output_zero)%4096 for r in (last,left,right)]
+    dt=delta(right["tick"],left["tick"])
+    proof=dict(segment=label,register_native=native,canonical=positions,raw=[r["output_raw"] for r in (left,right)],
+               before_tick=left["tick"],after_tick=right["tick"],elapsed_ticks=dt)
+    run.metrics["last_released_frame_check"]=proof
+    if (not 0<dt<=180_000 or not 0<delta(left["tick"],last["tick"])<=600_000
+            or any(not 0<delta(right[k],left[k])<=180_000 or not 0<delta(left[k],last[k])<=600_000
+                   for k in ("motor_tick","output_tick"))
+            or any(not 0<=delta(r["tick"],r[k])<=60_000 for r in (left,right) for k in ("motor_tick","output_tick"))
+            or any((r["pwm_seq"],r["pwm_tick"])!=(last["pwm_seq"],last["pwm_tick"]) for r in (left,right))
+            or any(abs(delta(r["rotor"],last["rotor"]))>noise for r in (left,right))
+            or max(positions)-min(positions)>1):
+        raise UnsettledStart("The encoders did not remain quiet and fresh across the native register read. "
+                             f"AS positions {positions}, native {native}, bracket {dt/6000:.1f} ms.")
+    if max(abs(native-p) for p in positions[1:])>1 or not run.lo<=native<=run.hi:
+        raise RangeRejected(f"Released native position {native} disagrees with the fresh bracket {positions[1:]}, "
+                            f"travel [{run.lo}, {run.hi}].")
+    proof["verified"]=True
+    return proof
+
+
 def measured_rest(run,label):
     for attempt in (1,2):
         rows=encoder_health.rest_frames(run,label if attempt==1 else label+"-recheck",.16)
@@ -170,6 +207,8 @@ def measured_rest(run,label):
                 raise RangeRejected("The released position is outside the approved travel.")
             rest["released_output_counts"]=[lower,upper]
             _,noise=stationary(rows)
+            if run.metrics.get("drive_range",{}).get("capture_window",{}).get("origin_policy")=="released_native_v2":
+                rest["native_bracket"]=confirm_quiet_frame(run,label,rows[-1],start_noise_limit(run.metrics))
             return rows,rest,noise
         except UnsettledStart:
             if attempt==2:
@@ -563,7 +602,7 @@ def park_evidence(rows,travel,reserve,motor_noise):
     return evidence
 
 
-def capture_window(report,center,radius,max_radius,requested,*,released_origins=False):
+def capture_window(report,center,radius,max_radius,requested,*,released_origins=False,free_travel=None):
     # Centering allows two counts of residual. Device travel checks stay active
     # on every pulse and during the last lease if host communication stops.
     room=required_plateau_room(report)
@@ -583,6 +622,13 @@ def capture_window(report,center,radius,max_radius,requested,*,released_origins=
             window.update(low=center-chosen,high=center+chosen,probe_excursion_counts=max(offsets))
     if released_origins and longer and max_radius>chosen:
         window.update(origin_policy="released_pose_v1",allowed_low=center-max_radius,allowed_high=center+max_radius)
+    if free_travel is not None:
+        low,high=free_travel
+        if not 0<=low<=center<=high<=4095 or not 2*chosen<=high-low or not released_origins:
+            raise ValueError("The verified single-turn travel cannot contain the requested local measurement arc.")
+        anchor=max(low+chosen,min(high-chosen,center))
+        window.update(origin_policy="released_native_v2",allowed_low=low,allowed_high=high,
+                      low=anchor-chosen,high=anchor+chosen)
     return window
 
 
@@ -598,7 +644,7 @@ def local_window(window,observed):
 @contextmanager
 def capture_at_rest(run,label):
     window=run.metrics.get("drive_range",{}).get("capture_window",{})
-    if window.get("origin_policy")!="released_pose_v1":
+    if window.get("origin_policy") not in ("released_pose_v1","released_native_v2"):
         yield run.center
         return
     permitted=run.lo,run.hi
@@ -606,14 +652,42 @@ def capture_at_rest(run,label):
         raise RangeRejected("The permitted bare-shaft travel changed before motor acquisition.")
     rows,rest,_=measured_rest(run,"pwm-prepare-origin-"+label)
     observed=rest["native"]
+    if window["origin_policy"]=="released_native_v2":
+        observed=(rest["output_raw"]-run.output_zero)%4096
+        if abs(observed-rest["native"])>1:
+            raise UnsettledStart("Canonical AS5600 position and the released native reference differ by more than one count.")
     run.lo,run.hi=local_window(window,observed)
     try:
-        run.metrics.setdefault("drive_capture_windows",{})[label]=dict(observed=observed,
+        run.metrics.setdefault("drive_capture_windows",{})[label]=dict(observed=observed,released_native=rest["native"],
             motor_phase=rest["motor_phase"],motor_tick=rows[-1]["motor_tick"],output_tick=rows[-1]["output_tick"],
             low=run.lo,high=run.hi)
+        if "native_bracket" in rest:
+            run.metrics["drive_capture_windows"][label]["native_bracket"]=rest["native_bracket"]
         yield (run.lo+run.hi)//2
     finally:
         run.lo,run.hi=permitted
+
+
+def block_positions(rows,zero):
+    """Device observations of each independent waveform, including interior signed plateau durations."""
+    a,b=rows[0],rows[-1]
+    previous=None
+    durations={1:[],-1:[]}
+    for row in rows:
+        duty=int(row["applied_pwm"])
+        if not duty:
+            continue
+        edge=int(row["pwm_tick"])
+        seq=int(row["pwm_seq"])
+        if previous and edge!=previous[0] and ((seq-previous[1])&device.MASK)==1:
+            durations[previous[2]].append(delta(edge,previous[0])/6000)
+        previous=edge,seq,1 if duty>0 else -1
+    raw_start=(int(a["output_raw"])-zero)%4096
+    raw_end=(int(b["output_raw"])-zero)%4096
+    return dict(canonical_start=raw_start,canonical_end=raw_end,signed_output_change=raw_end-raw_start,
+                motor_phase_start=int(a["motor_raw"]),motor_phase_end=int(b["motor_raw"]),
+                signed_motor_change=delta(int(b["rotor"]),int(a["rotor"])),
+                interior_plateau_ms={"positive":durations[1],"negative":durations[-1]})
 
 
 def model_rejection(model,levels,periods):

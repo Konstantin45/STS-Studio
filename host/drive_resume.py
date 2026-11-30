@@ -122,13 +122,20 @@ def load(root,key,node,uid,profile,now=None):
             raise ValueError("Invalid PWM capture window in motor recording.")
         limit=window.get("available_radius_counts")
         requested=window.get("requested_mode")
-        if (type(limit) is not int or not radius<=limit<=min(100,center,4095-center)
-                or requested not in ("standard","extended")):
-            raise ValueError("Invalid PWM capture limits in motor recording.")
         policy=window.get("origin_policy")
-        if policy not in (None,"released_pose_v1"):
+        free=None
+        if policy=="released_native_v2":
+            free=experiment.get("native_limits")
+            if (experiment.get("full_turn_bare") is not True or not isinstance(free,list) or len(free)!=2
+                    or any(type(x) is not int for x in free) or not 0<=free[0]<=low<high<=free[1]<=4095
+                    or limit!=min(100,(free[1]-free[0])//2)):
+                raise ValueError("The motor capture lacks verified, explicitly selected native full-turn travel.")
+        max_local=min(100,(free[1]-free[0])//2) if free else min(100,center,4095-center)
+        if type(limit) is not int or not radius<=limit<=max_local or requested not in ("standard","extended"):
+            raise ValueError("Invalid PWM capture limits in motor recording.")
+        if policy not in (None,"released_pose_v1","released_native_v2"):
             raise ValueError("Unknown motor capture origin policy.")
-        expected_window=drive_range.capture_window(measured,center,radius,limit,requested,released_origins=policy is not None)
+        expected_window=drive_range.capture_window(measured,center,radius,limit,requested,released_origins=policy is not None,free_travel=free)
         if (any(window.get(k)!=v for k,v in expected_window.items()) or
                 any(k in window and k not in expected_window for k in ("allowed_low","allowed_high","origin_policy"))):
             raise ValueError("Recorded PWM capture limits disagree with the measured travel requirement.")
@@ -204,7 +211,7 @@ def load(root,key,node,uid,profile,now=None):
             raise ValueError(f"Incomplete or inconsistent independent excitation in {label}.")
         if window is not None and any(not low<=int(r["native"])<=high for r in waveform):
             raise ValueError("Motor samples fall outside the recorded PWM capture window.")
-        if window and window.get("origin_policy")=="released_pose_v1":
+        if window and window.get("origin_policy") in ("released_pose_v1","released_native_v2"):
             local=result["metrics"].get("drive_capture_windows",{}).get(label,{})
             if not receipt or type(local.get("observed")) is not int:
                 raise ValueError(f"Missing released origin or completed capture receipt for {label}.")
@@ -212,6 +219,13 @@ def load(root,key,node,uid,profile,now=None):
             if ((local.get("low"),local.get("high"))!=bounds or
                     any(not bounds[0]<=int(r["native"])<=bounds[1] for r in waveform)):
                 raise ValueError(f"The local A5 travel of {label} disagrees with its measured origin.")
+            if window["origin_policy"]=="released_native_v2":
+                zero=result["metrics"]["output_zero_counts"]
+                positions=[(int(row["output_raw"])-zero)%4096 for row in waveform]
+                if any(not bounds[0]<=pos<=bounds[1] or abs(pos-int(row["native"]))>1 for pos,row in zip(positions,waveform)):
+                    raise ValueError(f"The raw shaft positions in {label} disagree with the recorded A5 frame.")
+                if any(local.get(k)!=v for k,v in drive_range.block_positions(waveform,zero).items()):
+                    raise ValueError(f"The signed movement or phase evidence differs from the samples in {label}.")
         if receipt and receipt["blocks"][label]!=fingerprint(waveform):
             raise ValueError(f"Motor capture fingerprint differs for {label}.")
         if block is None: repeats[rep][level]=waveform
