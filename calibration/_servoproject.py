@@ -1,4 +1,4 @@
-"""Numerical excerpts adapted from ServoProject by Adam B?ckstr?m, CC BY 3.0 US.
+"""Numerical excerpts adapted from ServoProject by Adam Bäckström, CC BY 3.0 US.
 See ATTRIBUTION.md for upstream revisions, modifications and file mapping.
 """
 import math
