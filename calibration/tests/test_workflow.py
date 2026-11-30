@@ -24,6 +24,8 @@ class Servo:
         self.position=self.goal=1000.
         self.torque=self.state=self.seq=self.token=self.reason=0
         self.stop_tick=0
+        self.pulse_start=self.pulse_end=self.pulse_origin=0
+        self.pwm=self.pwm_seq=self.pwm_tick=0
         self.speed=32
         self.raw0=1084
         self.origin=1000
@@ -50,6 +52,10 @@ class Servo:
             if op==5:
                 self.state,self.torque,self.reason=4,0,1
                 self.stop_tick=round(self.seconds*6e6)&0xffffffff
+                if self.pwm:
+                    self.pwm=0
+                    self.pwm_seq+=1
+                    self.pwm_tick=self.stop_tick
             else:
                 seq=struct.unpack_from("<H",data,5)[0]
                 assert seq==self.seq+1
@@ -58,13 +64,27 @@ class Servo:
                     delta,self.speed=struct.unpack_from("<hH",data,7)
                     self.goal=self.origin+delta
                     self.state,self.torque=2,1
+                elif op==3:
+                    duty,width=struct.unpack_from("<hH",data,7)
+                    self.state,self.torque,self.reason=3,1,0
+                    self.pulse_start,self.pulse_origin=self.seconds,self.position
+                    self.pulse_end=self.seconds+width/1000
+                    self.pwm=-duty
+                    self.pwm_seq+=1
+                    self.pwm_tick=round(self.seconds*6e6)
                 else:
                     assert op==4 and self.state==2
 
     def read(self, port, node, addr, length):
         assert port is self and node==self.node
         self.seconds+=.004
-        if self.torque:
+        if self.state==3:
+            self.position=self.pulse_origin+self.pwm*(min(self.seconds,self.pulse_end)-self.pulse_start)
+            if self.seconds>=self.pulse_end:
+                self.state,self.reason,self.torque,self.pwm=4,2,0,0
+                self.pwm_seq+=1
+                self.stop_tick=self.pwm_tick=round(self.pulse_end*6e6)
+        elif self.torque:
             self.position+=max(-.004*self.speed,min(.004*self.speed,self.goal-self.position))
         now=round(self.seconds*6e6)&0xffffffff
         if addr==40:
@@ -76,15 +96,16 @@ class Servo:
             for address,value in ((11,4095),(16,120),(31,84),(48,120),(56,round(self.position))):
                 struct.pack_into("<H",buf,address,value)
             buf[18],buf[55]=12,1
-            return bytes(buf)
+            return bytes(buf[:length])
         if addr==0xa5:
+            deadline=round(self.pulse_end*6e6) if self.state==3 or self.reason==2 else now+1500000
             return struct.pack("<3sBIHBBIIHHIHH",b"SM\x01",0,self.token,self.seq,self.state,self.reason,
-                               now,now+1500000,self.origin,self.raw0,self.stop_tick,968,1032)
+                               now,deadline,self.origin,self.raw0,self.stop_tick,968,1032)
         assert addr==0xa1 and length==70
         raw=round(self.position+84)%4096
         rotor=round(self.position*4*345)
         return b"DS\2\0"+struct.pack("<14IIIh",6000000,now,now,0,now,3000,now,0,now,6000,
-                                      rotor,raw*65536+rotor%16384,0,0,self.stop_tick,0,0)
+                                      rotor,raw*65536+rotor%16384,0,0,self.pwm_tick,self.pwm_seq,self.pwm)
 
 
 class WorkflowTests(unittest.TestCase):

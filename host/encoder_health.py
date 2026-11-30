@@ -151,9 +151,9 @@ def measured_move(direction,previous,current):
                 ratio=motor/(4*output) if output else None)
 
 
-def assess_moves(report, endpoints):
+def assess_moves(report, endpoints, directions=(1,-1)):
     report["moves"]=[measured_move(sign,previous,current)
-                     for sign,previous,current in zip((1,-1),endpoints,endpoints[1:])]
+                     for sign,previous,current in zip(directions,endpoints,endpoints[1:])]
     for axis, name in (("motor","MT6701"), ("output","AS5600")):
         sensor = report["sensors"][axis]
         key = "motor_counts" if axis == "motor" else "output_counts"
@@ -224,6 +224,24 @@ def measure(run):
     if getattr(run.session,"devices",{}).get(run.node,{}).get("as5600_diagnostics"):
         from as5600_trial import check_field
         check_field(run,report)
+    import encoder_direct
+    if encoder_direct.supported(run):
+        report["baseline_errors"]={axis+"_errors":frames[-1][axis+"_errors"] for axis in report["sensors"]}
+        try:
+            encoder_direct.qualify(run,report,frames)
+        except Cancelled:
+            raise
+        except (OSError,ValueError) as exc:
+            report["motion_error"]=str(exc)
+            for sensor in report["sensors"].values():
+                if sensor["state"]=="ok":
+                    sensor.update(state="inconclusive",reason="The full bidirectional encoder check was incomplete.")
+            summarize(run,report)
+            raise ValueError(f"Direct encoder check stopped: {exc}") from exc
+        summarize(run,report)
+        if report["state"] in ("fault","inconclusive"):
+            raise ValueError("Motor identification stopped. "+report["reason"])
+        return
     amplitude = min(8,run.radius-4)
     endpoints = []
     partial = []

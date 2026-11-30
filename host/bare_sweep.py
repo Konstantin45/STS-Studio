@@ -9,26 +9,30 @@ from drive_range import delta, start_noise_limit
 from loaded_output_sweep import LoadedOutputSweep, MOTOR_TICKS_PER_OUTPUT_COUNT
 
 
-def verify_released_rest(guard, endpoint, label):
-    status=guard.release_receipt
+def verify_released_rest(guard, endpoint, label, *, pulse_status=None, coast_limit=2, initial=(), observe=None):
+    status=guard.release_receipt if pulse_status is None else pulse_status
+    reason=1 if pulse_status is None else 2
     if (not status or len(status)!=32 or status[:4]!=b"SM\1\0" or struct.unpack_from("<IH",status,4)!=(guard.token,guard.seq)
-            or status[10:12]!=bytes((4,1))):
-        raise ValueError("Bare-shaft arrival needs an explicit release of the original moving lease.")
+            or status[10:12]!=bytes((4,reason))):
+        raise ValueError("Bare-shaft rest requires the verified stop of the original lease.")
     motor_limit=start_noise_limit(guard.run.metrics)
-    proof=endpoint["released_stop"]=dict(motor_rest_limit=motor_limit,coast_output_limit=2,
-                                              coast_motor_limit=2*MOTOR_TICKS_PER_OUTPUT_COUNT)
+    proof=endpoint["released_stop"]=dict(motor_rest_limit=motor_limit,coast_output_limit=coast_limit,
+                                         coast_motor_limit=coast_limit*MOTOR_TICKS_PER_OUTPUT_COUNT)
     deadline=time.monotonic()+1
     tail=[]
     pwm=None
     last_ticks=None
-    bracket=(endpoint["tick"]+endpoint["bracket_ticks"])&device.MASK
     stop=int.from_bytes(status[24:28],"little")
+    bracket=(endpoint["tick"]+endpoint["bracket_ticks"])&device.MASK if pulse_status is None else stop
     proof.update(stop_tick=stop,arrival_tick=bracket,token=guard.token,sequence=guard.seq,rest_window_restarts=0)
     proof["arrival_to_stop_ms"]=delta(stop,bracket)/6000
     if not 0<=delta(stop,bracket)<=300_000:
         raise ValueError("The explicit stop was not within 50 ms of the verified motor arrival.")
+    pending=iter(initial)
     while time.monotonic()<deadline:
-        row=guard.sample(label+"-release","",0)
+        row=next(pending,None)
+        if row is None:row=guard.sample(label+"-release","",0)
+        if observe is not None:observe(guard,row)
         elapsed=delta(row["tick"],stop)
         if not 0<=elapsed<=device.TICK_HZ:
             break
@@ -56,8 +60,8 @@ def verify_released_rest(guard, endpoint, label):
         motor_travel=abs(delta(row["rotor"],endpoint["motor_ticks"]))
         proof.update(peak_coast_output=max(output_travel,proof.get("peak_coast_output",0)),
                      peak_coast_motor=max(motor_travel,proof.get("peak_coast_motor",0)))
-        if output_travel>2 or motor_travel>2*MOTOR_TICKS_PER_OUTPUT_COUNT:
-            raise ValueError("The released shaft coasted outside the two-count arrival allowance.")
+        if output_travel>coast_limit or motor_travel>coast_limit*MOTOR_TICKS_PER_OUTPUT_COUNT:
+            raise ValueError(f"The released shaft coasted outside its {coast_limit}-count travel allowance.")
         if min(delta(axis,stop) for axis in ticks)<0:
             continue  # A fresh packet can still contain the last acquisition before STOP.
         if "stop_to_first_pair_ms" not in proof:
