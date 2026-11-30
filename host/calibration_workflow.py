@@ -952,8 +952,15 @@ class Run:
         self.complete_trial()
 
     def measure_upstream(self,key,operation):
+        import encoder_direct
         original=bytes.fromhex(self.active["payload_hex"])
-        with measurement_profile.using(self,measurement_profile.upstream(original),key):
+        direct=key in ("encoders","range","drive") and encoder_direct.supported(self)
+        payload=original if direct else measurement_profile.upstream(original)
+        with measurement_profile.using(self,payload,key,direct_pwm_only=direct) as setup:
+            if direct:
+                # Read identity, committed/live CRC, flags, fault and torque before
+                # the first passive DS2 window. Mode 2 bypasses positional corrections.
+                measurement_profile.stage_released(self.arm(),setup)
             return operation()
 
     def measure_output(self):

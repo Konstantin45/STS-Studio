@@ -32,6 +32,9 @@ class SelectedStageTests(unittest.TestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ,STS_STUDIO_HOME=tmp))
         self.enterContext(patch.object(flow.step_control,"read_boundary",side_effect=lambda run:dict(run.active)))
+        # This fixture models wizard stage dispatch. Register-level CRC and
+        # torque-off verification are exercised in test_measurement_profile.
+        self.enterContext(patch.object(flow.measurement_profile,"stage_released"))
         for method in ("preflight","prepare_drive_range","record_drive_model","measure_filter",
                        "return_report","finish","interrupted_readback"):
             def call(run,*args,op=method):

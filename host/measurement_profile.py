@@ -103,18 +103,22 @@ def verify(guard,setup):
 
 
 @contextmanager
-def using(run,payload,label):
+def using(run,payload,label,*,direct_pwm_only=False):
     if getattr(run,'measurement_setup',None) or run.tx is not None:
         raise ValueError("Finish the current profile trial before preparing another measurement condition.")
     base=bytes.fromhex(run.active['payload_hex'])
     record=dict(generation=run.active['generation'],base_crc32=zlib.crc32(base),crc32=zlib.crc32(payload),mode=payload[1],
                 gains=list(payload[2:5]),map_percent=payload[6],features=payload[7],leases=0,restored=False)
-    setup=dict(record,base=base,payload=payload,entered=False,record=record,label=label)
+    if direct_pwm_only:
+        if payload!=base:
+            raise ValueError("Direct PWM uses the verified saved profile without staging.")
+        record["drive_path"]="A5 direct PWM with released starts"
+    setup=dict(record,base=base,payload=payload,entered=False,record=record,label=label,direct_pwm_only=direct_pwm_only)
     previous=getattr(run,'expected_profile',None)
     run.measurement_setup=setup
     run.expected_profile=payload
     try:
-        yield
+        yield setup
     finally:
         run.measurement_setup=None
         run.expected_profile=previous

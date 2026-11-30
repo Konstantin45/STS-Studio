@@ -207,6 +207,9 @@ class Motion:
         raise ValueError(f"Encoders did not recover after profile staging within two seconds: {diagnostic}")
 
     def _exchange_guard(self, packet):
+        setup=getattr(self.run,"measurement_setup",None)
+        if setup and setup.get("direct_pwm_only") is True and packet[:1] not in (b"\1",b"\3",b"\5"):
+            raise ValueError("This direct-PWM measurement permits only ordinary ARM, timed PULSE and STOP.")
         # The caller holds the session lock. Serial writes are ordered. Readback
         # verifies the command on the servo; Win32 Serial.flush() can sleep 50 ms.
         timing=self.guard_io=dict(host_write_start_ns=perf_counter_ns(),host_write_end_ns=None,

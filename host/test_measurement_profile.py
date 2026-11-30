@@ -85,6 +85,77 @@ class MeasurementConditions(unittest.TestCase):
         self.last_guard=motion.Motion(self.run,io.StringIO())
         return self.last_guard
 
+    def test_board1_direct_stages_use_the_saved_profile_before_rest_and_preserve_sensor_epoch(self):
+        from calibration_workflow import Run
+        from drive_range import check_errors,RangeRejected
+        self.run.fixture="bare"
+        self.run.arm=self.lease
+        self.session.devices={1:dict(uid=self.uid,board=1,motor=1,output=2,timed=2,caps=16,clock=6_000_000)}
+        self.run.metrics.clear()
+        for name in ("encoders","range","drive"):
+            def record():
+                setup=self.run.measurement_setup
+                self.assertTrue(setup["entered"])
+                self.assertTrue(setup["direct_pwm_only"])
+                self.assertEqual((self.live,setup["payload"],setup["crc32"]),(self.base,self.base,zlib.crc32(self.base)))
+                check_errors(self.run,dict(motor_errors=1,output_errors=0))
+                with self.lease():
+                    # The historical flash produced 2/4. None is requested here.
+                    check_errors(self.run,dict(motor_errors=1,output_errors=0))
+            Run.measure_upstream(self.run,name,record)
+            item=self.run.metrics["measurement_profiles"][name][0]
+            self.assertEqual((item["restored"],item["leases"],item["crc32"],item["features"]),
+                             (True,1,zlib.crc32(self.base),self.base[7]))
+        self.stage.assert_not_called()
+        self.preview.assert_not_called()
+        self.discard.assert_not_called()
+        self.commit.assert_not_called()
+        self.assertEqual(self.commands,[1,5]*3)
+        def failed():
+            with self.lease():
+                check_errors(self.run,dict(motor_errors=2,output_errors=4))
+        with self.assertRaisesRegex(RangeRejected,"error counters changed"):
+            Run.measure_upstream(self.run,"range",failed)
+        self.assertIsNone(self.run.measurement_setup)
+        self.assertEqual(self.commands[-1],5)
+        self.stage.assert_not_called()
+
+    def test_direct_scope_rejects_position_loaded_arm_keepalive_and_mismatched_live_crc_before_motion(self):
+        from calibration_workflow import Run
+        self.run.fixture="bare"
+        self.run.arm=self.lease
+        self.session.devices={1:dict(uid=self.uid,board=1,motor=1,output=2,timed=2,caps=16,clock=6_000_000)}
+        def reject_motion():
+            guard=self.lease()
+            for opcode in (2,4,6):
+                with self.subTest(opcode=opcode),self.assertRaisesRegex(ValueError,"only ordinary ARM"):
+                    guard._exchange_guard(bytes([opcode])+bytes(10))
+        with patch.object(measurement.device,"send_write") as write:
+            Run.measure_upstream(self.run,"range",reject_motion)
+            write.assert_not_called()
+        self.live=measurement.upstream(self.base)
+        called=[]
+        with self.assertRaisesRegex(ValueError,"Live measurement profile"):
+            Run.measure_upstream(self.run,"drive",lambda:called.append(True))
+        self.assertEqual(called,[])
+        self.stage.assert_not_called()
+
+    def test_legacy_sensor_and_optional_filter_trials_keep_their_own_staged_conditions(self):
+        from calibration_workflow import Run
+        self.run.fixture="bare"
+        self.run.arm=self.lease
+        self.session.devices={1:dict(uid=self.uid,board=1,motor=1,output=2,timed=2,caps=16,clock=6_000_000)}
+        def original_method():
+            self.assertFalse(self.run.measurement_setup["direct_pwm_only"])
+            with self.lease():
+                self.assertEqual(self.live,measurement.upstream(self.base))
+        Run.measure_upstream(self.run,"output_filter",original_method)
+        self.session.devices[1]["timed"]=1
+        Run.measure_upstream(self.run,"encoders",original_method)
+        self.assertEqual(self.stage.call_count,2)
+        self.assertEqual(self.preview.call_count,2)
+        self.assertEqual(self.discard.call_count,2)
+
     def test_each_arm_reapplies_verified_upstream_profile_and_restores_after_release(self):
         upstream=measurement.upstream(self.base)
         self.assertEqual(upstream[:8],bytes((3,1,6,24,5,12,0,1)))
