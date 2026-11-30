@@ -13,6 +13,8 @@ The extra feedback helps control slow moves and reversals. The mechanical cleara
 
 Firmware 0.2.2 also offers a motor-position loop. It tracks the MT6701 position through the gearbox ratio and uses the AS5600 to correct the motor target during a hold. Motor-position control and directional velocity feedforward default to off and can be enabled independently. The unloaded bench comparison reports the output encoder readings and the runs that exceeded the settling tolerance. [Controller settings](firmware/README.md#optional-precision-controller) · [Measured returns](docs/bench-verification.md#motor-position-feedback-in-022)
 
+Firmware 0.4.0 adds three independently selectable corrections. A model-based observer estimates motor speed and disturbances, trajectory feedforward adjusts drive during acceleration and braking, and reversal compensation takes up measured gear clearance. The wizard evaluates each candidate separately and shows which settings were saved. Identifying reversal compensation requires measurements under known opposing loads. [Control and calibration](docs/control-and-calibration.md)
+
 ## Open the workspace
 
 Use Python 3.11 or later. From the checkout, install the host dependencies and open the application.

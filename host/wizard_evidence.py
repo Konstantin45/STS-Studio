@@ -60,6 +60,13 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if all(measured(item.get(k)) for k in ("supply_v","temperature_c","position_counts")):
             return f"{item['supply_v']:.1f} V · {item['temperature_c']} °C · output {item['position_counts'] * 360 / 4096:.2f}°"
     add("preflight","Starting conditions",conditions(metrics.get("start_conditions",{})))
+    limits=metrics.get("effort_limits",{})
+    if limits:
+        for key,label in (("wizard","Wizard ceiling"),("native_max","STS maximum torque setting"),
+                          ("native_runtime","STS runtime torque setting"),("dual","Saved dual-feedback limit"),
+                          ("guarded","Motion guard limit"),("direct_pulse","Direct-pulse limit")):
+            if measured(limits.get(key)):
+                add("preflight",label,f"{limits[key]/10:g}% PWM")
     for stage,profiles in metrics.get("measurement_profiles",{}).items():
         key="controller" if stage in ("controller-active","controller-candidate") else stage
         for profile in profiles:

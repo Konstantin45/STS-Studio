@@ -182,6 +182,15 @@ def matched_rejection(run,runs,stage):
     from output_returns import feedback_goal,settling_evidence
     settling=settling_evidence(runs)
     run.metrics.setdefault('comparison_settling',{})[stage or run.stage]=settling
+    if stage=="controller":
+        from controller_evidence import assess
+        health={name:assess(pairs) for name,pairs in runs.items()}
+        run.metrics["controller_health"]=health
+        for name in ("active","candidate"):
+            if health[name]["state"] in ("unavailable","limited"):
+                return f"{name.title()} controller: "+health[name]["reason"]
+        if health["candidate"]["state"]=="hunting":
+            return "Proposed controller: "+health["candidate"]["reason"]
     if settling['reason']:
         return 'Active profile retained. '+settling['reason']
     target=getattr(run,"args",{}).get("return_gap_target_deg")
@@ -320,7 +329,8 @@ class Run:
                 if not joint or joint["native_frame"]!=frame or self.lo<joint["min_count"] or self.hi>joint["max_count"]:
                     raise ValueError("Capture the mounted joint references and choose an arc inside its usable range")
                 _save(self.directory/"mounted-joint.json",joint)
-            self.cap=min(120,word(48),word(16))
+            wizard_limit = 120
+            self.cap=min(wizard_limit,word(48),word(16))
             if self.stage=="fixed_output":
                 self.cap=min(self.cap,40)
                 if self.cap<10:
@@ -328,6 +338,11 @@ class Run:
                 self.metrics["fixed_pwm_ceiling"]=self.cap
             if self.cap < 1:
                 raise ValueError("Current configured effort ceiling is insufficient for the selected experiment")
+            saved = bytes.fromhex(self.active["payload_hex"])
+            self.metrics["effort_limits"] = dict(
+                wizard=wizard_limit, native_max=word(16), native_runtime=word(48),
+                guarded=self.cap, dual=10*saved[5] if saved[1] else None,
+                direct_pulse=min(60,self.cap))
             self.amplitude=0 if self.stage=="fixed_output" else min(23,self.radius-4)
             checks["range"] = f"Position mode, native limits {self.native_limits[0]}–{self.native_limits[1]} counts."
             if self.guide:
@@ -362,43 +377,28 @@ class Run:
         domain=drive_range.launch_interval(self.metrics.get("drive_range"),level,self.center,self.lo,self.hi,plateau_ms)
         if domain is None:
             raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
-        preparation={"launch_interval":domain}
-        next_position=preparation
-        recenter_retried=False
         for attempt in (1, 2):
             try:
-                self.recenter(**next_position)
-            except PositionLeaseExpired as exc:
-                # Only a position command has been issued. Revalidate the released
-                # servo and limits before a fresh ARM, without repeating a PWM block.
-                if recenter_retried:
-                    raise
-                recenter_retried=True
-                self.check_drive_release(self.lo,self.hi)
-                self.metrics.setdefault("drive_position_retries",[]).append(dict(series=label,reason=str(exc)))
-                self.recenter(**next_position)
-            try:
-                for centering in range(2):
-                    with self.arm() as guard:
-                        try:
-                            return guard.excitation(level,signs,f"{label}-attempt-{attempt}",dwell_ms=dwell_ms,**preparation)
-                        except InsufficientPulseRoom as exc:
-                            self.metrics.setdefault("off_center_pwm_starts",[]).append(
-                                dict(series=label,origin=guard.origin,reason=str(exc)))
-                            if centering:
-                                raise
-                            self.progress("drive",step,self.drive_total,f"{exc} Recentering before a fresh ARM.",retry=True)
-                            guard.move(self.center,32,"recenter",**preparation)
+                for positioning in range(2):
+                    try:
+                        with self.arm() as guard:
+                            return guard.excitation(level,signs,f"{label}-attempt-{attempt}",
+                                                    dwell_ms=dwell_ms,launch_interval=domain)
+                    except (InsufficientPulseRoom,drive_range.LaunchPositionMiss) as exc:
+                        self.metrics.setdefault("off_center_pwm_starts",[]).append(
+                            dict(series=label,origin=guard.origin,reason=str(exc)))
+                        if positioning:
+                            raise
+                        self.check_drive_release(self.lo,self.hi)
+                        self.progress("drive",step,self.drive_total,
+                            f"{exc} Preparing a released start with measured direct PWM.",retry=True)
+                        drive_range.prepare_launch(self,domain,f"pwm-prepare-{label}-attempt-{attempt}")
+            except drive_range.LaunchPositionMiss:
+                raise
             except drive_range.UnsettledStart as exc:
                 if attempt==2:
                     raise
-                if isinstance(exc,drive_range.LaunchPositionMiss):
-                    next_position=dict(**preparation,force_move=True)
-                    self.metrics.setdefault("drive_launch_repositions",[]).append(
-                        dict(series=label,target=self.center,interval_counts=list(preparation["launch_interval"]),reason=str(exc)))
-                    self.progress("drive",step,self.drive_total,f"{exc} Moving to the center before the next attempt.",retry=True)
-                else:
-                    self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
+                self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
             except PulseExpired:
                 # The guard has confirmed torque-off. Restart this level as a separate recording.
                 self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
@@ -556,11 +556,13 @@ class Run:
         if not interval[0]<=self.center<=interval[1]:
             park.update(state="failed",reason="The next stage has insufficient parking clearance.")
             raise ValueError(park["reason"])
-        reposition=False
         for attempt in (1,2):
             try:
-                self.recenter(launch_interval=interval,force_move=reposition)
+                if attempt>1 and isinstance(problem,drive_range.LaunchPositionMiss):
+                    drive_range.prepare_launch(self,interval,"pwm-prepare-park")
                 rows=encoder_health.rest_frames(self,"pwm-park-rest",.25)
+                for row in rows:
+                    drive_range.check_errors(self,row)
                 evidence=drive_range.park_evidence(rows,normal_window,reserve,drive_range.start_noise_limit(self.metrics))
                 self.check_drive_release(*interval)
             except (OSError,ValueError) as exc:
@@ -573,7 +575,7 @@ class Run:
                 except (OSError,ValueError) as release_error:
                     park.update(reason=str(release_error))
                     raise
-                reposition=isinstance(exc,drive_range.LaunchPositionMiss)
+                problem=exc
             else:
                 park.update(state="verified",reason="Both released shafts at rest inside the next stage's travel.",**evidence)
                 return
@@ -795,6 +797,12 @@ class Run:
             if all(stops):
                 endpoint.update(settled=all(s["settled"] for s in stops),
                                 quiet_ms=min(s["quiet_ms"] for s in stops))
+            if getattr(self,"comparison_stage","")=="controller":
+                from controller_evidence import terminal_effort
+                limit=min(self.cap,reference[5]*10) if reference[1] else self.cap
+                endpoint["terminal_effort"]={
+                    "departure":terminal_effort(legs[n-1],limit,self.center+(-a if side=="below" else a)),
+                    "return":terminal_effort(rows,limit,self.center)}
             if endpoints_only:
                 # The settled return metric uses only the final stationary window.
                 # Motion comparisons still require complete tracking and effort traces.

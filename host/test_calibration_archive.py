@@ -170,6 +170,18 @@ class ArchiveTests(unittest.TestCase):
         self.assertNotIn("tasks",data["individual_evidence"]["rotor"])
         self.assertEqual(data["individual_evidence"]["verify"]["tasks"],{"profile":["verified","Generation 12"]})
 
+    def test_preflight_reports_sources_of_drive_limits_before_motion(self):
+        from wizard_evidence import attach
+        limits=dict(wizard=120,native_max=1000,native_runtime=100,dual=80,guarded=100,direct_pulse=60)
+        stage=dict(id="preflight",state="verified")
+        facts=dict(attach([stage],dict(effort_limits=limits))[0]["facts"])
+        self.assertEqual(facts["Wizard ceiling"],"12% PWM")
+        self.assertEqual(facts["STS runtime torque setting"],"10% PWM")
+        self.assertEqual(facts["Saved dual-feedback limit"],"8% PWM")
+        self.assertEqual(facts["Direct-pulse limit"],"6% PWM")
+        limits["dual"]=None
+        self.assertNotIn("Saved dual-feedback limit",dict(attach([stage],dict(effort_limits=limits))[0]["facts"]))
+
     def test_unknown_or_unrelated_measurements_never_verify_suboperations(self):
         from wizard_tasks import observations
         moves=[dict(direction=1,motor_counts=2000,output_counts=3)]*2
