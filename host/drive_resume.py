@@ -304,15 +304,27 @@ def load(root,key,node,uid,profile,now=None):
                     if controller and all(last.get(k) for k in ("motor_sample_count","output_sample_count")) else None)
 
 
+def recorded_waveforms(source):
+    for repeat,level,idx,_,_,_ in schedule(source["levels"],source["longs"]):
+        rows=source["repeats"][repeat][level]
+        yield from rows if idx is None else rows[idx]
+
+
 def save_waveforms(source,path):
     first=next(iter(source["repeats"][0].values()))
     header=(first[0] if isinstance(first[0],dict) else first[0][0]).keys()
     with path.open("x",encoding="utf8",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=header)
         writer.writeheader()
-        for repeat,level,idx,_,_,_ in schedule(source["levels"],source["longs"]):
-            rows=source["repeats"][repeat][level]
-            writer.writerows(rows if idx is None else rows[idx])
+        writer.writerows(recorded_waveforms(source))
+
+
+def verify_waveform_copy(source,path):
+    """The resumed run must contain exactly the rows selected by the parent capture receipt."""
+    with path.open(encoding="utf-8-sig",newline="") as stream:
+        for observed,expected in itertools.zip_longest(csv.DictReader(stream),recorded_waveforms(source)):
+            if observed!=expected:
+                raise ValueError("The resumed motor waveforms differ from the verified source.")
 
 
 def check_clock(source,raw,wall):

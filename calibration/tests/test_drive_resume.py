@@ -64,6 +64,14 @@ class ResumeTests(unittest.TestCase):
         with destination.open() as f: saved=list(csv.DictReader(f))
         self.assertEqual(len(saved),len(self.waves))
         self.assertTrue(all(r["stage"].startswith("drive-") for r in saved))
+        resume.verify_waveform_copy(src,destination)
+        saved[3]["rotor"]=str(int(saved[3]["rotor"])+1)
+        with destination.open("w",newline="") as f:
+            writer=csv.DictWriter(f,fieldnames=saved[0])
+            writer.writeheader()
+            writer.writerows(saved)
+        with self.assertRaisesRegex(ValueError,"differ from the verified source"):
+            resume.verify_waveform_copy(src,destination)
         self.samples(self.waves)
         with self.assertRaisesRegex(ValueError,"completion"):self.load()
         self.write("drive-capture-complete",resume.marker(src["repeats"],src["levels"],src["longs"]))

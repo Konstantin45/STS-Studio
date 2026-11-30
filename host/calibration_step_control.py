@@ -164,6 +164,72 @@ def _controller_proven(run,folder,metrics):
         return False
 
 
+def _resumed_rotor_prefix(run,child,result,candidates,required):
+    """Recover the two sensor steps from the exact parent of a resumed controller experiment."""
+    import drive_resume
+    inherited=["encoders","output_filter"]
+    metrics=result["metrics"]
+    link=metrics.get("prerequisite_source",{})
+    resume=_read_record(child,"resumed-drive.json")
+    key=resume.get("source_run")
+    stages=result["steps"]
+    state={s["id"]:s["state"] for s in stages}
+    if (result.get("start_stage")!="controller" or result.get("test_stage") or result.get("current_stage")!="rotor"
+            or state.get("rotor") not in ("rejected","failed") or any(k in state for k in inherited)
+            or required[:2]!=inherited or not isinstance(key,str) or not RUN_ID.fullmatch(key) or key==child.name
+            or metrics.get("resumed_drive")!=resume or resume.get("confirmed_by")!="capture_receipt"
+            or resume.get("source_generation")!=run.active["generation"] or link.get("run_id")!=key
+            or link.get("stages")!=inherited or _read_record(child,"experiment.json").get("resume_drive_run")!=key):
+        raise ValueError("The resumed controller does not identify its original sensor and motor run.")
+    parent=child.parent/key
+    if parent.resolve()!=parent or parent not in candidates or candidates.index(parent)<=candidates.index(child):
+        raise ValueError("The parent recording must precede the resumed controller run.")
+    for middle in candidates[:candidates.index(parent)]:
+        if middle in (child,run.directory):
+            continue
+        recorded=_read_record(middle,"result.json")
+        if (recorded.get("uid")==run.uid and recorded.get("id")==run.node and
+                not recorded.get("metrics",{}).get("prerequisite_rejection") and
+                any(s["id"] in required and s["state"] not in ("pending","not_run","skipped") for s in recorded.get("steps",[]))):
+            raise ValueError("A newer measurement supersedes the linked parent or controller prerequisites.")
+    source=_source(run,parent)
+    if not source or not source[1] or not drive_resume.interrupted_controller_capture(source[0]):
+        raise ValueError("The original commissioning run no longer verifies its direct drive capture and profile.")
+    earlier=source[0]
+    fields=("uid","generation","crc32","payload_hex")
+    for folder in (parent,child):
+        for name in ("active-before.json","active-after.json"):
+            profile=_read_record(folder,name)
+            if any(profile.get(k)!=run.active.get(k) for k in fields):
+                raise ValueError("The linked sensor and controller recordings require the same unchanged live profile.")
+    before=earlier["metrics"]
+    sensor=before.get("as5600",{})
+    if (sensor.get("active_conf")!=link.get("output_sensor_configuration")
+            or earlier.get("start_stage") or earlier.get("test_stage") or before.get("resumed_drive")
+            or _read_record(parent,"experiment.json").get("resume_drive_run")):
+        raise ValueError("The original sensor configuration or commissioning order is inconsistent.")
+    # Re-verify the immutable measurement at the time of its documented import.
+    # A new direct-drive replay would still need a new live same-boot check.
+    imported=child/"resumed-drive.json"
+    waves=drive_resume.load(child.parent,key,run.node,run.uid,run.active,now=imported.stat().st_mtime)
+    actual_age=imported.stat().st_mtime-waves["mtime"]
+    stamp=resume.get("clock",{}).get("elapsed_s")
+    if (type(stamp) not in (int,float) or not abs(actual_age-stamp)<=5+.015*max(actual_age,0)
+            or resume.get("working_pwm")!=waves["measured"]["working_pwm"]
+            or waves["measured"]!=_read_record(child,"drive-range.json")
+            or resume.get("controller_window")!=list(waves["controller_window"])):
+        raise ValueError("The imported PWM range, return geometry or recorded timing does not match its parent.")
+    path=(child/"resumed-drive-samples.csv").resolve(strict=True)
+    if path.parent!=child:
+        raise ValueError("The resumed waveforms lie outside the controller recording.")
+    drive_resume.verify_waveform_copy(waves,path)
+    for key in PRECISION_STAGES[:2]:
+        if key in required and _read_record(child,key+"-qualification.json")!=metrics.get(key):
+            raise ValueError(f"The separate {key} qualification record disagrees with the resumed run.")
+    sensors=[s for s in earlier["steps"] if s.get("id") in inherited]
+    return sensors+stages,dict(metrics,encoder_health=before["encoder_health"],as5600=sensor),parent.name
+
+
 def require_prerequisites(run):
     """Standalone diagnostics never stand in for the prefix of an automatic commissioning run."""
     start=run.args.get("start_stage") or (run.args.get("test_stage") if run.args.get("test_stage") in PRECISION_STAGES else None)
@@ -211,6 +277,12 @@ def require_prerequisites(run):
             if measured:
                 reject("The latest commissioning attempt did not verify its saved profile after interruption.")
             continue
+        sensor_parent=None
+        if start=="rotor" and metrics.get("resumed_drive") and "encoders" not in {s["id"] for s in sequence}:
+            try:
+                sequence,metrics,sensor_parent=_resumed_rotor_prefix(run,folder,result,candidates,required)
+            except read_error as exc:
+                reject(f"The linked commissioning evidence could not be verified. {exc}")
         conf=metrics.get("as5600",{}).get("active_conf")
         if type(conf) is not int:
             if measured:
@@ -219,6 +291,8 @@ def require_prerequisites(run):
         if sensor is None:
             sensor=run.sensor_conf()
         if sensor!=conf:
+            if sensor_parent:
+                reject("The live output sensor settings differ from the verified parent recording.")
             continue
         ordered=[s.get("id") for s in sequence if isinstance(s,dict) and s.get("id") in required]
         rows={s["id"]:s for s in sequence if isinstance(s,dict) and "id" in s}
@@ -232,6 +306,9 @@ def require_prerequisites(run):
         if ordered!=required:
             reject("Earlier stages were not verified in commissioning order.")
         run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=required,output_sensor_configuration=conf)
+        if sensor_parent:
+            run.metrics["prerequisite_source"]["stage_sources"]={k:(sensor_parent if k in ("encoders","output_filter")
+                                                                  else folder.name) for k in required}
         if "encoders" in required and not bytes.fromhex(run.active["payload_hex"])[1]:
             run.metrics["prerequisite_source"]["encoder_moves"]=metrics.get("encoder_health",{}).get("moves",[])
         return

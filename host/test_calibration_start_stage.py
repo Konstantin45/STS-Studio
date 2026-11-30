@@ -149,6 +149,78 @@ class SelectedStageTests(unittest.TestCase):
         self.assertNotIn("motor_model",end["metrics"])
         self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
 
+    def test_resumed_controller_uses_its_own_verified_parent_to_retry_rotor(self):
+        import copy
+        import shutil
+        import drive_resume
+        folder=self.complete_baseline()
+        parent=json.loads((folder/"result.json").read_bytes())
+        child=copy.deepcopy(parent)
+        child_dir=folder.parent/("f"*32)
+        shutil.copytree(folder,child_dir)
+        before=parent["metrics"]
+        gap="The planner crossing lacks a bounded pair of device-time shaft observations."
+        parent.update(state="failed",current_stage="controller",message=gap)
+        before.update(drive_park={"state":"verified"},profile_decision="Previous profile retained and verified.",
+                      discarded_returns=[dict(recording="compare-controller-1-active-attempt-3",reason=gap)])
+        before.pop("commissioning",None)
+        for s in parent["steps"]:
+            if s["id"]=="controller": s["state"]="failed"
+            elif s["id"] not in ("preflight","encoders","output_filter","range","drive"): s["state"]="not_run"
+        flow._save(folder/"result.json",parent)
+        flow._save(folder/"experiment.json",dict(center=2000))
+        stamped=time.time()-40
+        os.utime(folder/"result.json",(stamped,stamped))
+        child.update(run_id=child_dir.name,start_stage="controller",current_stage="rotor",state="failed")
+        child["steps"]=[s for s in child["steps"] if s["id"] not in ("encoders","output_filter")]
+        for s in child["steps"]:
+            if s["id"]=="rotor": s["state"]="failed"
+            elif s["id"] in ("backlash","returns","verify"): s["state"]="not_run"
+        metrics=child["metrics"]
+        for k in ("as5600","encoder_health"): metrics.pop(k)
+        key=folder.name
+        proof=dict(source_run=key,source_generation=14,working_pwm=[45,60],
+                   controller_window=[1968,2000,2032],confirmed_by="capture_receipt",clock={"elapsed_s":10})
+        metrics.update(resumed_drive=proof,prerequisite_source=dict(run_id=key,stages=["encoders","output_filter"],
+            output_sensor_configuration=4),profile_decision="Previous profile retained and verified.")
+        flow._save(child_dir/"resumed-drive.json",proof)
+        flow._save(child_dir/"experiment.json",dict(center=2000,resume_drive_run=key))
+        flow._save(child_dir/"drive-range.json",metrics["drive_range"])
+        (child_dir/"resumed-drive-samples.csv").write_text("mocked receipt copy",encoding="utf8")
+        flow._save(child_dir/"result.json",child)
+        waves=dict(mtime=(child_dir/"resumed-drive.json").stat().st_mtime-10,measured=metrics["drive_range"],
+                   controller_window=(1968,2000,2032))
+        run=SimpleNamespace(uid=UID,node=1,args={"start_stage":"rotor"},guide=flow.Guide(None,start_stage="rotor"),
+            directory=folder.parent/"new",metrics={"commissioning_basis":self.basis},active=PROFILE,
+            gui_stage=lambda key:None,sensor_conf=lambda:self.sensor_conf)
+        with patch.object(drive_resume,"load",return_value=waves) as read,patch.object(drive_resume,"verify_waveform_copy") as compare:
+            flow.step_control.require_prerequisites(run)
+            sources=run.metrics["prerequisite_source"]["stage_sources"]
+            self.assertEqual(sources,{"encoders":key,"output_filter":key,"range":child_dir.name,
+                                      "drive":child_dir.name,"controller":child_dir.name})
+            self.assertEqual(read.call_args.args[1],key)
+            compare.assert_called_once()
+            self.sensor_conf=0
+            with self.assertRaisesRegex(ValueError,"live output sensor"):
+                flow.step_control.require_prerequisites(run)
+            self.sensor_conf=4
+            with patch.object(flow.step_control,"_controller_proven",return_value=False):
+                with self.assertRaisesRegex(ValueError,"Gains did not pass"):
+                    flow.step_control.require_prerequisites(run)
+            # An intervening physical test invalidates this chain even if the
+            # same sensor and stored profile are now seen again.
+            middle=folder.parent/("e"*32)
+            middle.mkdir()
+            flow._save(middle/"result.json",dict(uid=UID,id=1,metrics={},steps=[dict(id="encoders",state="failed")]))
+            os.utime(middle/"result.json",(stamped+1,stamped+1))
+            with self.assertRaisesRegex(ValueError,"supersedes"):
+                flow.step_control.require_prerequisites(run)
+            (middle/"result.json").unlink()
+            metrics["prerequisite_source"]["run_id"]=child_dir.name
+            flow._save(child_dir/"result.json",child)
+            with self.assertRaisesRegex(ValueError,"original sensor"):
+                flow.step_control.require_prerequisites(run)
+
     def test_controller_acquires_dependencies_then_runs_suffix_with_enabled_output(self):
         self.complete_baseline()
         end=self.finish_run(self.launch(start_stage="controller",full_turn_output=True))
