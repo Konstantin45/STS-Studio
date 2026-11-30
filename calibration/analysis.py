@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ._servoproject import CoggingTorqueCalibrationGenerator, OutputEncoderCalibrationGenerator
+from ._servoproject import OutputEncoderCalibrationGenerator, fftFilter
 
 
 def repeatability(returns, target_deg=0.05):
@@ -547,27 +547,34 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
                               r["direction"]] for r in rows], dtype=float)
         if values.ndim != 2 or values.shape[1] != 3 or not np.all(np.isfinite(values)):
             raise ValueError("Invalid rotor map data")
-        phase, _, direction = values.T
+        phase, effort, direction = values.T
         bins, cover = _rotor_bins(phase, direction, motor_cpr)
         if any(not counts.any() for counts in cover.values()):
             raise ValueError("No coverage in one motor direction")
-        # Equal weight per observed phase separates direction-dependent friction from cogging.
-        differences = [np.median(values[(bins==i)&(direction==1),1])-np.median(values[(bins==i)&(direction==-1),1])
-                       for i in range(16) if min(cover[1][i], cover[-1][i]) >= ROTOR_MIN_SAMPLES]
-        signed_friction = float(np.median(differences)/2) if differences else None
-        return values, min(int(v.min()) for v in cover.values()), signed_friction
+        # Each measured direction gets one vote at a phase even when its sampling density differs.
+        medians = {s: np.array([np.median(effort[(bins == i) & (direction == s)])
+                                if cover[s][i] >= ROTOR_MIN_SAMPLES else np.nan
+                                for i in range(16)]) for s in (-1, 1)}
+        cogging = (medians[1] + medians[-1]) / 2
+        friction = (medians[1] - medians[-1]) / 2
+        observed = friction[np.isfinite(friction)]
+        signed_friction = float(np.median(observed)) if observed.size else None
+        return values, min(int(v.min()) for v in cover.values()), signed_friction, cogging, friction
     train_passes = list(train_passes)
     if not train_passes or any(p is validation_pass for p in train_passes):
         raise ValueError("Use an independent motor validation pass")
-    training, train_min, train_friction = prepare([r for series in train_passes for r in series])
+    _, train_min, train_friction, cogging, friction = prepare([r for series in train_passes for r in series])
     if train_min < ROTOR_MIN_SAMPLES:
         raise ValueError("Both directions need training coverage of every motor phase bin")
-    phase, effort, _ = training.T
-    model = CoggingTorqueCalibrationGenerator(np.column_stack((phase*0, phase*0, effort, phase*2048/motor_cpr)), posRes=128)
-    knots = np.rint(np.column_stack((model.cogging[::4], model.reducedFriction[::4])))
+    # Keep ServoProject's periodic reconstruction, harmonic cutoff and 80% friction compensation.
+    centers = np.arange(16)
+    wire_phase = np.arange(128) / 8
+    cutoff = max(np.fft.fftfreq(len(centers)))
+    knots = np.rint(np.column_stack((fftFilter(centers, cogging, cutoff, upSampleTt=wire_phase),
+                                     0.8 * fftFilter(centers, friction, cutoff, upSampleTt=wire_phase))))
     if not np.all(np.isfinite(knots)) or np.max(np.abs(knots)) > 127:
         raise ValueError("Candidate exceeds the signed rotor-map representation")
-    held_out, validation_min, held_friction = prepare(validation_pass)
+    held_out, validation_min, held_friction, _, _ = prepare(validation_pass)
     phase, effort, direction = held_out.T
     def err(k):
         pred = _cycle(k[:,0], phase/motor_cpr) + direction * _cycle(k[:,1], phase/motor_cpr)
@@ -577,7 +584,7 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
         raise ValueError("Invalid active rotor map")
     old, new = err(active), err(knots)
     return dict(knots=knots.astype(int).tolist(), active_pwm_rmse=old, candidate_pwm_rmse=new,
-                effort_convention="positive_motor_direction",
+                effort_convention="positive_motor_direction", estimator="directional_phase_medians_v1",
                 signed_friction_pwm=dict(training=train_friction, validation=held_friction),
                 direction_consistent=held_friction is not None and min(train_friction, held_friction)>=0,
                 min_validation_samples_per_directional_bin=validation_min,

@@ -77,6 +77,32 @@ class CalibrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"coverage"):
             rotor_map([tr],va[:256])
 
+    def test_directional_phase_fit_is_invariant_to_unbalanced_passage_counts(self):
+        def samples(forward, reverse, friction=20):
+            rows = []
+            for i in range(16):
+                phase = i * 1024
+                cogging = 8 * math.sin(2 * math.pi * i / 16)
+                for sign, repetitions in ((1, forward), (-1, reverse)):
+                    rows.extend(dict(motor_raw=phase, applied_pwm=cogging + sign * friction,
+                                     direction=sign) for _ in range(repetitions))
+            return rows
+        held_out = samples(3, 3)
+        balanced = rotor_map([samples(3, 3)], held_out)
+        for forward, reverse in ((100, 3), (3, 100)):
+            fold = rotor_map([samples(forward, reverse)], held_out)
+            self.assertEqual(fold["knots"], balanced["knots"])
+            self.assertTrue(fold["improves_both"])
+            self.assertEqual(fold["knots"][32], [8, 16])
+            self.assertEqual(fold["knots"][96], [-8, 16])
+            self.assertEqual(fold["signed_friction_pwm"], {"training":20, "validation":20})
+        reversed_holdout = rotor_map([samples(100, 3)], samples(3, 3, friction=-20))
+        self.assertEqual(reversed_holdout["knots"], balanced["knots"])
+        self.assertFalse(reversed_holdout["direction_consistent"])
+        self.assertFalse(reversed_holdout["improves_both"])
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            rotor_map([samples(100, 2)], held_out)
+
     def test_ds2_sweeps_preserve_signed_timer_effort_in_both_directions(self):
         legs=[]
         for side in (1,-1):
