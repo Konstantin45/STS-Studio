@@ -293,7 +293,7 @@ test('preparation shows the achieved resting angle without claiming the measurem
   assert.match(facts(),/179\.65°.*requested 180\.00°/);
   assert.match(facts(),/Both shafts at rest\|408 ms/);
   assert.equal(stageButton('Encoders').dataset.tone,'active');
-  assert.match(el('wizard-inspected').textContent,/0%/);
+  assert.equal(stageButton('Encoders').children[2].textContent,'Running 0%');
   metrics.stage_preparation.encoders[0].first_arm={state:'failed',reason:'Motor sample did not advance.'};
   render(cal,true);
   assert.match(facts(),/Preparation\|Stopped/);
@@ -345,6 +345,36 @@ function fixture(storage=new Map()) {
   return {state,device,el,calls,start,runTest,stageButton,selectStage,render,guide,
     complete:()=>complete(),fail:message=>fail(new Error(message))};
 }
+
+test('stage disclosure stays open across polling and closes on another stage while decisions stay visible',()=>{
+  const {render,selectStage,el}=fixture();
+  const cal={run_id:'compact',uid:'physical-unit',guided:true,state:'completed',current_stage:'rotor',steps:[
+    {id:'range',state:'retained',detail:'The existing range was retained after the recorded checks.'},
+    {id:'rotor',state:'retained',detail:'The original map was retained because the candidate did not improve both directions.'}]};
+  render(cal);selectStage('Rotor map');
+  assert.equal(el('wizard-description').open,false);
+  assert.equal(el('wizard-stage-result').hidden,false);
+  assert.match(el('wizard-stage-result').textContent,/did not improve both directions/);
+  el('wizard-description').open=true;
+  render(cal);
+  assert.equal(el('wizard-description').open,true);
+  selectStage('PWM range');
+  assert.equal(el('wizard-description').open,false);
+  assert.match(el('wizard-stage-result').textContent,/existing range was retained/);
+});
+
+test('only the executing stage tile shows its measured percentage, without inventing preparation progress',()=>{
+  const {render,stageButton}=fixture();
+  for (const [fraction,expected] of [[0,'Running 0%'],[.436,'Running 44%'],[1.2,'Running 100%'],[undefined,'Running']]) {
+    render({run_id:'percent',guided:true,state:'running',current_stage:'rotor',steps:[
+      {id:'range',state:'retained',fraction:1}, {id:'rotor',state:'running',fraction}]},true);
+    assert.equal(stageButton('Rotor map').children[2].textContent,expected);
+    assert.doesNotMatch(stageButton('PWM range').children[2].textContent,/%/);
+  }
+  render({run_id:'preparing',guided:true,state:'running',test_stage:'rotor',local_stage:'rotor',
+    internal_check:'preflight',current_stage:'rotor',steps:[{id:'rotor',state:'running',fraction:.5}]},true);
+  assert.doesNotMatch(stageButton('Rotor map').children[2].textContent,/%/);
+});
 
 test('successful retries remain in recorded data without cluttering the interface',()=>{
   const {render,el,stageButton,selectStage}=fixture();
@@ -402,9 +432,11 @@ test('measured settings are visible in the selected card and clear when inspecti
   assert.equal(el('wizard-trials').hidden,true);
 });
 
-test('encoder help is one visible paragraph, including when opening an older recording', () => {
+test('description and checks share one closed disclosure with Run outside, including older recordings', () => {
   const {el,guide,selectStage,calls}=fixture();
-  assert.match(page,/<div class="wizard-launch">\s*<details id="wizard-description"><summary>Test description<\/summary>\s*<p id="wizard-explanation"><\/p>\s*<\/details>\s*<div class="wizard-launch-actions">\s*<button[^>]*id="wizard-rerun"/);
+  const launch=page.slice(page.indexOf('<div class="wizard-launch">'),page.indexOf('<p id="guided-error"'));
+  assert.match(launch,/<details id="wizard-description"><summary>Description and checks<\/summary>\s*<p id="wizard-explanation"><\/p>\s*<ol id="wizard-tasks"[^>]*><\/ol>\s*<\/details>\s*<div class="wizard-launch-actions">\s*<button[^>]*id="wizard-rerun"/);
+  assert.match(launch,/aria-label="Run this test only"/);
   assert.match(page,/<div class="wizard-toolbar"[^>]*>[\s\S]*?id="stop-run"[^>]*>[^<]*<\/button>\s*<span id="guided-time"/);
   assert.equal((page.match(/id="guided-time"/g)||[]).length,1);
   selectStage('Encoders');
@@ -427,12 +459,14 @@ test('step circles inspect local evidence without motion and keep the selected s
     {id:'drive',short:'Motor',label:'Motor model',state:'pending',fraction:0}];
   const cal={guided:true,run_id:'bench-test',current_stage:'range',stage_progress:.25,progress:.2,steps};
   render(cal,true);
-  assert.match(el('wizard-inspected').textContent,/Measure PWM · Running · 25%/);
+  assert.equal(el('wizard-inspected').textContent,'Measure PWM · Running');
+  assert.equal(stageButton('PWM range').children[2].textContent,'Running 25%');
+  assert.match(stageButton('PWM range')['aria-label'],/Running 25%/);
   const circle=stageButton('Preflight');
   circle.onclick();
   const details=el('wizard-facts').children.map(n=>n.textContent).join(' ');
   assert.match(details,/UID matches/);
-  assert.match(details,/UID verified/);
+  assert.equal(el('wizard-stage-result').textContent,'UID verified.');
   assert.doesNotMatch(page,/id="wizard-(?:actual|criterion|launch-plan)"/);
   assert.doesNotMatch(el('wizard-explanation').textContent,/release torque|remove the lever/i);
   assert.equal(calls.length,0);
@@ -839,7 +873,7 @@ test('fresh Start begins at Preflight regardless of selection while the local bu
   selectStage('Rotor map');assert.equal(calls.length,0);
   let running=start();
   assert.equal(calls[0].args.start_stage,undefined);assert.equal(calls[0].args.test_stage,undefined);
-  assert.equal(el('wizard-rerun').textContent,'Run this test only');
+  assert.equal(el('wizard-rerun').textContent,'Run');
   assert.match(el('wizard-start-note').textContent,/begins at Preflight/);
   assert.equal(calls[0].args.step_mode,undefined);complete();await running;
   stoppedChain(render,'rotor');selectStage('Rotor map');running=runTest();

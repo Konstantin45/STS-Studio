@@ -34,7 +34,7 @@ const StudioLayout = (() => {
     m=/^compare-(\d+)-(active|candidate)-(\d+)$/.exec(value);
     if(m)return (m[2]==='active'?'Stored':'Candidate')+' profile · pass '+m[1]+' · leg '+m[3];
     m=/^drive-(\d+)-(\d+)(?:-attempt-(\d+))?$/.exec(value);
-    if(m)return 'Motor response · PWM '+m[2]+' · repeat '+m[1]+(m[3] && m[3]!=='1'?' · attempt '+m[3]:'');
+    if(m)return 'Motor response · '+(Number(m[2])/10)+'% PWM · repeat '+m[1]+(m[3] && m[3]!=='1'?' · attempt '+m[3]:'');
     return names[value] || value || '';
   }
 
@@ -91,7 +91,11 @@ const StudioLayout = (() => {
     previousAnalysis=analysisId;
     const live=Boolean(active && cal.live_plot?.points?.length);
     byId('cal-run-view').hidden=!active;
-    byId('run-controls').hidden=!active;
+    // Guided stages already show their status and progress in the stage map.
+    // Leave this card only when it contains additional live measurements.
+    const liveDetails=!byId('guided-live').hidden &&
+      (!byId('guided-live-models').hidden || !byId('guided-live-encoders').hidden);
+    byId('run-controls').hidden=!active || (cal.guided && !liveDetails);
     byId('cal-results-view').hidden=active;
     byId('cal-setup-view').hidden=active;
     byId('live-empty').hidden=live;
@@ -129,6 +133,17 @@ const StudioLayout = (() => {
   }
 
   function plot(container,plots) {
+    // Old archives and live samples retain firmware PWM units (1000 = 100%).
+    // Convert only the display copy, with explicit units on every PWM axis.
+    const pwmUnits={'PWM':'PWM (%)','signed PWM':'PWM (%)','PWM counts':'PWM (%)',
+      'PWM RMS':'PWM RMS (%)','RMSE (PWM counts)':'PWM RMSE (%)'};
+    plots=plots.map(p=>{
+      const x=pwmUnits[p.x_unit],y=pwmUnits[p.y_unit];
+      if (!x && !y) return p;
+      return {...p,x_unit:x || p.x_unit,y_unit:y || p.y_unit,
+        series:p.series.map(s=>({...s,...(x?{x:s.x.map(v=>Number.isFinite(v)?v/10:v)}:{}),
+          ...(y?{y:s.y.map(v=>Number.isFinite(v)?v/10:v)}:{})}))};
+    });
     const live=container.id==='live-plots';
     if (CalibrationGuide.inspectedStage() && !byId('calibration').hidden) {
       byId(live?'live-tools':'analysis-choice-label').hidden=true;

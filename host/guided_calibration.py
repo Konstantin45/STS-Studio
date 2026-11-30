@@ -427,7 +427,7 @@ class Guide:
             if data.get("working_pwm"):
                 low,high=data["working_pwm"]
                 action="Restored validated recording" if metrics.get("resumed_drive") else "Both directions qualified"
-                detail=f"{action} at {low}–{high} PWM."
+                detail=f"{action} at {low/10:g}–{high/10:g}% PWM."
             else:
                 state="rejected" if data.get("state")=="rejected" else "inconclusive"
                 detail=data.get("reason") or "No qualified PWM interval recorded."

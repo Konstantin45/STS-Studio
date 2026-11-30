@@ -99,7 +99,7 @@ def start_edge_delay(idle,row):
     advance=(int(row['pwm_seq'])-int(idle['pwm_seq']))&device.MASK
     if advance!=1 or not 0<=delay<=device.TICK_HZ*.032 or not int(row['applied_pwm']):
         raise UnsettledStart(f'First PWM edge after rest: {delay*1000/device.TICK_HZ:.2f} ms (limit 32 ms), '
-                             f'{advance} edges (expected one), applied PWM {int(row["applied_pwm"])}.')
+                             f'{advance} edges (expected one), applied {row["applied_pwm"]/10:g}% PWM.')
     if not 0<=sample_gap<=device.TICK_HZ*.015:
         raise UnsettledStart(f'Motor sample interval from rest to the first PWM edge: '
                              f'{sample_gap*1000/device.TICK_HZ:.2f} ms (limit 15 ms).')

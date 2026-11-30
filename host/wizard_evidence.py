@@ -29,7 +29,7 @@ def comparison_rows(runs):
             a,b=before.get(side,{}),after.get(side,{})
             if not all(k in obs for obs in (a,b) for k in ("mean_abs_counts","rms_pwm")): continue
             detail=(f"{a['mean_abs_counts']:.3f} → {b['mean_abs_counts']:.3f} counts MAE · "
-                    f"{a['rms_pwm']:.1f} → {b['rms_pwm']:.1f} PWM RMS")
+                    f"{a['rms_pwm']/10:.2f}% → {b['rms_pwm']/10:.2f}% PWM RMS")
             if a.get("tracking") and b.get("tracking"):
                 def interval(obs):
                     return f"{obs['tracking']['lower']:.2f}–{obs['tracking']['upper']:.2f}"
@@ -130,6 +130,11 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     rng=metrics.get("drive_range",{})
     if rng.get("working_pwm"):
         add("range","Working interval","–".join(f"{v/10:g}" for v in rng["working_pwm"])+"% PWM")
+        if "range" in rows:
+            low,high=rng["working_pwm"]
+            for action in ("Both directions qualified","Restored validated recording"):
+                if rows["range"].get("detail")==f"{action} at {low}–{high} PWM.":
+                    rows["range"]["detail"]=f"{action} at {low/10:g}–{high/10:g}% PWM."
     if metrics.get("resumed_drive"): add("range","Source","Verified motor recording")
     probes=rng.get("probes",[])
     for sign,name in ((1,"positive"),(-1,"negative")):
@@ -284,7 +289,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     for i,f in enumerate(folds,1):
         if all(rms(f,key,d) is not None for key in ("active_pwm_rmse","candidate_pwm_rmse") for d in (-1,1)):
             add("rotor",f"Fold {i} · PWM RMS"," · ".join(
-                f"{d:+d} {rms(f,'active_pwm_rmse',d):.2f} → {rms(f,'candidate_pwm_rmse',d):.2f}" for d in (-1,1)))
+                f"{d:+d} {rms(f,'active_pwm_rmse',d)/10:.2f}% → {rms(f,'candidate_pwm_rmse',d)/10:.2f}%" for d in (-1,1)))
     chart("rotor","Held-out rotor effort","fold","PWM RMS",list(range(1,len(folds)+1)),
           [(f"{label} · {d:+d}",[rms(f,key,d) for f in folds])
            for key,label in (("active_pwm_rmse","Active"),("candidate_pwm_rmse","Candidate")) for d in (-1,1)])

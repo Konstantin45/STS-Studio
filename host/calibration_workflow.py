@@ -545,9 +545,9 @@ class Run:
                     # The guard has confirmed torque-off. Restart this level as a separate recording.
                     self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
                     if attempt == 2:
-                        raise PulseExpired(f"PWM {level} expired twice. Motor released. Check the host connection before retrying.")
+                        raise PulseExpired(f"{level/10:g}% PWM expired twice. Motor released. Check the host connection before retrying.")
                     retry_reasons.append(f"The PWM lease expired during {label}. The incomplete recording was discarded.")
-                    self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording",retry=True)
+                    self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating {level/10:g}% PWM with a fresh recording",retry=True)
 
     def drive(self):
         if self.guide and "range" not in self.guide.steps:
@@ -704,7 +704,7 @@ class Run:
         progress=self.metrics["drive_blocks"]=dict(planned=self.drive_total,completed=0)
         for step,(rep,level,block,label,signs,dwell) in enumerate(drive_resume.schedule(levels,long_levels)):
             suffix=f", block {block+1}/2" if block is not None else ""
-            self.progress("drive",step,self.drive_total,f"Motor identification, repeat {rep+1}, PWM {level}{suffix}")
+            self.progress("drive",step,self.drive_total,f"Motor identification, repeat {rep+1}, {level/10:g}% PWM{suffix}")
             if block is None:
                 rows=self.drive_level(level,signs,label,step)
                 repeats[rep][level]=rows

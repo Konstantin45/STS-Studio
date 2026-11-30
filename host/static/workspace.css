@@ -153,6 +153,7 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 #wizard-description summary { cursor:pointer; font-size:14px; font-weight:600; line-height:34px; }
 #wizard-description:has(#wizard-explanation:empty) { visibility:hidden; }
 #wizard-explanation { max-width:85ch; margin:0; color:#334c43; font-size:14px; line-height:1.5; }
+#wizard-stage-result { margin:2px 0; color:var(--ink); font-size:14px; line-height:1.45; overflow-wrap:anywhere; }
 .wizard-launch-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .wizard-launch-actions:has(button:not([hidden])) { align-self:start; }
 .wizard-launch-actions button { min-height:34px; padding:5px 12px; }
@@ -163,7 +164,8 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 .guided-fields input[type=number] { width:12ch; }
 .guided-fields input[type=checkbox] { vertical-align:middle; }
 #guided-load-fields:not([hidden]) { display:flex; flex-wrap:wrap; gap:8px 16px; min-width:0; }
-#guided-time, #guided-profile { color:var(--muted); font-size:12px; }
+#guided-time { margin-inline-start:auto; color:var(--ink); font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.4; text-align:right; }
+#guided-profile { color:var(--muted); font-size:12px; }
 #guided-result summary { width:fit-content; cursor:pointer; color:var(--accent); font-size:13px; font-weight:600; }
 .guided-run-head { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap; }
 .guide-steps { display:flex; flex-wrap:wrap; list-style:none; padding:0; margin:8px 0; gap:6px; }
@@ -207,6 +209,12 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
 .result-body .plot-column { min-width: 0; }
 #analysis-status { margin: 0 0 6px; color: var(--muted); }
 .result-plots { display: block; }
+#calibration .result-plots { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+#calibration .result-plots > section { min-width:0; }
+#calibration .result-plots > section:only-child { grid-column:1 / -1; }
+@media(max-width:979px) {
+  #calibration .result-plots { grid-template-columns:minmax(0,1fr); }
+}
 .result-plots section { margin: 0; padding: 8px 10px 4px; }
 .result-plots h4 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .result-plots .plot-legend { margin: 4px 0; gap: 3px 12px; }

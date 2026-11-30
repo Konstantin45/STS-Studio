@@ -412,14 +412,16 @@
               <div class="wizard-heading"><h2 id="wizard-inspected"></h2>
                 <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button></div>
               <div class="wizard-launch">
-                <details id="wizard-description"><summary>Test description</summary>
+                <details id="wizard-description"><summary>Description and checks</summary>
                   <p id="wizard-explanation"></p>
+                  <ol id="wizard-tasks" aria-label="Operations in the selected stage"></ol>
                 </details>
                 <div class="wizard-launch-actions">
-                  <button type="button" id="wizard-rerun" class="outline" aria-describedby="wizard-explanation" hidden>Run this test only</button>
+                  <button type="button" id="wizard-rerun" class="outline" aria-label="Run this test only" aria-describedby="wizard-explanation" hidden>Run</button>
                 </div>
               </div>
               <p id="guided-error" role="alert" hidden></p>
+              <p id="wizard-stage-result" hidden></p>
               <p id="wizard-previous"></p>
               <section id="wizard-warnings" class="wizard-warnings" aria-labelledby="wizard-warning-title" hidden>
                 <h3 id="wizard-warning-title">Warnings</h3><ul id="wizard-warning-list"></ul>
@@ -430,7 +432,6 @@
                   <thead id="wizard-trial-head"></thead><tbody id="wizard-trial-body"></tbody>
                 </table>
               </section>
-              <ol id="wizard-tasks" aria-label="Operations in the selected stage"></ol>
               <p id="wizard-now" role="status" hidden></p>
             </div>
             <div id="wizard-step-action" hidden><strong id="wizard-step-message"></strong>

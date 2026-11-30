@@ -798,7 +798,7 @@ class Motion:
             if room<required:
                 raise InsufficientPulseRoom(
                     f"ARM origin {self.origin} leaves {room} counts of travel in "
-                    f"[{self.run.lo}, {self.run.hi}]. PWM {level} requires {required:.2f} counts.")
+                    f"[{self.run.lo}, {self.run.hi}]. {level/10:g}% PWM requires {required:.2f} counts.")
         rows=self.confirm_drive_start(label)
         idle=rows[-1]
         evidence=self.run.metrics['motor_start_conditions'][label]

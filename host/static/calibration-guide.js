@@ -688,11 +688,13 @@ const CalibrationGuide = (() => {
     steps.forEach((s,i)=>{
       const {button,icon,label,status:caption,prior}=railNodes.find(r=>r.id===s.id);
       const [mark,status,tone]=visualStatus(s);
+      const progress=active && i===current && s.state==='running' && !s.internalCheck ? fraction(s.fraction) : null;
+      const captionText=progress===null ? status : status+' '+Math.round(progress*100)+'%';
       textNode(icon,mark);
-      textNode(caption,status);
+      textNode(caption,captionText);
       textNode(prior,s.historyBadge?.label || '');prior.hidden=!s.historyBadge;
       prior.dataset.tone=s.historyBadge?.tone || '';
-      button.dataset.tone=tone; button.title=[s.label,status,s.historyBadge?.label].filter(Boolean).join(' · ');
+      button.dataset.tone=tone; button.title=[s.label,captionText,s.historyBadge?.label].filter(Boolean).join(' · ');
       button.setAttribute('aria-label', 'Step '+(i+1)+' of '+steps.length+' · '+button.title);
       button.setAttribute('aria-pressed',String(focused===i));
       button.setAttribute('aria-current',active && i===current?'step':'false');
@@ -700,16 +702,26 @@ const CalibrationGuide = (() => {
     const s=steps[focused];
     const state=visualStatus(s)[1];
     renderStageReport(s);
-    text('wizard-inspected',s.label+' · '+state+
-      (['running','partial'].includes(s.state) && !s.internalCheck && fraction(s.fraction)!==null?' · '+Math.round(s.fraction*100)+'%':''));
+    text('wizard-inspected',s.label+' · '+state);
+    const description=el('wizard-description');
+    const descriptionKey=key+':'+s.id;
+    if (description.dataset.stage!==descriptionKey) {
+      description.open=false;
+      description.dataset.stage=descriptionKey;
+    }
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
+    // Keep the recorded decision visible when optional checks are collapsed.
+    // The interruption panel already presents the failed stage's full reason.
+    const decision=!preview && outcomes.has(s.state) && s.id!==failed?.id ? actual : '';
+    text('wizard-stage-result',decision || '');
+    el('wizard-stage-result').hidden=!decision;
     text('wizard-previous','');
     el('wizard-previous').hidden=true;
     const measurements=drawOperations(s,item,active);
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
     if (s.criterion) measurements.push(['Acceptance criterion',s.criterion]);
-    if (actual && !summarized && !['running','outside','not_run'].includes(s.state) && s.id!==failed?.id &&
+    if (actual && !decision && !summarized && !['running','outside','not_run'].includes(s.state) && s.id!==failed?.id &&
         !Object.values(s.tasks || {}).some(task=>task[1]===actual)) measurements.push(['Recorded result',actual]);
     el('wizard-now').hidden=!active || s.id!==currentStep.id || !actual;
     text('wizard-now',el('wizard-now').hidden?'':actual);
@@ -1222,7 +1234,7 @@ const CalibrationGuide = (() => {
     el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
     el('guided-resume-label').hidden=!resume || !available;
     el('guided-test-gap-label').hidden=!returns;
-    textNode(single,'Run this test only');
+    textNode(single,'Run');
     single.title=blocked?'Complete '+(tracker.item.steps.find(step=>step.id===blocked)?.short || blocked)+' first.':'Run only '+(s?.short || stage);
   }
 
