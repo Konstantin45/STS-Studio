@@ -97,7 +97,7 @@ SPECS = {
             "pulley_radius_mm": {"type":"number","exclusiveMinimum":0},
             "release_supported": {"type":"boolean","description":"The fixture supports the load during every torque-off interval."},
             "keep_sensor_settings": {"type":"boolean","description":"Check both encoders and keep the existing AS5600 settings during guided calibration."},
-            "full_turn_output": {"type":"boolean","description":"Measure output correction across the full single-turn range on a bare servo with confirmed clearance."},
+            "full_turn_output": {"type":"boolean","description":"Confirm full-turn clearance for the bare-shaft sequence, including motor identification and output mapping. Each direct-PWM block keeps its own bounded travel window."},
             "test_stage": {"type":"string","enum":list(TEST_PLANS),"description":"Run a single test. For fixed_output secure the shaft in both directions. For mounted returns provide fixture, radius_counts and supported_load."},
             "start_stage": {"type":"string","enum":list(SEQUENCE),"description":"Begin the sequence at this stage and continue in order. Studio includes its required measurements and checks the stored profile. Confirm full_turn_output to begin at Output map."},
             "low_duty_capture": {"type":"string","enum":["standard","extended"],"description":"Advanced motor identification. Extended records longer constant low-duty plateaus."},
