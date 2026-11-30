@@ -134,6 +134,43 @@ def _measured(result,watched):
             and s.get("state") not in (None,"pending","not_run","skipped")]
 
 
+
+def _unmeasured_filter_archive_failure(run,folder,result,sensor):
+    """An unchanged read-only filter setup is not a failed sensor measurement.
+
+    Older archives lack a typed premeasurement receipt. Recognize only their
+    failed wizard-boundary rename, with no sensor result or sample acquisition,
+    the CONF read before the boundary, and a verified unchanged durable profile.
+    """
+    from calibration_motion import CSV_FIELDS
+    metrics=result.get("metrics",{})
+    if (result.get("state")!="failed" or result.get("test_stage")!="output_filter"
+            or result.get("current_stage")!="output_filter" or metrics.get("as5600")
+            or metrics.get("measurement_profiles") or metrics.get("stage_preparation")
+            or metrics.get("selected_stage_sensor_conf")!=sensor or type(sensor) is not int):
+        return False
+    expected="[WinError 5] Access is denied: "+repr(str(folder/"wizard-progress.tmp"))+" -> "+repr(str(folder/"wizard-progress.json"))
+    if result.get("message")!=expected:
+        return False
+    stages={s.get("id"):s for s in result.get("steps",[])}
+    if (set(stages)!={"preflight","output_filter","verify"} or stages["preflight"].get("state")!="completed"
+            or stages["output_filter"].get("state")!="failed" or stages["output_filter"].get("fraction")!=0
+            or stages["verify"].get("state")!="not_run" or (folder/"sensor-profile.json").exists()):
+        return False
+    try:
+        import csv
+        with (folder/"samples.csv").open(newline="",encoding="utf8") as stream:
+            rows=csv.reader(stream)
+            if next(rows,None)!=list(CSV_FIELDS) or next(rows,None) is not None:
+                return False
+        source=_source(run,folder,result)
+        before=_read_record(folder,"active-before.json")
+        after=_read_record(folder,"active-after.json")
+        return bool(source and source[1] and all(before.get(k)==after.get(k) for k in ("uid","generation","crc32","payload_hex")))
+    except (OSError,ValueError,KeyError,TypeError):
+        return False
+
+
 def _corroborate(run,folder,result,rows,confirmed,sensor):
     """Verify a newer independent check without importing its samples, model or gains."""
     metrics=result.get("metrics",{})
@@ -449,6 +486,10 @@ def require_prerequisites(run):
             continue
         if result.get("metrics",{}).get("prerequisite_rejection"):
             continue  # This run was stopped before its first measurement.
+        if _unmeasured_filter_archive_failure(run,folder,result,sensor):
+            run.metrics.setdefault("unmeasured_prerequisite_attempts",[]).append(
+                dict(run_id=folder.name,stage="output_filter",reason=result["message"]))
+            continue
         sequence=result.get("steps",[])
         measured=_measured(result,watched)
         resumed_prefix=(start=="rotor" and result["metrics"].get("resumed_drive")

@@ -482,6 +482,50 @@ class SelectedStageTests(unittest.TestCase):
             with self.assertRaisesRegex(flow.step_control.RangeRejected,"did not pass"):
                 flow.step_control.require_prerequisites(run())
 
+    def test_archive_failure_before_filter_measurement_preserves_the_qualified_prefix(self):
+        import csv
+        from calibration_motion import CSV_FIELDS
+        source=self.complete_baseline()
+        attempt=self.launch(test_stage="output_filter",request_id="filter-boundary")
+        self.assertEqual(self.finish_run(attempt)["state"],"completed")
+        folder=attempt.directory
+        saved=json.loads((folder/"result.json").read_bytes())
+        saved.update(state="failed",current_stage="output_filter",
+            message="[WinError 5] Access is denied: "+repr(str(folder/"wizard-progress.tmp"))+" -> "+repr(str(folder/"wizard-progress.json")))
+        saved["metrics"].pop("as5600")
+        saved["metrics"]["selected_stage_sensor_conf"]=4
+        saved["metrics"]["profile_decision"]="Previous profile retained and verified."
+        for row in saved["steps"]:
+            if row["id"]=="output_filter": row.update(state="failed",fraction=0,detail=saved["message"])
+            if row["id"]=="verify": row.update(state="not_run",fraction=0)
+        flow._save(folder/"result.json",saved)
+        with (folder/"samples.csv").open("w",newline="") as stream:
+            csv.writer(stream).writerow(CSV_FIELDS)
+        self.calls.clear()
+        end=self.finish_run(self.launch(start_stage="rotor",request_id="continue-after-archive-error"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["run_id"],source.name)
+        self.assertEqual(end["metrics"]["unmeasured_prerequisite_attempts"][0]["run_id"],folder.name)
+        self.assertEqual(self.calls,["preflight","rotor","returns","verify"])
+        # The failed attempt itself stays failed; only the verified earlier evidence is used.
+        self.assertEqual(json.loads((folder/"result.json").read_bytes())["state"],"failed")
+        latest=self.session.calibration_run
+        self.assertTrue(flow.step_control._unmeasured_filter_archive_failure(latest,folder,saved,4))
+        for change in ("sensor","measurement","preparation","result","other_error","nonzero_progress","release"):
+            with self.subTest(change=change):
+                wrong=json.loads(json.dumps(saved))
+                if change=="sensor": wrong["metrics"]["selected_stage_sensor_conf"]=0
+                if change=="measurement": wrong["metrics"]["measurement_profiles"]={"output_filter":[{}]}
+                if change=="preparation": wrong["metrics"]["stage_preparation"]={"output_filter":[{}]}
+                if change=="result": wrong["metrics"]["as5600"]={"state":"failed"}
+                if change=="other_error": wrong["message"]="Encoder acquisition failed"
+                if change=="nonzero_progress": wrong["steps"][1]["fraction"]=.1
+                if change=="release": wrong["metrics"]["device_readback"]["torque"]=1
+                self.assertFalse(flow.step_control._unmeasured_filter_archive_failure(latest,folder,wrong,4))
+        with (folder/"samples.csv").open("a",newline="") as stream:
+            csv.writer(stream).writerow(["output-filter",*([0]*(len(CSV_FIELDS)-1))])
+        self.assertFalse(flow.step_control._unmeasured_filter_archive_failure(latest,folder,saved,4))
+
     def test_sensor_filter_continues_without_repeating_qualified_encoders(self):
         source=self.complete_baseline()
         end=self.finish_run(self.launch(start_stage="output_filter"))
