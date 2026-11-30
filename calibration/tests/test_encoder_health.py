@@ -703,7 +703,7 @@ class EncoderTests(unittest.TestCase):
         with patch("profile_transactions._read",return_value=self.run.active), \
              patch("profile_transactions.discard_candidate") as discard, \
              patch("profile_transactions.stage_candidate",return_value=222), \
-             patch("profile_transactions.commit_candidate",side_effect=commit):
+             patch("profile_transactions.commit_candidate",side_effect=commit),patch("calibration_handoff.released_shafts"):
             self.run.finish()
         discard.assert_called_once_with(self.board,3,111,Servo.uid)
         report=self.run.metrics["as5600"]

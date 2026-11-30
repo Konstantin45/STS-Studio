@@ -13,6 +13,7 @@ import device
 import measurement_profile
 import overview
 import profile_transactions as profiles
+from calibration_handoff import released_shafts
 from calibration.analysis import _paired, output_map
 from calibration_models import _waypoints
 from loaded_output_sweep import LoadedOutputSweep
@@ -44,7 +45,7 @@ def fixture(args):
                 geometry="Tangential load on a constant-radius pulley",direction="Positive torque increases native output counts.")
 
 
-def released(run):
+def released(run, *, changing_load=False):
     """Read only from the prepared unit; never transfer a pending phase to a new connection."""
     with run.session.lock:
         run.check()
@@ -60,7 +61,7 @@ def released(run):
             raise ValueError("The saved or previewed profile changed before the load confirmation.")
         regs=device.read_registers(port,run.node,0,67)
         guard=device.read_registers(port,run.node,0xa5,32)
-        if (len(regs)!=67 or regs[9:13]!=b"\0\0\xff\x0f" or regs[40] or regs[55]!=1 or regs[65] or regs[66]
+        if (len(regs)!=67 or regs[9:13]!=b"\0\0\xff\x0f" or regs[40] or regs[55]!=1 or regs[65] or (regs[66] and not changing_load)
                 or regs[33] or regs[18]!=12 or regs[64] or guard[:3]!=b"SM\1" or guard[10] not in (0,4)):
             raise ValueError("Full-turn limits, torque release, lock, native mode and an idle healthy move guard are required.")
         now=int.from_bytes(guard[12:16],"little")
@@ -82,7 +83,7 @@ def confirm(session,args):
         if (not wait or args.get("ready") is not True or args.get("id")!=run.node
                 or any(args.get(k)!=wait[k] for k in ("uid","run_id","token"))):
             raise ValueError("This load confirmation does not match the pending phase and servo.")
-        released(run)
+        released(run, changing_load=True)
         run.view.pop("waiting_operator")
         run.load_ack.set()
         return dict(confirmed=True,phase=wait["phase"],uid=run.uid,run_id=run.id)
@@ -92,6 +93,12 @@ def wait_load(run,phase,report,*,artifact="loaded-output.json"):
     from calibration_workflow import _save
     sign,message=PHASES[phase]
     started=time.monotonic()
+    phase_rest=report.setdefault("load_settling",{}).setdefault(phase,{})
+    released(run, changing_load=True)
+    try:
+        released_shafts(run, f"load-{phase}-before-handling", phase_rest.setdefault("before_handling",{}))
+    finally:
+        _save(run.directory/artifact,report)
     with run.session.lock:
         released(run)
         ack=run.load_ack=threading.Event()
@@ -99,7 +106,13 @@ def wait_load(run,phase,report,*,artifact="loaded-output.json"):
         run.view.update(waiting_operator=request,message=message)
     try:
         while not ack.wait(.5):
-            released(run)
+            released(run, changing_load=True)
+        released(run, changing_load=True)
+        detail=phase_rest.setdefault("after_confirmation",{})
+        try:
+            released_shafts(run, f"load-{phase}", detail)
+        finally:
+            _save(run.directory/artifact,report)
         released(run)
         report["confirmations"].append(dict(phase=phase,torque_sign=sign,nominal_torque_nm=sign*report["nominal_torque_nm"],
                                              utc_seconds=time.time(),uid=run.uid))

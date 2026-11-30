@@ -88,7 +88,12 @@ class Servo:
             self.position+=max(-.004*self.speed,min(.004*self.speed,self.goal-self.position))
         now=round(self.seconds*6e6)&0xffffffff
         if addr==40:
-            return bytes([self.torque])
+            bank=bytearray(27)
+            bank[0],bank[15]=self.torque,1
+            struct.pack_into("<H",bank,16,round(self.position))
+            return bytes(bank[:length])
+        if addr==56 and length==2:
+            return round(self.position).to_bytes(2,"little")
         if addr in (55,65):
             return bytes([int(addr==55)])
         if addr==0:
@@ -389,6 +394,8 @@ class WorkflowTests(unittest.TestCase):
         session=SimpleNamespace(serial=servo,selected=3,closed=threading.Event(),lock=threading.RLock())
         run=workflow.Run(session,{},3,servo.uid,"rotor","bare",32)
         run.active=dict(uid=servo.uid,generation=7,payload_hex=bytes(264).hex())
+        session.trace=Trace(2048)
+        run.lo,run.hi,run.native_limits,run.output_zero,run.stream=968,1032,(0,4095),84,io.StringIO()
         with tempfile.TemporaryDirectory() as directory,patch("device.read_registers",servo.read), \
                 patch("profile_transactions._read",return_value=run.active):
             run.directory=Path(directory)
@@ -956,7 +963,8 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("profile_transactions.stage_candidate",return_value=44), \
              patch("profile_transactions.preview_candidate") as preview, patch.object(run,"returns",side_effect=trial), \
              patch("profile_transactions._read",return_value=run.active), patch("device.read_registers",servo.read), \
-             patch("profile_transactions.commit_candidate",return_value=dict(run.active,generation=3,payload_hex=candidate.hex())) as commit:
+             patch("profile_transactions.commit_candidate",return_value=dict(run.active,generation=3,payload_hex=candidate.hex())) as commit, \
+             patch("calibration_handoff.released_shafts"):
             run.directory=Path(tmp)
             run.compare_candidate(bytes(candidate))
             self.assertEqual(preview.call_count,2)

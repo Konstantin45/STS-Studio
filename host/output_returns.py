@@ -1,6 +1,6 @@
 """Check for repeatable local degradation after full-turn output-map validation."""
 import math
-import device
+from calibration_handoff import released_shafts
 from calibration_models import _waypoints
 from calibration_motion import Motion
 from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
@@ -134,6 +134,13 @@ class ReturnPositioning(Motion):
         return planner==goal and lo<=actual<=hi
 
 
+def released_position(run, label, area, guard=None):
+    detail = dict(label=label, accepted_counts=list(run.native_limits if area is None else area))
+    run.metrics.setdefault("return_positioning", []).append(detail)
+    released_shafts(run, label, detail, area=area, positioning=guard)
+    return detail
+
+
 def prepare_retry(run):
     """Re-establish the permitted starting area after a released position lease."""
     margin = min(12, run.amplitude) - 1
@@ -144,28 +151,24 @@ def prepare_retry(run):
     if guard.port is not run.start_port:
         raise ValueError("Return retry lost its prepared connection.")
 
-    def released_in(bounds):
-        state = guard.read(40, 27)
-        if (len(state) != 27 or state[0] or state[15] != 1 or any(state[24:27])):
-            raise ValueError("Return retry requires released torque, locked settings, no alarm and no pending motion.")
-        position = int.from_bytes(state[16:18], "little")
-        if not bounds[0] <= position <= bounds[1]:
-            raise ValueError(f"Released output {position} is outside the next return area {bounds[0]} to {bounds[1]}.")
-
-    released_in((run.lo, run.hi))
+    released_position(run, "return-retry-before", (run.lo, run.hi))
     with guard:
+        guard.check_stop_owner = True
         guard.next_start = area
         guard.move(run.center, 32, "return-retry-position")
-    released_in(area)
+    released_position(run, "return-retry-position", area, guard)
 
 
 def visit(run, target):
-    with run.session.lock:
-        run.check()
-        raw=device.read_registers(run.session.serial,run.node,56,2)
-        if len(raw)!=2 or int.from_bytes(raw,"little")>4095:
-            raise ValueError("Invalid native output position before the local comparison.")
-        position=int.from_bytes(raw,"little")
+    # A previous trial can finish anywhere within the approved full-turn range.
+    # Only plan waypoints after the unpowered shafts have settled at a measured position.
+    start_evidence=released_position(run, f"output-return-before-{target}", None)
+    position=start_evidence["rest_windows"][-1]["register_native"]
+    if position == target:
+        margin=min(12,run.amplitude)-1
+        low,high=start_evidence["observed_counts"]
+        if not max(0,target-margin)<=low<=high<=min(4095,target+margin):
+            raise ValueError("The released shaft is outside the next comparison area.")
     for start, goal in _waypoints(position, target):
         run.lo, run.hi = max(0, min(start, goal)-16), min(4095, max(start, goal)+16)
         # Adjacent 224-count segments overlap by 16 counts on each side.
@@ -174,13 +177,10 @@ def visit(run, target):
         if margin<0:
             raise ValueError("Local comparisons need travel on both sides of the target.")
         with ReturnPositioning(run, run.stream) as guard:
+            guard.check_stop_owner = True
             guard.next_start=max(0,goal-margin),min(4095,goal+margin)
             guard.move(goal, 80, f"output-return-position-{goal}", settling_extension_s=2)
-        with run.session.lock:
-            run.check()
-            released=device.read_registers(run.session.serial,run.node,56,2)
-            if len(released)!=2 or not guard.next_start[0]<=int.from_bytes(released,"little")<=guard.next_start[1]:
-                raise ValueError("The released shaft is outside the next positioning or comparison area.")
+        released_position(run, f"output-return-position-{goal}", guard.next_start, guard)
 
 
 def compare_positions(run):

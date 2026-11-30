@@ -1340,6 +1340,16 @@ class Run:
             self.metrics["checkpoint_readback" if checkpoint else "device_readback"]=dict(
                 receipt,purpose="checkpoint" if checkpoint else "final")
         _save(self.directory/"active-after.json",saved)
+        if not checkpoint:
+            from calibration_handoff import released_shafts
+            final = self.metrics["final_verification"] = dict(profile_state="verified", generation=saved["generation"],
+                crc32=zlib.crc32(bytes.fromhex(saved["payload_hex"])), shafts={})
+            try:
+                limited = self.fixture in ("mounted","fixed_output") or "center_counts" in self.args or "radius_counts" in self.args
+                released_shafts(self, "final-readback", final["shafts"], area=(self.lo,self.hi) if limited else None)
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"Profile generation {saved['generation']} was verified. "
+                                 f"Final released-shaft check failed: {exc}") from exc
 
     def gui_stage(self,key):
         if self.guide is None: return

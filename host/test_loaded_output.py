@@ -58,7 +58,8 @@ class LoadedOutputTests(unittest.TestCase):
                 guided_calibration.validate_request(dict(settings,**{key:value}),UID)
 
     def test_phase_confirmation_is_single_use_and_identity_bound(self):
-        with TemporaryDirectory() as tmp,patch.object(loaded,"released",return_value=832):
+        with TemporaryDirectory() as tmp,patch.object(loaded,"released",return_value=832), \
+                patch.object(loaded,"released_shafts") as settled:
             run=make_run(tmp)
             report=dict(nominal_torque_nm=.1,confirmations=[])
             worker=threading.Thread(target=loaded.wait_load,args=(run,"negative",report),daemon=True)
@@ -77,6 +78,10 @@ class LoadedOutputTests(unittest.TestCase):
             worker.join(1)
             self.assertFalse(worker.is_alive())
             self.assertEqual(report["confirmations"][0]["nominal_torque_nm"],-.1)
+            phase=report["load_settling"]["negative"]
+            self.assertEqual([c.args for c in settled.call_args_list],
+                             [(run,"load-negative-before-handling",phase["before_handling"]),
+                              (run,"load-negative",phase["after_confirmation"])])
             with self.assertRaises(ValueError):
                 loaded.confirm(run.session,confirmation)
 

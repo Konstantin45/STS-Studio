@@ -69,7 +69,19 @@ class FixtureMotionTests(unittest.TestCase):
                     if not check.settled(rows,goal):
                         raise ValueError(check.settle_failure)
                 guard.move.side_effect=positioning
-                with patch("output_returns.ReturnPositioning",return_value=guard):
+                def quiet(_,label,bounds,previous=None):
+                    if previous is None:
+                        self.assertEqual((label,bounds),("return-retry-before",(1603,1667)))
+                        if start[24]: raise ValueError("pending")
+                        if start[0]: raise ValueError("torque not released")
+                        if not bounds[0]<=int.from_bytes(start[16:18],"little")<=bounds[1]: raise ValueError("outside area")
+                        return
+                    self.assertIs(previous,guard)
+                    self.assertEqual((label,bounds),("return-retry-position",(1624,1646)))
+                    p=int.from_bytes(finish[16:18],"little")
+                    if not bounds[0]<=p<=bounds[1]:
+                        raise ValueError("Released shaft outside area.")
+                with patch("output_returns.ReturnPositioning",return_value=guard),patch("output_returns.released_position",side_effect=quiet):
                     if error:
                         with self.assertRaisesRegex(ValueError,error):
                             Run.recorded_returns(run,"pair",False,False)
@@ -85,10 +97,19 @@ class FixtureMotionTests(unittest.TestCase):
         session=SimpleNamespace(serial=None,lock=threading.RLock())
         run=SimpleNamespace(session=session,node=1,amplitude=12,stream=None,check=Mock())
         motion=Mock()
-        with patch("output_returns.device.read_registers",side_effect=[(500).to_bytes(2,"little"),(740).to_bytes(2,"little"),(780).to_bytes(2,"little")]),patch("output_returns.ReturnPositioning",return_value=nullcontext(motion)) as factory:
+        checks=[]
+        def quiet(_,label,area,guard=None):
+            if guard is None:
+                self.assertIsNone(area)
+                return dict(rest_windows=[dict(register_native=500)],observed_counts=[500,500])
+            checks.append(area)
+            if not area[0] <= (740 if len(checks)==1 else 780) <= area[1]:
+                raise ValueError("The released shaft is outside its area.")
+        with patch("output_returns.ReturnPositioning",return_value=nullcontext(motion)) as factory,patch("output_returns.released_position",side_effect=quiet):
             with self.assertRaisesRegex(ValueError,"released shaft"):
                 visit(run,800)
         self.assertEqual(factory.call_count,2)
+        self.assertEqual(checks,[(708,740),(789,811)])
         self.assertEqual(motion.next_start,(789,811))
         self.assertEqual([c.args[0] for c in motion.move.call_args_list],[724,800])
 
