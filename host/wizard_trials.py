@@ -117,6 +117,15 @@ def stage_report(key,metrics):
                     columns=["Drive level","Prediction error","Result"],rows=rows) if rows else None
     event=(metrics.get("commissioning") or {}).get(key) or {}
     latest=event.get("trial_report")
+    if key=="rotor" and not latest:
+        from rotor_window_report import summarize, table
+        acquisition=metrics.get("rotor_acquisition") or {}
+        prefix=acquisition.get("fit_recording_prefix")
+        if not prefix and acquisition.get("attempts"):
+            prefix=acquisition["attempts"][-1].get("prefix")
+        timing=(metrics.get("rotor_coverage") or {}).get("planner_timing") or summarize(acquisition,prefix)
+        if timing:
+            return table(timing)
     if not latest:
         return None
     first=(metrics.get("controller_first_trial") or {}).get("trial_report") if key=="controller" else None

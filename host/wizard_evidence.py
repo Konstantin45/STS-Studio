@@ -201,6 +201,10 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
         if "capture_map_percent" in acquisition: add("rotor","Rotor map during capture",f"{acquisition['capture_map_percent']}%")
         if acquisition.get("profile_restored"): add("rotor","After capture","Original profile verified")
     coverage=metrics.get("rotor_coverage",{})
+    if (archived and "rotor" in rows and coverage.get("planner_timing") and
+            rows["rotor"].get("state") in ("rejected","failed") and
+            rows["rotor"].get("detail")==coverage.get("phase_coverage_reason") and coverage.get("reason")):
+        rows["rotor"]["detail"]=coverage["reason"]
     phase=coverage.get("phase_deg",[])
     if phase:
         add("rotor","Phase coverage",coverage.get("reason"))

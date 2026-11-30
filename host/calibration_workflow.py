@@ -823,6 +823,8 @@ class Run:
         coverage.update(source="live",pwm_timing=ROTOR_PWM_TIMING,recording_prefix=acquisition.get("fit_recording_prefix","rotor"))
         coverage.update(sample_selection=acquisition.get("sample_selection"),reference_build=acquisition.get("reference_build"))
         coverage["pwm_samples"]=acquisition.get("pwm_samples",{}).get(coverage["recording_prefix"],{})
+        from rotor_window_report import annotate
+        annotate(coverage,acquisition,self.metrics.get("rotor_turn_diagnostic"))
         self.metrics["rotor_coverage"]=coverage
         _save(self.directory/"rotor-coverage.json",coverage)
         if not coverage["passed"]:

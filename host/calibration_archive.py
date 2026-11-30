@@ -518,6 +518,10 @@ def read_run(root, record, level=None, segment=None):
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             summary["rotor_coverage_replay"]=f"Unavailable. {exc}"
     resumed_samples=directory/"resumed-drive-samples.csv"
+    coverage=metrics.get("rotor_coverage")
+    if coverage and not coverage.get("planner_timing"):
+        from rotor_window_report import annotate
+        annotate(coverage,metrics.get("rotor_acquisition"),metrics.get("rotor_turn_diagnostic"))
     diagnostic=metrics.get("rotor_turn_diagnostic")
     if ((not diagnostic or diagnostic.get("schema",0)<3) and result.get("state") in ("completed","rejected") and result.get("run_id")==record["run_id"]
             and result.get("uid")==record["uid"] and metrics.get("rotor_acquisition",{}).get("fit_recording_prefix")):
