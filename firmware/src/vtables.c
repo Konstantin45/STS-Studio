@@ -9,17 +9,13 @@
  */
 
 #include <stdint.h>
+#include "encoder.h"
 
 /* ================================================================
  * Forward declarations of all vtable-referenced functions
  * ================================================================ */
 
 /* Encoder subsystem */
-extern int32_t encoder_read(int32_t *);
-extern void encoder_set_initial_pos(int32_t *);
-extern void encoder_set_initial(int32_t *, int32_t);
-extern void encoder_read_complete(uint8_t *);
-extern int32_t encoder_get_raw_angle(int32_t *);
 extern void gpio_led_init(void);
 extern void led_blink_tick(uint8_t *);
 
@@ -37,8 +33,6 @@ extern void i2c_init(uint8_t *);
 /* I2C */
 extern void i2c_hw_init(uint8_t *);
 extern uint32_t i2c_data_ready(uint8_t *);
-extern void encoder_multiturn_track(int32_t *);
-extern void encoder_set_initial(int32_t *, int32_t);
 
 /* Motor control */
 extern void usart_idle_handler(uint8_t *);

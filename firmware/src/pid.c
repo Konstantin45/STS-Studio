@@ -411,6 +411,7 @@ static uint16_t telemetry_position(int32_t value, int32_t zero, int divisor)
 void pid_output_apply(uint8_t *param)
 {
     int32_t *p=(int32_t *)param;
+    if(dual_active())p[2]=*(int32_t *)(encoder_ctrl_arr+ENC_ACCUM_POS);
     int divisor=servo_regs_arr[SR_PUNCH_DIVISOR];
     if (!divisor) servo_regs_arr[SR_PUNCH_DIVISOR]=divisor=1;
     *(uint16_t *)(servo_regs_arr+SR_PRESENT_LOAD_LO)=telemetry_word(pid_scale_output(p,(int16_t)p[1]));

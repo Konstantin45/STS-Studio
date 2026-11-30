@@ -12,6 +12,7 @@
 #include "dual_feedback.h"
 #include "profile.h"
 #include "encoder_bus.h"
+#include "encoder.h"
 #include <string.h>
 
 /* ================================================================
@@ -375,8 +376,6 @@ extern void pid_compute(uint8_t *state);
 /* subsystems.c */
 extern uint32_t *encoder_obj_init(uint32_t *ctrl);
 extern void encoder_init(void);
-extern int32_t encoder_read(int32_t *ctrl);
-extern void encoder_set_initial_pos(int32_t *ctrl);
 extern void gpio_led_init(void);
 extern void eeprom_page_load_defaults(uint8_t *ctrl);
 extern void eeprom_save_regs(uint8_t *ctrl);
@@ -392,7 +391,6 @@ extern void led_obj_init(uint32_t *ctrl);
 /* New sub-functions for main_tick control loop */
 extern uint32_t timer_tick_elapsed(uint8_t *ctrl);
 extern void encoder_start_read(uint8_t *ctrl);
-extern uint32_t encoder_read_complete(uint8_t *ctrl);
 extern uint32_t i2c_data_ready(uint8_t *ctrl);
 extern volatile uint32_t adc_temperature_sample;
 extern void update_temperature(void);
@@ -465,7 +463,6 @@ int reg_read(uint32_t addr, uint8_t *out, uint8_t len)
  * to prevent the linker from garbage-collecting them.
  * We use a volatile function pointer read in a never-executed path so the
  * linker sees a reference but no runtime cost. */
-extern void encoder_set_initial_pos(int32_t *ctrl);
 extern void factory_reset_handler(uint8_t *ctrl);
 extern void sync_write_accumulate(uint8_t *state, uint32_t byte, uint8_t idx);
 extern void uart_tx_force_start(uint8_t *state);
@@ -476,7 +473,6 @@ extern void eeprom_page_header_write(uint8_t *ctrl);
 extern uint32_t ring_buf_empty(uint8_t *ring);
 extern uint32_t position_linearize(uint32_t raw);
 extern void encoder_track_multiturn(int32_t *enc_state);
-extern void encoder_multiturn_track(int32_t *enc_state);
 extern void subsys_memcpy(void *dst, const void *src, int count);
 extern void ring_buf_init(uint8_t *ring);
 extern void vtable_setup(void);
@@ -707,8 +703,7 @@ void main_tick(void)
     {
         uint32_t result = encoder_read_complete(encoder_ctrl_arr);
         if (result != 0) {
-            uint32_t enc_val = (uint32_t)encoder_read((int32_t *)encoder_ctrl_arr);
-            *(uint32_t *)(pwm_ctrl_arr + PWM_ENCODER_POS) = enc_val;
+            encoder_publish();
             adc_processing(adc_state_arr);
             adc_overload_check(adc_state_arr);
             i2c_ctrl_arr[I2C_PHASE0] = 1;

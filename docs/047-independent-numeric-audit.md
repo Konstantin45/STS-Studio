@@ -1,9 +1,19 @@
-# Independent numeric review for 0.4.7
+# Independent numeric review for 0.4.8 and the withdrawn 0.4.7 candidate
 
 This is an offline source/compiled-code audit. It is not evidence of mechanical
 stability, measured interrupt latency, or a physical 0.4.7 holding result. The
 release identity and hashes belong to the final release manifest; the initial
 scratch build used to derive these tests is not a release candidate.
+
+The 0.4.7 installation was withdrawn after an independent full-input-path
+counterexample: its exact-bin equation received `goal-filtered_native` while
+the map used physical raw phase. The legacy integer IIR can permanently retain
+the preceding code. Local Q8/ARM arithmetic parity did not establish that input
+frame invariant. Version0.4.8 explicitly selects the accepted unfiltered native
+coordinate for Dual, preserves the factory IIR, makes encoder/cache publication
+atomic against UART activation and publishes native telemetry on activation
+and restoration. Its separate full-pipeline regression covers accepted AS
+completion, signed/zero/wrap frames, immediate ARM and publication interleavings.
 
 ## Scope and result
 
@@ -16,7 +26,7 @@ ComplementaryFilter.cpp. No additional active-control integer overflow or scale
 defect was reproduced in this scope. This does not certify every legacy native
 PID/ADC path or arbitrary corrupted RAM state.
 
-The exact mapped-bin correction in 0.4.7 addresses a real representation issue:
+The exact mapped-bin correction in 0.4.8 addresses a real representation issue:
 integrating a point error when the target lies in the observed AS code's mapped
 quantization interval. Switching to floating point alone would not resolve
 that interval ambiguity.

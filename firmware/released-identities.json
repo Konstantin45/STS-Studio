@@ -257,15 +257,15 @@
     }
   },
   {
-    "version": "0.4.7",
+    "version": "0.4.8",
     "max_profile_schema": 4,
     "as5600_hyst1": true,
     "compiler": "13.2.1",
-    "source_sha256": "b6e388073ab460985a660090030a9ade0fbdd35609a7c04fcb362300deca5b93",
-    "build_id": "754888ba44c59bceb83b3798b3d84a90",
+    "source_sha256": "7166b46e66f071bc883847403a7a76cf6cddea1539688029a4a79162caba8dff",
+    "build_id": "6fec18577d921ce8fa3a13448d01e398",
     "artifacts": {
-      "sts3215-f6p6.bin": "e80be6375879ebfa82670da21b7c8a3543962656b3e011c50700a195870c2d95",
-      "sts3215-f6p6.enc": "a293673db306caf7567a70aa4e2044c29132fdc38447d9c888c7191597057348"
+      "sts3215-f6p6.bin": "f207a31fda065fe788fc00caea3bef37c15d640d50284d5b6a1f94ce9a559d84",
+      "sts3215-f6p6.enc": "9455c1d2deeaadfa6aecdfe71ad7228ebfd594fe3084d390307a643a89a6e195"
     }
   }
 ]

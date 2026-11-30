@@ -1,6 +1,6 @@
-# Quantized output feedback in firmware 0.4.7
+# Quantized output feedback in firmware 0.4.8
 
-This documents the executable reference and the firmware 0.4.7 implementation.
+This documents the executable reference and the firmware 0.4.8 implementation.
 The change preserves sensor settings, samples, targets and the inner motor
 loop. The interval is the code-centered one-count quantization
 cell, expressed in the same raw-code coordinate used by the output-map fit;
@@ -89,12 +89,22 @@ not remove the existing canonical-frame guard or claim compatibility.
 
 ## Validation boundary
 
+The initial 0.4.7 candidate was withdrawn before installation: its direct
+outer-loop tests supplied a matching native coordinate, but the legacy
+`encoder_read` integer IIR could leave the actual caller one code behind raw.
+Firmware0.4.8 bypasses that IIR only for Dual, uses the accepted multi-turn
+native coordinate and seeds the retained legacy filter state. Its real
+encoder read/cache publication is atomic against UART activation; activation
+and restoration also publish the native telemetry before immediate Hold/ARM.
+Maintained tests now follow accepted sensor completion through this complete
+input path, rather than inferring coordinate coherence from local arithmetic.
+
 Eight focused tests cover the fractional-error counterexample, actual profile
 CRC, mapped endpoint slopes, positive/negative resolved displacement, zero and
 multi-turn seams, inversion/scale, strict near-plateau validation and preservation
 of a nonzero existing bias while the target is within the cell. The physical
 0.4.6 same-goal hold reproduced the predicted residual cycle after the separate
-friction correction. Firmware 0.4.7 passes98,304 compiled outer-loop cases
+friction correction. Firmware 0.4.8 passes98,304 compiled outer-loop cases
 against this reference and six-second saved-map holds at goals2527/2528.
 The holds preserve nonzero bias and inner integral and correct both neighboring
 code displacement directions. Outside-bin behavior retains the existing Q4

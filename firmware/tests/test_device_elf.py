@@ -527,6 +527,9 @@ print('Compiled Dual controller passed supply startup, energizing under undervol
 tick=1000000
 def setup_precision(native=4095):
     global tick
+    word(symbols['encoder_ctrl_arr']+4,native&0xffffffff)
+    word(symbols['encoder_ctrl_arr']+28,native&0xffffffff)
+    word(symbols['pwm_ctrl_arr']+8,native&0xffffffff)
     m.mem_write(sr+40,b'\0')
     m.mem_write(sr+18,b'\x0c')
     m.mem_write(sr+33,b'\0')

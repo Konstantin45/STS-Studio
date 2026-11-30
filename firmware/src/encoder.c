@@ -3,6 +3,9 @@
 #include "gd32f1x0.h"
 #include "servo_types.h"
 #include "encoder_bus.h"
+#include "dual_feedback.h"
+#include "critical.h"
+#include "encoder.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -29,7 +32,6 @@ extern void timer0_set_pwm(uint8_t *state, uint32_t forward, uint32_t reverse);
 extern void position_offset_set(uint8_t *param_unused, int16_t position);
 
 /* Forward declarations within this file */
-int32_t encoder_multiturn_track(int32_t *param);
 int32_t encoder_iir_filter(int32_t *accum, int32_t new_val, int32_t alpha);
 uint32_t encoder_set_value(uint32_t *param, uint32_t val);
 
@@ -137,15 +139,18 @@ int32_t encoder_read(int32_t *param)
         if ((uint8_t)param[6] == 0) {
             /* First read — use vtable read function directly */
             *(uint8_t *)(param + 6) = 1;
-            typedef int32_t (*read_fn_t)(int32_t *, int);
+            typedef void (*read_fn_t)(int32_t *);
             uint32_t vtable = param[0];
             read_fn_t fn = (read_fn_t)(*(uint32_t *)(vtable + 4));
-            result = fn(param, 0);
+            fn(param);
+            result = param[1];
             timer0_set_pwm(pid_state_arr, result, result);
         } else {
-            /* Subsequent reads — use multiturn tracking + IIR filter */
+            /* Dual uses the same accepted native coordinate as its raw map.
+             * The legacy integer IIR can stick one code behind indefinitely. */
             int32_t raw = encoder_multiturn_track(param);
-            result = encoder_iir_filter(param + 7, raw, 8);
+            result = dual_active() ? raw : encoder_iir_filter(param + 7, raw, 8);
+            param[7] = result;  /* Seed a later return to the native PID. */
         }
     } else {
         /* Non-position modes: return last value, reset init flag */
@@ -155,13 +160,22 @@ int32_t encoder_read(int32_t *param)
     return result;
 }
 
+/* UART can select Dual after a native read. Keep its frame choice and cache
+ * publication indivisible; this short section performs no sensor transfer. */
+void __attribute__((noinline)) encoder_publish(void)
+{
+    uint32_t mask=disable_irq();
+    *(int32_t *)(pwm_ctrl_arr+PWM_ENCODER_POS)=encoder_read((int32_t *)encoder_ctrl_arr);
+    restore_irq(mask);
+}
+
 /* Read encoder via vtable, set initial position for multiturn. */
 int32_t encoder_set_initial(int32_t *param, int32_t revolutions)
 {
-    typedef int32_t (*read_fn_t)(void);
+    typedef int32_t (*read_fn_t)(int32_t *);
     uint32_t vtable = param[0];
     read_fn_t fn = (read_fn_t)(*(uint32_t *)(vtable + 8));
-    int32_t raw = fn();
+    int32_t raw = fn(param);
     param[3] = raw;
     param[4] = raw;
     param[2] = revolutions;
@@ -173,10 +187,10 @@ int32_t encoder_set_initial(int32_t *param, int32_t revolutions)
 /* Track cumulative position across multiple revolutions. */
 int32_t encoder_multiturn_track(int32_t *param)
 {
-    typedef int32_t (*read_fn_t)(void);
+    typedef int32_t (*read_fn_t)(int32_t *);
     uint32_t vtable = param[0];
     read_fn_t fn = (read_fn_t)(*(uint32_t *)(vtable + 8));
-    int32_t raw = fn();
+    int32_t raw = fn(param);
 
     param[3] = raw;
     int32_t delta = raw - param[4];

@@ -36,6 +36,8 @@ jobs:
       - run: python firmware/tests/test_planner_snapshot.py build/firmware
       - run: python firmware/tests/test_numeric_bounds.py build/firmware
       - run: python firmware/tests/test_baud_table.py build/firmware
+      - run: python firmware/tests/test_native_feedback_frame.py build/firmware
+      - run: python firmware/tests/test_native_planner_numeric.py build/firmware
       - run: python firmware/tests/test_full_map_status.py build/firmware
       - run: python -m unittest discover -s host -p test_maintenance.py
         env:

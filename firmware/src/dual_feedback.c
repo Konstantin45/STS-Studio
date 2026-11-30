@@ -12,6 +12,7 @@
 extern uint8_t servo_regs_arr[], timer_ctrl_arr[], pwm_ctrl_arr[],pid_state_arr[];
 extern uint8_t supply_in_range_since_reset;
 extern void pwm_apply_output(uint8_t *, int32_t, uint32_t, uint32_t);
+extern void pid_output_apply(uint8_t *);
 
 enum { CLOCK_HZ=6000000, MAX_GAP=CLOCK_HZ*3/2000, WARM_SAMPLES=16 };
 /* mode, position gain (1/s), velocity P (1/8), velocity I (1/s),
@@ -52,7 +53,7 @@ static volatile uint32_t profile_epoch, published_epoch;
 _Static_assert(sizeof(struct observer_snapshot)==32,"observer diagnostic layout");
 static int velocity_effort(int error16,uint32_t elapsed);
 extern int dual_current_ceiling(void);
-static int limit(int32_t x, int32_t cap)
+static __attribute__((noinline)) int limit(int32_t x, int32_t cap)
 {
     if (x>cap) return cap;
     if (x < -cap) return -cap;
@@ -268,6 +269,7 @@ int dual_configure(const uint8_t *d, unsigned len)
     fault=0;
     alarm_at_trip=0;
     reset_loop();
+    pid_output_apply(pwm_ctrl_arr);
     return len;
 }
 
@@ -294,10 +296,11 @@ void dual_load_profile(const uint8_t *profile)
     options=profile+PROFILE_BYTES;
     as_profile_hyst=profile[0]>=2 && options[5];
     reset_loop();
+    pid_output_apply(pwm_ctrl_arr);
 }
 void dual_settings(uint8_t bytes[6],int restore)
 {
-    if(restore){memcpy(config,bytes,5);map_percent=bytes[5];reset_loop();}
+    if(restore){memcpy(config,bytes,5);map_percent=bytes[5];reset_loop();pid_output_apply(pwm_ctrl_arr);}
     else {memcpy(bytes,config,5);bytes[5]=map_percent;}
 }
 

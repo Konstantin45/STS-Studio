@@ -14,6 +14,9 @@ python3 firmware/tests/test_encoder_retry.py build/firmware
 python3 firmware/tests/test_planner_snapshot.py build/firmware
 python3 firmware/tests/test_numeric_bounds.py build/firmware
 python3 firmware/tests/test_baud_table.py build/firmware
+python3 firmware/tests/test_native_feedback_frame.py build/firmware
+python3 firmware/tests/test_native_planner_numeric.py build/firmware
+python3 firmware/tests/test_full_map_status.py build/firmware
 ```
 
 The complete build inputs live in this directory. After installing the toolchain and Python dependencies, a checkout builds offline. The [native UART implementation](src/uart_protocol.c), [register map](src/servo_regs.c), [controller](src/dual_feedback.c), [linker and startup files](linker/), [vendor headers](lib/) and [image packager](tools/encrypt.py) can be inspected directly. The original authors and source revisions are listed in [Sources and attribution](../THIRD_PARTY.md).
@@ -22,7 +25,29 @@ The build writes the raw binary, encoded update, ELF, map, SHA-256 checksums and
 
 Save the original settings and active profile before upgrading a device. Native settings live above the application partition. Calibration slots may need to be restored from the host following a firmware update. Older compiled maps require an explicit migration of the coefficients for the particular motor and its magnet mounting. The compiled defaults include zero coefficients. Confirm model, UID, generation, exact payload and released torque after migration.
 
-## Mapped output quantization in 0.4.7
+## Coherent native feedback and mapped quantization in 0.4.8
+
+Version 0.4.7 was withdrawn before installation. Its local mapped-bin arithmetic
+was correct, but the full native input path exposed a permanent one-code lag:
+the legacy integer IIR can map repeated raw2528 to filtered2527 indefinitely.
+Dual feedback now uses the accepted unfiltered multi-turn coordinate throughout
+its position cache and telemetry, matching the physical raw phase used by the
+output map. The factory PID and mode3 retain their existing integer IIR.
+
+The native encoder read and cache publication share a short interrupt mask;
+a UART profile/configuration change cannot be overwritten by a stale filtered
+return. Configuration, profile activation and override restoration immediately
+publish the corresponding native coordinate, including before an immediate
+Hold or A5 ARM. The IIR state follows the Dual coordinate for a later return to
+the native PID. Encoder callbacks now use explicit matching signatures and a
+shared header instead of relying on a return register or implicit argument.
+
+Compiled tests follow accepted AS completion through the actual publisher,
+R56 and motor-output dispatch, covering ten polarity/zero/wrap families,
+first reads, mode changes, profile/override restoration, immediate addressed
+A5 ARM and all four IRQ-enabled publication boundaries. The longest encoder
+publication mask is85 ARM instructions on first read and59 on the tested
+subsequent read; these instruction counts are not measured hardware latency.
 
 For a stopped trajectory, the slow output integrator now freezes when the
 target lies inside the AS5600 code's continuously mapped half-code interval.
@@ -42,12 +67,20 @@ proof. The test inputs in `calibration/output_bin.py` and
 `calibration/tests/data/holding_profile_gen19.json` must accompany a source
 archive containing the firmware tests.
 
-Code and initialized data occupy 26,616 of 26,624 bytes with GCC13.2.1. Sharing
+Code and initialized data occupy 26,460 of 26,624 bytes with GCC13.2.1. Sharing
 the previously duplicated 64-byte native baud table makes room for the gate;
 all values, index fallbacks and actual USART configuration are covered by
-compiled parity tests. No acquisition, release or control protection was
+compiled parity tests. The existing signed clamp is shared rather than
+duplicated by inlining, with86 compiled signed-boundary parity cases. No
+acquisition, release or control protection was
 removed. The [independent numeric audit](../docs/047-independent-numeric-audit.md)
 includes exact observer arithmetic and states its scope and limits.
+
+This release also keeps native braking distance and remaining-distance
+comparisons in signed64-bit units, fixing the independently reproduced high
+native-speed/low-acceleration overflow. It retains the guarded MOVE speed
+limit. DF42 exposes the full signed rotor-map contribution; existing DF32/36/40
+prefixes remain byte-compatible.
 
 ## Trajectory-directed rotor friction in 0.4.6
 

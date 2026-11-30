@@ -63,6 +63,10 @@ def fill(tx,payload):
 
 def ready(now):
     clock(now)
+    # This fixture's healthy stationary sample is native500 as well as raw500;
+    # profile activation now publishes this tracked value immediately.
+    word(symbols['encoder_ctrl_arr']+4,500);word(symbols['encoder_ctrl_arr']+28,500)
+    word(symbols['pwm_ctrl_arr']+8,500);m.mem_write(sr+56,struct.pack('<H',500))
     for name in ('motor','stock'):m.mem_write(symbols[name],struct.pack('<4I',100,0,now&0xffffffff,3000))
     m.mem_write(symbols['paired_output'],struct.pack('<H',500));m.mem_write(symbols['previous_motor'],struct.pack('<H',500))
     m.mem_write(symbols['valid_output'],b'\1')

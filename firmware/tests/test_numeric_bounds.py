@@ -16,6 +16,19 @@ exec(fixture.read_text().split('# Compare the flash-efficient divider')[0], cont
 m, symbols, call = context['m'], context['symbols'], context['call']
 m.mem_write(symbols['_sdata'], bytes(m.mem_read(symbols['_sidata'], symbols['_edata']-symbols['_sdata'])))
 
+# The flash-saving shared clamp must preserve every signed boundary. Older
+# images inline this helper and therefore have no separately callable symbol.
+if 'limit' in symbols:
+    clamp_cases = 0
+    for cap in (0, 1, 16, 60, 1000, 65520, 1048320, 262140000, 2**31-1):
+        values = {-2**31, 2**31-1, -1, 0, 1, -cap, cap}
+        values.update(x for x in (-cap-1, -cap+1, cap-1, cap+1) if -2**31 <= x < 2**31)
+        for value in values:
+            expected = max(-cap, min(cap, value))
+            assert call('limit', value, cap) == expected & 0xffffffff, (value, cap)
+            clamp_cases += 1
+    print('Shared ARM clamp exact signed boundary cases:', clamp_cases)
+
 # Use the host's arbitrary-precision signed-truncation reference without
 # importing numpy or executing a fit. Its scales are audited in the report.
 tree = ast.parse((here.parents[2]/'calibration/kalman.py').read_text())

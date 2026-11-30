@@ -77,6 +77,10 @@ m.mem_write(sr + 16, struct.pack('<H', 700))
 m.mem_write(sr + 18, b'\x0c')
 m.mem_write(sr + 48, struct.pack('<H', 120))
 m.mem_write(sr + 55, b'\x01' + struct.pack('<H', 500))
+# Profile activation publishes the actual tracked native coordinate. Keep the
+# fixture's encoder/PWM state coherent with its R56 and accepted raw sample.
+m.mem_write(symbols['encoder_ctrl_arr'],struct.pack('<9I',symbols['encoder_vtable'],500,0,500,500,500,1,500,0))
+word(symbols['pwm_ctrl_arr']+8,500)
 m.mem_write(sr + 33, b'\0'); m.mem_write(sr + 40, b'\0'); m.mem_write(sr + 64, bytes(2))
 m.mem_write(symbols['pid_state_arr'], bytes(4))
 now = 0xffff0000
