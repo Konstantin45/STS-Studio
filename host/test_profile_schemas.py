@@ -47,6 +47,14 @@ def read_banks(payload, flags=127, schema=2, mask=3, encoder_support=0):
 
 
 class ProfileSchemaTests(unittest.TestCase):
+    def test_failed_a3_read_preserves_the_a4_operation_and_offset(self):
+        with patch.object(profiles,"send_write") as send,patch.object(profiles,"_status",
+                side_effect=ValueError("READ 0xA3, status-only reply")),patch.object(
+                profiles.time,"monotonic",side_effect=(1.,3.)):
+            with self.assertRaisesRegex(ValueError,"A4 chunk at offset 64, transaction 19: READ 0xA3"):
+                profiles._write(object(),1,2,19,b"\x40\0data")
+        send.assert_called_once()
+
     def test_report_active_length_independent_of_capability(self):
         port = object()
         for payload, flags, schema in [(legacy(), 63, 1), (legacy(), 127, 2), (extended(), 127, 2)]:
@@ -137,12 +145,14 @@ class ProfileSchemaTests(unittest.TestCase):
                                       directory=Path(directory), metrics={}, cap=120, compare_candidate=Mock())
                 fold = dict(knots=fitted.tolist(), improves_both=True, all_validation_bins_repeated=True,
                             direction_consistent=True)
-                with patch.object(rotor_acquisition, 'held_out', return_value=fold) as fit:
+                samples=[dict(motor_raw=1024*bin,direction=direction,effort=direction)
+                         for bin in range(16) for direction in (-1,1) for _ in range(3)]
+                run.metrics["rotor_acquisition"]=dict(sweep_speeds=[6,8,10,6])
+                with patch.object(rotor_acquisition, 'acquire', return_value=[samples.copy() for _ in range(4)]), \
+                     patch.object(rotor_acquisition, 'held_out', return_value=fold) as fit:
                     sent = flow.Run.rotor_candidate(run, initial)
                 self.assertEqual(sent, initial[:8]+fitted.tobytes()+initial[264:])
                 self.assertEqual(fit.call_args.args[2], initial)
-                self.assertFalse(run.metrics['rotor_acquisition']['outer_bias_suspended'])
-                self.assertEqual(run.sweep.call_count, 8)
                 self.assertEqual(fit.call_count, 4)
 
         armed = bytearray(extended())

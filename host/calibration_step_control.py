@@ -1,0 +1,369 @@
+"""Released manual checkpoints for the guided calibration worker."""
+import copy
+import filecmp
+import json
+import secrets
+import shutil
+import tempfile
+from pathlib import Path
+
+import device
+import profile_transactions as profiles
+from calibration.controller import GAIN_NAMES
+from drive_range import RangeRejected
+from drive_resume import RUN_ID,interrupted_motor_stage
+from guided_calibration import SEQUENCE,STAGES,stage_failure
+
+
+def record_basis(run,regs):
+    """Fingerprint the calibration-relevant native settings and the actual firmware build."""
+    if run.args.get("output_only"):
+        return
+    dev=getattr(run.session,"devices",{}).get(run.node,{})
+    sensors=[dev.get(key) for key in ("board","motor","output","timed","clock")]
+    if (not dev.get("as5600_diagnostics") or dev.get("max_profile_schema")!=3
+            or dev.get("uid")!=run.uid or None in sensors):
+        return
+    identity=run.directory/"controller-identity.json"
+    if identity.is_file():
+        build=json.loads(identity.read_bytes()).get("build_id")
+    elif run.stage not in ("sequence","controller","rotor"):
+        try:
+            raw=device.read_registers(run.session.serial,run.node,0xA6,32)
+        except (OSError,ValueError):
+            return
+        build=raw[16:].hex() if len(raw)==32 and raw[:4]==b"SF\1\0" else None
+    else:
+        return  # record_identity already attempted the same firmware read.
+    if build:
+        run.metrics["commissioning_basis"]=dict(version=2,build=build,
+            sensors=sensors,native_settings=bytes(regs[9:40]+regs[48:54]).hex())
+
+
+def _read_record(folder,name):
+    file=(folder/name).resolve(strict=True)
+    if file.parent!=folder:
+        raise ValueError("Calibration record lies outside the run.")
+    return json.loads(file.read_bytes())
+
+
+def _source(run,folder):
+    result=_read_record(folder,"result.json")
+    if (result.get("run_id")!=folder.name or result.get("id")!=run.node or result.get("uid")!=run.uid or
+            result.get("guided") is not True or result.get("fixture")!="bare" or
+            result.get("state") not in ("completed","rejected","failed","stopped")):
+        return None
+    metrics=result["metrics"]
+    if not run.metrics.get("commissioning_basis") or metrics.get("commissioning_basis")!=run.metrics["commissioning_basis"]:
+        return None
+    fields=("uid","generation","crc32","payload_hex")
+    before=_read_record(folder,"active-before.json")
+    if any(before.get(k)!=run.active[k] for k in fields):
+        return None
+    try:
+        after=_read_record(folder,"active-after.json")
+    except (ValueError,OSError):
+        after={}
+    readback=metrics.get("device_readback",{})
+    verified=(all(after.get(k)==run.active[k] for k in fields) and
+              [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,run.active["generation"]])
+    return result,verified
+
+
+def _controller_proven(run,folder,metrics):
+    tuning=metrics.get("controller_tuning",{})
+    checkpoint=metrics.get("commissioning",{}).get("controller",{})
+    pole=checkpoint.get("baseline_worst_discrete_pole",tuning.get("baseline_worst_discrete_pole"))
+    gains=tuning.get("baseline_gains",{})
+    payload=run.active["payload_hex"]
+    if (type(pole) not in (int,float) or not 0<=pole<1 or
+            [gains.get(k) for k in GAIN_NAMES]!=list(bytes.fromhex(payload)[2:5])):
+        return False
+    if not checkpoint:
+        return tuning.get("state")=="retained" and tuning.get("candidate_gains") is None
+    try:
+        physical=_read_record(folder,"controller-comparison.json")
+        generation=run.active["generation"]
+        return (checkpoint.get("using_baseline") is True and checkpoint.get("accepted") is False and
+                all(checkpoint.get(k)==physical[k] for k in ("base_generation","generation","accepted","reason")) and
+                physical["base_generation"]==physical["generation"]==generation and
+                physical["base"]==physical["stored"]==payload and
+                all(physical["comparisons"].get(k) for k in ("active","candidate")))
+    except (KeyError,TypeError,ValueError,OSError):
+        return False
+
+
+def require_prerequisites(run):
+    """Standalone diagnostics never stand in for the prefix of an automatic commissioning run."""
+    start=run.args.get("start_stage")
+    resume=run.args.get("resume_drive_run")
+    required=[]
+    if start:
+        required=[key for key in SEQUENCE[:SEQUENCE.index(start)] if key not in run.guide.steps
+                  and (key!="output_map" or run.args.get("full_turn_output"))]
+    if not required and not resume:
+        return
+    def reject(message):
+        run.gui_stage(start or "range")
+        run.metrics["prerequisite_rejection"]=message
+        raise RangeRejected(message+" Start calibration from Preflight to measure the required stages in order.")
+    root=run.directory.parent.resolve()
+    candidates=sorted((path.parent for path in root.glob("*/result.json") if RUN_ID.fullmatch(path.parent.name)),
+                      key=lambda p:((p/"result.json").stat().st_mtime_ns,p.name),reverse=True)
+    watched=set(required) | ({"encoders","output_filter","range","drive"} if resume else set())
+    read_error=(KeyError,TypeError,ValueError,OSError)
+    sensor=None
+    for folder in candidates:
+        if folder==run.directory or folder.resolve().parent!=root:
+            continue
+        try:
+            source=_source(run,folder.resolve())
+        except read_error:
+            continue
+        if source is None:
+            continue
+        result,verified=source
+        if result["metrics"].get("prerequisite_rejection"):
+            continue  # This run was stopped before its first measurement.
+        sequence=result.get("steps",[])
+        measured=[s["id"] for s in sequence if isinstance(s,dict) and s.get("id") in watched and
+                  s.get("state") not in ("pending","not_run","skipped")]
+        if result.get("test_stage") or result.get("stage")!="sequence" or (resume and folder.name!=resume):
+            if measured:
+                reject(f"{STAGES[measured[0]][0]} was measured again after the commissioning record. Its dependent stages need a new run.")
+            continue
+        if resume and not interrupted_motor_stage(result):
+            reject("This motor recording is not a recoverable acquisition from a full calibration.")
+        metrics=result["metrics"]
+        if not verified or (result["state"]!="completed" and metrics.get("profile_decision")!="Previous profile retained and verified."):
+            if measured:
+                reject("The latest commissioning attempt did not verify its saved profile after interruption.")
+            continue
+        conf=metrics.get("as5600",{}).get("active_conf")
+        if type(conf) is not int:
+            if measured:
+                reject("The latest run did not verify the output sensor settings used for the required stages.")
+            continue
+        if sensor is None:
+            sensor=run.sensor_conf()
+        if sensor!=conf:
+            continue
+        ordered=[s.get("id") for s in sequence if isinstance(s,dict) and s.get("id") in required]
+        rows={s["id"]:s for s in sequence if isinstance(s,dict) and "id" in s}
+        # Use one comparable commissioning run. A diagnostic or an old green result
+        # cannot override an unsuccessful prerequisite in a newer matching run.
+        for key in required:
+            row=rows.get(key,{})
+            if (row.get("state") not in ("completed","verified","retained") or stage_failure(key,metrics)
+                    or (key=="controller" and not _controller_proven(run,folder,metrics))):
+                reject(f"{STAGES[key][0]} did not pass in the most recent matching commissioning run.")
+        if ordered!=required:
+            reject("Earlier stages were not verified in commissioning order.")
+        run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=required,output_sensor_configuration=conf)
+        if "encoders" in required and not bytes.fromhex(run.active["payload_hex"])[1]:
+            run.metrics["prerequisite_source"]["encoder_moves"]=metrics.get("encoder_health",{}).get("moves",[])
+        return
+    if resume:
+        reject("The motor recording lacks matching firmware, sensor settings or verified profile.")
+    first=STAGES[required[0]][0]
+    reject(f"No commissioning record verifies {first} and the required stages on this servo configuration.")
+
+
+def read_boundary(run):
+    """Only a released servo with the original connection and a verified durable profile can resume."""
+    with run.session.lock:
+        run.check()
+        port = run.session.serial
+        if port is None or port is not run.start_port or run.session.selected != run.node:
+            raise ValueError("The prepared serial connection or selected servo changed.")
+        saved = profiles._read(port, run.node)
+        fields = ("uid", "generation", "crc32", "payload_hex")
+        if saved["uid"] != run.uid or any(saved[k] != run.active[k] for k in fields):
+            raise ValueError("The servo identity or durable profile changed before the manual checkpoint.")
+        status = profiles._status(port, run.node)
+        guard = device.read_registers(port, run.node, 0xa5, 32)
+        regs = device.read_registers(port, run.node, 0, 67)
+        dual = device.read_registers(port, run.node, 0xa0, 40)
+        if (run.tx is not None or status["flags"] & 11 or status["crc32"] != saved["crc32"]
+                or status["generation"] != saved["generation"] or len(guard) != 32
+                or guard[:3] != b"SM\1" or guard[10] not in (0,4) or len(regs) != 67
+                or len(dual) != 40 or dual[:3] != b"DF\1" or dual[9]
+                or regs[33] or regs[40] or regs[55] != 1 or any(regs[64:67])):
+            raise ValueError("Manual control requires verified torque release, idle motion, locked settings and no staged profile or alarm.")
+        return {k: saved[k] for k in fields}
+
+
+def confirm(session, args):
+    with session.lock:
+        run = getattr(session, "calibration_run", None)
+        pending = run.view.get("waiting_step") if run else None
+        if (not pending or run.stop.is_set() or session.closed.is_set() or session.selected != run.node
+                or session.serial is not run.start_port or type(args.get("id")) is not int
+                or any(args.get(k) != pending[k] for k in ("id","run_id","uid","stage","token"))
+                or ("attempt" in args and args["attempt"] != pending["attempt"])):
+            raise ValueError("This action does not match the current servo and pending stage attempt.")
+        action = args.get("action")
+        if action not in ("continue", "repeat") or not pending["can_"+action]:
+            raise ValueError("The requested action is unavailable for this stage result.")
+        # Consume the token under the same lock as snapshots and conflicting requests.
+        # Only the worker does serial readback and proceeds with the next motion.
+        run.step_action = action
+        run.view.pop("waiting_step")
+        return dict(accepted=True, action=action, stage=pending["stage"], attempt=pending["attempt"],
+                    run_id=run.id, uid=run.uid)
+
+
+def wait(run, key, number, failure, repeat, boundary):
+    message = failure or run.guide.steps[key]["detail"]
+    request = dict(id=run.node, uid=run.uid, run_id=run.id, stage=key, attempt=number,
+                   token=secrets.token_hex(16), can_continue=not bool(failure), can_repeat=repeat,
+                   message=message)
+    if failure and not repeat:
+        raise RangeRejected(failure)
+    with run.session.lock:
+        run.check()
+        run.step_action = None
+        run.view.update(waiting_step=request, message=message, metrics=run.metrics.copy())
+    try:
+        while True:
+            run.check()
+            with run.session.lock:
+                action = run.step_action
+            if action:
+                if read_boundary(run) != boundary:
+                    raise ValueError("Manual checkpoint profile changed while waiting.")
+                return action
+            run.stop.wait(.1)
+    finally:
+        with run.session.lock:
+            run.view.pop("waiting_step", None)
+            run.step_action = None
+
+
+def _artifacts(directory):
+    shared = {"samples.csv","wizard-progress.json","manual-steps.json","result.json"}
+    return {p.name: p for p in directory.iterdir() if p.is_file() and p.name not in shared}
+
+
+def _state(run):
+    # These are stage outputs/inputs held by the worker in addition to its metrics.
+    names = ("metrics","drive_model","drive_periods","drive_total","cap","lo","center","hi",
+             "radius","amplitude","ready_profile_tx","comparison_stage","candidate",
+             "staged_payload","expected_profile","load_clock")
+    return {name: copy.deepcopy(getattr(run, name)) for name in names if hasattr(run,name)}, names
+
+
+class Attempt:
+    """Keep superseded raw samples and artifacts separate from the final fit and replay."""
+    def __init__(self, run, key, number, baseline_dir):
+        self.run = run
+        self.key = key
+        self.number = number
+        self.record = run.directory/"attempts"/key/str(number)
+        self.record.mkdir(parents=True, exist_ok=False)
+        self.base = {k:run.active[k] for k in ("uid","generation","crc32","payload_hex")} if hasattr(run,"active") else None
+        self.saved_state, self.names = _state(run)
+        self.offset = self.sample_offset()
+        self.backup = Path(baseline_dir)
+        for name,path in _artifacts(run.directory).items():
+            shutil.copy2(path, self.backup/name)
+
+    def sample_offset(self):
+        if self.run.stream is None:
+            return 0
+        self.run.stream.flush()
+        return self.run.stream.tell()
+
+    def save(self, result, reason, readback=None):
+        from calibration_workflow import _save
+        end = self.sample_offset()
+        entry = dict(uid=self.run.uid, run_id=self.run.id, stage=self.key, attempt=self.number,
+                     base=self.base or readback, readback=readback, result=result, reason=reason,
+                     sample_bytes=[self.offset,end])
+        self.changed = []
+        for name,path in _artifacts(self.run.directory).items():
+            old = self.backup/name
+            if old.exists() and filecmp.cmp(path,old,shallow=False):
+                continue
+            shutil.copy2(path,self.record/name)
+            self.changed.append((path,old))
+        entry["artifacts"]=[path.name for path,_ in self.changed]
+        _save(self.record/"status.json",entry)
+        with self.run.session.lock:
+            rows=self.run.view.setdefault("stage_attempts",{}).setdefault(self.key,[])
+            short=dict(attempt=self.number,result=result,reason=reason,archive=f"attempts/{self.key}/{self.number}")
+            if len(rows)<self.number:
+                rows.append(short)
+            else:
+                rows[-1]=short
+        return entry
+
+    def rewind(self, entry):
+        from calibration_workflow import _save
+        run = self.run
+        _save(self.record/"metrics.json",run.metrics)
+        if run.stream is not None:
+            path = run.directory/"samples.csv"
+            with path.open("rb") as src, (self.record/"samples.csv").open("xb") as dest:
+                dest.write(src.readline())
+                src.seek(self.offset)
+                shutil.copyfileobj(src,dest)
+        files = _artifacts(run.directory)
+        entry.update(superseded=True, raw="samples.csv" if run.stream is not None else None)
+        _save(self.record/"status.json",entry)
+        if run.stream is not None:
+            run.stream.seek(self.offset)
+            run.stream.truncate()
+        for path,old in self.changed:
+            if old.exists():
+                shutil.copy2(old,path)
+            else:
+                path.unlink()
+        for old in self.backup.iterdir():
+            if old.name not in files:
+                shutil.copy2(old,run.directory/old.name)
+        with run.session.lock:
+            for name in self.names:
+                if name in self.saved_state:
+                    setattr(run,name,self.saved_state[name])
+                elif hasattr(run,name):
+                    delattr(run,name)
+            run.view["metrics"]=run.metrics.copy()
+
+
+def perform(run, key, operation, finish):
+    """Run one graph node. Only the final attempt's return value and data flow downstream."""
+    number = 0
+    while True:
+        number += 1
+        run.gui_stage(key)
+        run.check()
+        with tempfile.TemporaryDirectory(prefix="sts-calibration-inputs-") as before:
+            attempt = Attempt(run,key,number,before)
+            try:
+                result = operation()
+                failure = finish()
+            except RangeRejected as exc:
+                result, failure = None, str(exc)
+            except Exception as exc:
+                attempt.save("interrupted",str(exc))
+                raise
+            try:
+                boundary = read_boundary(run)
+            except (ValueError, OSError) as exc:
+                attempt.save("interrupted",str(exc))
+                raise
+            if failure:
+                run.guide.steps[key].update(state="rejected",detail=failure,fraction=1.)
+            entry = attempt.save("rejected" if failure else "completed", failure or run.guide.steps[key]["detail"], boundary)
+            run.save_wizard_progress()
+            if key == "verify":
+                if failure:
+                    raise RangeRejected(failure)
+                return result
+            repeat = key != "preflight" and attempt.base == boundary
+            if "resume_drive_run" in run.args and key in ("range","drive"):
+                repeat = False
+            if wait(run,key,number,failure,repeat,boundary) == "continue":
+                return result
+            attempt.rewind(entry)

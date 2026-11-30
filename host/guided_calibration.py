@@ -16,24 +16,158 @@ STAGES = {
               "Confirm sample rates and stable dynamics. Beat the directional speed baseline in all three held-out duty bands."),
     "controller": ("Gains", "Qualify gains and compare controllers", 25,
                    "Require stable sampled poles. Trial changed settings on matched returns and verify the selected profile."),
-    "rotor": ("Rotor map", "Measure rotor torque and friction", 82,
+    # At an arc of 48 counts: 32 released legs at 6/8/10/6 counts per second,
+    # plus settling, profile readback and matched trials for a qualified map.
+    "rotor": ("Rotor map", "Measure rotor torque and friction", 280,
               "Improve held-out effort error in both directions in every fold. Compare a qualifying map on physical returns."),
-    "output_map": ("Output map", "Qualify the AS5600 correction", 383,
+    # Four slow traversals and their positioning, followed by sixteen matched
+    # pairs across four targets. Actual time depends on the initial position.
+    "output_map": ("Output map", "Qualify the AS5600 correction", 630,
                    "Improve centered RMS both ways, then check for repeatable local regression at four targets."),
+    "fixed_output": ("Fixed output", "Measure clamped shaft travel", 25,
+                     "Record three opposing pulse pairs per tested drive level with at most two output counts of travel from the clamped position."),
     "returns": ("Returns", "Measure bidirectional returns", 20,
                 "Record three settled return pairs using encoder feedback. Mechanical accuracy requires an external reference."),
     "verify": ("Readback", "Verify the stored profile", 2,
                "Read back the selected profile and generation with torque released, settings locked and no alarm."),
 }
 
+TEST_PLANS = {
+    "preflight": (), "verify": (), "encoders": ("encoders",),
+    "output_filter": ("encoders","output_filter"), "range": ("range",),
+    "drive": ("range","drive"), "controller": ("range","drive","controller"),
+    "rotor": ("rotor",), "returns": ("returns",), "fixed_output": ("fixed_output",),
+}
+
+# A clamped shaft uses an incompatible fixture and its own pulse test.
+SEQUENCE = tuple(key for key in STAGES if key != "fixed_output")
+
+TEST_HELP = {
+    "preflight": ("Checks which servo is connected and how far it may turn.",
+                  "The test must use the right servo and stay inside its travel limits.",
+                  "Studio reads the ID, saved settings and alarms. It checks that the motor is released before any test movement."),
+    "encoders": ("Checks the sensors on the motor and output shaft.",
+                 "Both sensors need to see small movements in the correct direction.",
+                 "Studio records both shafts at rest, moves a short distance each way and checks the readings."),
+    "output_filter": ("Checks whether the output sensor gives a steadier reading at rest.",
+                      "A quieter reading is useful only if small real movements still show up.",
+                      "Studio compares the current setting with a one-count filter setting at rest and during small reversals."),
+    "range": ("Finds the lowest motor drive that starts reliable movement in each direction.",
+              "The motor model needs recordings where the shaft keeps turning.",
+              "Studio applies short pulses from rest in both directions and measures the movement with the motor encoder."),
+    "drive": ("Measures how the motor accelerates at different drive levels.",
+              "This gives the controller a measured basis for choosing its gains.",
+              "Studio pulses the free shaft both ways. It builds a model from one pass and predicts the speed in a separate pass."),
+    "controller": ("Compares the current controller settings with a proposed set.",
+                   "The motor should follow the target closely with reasonable drive effort.",
+                   "The servo repeats the same small moves with both settings. Studio compares tracking, settling and PWM before saving a change."),
+    "rotor": ("Checks whether the motor needs more drive at some angles than at others.",
+              "A good correction can make slow turns smoother in both directions.",
+              "The free shaft moves back and forth. Studio groups the drive readings by motor angle and checks the proposed map on separate recordings."),
+    "compare": ("Compares a proposed setting with the setting already in the servo.",
+                "A useful change must hold up when the servo actually moves.",
+                "Studio switches between the two settings and repeats the same movements. It compares both approach directions."),
+    "output_map": ("Checks how the output angle lines up with the geared motor angle over a turn.",
+                   "A correction can reduce errors that recur at the same output angles.",
+                   "The servo turns both ways, then checks the map on other passes and at several targets. The load option prompts you when to change the load."),
+    "fixed_output": ("Measures how far the motor can turn while the output is clamped.",
+                     "This shows how much motion can come from gear play and flex under a small load.",
+                     "With the output fixed in both directions, the servo applies brief, low drive pulses and records both encoders."),
+    "returns": ("Measures the difference between two stops at the same target.",
+                "The output can settle at a different angle when the approach direction changes.",
+                "The shaft approaches from each side three times. Studio reads the output after it settles and reports the difference in degrees."),
+    "verify": ("Checks which calibration the servo has stored.",
+               "This confirms which settings you will use after calibration.",
+               "Studio reads the saved profile, torque and alarm flags from the selected servo. This check does not move the shaft."),
+}
+
+
+OPERATOR = {
+    "preflight": "Secure the housing. Support any attached load before starting a wizard that releases torque.",
+    "encoders": "Remove the lever and load. Leave the shaft free and keep your hands clear during the short moves.",
+    "output_filter": "Leave the shaft free. Do not press or guide it while Studio measures small reversals.",
+    "range": "Remove the lever and load. Keep the shaft clear as the motor starts briefly in both directions.",
+    "drive": "Keep the bare shaft free throughout both passes. Let the motor start and stop on its own.",
+    "controller": "Leave the same bare shaft and load conditions in place for both settings. Keep hands clear.",
+    "rotor": "Remove the lever, clamps and load. Keep hands clear until the back-and-forth movements finish.",
+    "compare": "Keep the same fixture and load throughout the comparison. Let each move finish without touching the shaft.",
+    "output_map": "For a bare test, remove the lever and clear the full turn. For a preload test, support the fixture and change the load only when prompted.",
+    "fixed_output": "Secure the housing and clamp the output in both directions. Remove your hands before the low-drive pulses.",
+    "returns": "Keep the setup the same on every approach. Do not push the shaft or use a caliper during automatic moves.",
+    "verify": "No movement is required. Leave the servo connected until the readback finishes.",
+}
+
+
+def description(key):
+    if key not in TEST_HELP:
+        return {}
+    return dict(zip(("what","why","how"),TEST_HELP[key]),operator=OPERATOR[key])
+
+
+def stage_failure(key, metrics):
+    """An unsuccessful prerequisite stops the next measurement; final readback is always allowed."""
+    if key=="encoders":
+        data=metrics.get("encoder_health",{})
+        from encoder_health import incompatible_gear_ratio
+        geometry=incompatible_gear_ratio(data.get("moves",[]))
+        if geometry:
+            return geometry
+        if data.get("state") not in ("ok","warning"):
+            return data.get("reason") or "The encoders did not qualify for motion."
+    if key=="range":
+        data=metrics.get("drive_range",{})
+        if data.get("state")!="qualified" or not data.get("working_pwm"):
+            return data.get("reason") or "No repeatable motor drive interval was found."
+    if key=="drive":
+        data=metrics.get("motor_model",{})
+        if data.get("qualified_for_control") is not True or data.get("status")=="rejected":
+            return data.get("reason") or "The motor model failed independent validation."
+    if key=="rotor":
+        if metrics.get("rotor_prerequisite"):
+            return metrics["rotor_prerequisite"]
+        coverage=metrics.get("rotor_coverage",{})
+        if coverage.get("passed") is not True:
+            return coverage.get("reason") or "Rotor phase coverage has not been verified."
+        if metrics.get("rotor_fit_error"):
+            return metrics["rotor_fit_error"]
+    if key=="output_map":
+        data=metrics.get("output_correction",{})
+        if data.get("state") not in ("retained","candidate","verified","applied"):
+            return data.get("reason") or "The output map could not be assessed."
+    return None
+
 
 def validate_request(args, uid):
     if args.get("ready") is not True:
-        raise ValueError("Confirm the unloaded, freely moving shaft before starting")
+        raise ValueError("Confirm the fixture preparation for the selected test before starting")
     if args.get("uid") != uid or not uid:
         raise ValueError("The prepared servo identity changed. Open calibration again")
-    if set(args) - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","load_mass_g","pulley_radius_mm","release_supported"}:
+    selected = args.get("test_stage", args.get("start_stage"))
+    fixture_fields = {"fixture","radius_counts","supported_load"} if selected=="returns" else set()
+    if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode"}:
         raise ValueError("Guided calibration selects its own fixture, stages and travel")
+    if "start_stage" in args:
+        first = args["start_stage"]
+        if first not in SEQUENCE or "test_stage" in args or args.get("output_only") or args.get("loaded_output"):
+            raise ValueError("Select one starting stage for the free-shaft sequence or run a separate fixture test.")
+        if first=="output_map" and args.get("full_turn_output") is not True:
+            raise ValueError("Confirm full-turn clearance before starting at Output map.")
+        if first in ("returns","verify") and args.get("full_turn_output"):
+            raise ValueError("Full-turn mapping is outside the selected sequence.")
+        if first in ("rotor","output_map","returns","verify") and args.get("resume_drive_run"):
+            raise ValueError("A motor recording is only used for a sequence that includes motor identification.")
+    if selected=="returns":
+        fixture=args.get("fixture","bare")
+        if fixture not in ("bare","mounted") or (fixture=="bare" and "supported_load" in args):
+            raise ValueError("Select a free shaft or a supported mounted joint for returns.")
+        if fixture=="mounted" and (args.get("supported_load") is not True or "radius_counts" not in args):
+            raise ValueError("Confirm support for the mounted load and select its travel radius.")
+    if args.get("step_mode","automatic") not in ("automatic","manual"):
+        raise ValueError("Choose automatic or step-by-step operation.")
+    if "test_stage" in args and (not isinstance(args["test_stage"],str) or args["test_stage"] not in TEST_PLANS or args.get("full_turn_output") or
+            args.get("output_only") or args.get("loaded_output") or
+            (args.get("resume_drive_run") and args["test_stage"] not in ("drive","controller"))):
+        raise ValueError("Choose an available individual calibration test and its applicable prerequisites.")
     if type(args.get("loaded_output",False)) is not bool:
         raise ValueError("Select a supported output calibration fixture.")
     if args.get("loaded_output"):
@@ -72,19 +206,29 @@ def working_arc(position, minimum, maximum):
     return center, radius
 
 
-def planned_steps(full_turn_output=False,output_only=False):
-    order=(("preflight","output_map","verify") if output_only else
-           [key for key in STAGES if key!="output_map" or full_turn_output])
-    return {key:dict(id=key,short=STAGES[key][0],label=STAGES[key][1],criterion=STAGES[key][3],
+def planned_steps(full_turn_output=False,output_only=False,test_stage=None,start_stage=None):
+    if test_stage is not None:
+        order=("preflight",*TEST_PLANS[test_stage],"verify")
+    elif output_only:
+        order=("preflight","output_map","verify")
+    else:
+        sequence=[key for key in SEQUENCE if key!="output_map" or full_turn_output]
+        # Include the measurements the selected stage consumes in this physical run.
+        first=start_stage or "preflight"
+        required={"output_filter":"encoders","drive":"range","controller":"range"}.get(first,first)
+        order=dict.fromkeys(["preflight",*sequence[sequence.index(required):]])
+    return {key:dict(id=key,short=STAGES[key][0],label=STAGES[key][1],criterion=STAGES[key][3],**description(key),
                      state="pending",detail="",fraction=0.) for key in order}
 
 
 class Guide:
-    def __init__(self, max_minutes, full_turn_output=False,output_only=False):
+    def __init__(self, max_minutes, full_turn_output=False,output_only=False,test_stage=None,start_stage=None):
         self.started = time.monotonic()
         self.max_minutes = max_minutes
         self.deadline = self.started + max_minutes * 60 if max_minutes else None
-        self.steps = planned_steps(full_turn_output,output_only)
+        self.test_stage=test_stage
+        self.start_stage=start_stage
+        self.steps = planned_steps(full_turn_output,output_only,test_stage,start_stage)
         self.plan = list(self.steps)
         self.index = 0
         self.fraction = 0.0
@@ -117,7 +261,7 @@ class Guide:
         elif key == "output_filter":
             result = metrics["as5600"]
             detail = result["reason"]
-            if result["state"] in ("skipped","retained","inconclusive"):
+            if result["state"] in ("skipped","retained","inconclusive","verified"):
                 state = result["state"]
             elif result["state"] == "qualified":
                 state = "candidate"
@@ -150,6 +294,10 @@ class Guide:
             fit=metrics["output_correction"]
             state=fit["state"] if fit["state"] in ("skipped","retained","inconclusive","candidate") else "completed"
             detail=metrics.get("profile_decision",fit["reason"])
+        elif key == "fixed_output":
+            levels=metrics["fixed_output"]["levels"]
+            pairs=sum(len(level["pairs_motor_counts"]) for level in levels)
+            detail=f"Recorded {pairs} opposing pulse pairs at {len(levels)} drive levels with the output clamped."
         elif key == "returns":
             returns=metrics["returns"]
             detail=f"Worst settled encoder gap: {returns['worst_gap_deg']:.4f}°."
@@ -170,11 +318,12 @@ class Guide:
 
     def close(self, state, message):
         self.ended = time.monotonic()
+        stopped_at = self.steps[self.plan[self.index]]
         for step in self.steps.values():
             if step["state"] == "running":
                 step.update(state=state, detail=message,retry=False)
             elif step["state"] == "pending":
-                step.update(state="not_run",detail="The run ended before this stage.")
+                step.update(state="not_run",detail=f"Stopped at {stopped_at['short']}. {message}")
 
     def snapshot(self):
         now = self.ended or time.monotonic()
@@ -185,7 +334,7 @@ class Guide:
         # Use measured stage speed once enough of the current stage has run.
         duration = (now - self.stage_start) / self.fraction if self.fraction >= .15 else nominal
         remaining = duration * (1 - self.fraction) + sum(self.durations[self.index+1:])
-        return dict(guided=True, max_minutes=self.max_minutes, elapsed_s=round(elapsed),
+        return dict(guided=True, test_stage=self.test_stage, start_stage=self.start_stage, max_minutes=self.max_minutes, elapsed_s=round(elapsed),
                     current_stage=self.plan[self.index],stage_progress=self.fraction,
                     remaining_s=0 if self.ended else round(remaining), progress=done / total,
                     steps=[dict(step) for step in self.steps.values()])

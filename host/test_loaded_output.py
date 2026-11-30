@@ -1,5 +1,6 @@
 import json
 import math
+import struct
 import threading
 import time
 import unittest
@@ -28,9 +29,22 @@ def make_run(folder):
     session=SimpleNamespace(lock=threading.RLock(),selected=1,serial=port)
     run=SimpleNamespace(session=session,start_port=port,guide=SimpleNamespace(stage_start=time.monotonic()),fixture="constant_torque",node=1,uid=UID,
                         id="a"*32,active=dict(generation=2,payload_hex=extended().hex()),check=Mock(),progress=Mock(),
-                        tx=None,stream=None,view={},args=args(),directory=Path(folder),metrics={},lo=800,hi=864,center=832)
+                        tx=None,stream=None,view={},args=args(),directory=Path(folder),metrics={},lo=800,hi=864,center=832,
+                        cap=120,output_zero=85)
     session.calibration_run=run
     return run
+
+
+def loaded_banks(profile):
+    dual=bytearray(40)
+    dual[:4],dual[4:9],dual[36]=b"DF\1\0",profile[1:6],profile[6]
+    native=bytearray(17)
+    struct.pack_into("<H",native,0,500)
+    struct.pack_into("<H",native,12,100)
+    struct.pack_into("<H",native,15,85)
+    return {0xa7:bytearray(struct.pack("<4sIII",b"PX\1\0",zlib.crc32(profile),0,2)),
+            0xa0:dual,0xa8:bytearray(b"MP\1\0"+bytes([profile[7]])+bytes(19)),
+            16:native,48:bytearray(struct.pack("<H",500))}
 
 
 class LoadedOutputTests(unittest.TestCase):
@@ -168,7 +182,8 @@ class LoadedOutputTests(unittest.TestCase):
             run.metrics["loaded_output"]=dict(nominal_torque_nm=.04)
             profile=extended()
             guard=Mock()
-            guard.read.return_value=b"MP\1\0"+bytes([profile[7]])+bytes(19)
+            banks=loaded_banks(profile)
+            guard.read.side_effect=lambda address,size:banks[address]
             def move(goal,speed,label,**opts):
                 self.assertLessEqual(run.hi-run.lo,256)
                 self.assertLessEqual(run.lo,goal)
@@ -177,14 +192,42 @@ class LoadedOutputTests(unittest.TestCase):
             guard.move.side_effect=move
             with patch.object(loaded,"released",return_value=run.center),patch.object(loaded,"LoadedOutputSweep",
                     return_value=nullcontext(guard)),patch.object(loaded.profiles,"preview_candidate",
-                    return_value=dict(crc32=zlib.crc32(profile))) as preview:
+                    return_value=dict(crc32=zlib.crc32(profile),generation=2)) as preview:
                 train,holdout=loaded._collect(run,-1,Mock(),Mock(),profile)
                 self.assertGreater(len(train),16)
                 self.assertEqual({r["repeat"] for r in train},{0})
                 self.assertEqual({r["repeat"] for r in holdout},{1})
                 self.assertEqual({r["nominal_torque_nm"] for r in train+holdout},{-.04})
                 self.assertEqual(preview.call_count,guard.move.call_count)
+                self.assertEqual(run.metrics["loaded_output"]["verified_leases"],guard.move.call_count)
                 self.assertEqual((run.lo,run.hi),(800,864))
+
+    def test_actual_profile_and_limits_are_verified_before_every_loaded_move(self):
+        # A volatile map/gain override leaves the profile CRC unchanged. A
+        # changed register after a released lease must block the next MOVE.
+        for staged in (False,True):
+            for address,offset in ((0xa7,4),(0xa7,12),(0xa0,5),(0xa0,8),(0xa0,36),
+                                   (0xa8,4),(16,0),(16,12),(16,15),(48,0)):
+                with self.subTest(staged=staged,address=address,offset=offset),TemporaryDirectory() as tmp:
+                    run=make_run(tmp)
+                    run.tx=19 if staged else None
+                    run.metrics["loaded_output"]=dict(nominal_torque_nm=.04)
+                    profile=extended()
+                    banks=loaded_banks(profile)
+                    guard=Mock()
+                    guard.read.side_effect=lambda a,n:banks[a]
+                    def first_move(*args,**kwargs):
+                        banks[address][offset]^=1
+                        return []
+                    guard.move.side_effect=first_move
+                    with patch.object(loaded,"released",return_value=run.center),patch.object(
+                            loaded,"LoadedOutputSweep",return_value=nullcontext(guard)),patch.object(
+                            loaded.profiles,"preview_candidate",return_value=dict(crc32=zlib.crc32(profile),generation=2)):
+                        with self.assertRaisesRegex(ValueError,"measurement|loaded-sweep"):
+                            loaded._collect(run,1,Mock(),Mock(),profile)
+                    self.assertEqual(guard.move.call_count,1)
+                    self.assertEqual(run.metrics["loaded_output"]["verified_leases"],1)
+                    self.assertEqual((run.lo,run.hi),(800,864))
 
     def test_archive_exposes_all_four_held_out_phase_curves_and_load_separation(self):
         from calibration_archive import list_runs,read_run

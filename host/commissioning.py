@@ -3,7 +3,9 @@ import math
 
 import as5600_trial
 import calibration_models
+import measurement_profile
 import profile_transactions as profiles
+from drive_range import RangeRejected
 from wizard_evidence import comparison_rows, tracking_plot
 from calibration.controller import GAIN_NAMES
 
@@ -19,7 +21,7 @@ def checkpoint(run, name, candidate):
     run.metrics.pop("comparison", None)
     run.compare_candidate(candidate)
     accepted = run.candidate is not None
-    run.finish()
+    run.finish(checkpoint=True)
     saved = run.session.profile
     if not accepted and saved["payload_hex"] != original["payload_hex"]:
         raise ValueError("Unaccepted calibration changed the active profile.")
@@ -44,46 +46,80 @@ def checkpoint(run, name, candidate):
 
 
 def calibrated_sequence(run):
+    run.perform("controller",lambda:qualify_controller(run))
+    run.perform("rotor",lambda:qualify_rotor(run))
+    if run.args.get("full_turn_output"):
+        run.perform("output_map",lambda:qualify_output(run))
+
+
+def require_dual_support(run):
+    """Use the capabilities read from the addressed servo during preflight."""
+    if run.active.get("max_profile_schema",1)<2 or not run.active.get("precision_mask",0)&1:
+        raise ValueError("The installed firmware cannot preview motor-position control. Install the STS-Studio firmware for the fitted motor and output encoders, then start calibration from Preflight.")
+
+
+def qualify_controller(run):
     from calibration_workflow import _save
 
     # The sensor trial has its own physical reversals. Settle its decision before
     # controller comparisons so that both matched profiles use the same sensor setup.
     if as5600_trial.qualified(run):
-        run.finish()
+        run.finish(checkpoint=True)
         run.active = run.session.profile
         run.candidate = None
         _save(run.directory / "sensor-profile.json", run.active)
     original = bytes.fromhex(run.active["payload_hex"])
-    drive = calibration_models.drive_candidate(run, run.drive_model, original)
-    tuning = run.tune_candidate(drive)
-    if drive != original and not tuning.get("worst_discrete_pole", math.inf) < 1:
+    first_dual=not original[1]
+    starting=original
+    if first_dual:
+        require_dual_support(run)
+        health=run.metrics.get("encoder_health",{})
+        moves=health.get("moves",run.metrics.get("prerequisite_source",{}).get("encoder_moves",[]))
+        directions={m.get("direction") for m in moves if type(m.get("ratio")) in (int,float)
+                    and .60*345 <= m["ratio"] <= 1.40*345}
+        if run.fixture!="bare" or directions!={-1,1}:
+            raise RangeRejected("The first motor-position trial needs both encoder reversals to confirm the 345:1 gearing. Start calibration from Preflight with the bare shaft free.")
+        starting=measurement_profile.first_dual_profile(original)
+    drive = calibration_models.drive_candidate(run, run.drive_model, starting)
+    measured_drive=run.metrics.get("drive_compensation",{}).get("state")=="candidate"
+    tuning = run.tune_candidate(measurement_profile.upstream(drive,controller=True,identified_drive=measured_drive))
+    if measured_drive and not tuning.get("worst_discrete_pole", math.inf) < 1:
         run.metrics["drive_compensation"].update(state="retained",
             reason="The drive correction failed closed-loop model qualification.")
-        drive = original
-        tuning = run.tune_candidate(original)
+        drive = starting
+        measured_drive=False
+        tuning = run.tune_candidate(measurement_profile.upstream(starting,controller=True))
+    if first_dual:
+        tuning.update(baseline_mode="Native",trial_mode="Dual feedback with motor position")
+        if tuning["state"]!="proposed" and tuning.get("worst_discrete_pole",math.inf)<1:
+            # The model can select the seed gains. Enabling the loop still needs ABBA.
+            tuning.update(state="proposed",candidate_gains=dict(zip(GAIN_NAMES,drive[2:5])),
+                          reason="Compare Native and Dual feedback on matched physical returns.")
     run.metrics["controller_tuning"] = tuning
     _save(run.directory / "controller-tuning.json", tuning)
     if not tuning.get("worst_discrete_pole", math.inf) < 1:
-        raise ValueError("Controller qualification stopped before rotor calibration. " + tuning["reason"])
+        raise RangeRejected("Controller qualification stopped before rotor calibration. " + tuning["reason"])
     controller = bytearray(drive)
     if tuning["state"] == "proposed":
         controller[2:5] = bytes(tuning["candidate_gains"][k] for k in GAIN_NAMES)
     if bytes(controller) != original and not checkpoint(run, "controller", bytes(controller)):
-        baseline = run.tune_candidate(original) if drive != original else tuning
+        if first_dual:
+            raise RangeRejected("Native control was retained after the matched returns. Rotor calibration needs a verified motor-position controller. "+run.metrics["commissioning"]["controller"]["reason"])
+        baseline = run.tune_candidate(measurement_profile.upstream(original,controller=True)) if measured_drive else tuning
         if not baseline.get("baseline_worst_discrete_pole", math.inf) < 1:
             raise ValueError("Controller comparison stopped before rotor calibration. " +
                              run.metrics["commissioning"]["controller"]["reason"])
-        run.metrics["commissioning"]["controller"]["using_baseline"] = True
+        run.metrics["commissioning"]["controller"].update(using_baseline=True,
+            baseline_worst_discrete_pole=baseline["baseline_worst_discrete_pole"])
 
-    # Acquisition now physically runs with the controller read back from the servo.
-    run.gui_stage("rotor")
+
+def qualify_rotor(run):
+    # Acquisition physically uses the controller most recently read back.
     current = bytes.fromhex(run.active["payload_hex"])
     rotor = run.rotor_candidate(current)
     if rotor != current:
         checkpoint(run, "rotor", rotor)
-    if run.args.get("full_turn_output"):
-        run.gui_stage("output_map")
-        current = bytes.fromhex(run.active["payload_hex"])
-        output = calibration_models.output_candidate(run, current)
-        if output != current:
-            checkpoint(run, "output", output)
+
+
+def qualify_output(run):
+    run.output_only(commissioning=True)

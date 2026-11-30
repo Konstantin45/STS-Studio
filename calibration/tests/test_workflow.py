@@ -23,6 +23,7 @@ class Servo:
         self.node=3
         self.position=self.goal=1000.
         self.torque=self.state=self.seq=self.token=self.reason=0
+        self.stop_tick=0
         self.speed=32
         self.raw0=1084
         self.origin=1000
@@ -32,13 +33,14 @@ class Servo:
         self.seconds+=.0005
         return self.seconds
 
-    def write(self, port, node, addr, data):
+    def write(self, port, node, addr, data, *, guard_readback):
+        assert guard_readback
         assert port is self and node==self.node and addr==0xa5
         op,token=struct.unpack_from("<BI",data)
         self.log.append(op)
         if op==1:
             self.token=token
-            self.state,self.seq=1,0
+            self.state,self.seq,self.reason=1,0,0
             uid,lo,hi,cap=struct.unpack_from("<12sHHB",data,5)
             assert uid.hex()==self.uid and lo<=self.position<=hi and cap<=120
             self.origin=round(self.position)
@@ -46,7 +48,8 @@ class Servo:
         else:
             assert self.token==token
             if op==5:
-                self.state,self.torque=4,0
+                self.state,self.torque,self.reason=4,0,1
+                self.stop_tick=round(self.seconds*6e6)&0xffffffff
             else:
                 seq=struct.unpack_from("<H",data,5)[0]
                 assert seq==self.seq+1
@@ -70,29 +73,63 @@ class Servo:
             return bytes([int(addr==55)])
         if addr==0:
             buf=bytearray(71)
-            for address,value in ((11,4095),(16,120),(48,120),(56,round(self.position))):
+            for address,value in ((11,4095),(16,120),(31,84),(48,120),(56,round(self.position))):
                 struct.pack_into("<H",buf,address,value)
             buf[18],buf[55]=12,1
             return bytes(buf)
         if addr==0xa5:
             return struct.pack("<3sBIHBBIIHHIHH",b"SM\x01",0,self.token,self.seq,self.state,self.reason,
-                               now,now+1500000,self.origin,self.raw0,now,968,1032)
+                               now,now+1500000,self.origin,self.raw0,self.stop_tick,968,1032)
         assert addr==0xa1 and length==70
         raw=round(self.position+84)%4096
         rotor=round(self.position*4*345)
         return b"DS\2\0"+struct.pack("<14IIIh",6000000,now,now,0,now,3000,now,0,now,6000,
-                                      rotor,raw*65536+rotor%16384,0,0,now,0,0)
+                                      rotor,raw*65536+rotor%16384,0,0,self.stop_tick,0,0)
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_calibration_capabilities_follow_the_requested_stages_and_selected_address(self):
+        for node,uid,caps,maps in ((17,'12'*12,18,False),(45,'ab'*12,50,True)):
+            dev=dict(id=node,uid=uid,timed=2,clock=6_000_000,caps=caps,board=1,motor=1,output=2,
+                     output_correction=maps,as5600_diagnostics=maps)
+            s=SimpleNamespace(selected=node,serial=object(),devices={node:dev},scanning=[],lock=threading.RLock())
+            for options,required in ((dict(test_stage='returns'),False),(dict(test_stage='preflight'),False),
+                    (dict(test_stage='fixed_output'),False),(dict(test_stage='encoders'),True),
+                    (dict(test_stage='range'),True),(dict(test_stage='drive'),True),(dict(full_turn_output=True),True)):
+                request=dict(guided=True,id=node,uid=uid,ready=True,request_id=str(options),**options)
+                with self.subTest(node=node,options=options),patch.object(threading.Thread,'start') as launch:
+                    if required and not caps & 32:
+                        with self.assertRaisesRegex(ValueError,'temporary profile trials'):workflow.execute(s,'calibrate',request)
+                        launch.assert_not_called()
+                    else:
+                        result=workflow.execute(s,'calibrate',request)
+                        self.assertEqual((result['id'],result['uid']),(node,uid))
+                        launch.assert_called_once()
+        dev.update(output_correction=False,as5600_diagnostics=False)
+        for options,error in ((dict(full_turn_output=True),'output map'),(dict(test_stage='output_filter'),'hysteresis')):
+            with self.subTest(options=options),patch.object(threading.Thread,'start') as launch:
+                with self.assertRaisesRegex(ValueError,error):
+                    workflow.execute(s,'calibrate',dict(guided=True,id=node,uid=uid,ready=True,request_id='missing',**options))
+                launch.assert_not_called()
+        with patch.object(threading.Thread,'start') as launch:
+            workflow.execute(s,'calibrate',dict(guided=True,id=node,uid=uid,ready=True,request_id='no-maps'))
+            launch.assert_called_once()
+        for clock in (None,12_000_000):
+            dev['clock']=clock
+            with self.subTest(clock=clock),patch.object(threading.Thread,'start') as launch:
+                with self.assertRaisesRegex(ValueError,'6 MHz'):
+                    workflow.execute(s,'calibrate',dict(id=node,stage='returns',request_id='clock'))
+                launch.assert_not_called()
+
     def test_endpoint_comparison_only_uses_well_sampled_settled_window(self):
         run=MagicMock()
         run.center=1000
         run.amplitude=12
         run.active={"payload_hex":bytes(272).hex()}
-        run.expected_profile=run.staged_payload=None
+        run.output_zero=85
+        run.expected_profile=run.staged_payload=run.measurement_setup=None
         def trajectory(times):
-            return [dict(tick=t*6000,output_tick=t*6000,native=1000,applied_pwm=5) for t in times]
+            return [dict(tick=t*6000,output_tick=t*6000,native=1001,output_raw=1085,applied_pwm=5) for t in times]
         leg=trajectory([0,75,*range(100,410,10)])
         run.sweep.return_value=[leg]*4
         with self.assertRaises(workflow.ReturnSampleGap):
@@ -106,7 +143,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_guided_requires_confirmation_identity_and_a_valid_budget_before_start(self):
         servo=Servo()
-        dev=dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2)
+        dev=dict(uid=servo.uid,timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2)
         session=SimpleNamespace(selected=3,serial=servo,scanning=False,devices={3:dev})
         valid=dict(id=3,uid=servo.uid,request_id="guide",guided=True,ready=True)
         with patch.object(threading.Thread,"start") as start, patch("device.send_write") as write:
@@ -134,39 +171,43 @@ class WorkflowTests(unittest.TestCase):
         held=[True]
         profile=dict(uid=servo.uid,generation=11,payload_hex=(bytes([1,1,6,24,5,12,100])+bytes(257)).hex())
         session=SimpleNamespace(lock=threading.RLock(),serial=servo,selected=3,scanning=False,closed=threading.Event(),
-            devices={3:dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2)},trace=Trace(2048))
+            devices={3:dict(uid=servo.uid,timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2)},trace=Trace(2048))
         def read(port,node,address,length):
             raw=servo.read(port,node,address,length)
             if address==0 and held[0]:
                 raw=bytearray(raw)
                 raw[40]=1
             return bytes(raw)
-        def write(port,node,address,data):
+        def write(port,node,address,data,*,guard_readback=False):
             if address==40:
                 self.assertEqual(data,b"\0")
                 held[0]=False
             else:
                 self.assertFalse(held[0])
-                servo.write(port,node,address,data)
-        def drive(run):
+                servo.write(port,node,address,data,guard_readback=guard_readback)
+        def measured_range(run):
             run.metrics["drive_range"]=dict(state="qualified",working_pwm=[35,60])
-            run.gui_stage("drive")
+            return [35,60],set(),None
+        def model(run,*args):
             run.metrics["motor_model"]=dict(status="fitted",qualified_for_control=True,improved=20,levels=30)
-        def rotor(run):
+        def controller(run):
             run.metrics["controller_tuning"]=dict(state="retained",reason="Active controller qualified.")
-            run.gui_stage("rotor")
+        def rotor(run):
+            run.metrics["rotor_coverage"]=dict(passed=True)
             run.metrics["profile_decision"]="Active profile retained after directional cross-validation"
         args=dict(id=3,uid=servo.uid,request_id="guide",guided=True,ready=True)
         with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
              patch("calibration_motion.time",servo),patch("device.read_registers",read),patch("device.send_write",write), \
-             patch("profile_transactions._read",return_value=profile),patch.object(workflow.Run,"drive",drive), \
-             patch.object(workflow.Run,"rotor",rotor):
+             patch.object(workflow.Run,"measure_upstream",lambda run,key,operation:operation()), \
+             patch("profile_transactions._read",return_value=profile),patch.object(workflow.Run,"prepare_drive_range",measured_range), \
+             patch.object(workflow.Run,"record_drive_model",model),patch("commissioning.qualify_controller",controller), \
+             patch("commissioning.qualify_rotor",rotor):
             first=workflow.execute(session,"calibrate",args)
             session.calibration_run.thread.join(8)
             end=workflow.status(session)
             self.assertEqual(end["state"],"completed",end["message"])
             self.assertFalse(held[0])
-            self.assertEqual(end["metrics"]["device_readback"],dict(torque=0,lock=1,alarm=0,generation=11,map_percent=100))
+            self.assertEqual(end["metrics"]["device_readback"],dict(torque=0,lock=1,alarm=0,generation=11,map_percent=100,purpose="final"))
             self.assertEqual([s["state"] for s in end["steps"]],["completed","completed","skipped","completed","completed","retained","retained","completed","completed"])
             self.assertEqual(end["metrics"]["encoder_health"]["state"],"ok")
             self.assertEqual(end["metrics"]["as5600"]["state"],"skipped")
@@ -180,7 +221,8 @@ class WorkflowTests(unittest.TestCase):
         session=SimpleNamespace(serial=servo,selected=3,lock=threading.RLock(),closed=threading.Event())
         args=dict(guided=True,ready=True,max_minutes=1)
         run=workflow.Run(session,args,3,servo.uid,"sequence","bare",32)
-        profile={"uid":servo.uid,"generation":4,"payload_hex":(b"\1"+bytes(263)).hex()}
+        profile={"uid":servo.uid,"generation":4,"payload_hex":(bytes((1,0,6,12,5,12))+bytes(258)).hex(),
+                 "max_profile_schema":3,"precision_mask":15}
         def drive(unused):
             run.guide.deadline=0
             workflow.Motion(run,io.StringIO())._command(b"never",3)
@@ -205,10 +247,28 @@ class WorkflowTests(unittest.TestCase):
             raw=bytearray(servo.read(port,node,address,length))
             if address==0:raw[40]=1
             return bytes(raw)
-        with tempfile.TemporaryDirectory() as tmp,patch("device.read_registers",read),patch("profile_transactions._read",return_value={"uid":servo.uid}), \
+        with tempfile.TemporaryDirectory() as tmp,patch("device.read_registers",read),patch("profile_transactions._read",return_value={"uid":servo.uid,"generation":11}), \
              patch("device.send_write") as write,self.assertRaisesRegex(ValueError,"owns this servo"):
             run.directory=Path(tmp)
             run.preflight()
+        write.assert_not_called()
+
+    def test_native_profile_without_motor_position_support_stops_before_releasing_torque(self):
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,selected=3,lock=threading.RLock(),closed=threading.Event())
+        run=workflow.Run(session,{"guided":True,"ready":True},3,servo.uid,"sequence","bare",32)
+        profile=dict(uid=servo.uid,generation=0,max_profile_schema=1,precision_mask=0,
+                     payload_hex=(bytes((1,0,6,12,5,12))+bytes(258)).hex())
+        def read(port,node,address,length):
+            raw=bytearray(servo.read(port,node,address,length))
+            if address==0:
+                raw[40]=1
+            return bytes(raw)
+        with tempfile.TemporaryDirectory() as tmp,patch("device.read_registers",read),patch(
+                "profile_transactions._read",return_value=profile),patch("device.send_write") as write:
+            run.directory=Path(tmp)
+            with self.assertRaisesRegex(ValueError,"cannot preview motor-position"):
+                run.preflight()
         write.assert_not_called()
 
     def test_cleanup_checks_servo_identity_and_transaction_before_discard(self):
@@ -226,12 +286,11 @@ class WorkflowTests(unittest.TestCase):
         run=workflow.Run(SimpleNamespace(lock=threading.RLock(),closed=threading.Event()),
                          dict(guided=True,ready=True),3,Servo.uid,"sequence","bare",32)
         run.metrics["motor_model"]=dict(status="rejected",reason="Unstable fitted pole")
-        def qualified_rotor():
-            run.candidate=b"independent match"
-        run.perform("rotor",qualified_rotor)
+        qualified_rotor=MagicMock()
+        with self.assertRaisesRegex(workflow.drive_range.RangeRejected,"Unstable fitted pole"):
+            run.perform("rotor",qualified_rotor)
+        qualified_rotor.assert_not_called()
         self.assertIsNone(run.candidate)
-        self.assertEqual(run.guide.steps["rotor"]["state"],"retained")
-        self.assertIn("motor model was rejected",run.metrics["profile_decision"])
 
     def test_interrupted_final_readback_reports_the_profile_actually_in_flash(self):
         servo=Servo()
@@ -254,9 +313,9 @@ class WorkflowTests(unittest.TestCase):
     def test_individual_rotor_stage_reads_servo_after_interruption(self):
         servo=Servo()
         session=SimpleNamespace(lock=threading.RLock(),serial=servo,selected=3,scanning=False,
-            closed=threading.Event(),devices={3:dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2)})
+            closed=threading.Event(),devices={3:dict(uid=servo.uid,timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2)})
         profile=dict(uid=servo.uid,generation=7,payload_hex=(bytes([1,1,6,24,5,12,75])+bytes(257)).hex())
-        expected=dict(torque=0,lock=1,alarm=0,generation=7,map_percent=75)
+        expected=dict(torque=0,lock=1,alarm=0,generation=7,map_percent=75,purpose="after_interruption")
         for error,state in ((ValueError,"failed"),(workflow.Cancelled,"stopped"),(workflow.drive_range.RangeRejected,"rejected")):
             def interrupt(run):
                 run.metrics["device_readback"]=dict(torque=1,generation=6)
@@ -270,11 +329,40 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(end["state"],state,end["message"])
                 self.assertIn("acquisition interrupted",end["message"])
                 self.assertEqual(end["metrics"]["device_readback"],expected)
+                self.assertNotIn("tasks",end["individual_evidence"]["verify"])
                 directory=Path(end["directory"])
                 self.assertEqual(json.loads((directory/"active-after.json").read_text()),profile)
                 self.assertEqual(json.loads((directory/"result.json").read_text())["metrics"]["device_readback"],expected)
                 self.assertEqual(read.call_count,2)  # preflight and final readback
                 write.assert_not_called()
+
+    def test_checkpoint_does_not_complete_final_readback(self):
+        import wizard_tasks
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,selected=3,closed=threading.Event(),lock=threading.RLock())
+        run=workflow.Run(session,{},3,servo.uid,"rotor","bare",32)
+        run.active=dict(uid=servo.uid,generation=7,payload_hex=bytes(264).hex())
+        with tempfile.TemporaryDirectory() as directory,patch("device.read_registers",servo.read), \
+                patch("profile_transactions._read",return_value=run.active):
+            run.directory=Path(directory)
+            run.finish(checkpoint=True)
+            self.assertEqual(run.metrics["checkpoint_readback"]["purpose"],"checkpoint")
+            self.assertNotIn("device_readback",run.metrics)
+            self.assertNotIn("verify",wizard_tasks.observations(run.metrics))
+            run.finish()
+            self.assertEqual(run.metrics["device_readback"]["purpose"],"final")
+            self.assertEqual(set(wizard_tasks.observations(run.metrics)["verify"]),{"profile","torque","lock","alarm"})
+
+    def test_pwm_block_counter_advances_only_after_a_completed_excitation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run=SimpleNamespace(metrics={},directory=Path(directory),stream=io.StringIO(),progress=lambda *args:None,
+                                drive_level=MagicMock(side_effect=[[{"pwm":50}],OSError("Interrupted pulse")]))
+            with self.assertRaisesRegex(OSError,"Interrupted pulse"):
+                workflow.Run.record_drive_blocks(run,[50,48],set())
+            expected=dict(completed=1,planned=4)
+            self.assertEqual(run.metrics["drive_blocks"],expected)
+            self.assertEqual(json.loads((run.directory/"drive-block-progress.json").read_bytes()),expected)
+            self.assertFalse((run.directory/"drive-capture-complete.json").exists())
 
     def test_fixed_output_uses_a_single_expiring_pulse_and_loaded_endpoint(self):
         from fixed_output import pulse
@@ -287,13 +375,16 @@ class WorkflowTests(unittest.TestCase):
         guard._command.return_value=reply
         stop=bytearray(32)
         stop[:4]=b"SM\x01\x00"
-        struct.pack_into("<I",stop,4,guard.token)
+        struct.pack_into("<IH",stop,4,guard.token,1)
+        struct.pack_into("<I",stop,16,deadline)
+        struct.pack_into("<I",stop,24,deadline)
         stop[10:12]=bytes((4,2))
         guard.read.side_effect=[stop,b"\0"]
         guard.sample.side_effect=[
             dict(tick=deadline+dt,motor_tick=deadline+dt-100,rotor=rotor,
-                 output_raw=4095,applied_pwm=applied)
-            for dt,rotor,applied in [(-60000,100,20),(-25000,102,20),(70000,99,0)]]
+                 output_raw=4095,applied_pwm=applied,pwm_tick=deadline-299000 if applied else deadline,
+                 pwm_seq=1 if applied else 2)
+            for dt,rotor,applied in [(-60000,100,-20),(-25000,102,-20),(70000,99,0)]]
         endpoint,positions=pulse(run,"test",20,0)
         self.assertEqual((endpoint,positions),(101,[-1]*3))
         guard._command.assert_called_once_with(struct.pack("<BIHhH",3,93,1,20,50),3)
@@ -312,7 +403,7 @@ class WorkflowTests(unittest.TestCase):
     def test_fixed_return_center_preserves_the_travel_guard(self):
         servo=Servo()
         session=SimpleNamespace(serial=servo, lock=threading.RLock())
-        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.profiles,"_read",return_value={"uid":servo.uid}), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow.profiles,"_read",return_value={"uid":servo.uid,"generation":1}), \
              patch.object(workflow.device,"read_registers",side_effect=servo.read):
             run=workflow.Run(session,{"center_counts":1010},servo.node,servo.uid,"returns","bare",32)
             run.directory=Path(tmp)
@@ -324,6 +415,51 @@ class WorkflowTests(unittest.TestCase):
                     run.preflight()
             self.assertFalse(servo.log)
 
+    def test_guided_fixture_tests_use_the_confirmed_arc_and_act_only_on_the_selected_stage(self):
+        servo=Servo()
+        profile=dict(uid=servo.uid,generation=8,payload_hex=(bytes([1,1,6,24,5,12,100])+bytes(257)).hex())
+        dev=dict(uid=servo.uid,timed=2,clock=6_000_000,caps=18,board=1,motor=1,output=2)
+        session=SimpleNamespace(lock=threading.RLock(),closed=threading.Event(),serial=servo,selected=3,
+                                scanning=False,devices={3:dev},trace=Trace(2048))
+        joint=dict(native_frame="0000ff0f0c5400",min_count=980,max_count=1020)
+        for test,extra,bounds in (("fixed_output",{},(998,1002,40)),
+                                  ("returns",dict(fixture="mounted",supported_load=True,radius_counts=17),(983,1017,120))):
+            args=dict(guided=True,test_stage=test,ready=True,uid=servo.uid,id=3,request_id=test,**extra)
+            servo.position=servo.goal=1000.
+            def fixed_measure(run):
+                self.assertEqual(run.metrics["fixed_pwm_ceiling"],40)
+                run.metrics["fixed_output"]=dict(levels=[dict(pwm=10,pairs_motor_counts=[12,11,12])])
+            with self.subTest(test=test),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
+                    patch("calibration_motion.time",servo),patch("device.read_registers",servo.read), \
+                    patch("device.send_write",servo.write),patch("profile_transactions._read",return_value=profile), \
+                    patch("joint_reference.loaded",return_value=joint),patch("fixed_output.measure",side_effect=fixed_measure) as fixed:
+                workflow.execute(session,"calibrate",args)
+                run=session.calibration_run
+                run.thread.join(5)
+                self.assertEqual(run.view["state"],"completed",run.view["message"])
+                self.assertEqual((run.lo,run.hi,run.cap),bounds)
+                self.assertEqual(list(run.guide.steps),["preflight",test,"verify"])
+                self.assertEqual(fixed.call_count,int(test=="fixed_output"))
+                self.assertEqual(run.metrics["device_readback"]["torque"],0)
+                if test=="fixed_output":
+                    self.assertFalse(servo.log)
+                else:
+                    self.assertEqual(servo.log.count(2),12)
+
+    def test_guided_fixture_parameters_are_scoped_and_confirmed_before_motion(self):
+        servo=Servo()
+        session=SimpleNamespace(serial=servo,selected=3,scanning=False,
+                                devices={3:dict(uid=servo.uid,timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2)})
+        args=dict(id=3,uid=servo.uid,request_id="invalid",guided=True,ready=True)
+        for opts in (dict(test_stage="encoders",radius_counts=17),dict(test_stage="returns",radius_counts=True),
+                     dict(test_stage="fixed_output",radius_counts=2),dict(test_stage="returns",radius_counts=101),
+                     dict(test_stage="returns",fixture="fixed_output"),dict(test_stage="returns",supported_load=True),
+                     dict(test_stage="returns",fixture="mounted",supported_load=1,radius_counts=17),
+                     dict(test_stage="returns",fixture="mounted",supported_load=True)):
+            with self.subTest(opts=opts),self.assertRaises(ValueError):
+                workflow.execute(session,"calibrate",dict(args,**opts))
+        self.assertFalse(servo.log)
+
     def test_rejected_motor_fit_preserves_acquisition_and_terminates_an_advanced_sequence(self):
         session=SimpleNamespace(lock=threading.RLock(),closed=threading.Event())
         fault=workflow.MotorFitRejected([dict(pwm=40,pole=-.12,interval_s=.008)])
@@ -331,14 +467,14 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(stage=stage),tempfile.TemporaryDirectory() as root:
                 run=workflow.Run(session,{},1,Servo.uid,stage,"bare",32)
                 run.directory=Path(root)/run.id
-                run.active={"uid":Servo.uid}
+                run.active={"uid":Servo.uid,"generation":1,"payload_hex":(bytes([1,1,6,24,5,12,0])+bytes(257)).hex()}
                 levels=list(range(60,44,-1))
                 run.center,run.lo,run.hi=1000,968,1032
                 def working(unit,save):
                     unit.metrics["drive_range"]=dict(state="qualified",levels=levels,
                         probes=[dict(level=60,working=True,late_increments_motor_counts=[300,300]) for _ in range(4)])
                     return levels
-                with patch.object(run,"preflight"),patch.object(run,"recenter"), \
+                with patch.object(run,"preflight"),patch.object(run,"final_drive_recenter"), \
                      patch("drive_range.measure",side_effect=working), \
                      patch.object(run,"drive_level",return_value=[]) as record,patch.object(run,"sample_periods",return_value=(.0005,.001)), \
                      patch("calibration_workflow.motor_model",side_effect=fault),patch.object(run,"finish") as readback, \
@@ -371,13 +507,16 @@ class WorkflowTests(unittest.TestCase):
         from unittest.mock import Mock
         motion=Mock()
         motion.seq,motion.token=0,5
+        motion.run.metrics={'motor_start_conditions':{'late':{}}}
+        motion.confirm_drive_start.return_value=[dict(motor_tick=0,pwm_seq=0)]
         status=bytearray(32)
         now=0xfffff000
         # 52 ms elapsed since the edge, leaving 8 ms on the servo.
         struct.pack_into("<II",status,12,now,(now+48_000)&0xffffffff)
         motion._command.return_value=status
         with patch("calibration_motion.time.monotonic",side_effect=[10.,10.052,10.053]):
-            self.assertEqual(Motion.excitation(motion,48,[1],"late"),[])
+            with self.assertRaisesRegex(workflow.drive_range.UnsettledStart,"No driven sample"):
+                Motion.excitation(motion,48,[1],"late")
         motion.sample.assert_not_called()
 
     def test_long_sweep_waits_for_actual_settling_without_relaxing_tolerance(self):
@@ -386,10 +525,11 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(extension=extension,arrives=arrives):
                 now=[0.]
                 motion=MagicMock(spec=Motion)
-                motion.run=SimpleNamespace(lo=990,hi=1100)
+                motion.position_status_size=Motion.position_status_size
+                motion.run=SimpleNamespace(lo=990,hi=1100,metrics={})
                 motion.origin,motion.seq,motion.token,motion.last_renewal=1000,0,12,0
                 motion.settled=lambda rows,goal: Motion.settled(motion,rows,goal)
-                motion.read.return_value=bytes(10)+bytes((2,0))+bytes(20)
+                motion.read.side_effect=lambda *_:struct.pack("<4sIHBB",b"SM\1\0",motion.token,motion.seq,2,0)+bytes(20)
                 def sample(*_):
                     now[0]+=.01
                     pos=1000 if now[0]<.02 else (1080 if now[0]>arrives else 1077)
@@ -403,6 +543,7 @@ class WorkflowTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError,"settle within two counts"):
                             Motion.move(motion,1080,80,"sweep",settling_extension_s=extension)
+                        self.assertEqual(motion.run.metrics["last_failed_endpoint"]["final_error_counts"],-3)
 
     def test_only_owned_pulse_deadline_allows_one_fresh_attempt(self):
         from calibration_motion import Motion, PulseExpired
@@ -412,10 +553,12 @@ class WorkflowTests(unittest.TestCase):
         run=workflow.Run(shared,{},3,servo.uid,"drive","bare",32)
         motion=Motion(run,io.StringIO())
         motion.token,motion.seq=1234,7
+        motion.arm_deadline=1_500_000
         for token,seq,result,state,reason,can_retry in (
                 (1234,6,4,4,2,True),(1234,7,0,4,2,True),(1234,5,4,4,2,False),
                 (1234,6,4,4,3,False),(1234,6,4,4,5,False),(888,6,4,4,2,False)):
-            reply=struct.pack("<3sBIHBB",b"SM\x01",result,token,seq,state,reason)+bytes(20)
+            reply=struct.pack("<3sBIHBBIIHHIHH",b"SM\x01",result,token,seq,state,reason,
+                              2_200_000,2_000_000,1000,1000,2_000_001,980,1020)
             with patch("device.send_write"),patch("device.read_registers",return_value=reply):
                 with self.assertRaises(ValueError) as caught:
                     motion._command(b"",3)
@@ -423,6 +566,9 @@ class WorkflowTests(unittest.TestCase):
 
         guard=MagicMock()
         guard.excitation.side_effect=[PulseExpired(),["fresh"]]
+        run.lo,run.center,run.hi=968,1000,1032
+        run.metrics['drive_range']=dict(state='qualified',levels=[48],
+            probes=[dict(level=48,working=True,late_increments_motor_counts=[300]) for _ in range(4)])
         with patch.object(run,"recenter") as recenter,patch.object(run,"arm",side_effect=lambda:contextlib.nullcontext(guard)):
             self.assertEqual(run.drive_level(48,[1,-1],"level",0),["fresh"])
             self.assertEqual(recenter.call_count,2)
@@ -434,6 +580,34 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"travel"):run.drive_level(48,[1],"level",0)
             self.assertEqual(recenter.call_count,5)
 
+    def test_motor_rest_retry_releases_each_attempt_and_never_reuses_its_waveform(self):
+        import contextlib
+        events=[]
+        guard=MagicMock()
+        report=dict(state='qualified',levels=[48],probes=[dict(level=48,working=True,late_increments_motor_counts=[300]) for _ in range(4)])
+        run=SimpleNamespace(recenter=lambda **kw:events.append('center'),metrics={'drive_range':report},
+                            lo=968,center=1000,hi=1032,drive_total=2,progress=lambda *a,**k:None)
+        @contextlib.contextmanager
+        def arm():
+            events.append('arm')
+            try:
+                yield guard
+            finally:
+                events.append('release')
+        run.arm=arm
+        failed=workflow.drive_range.UnsettledStart('moving')
+        for repeats in ([failed,['verified']], [failed,failed]):
+            events.clear()
+            guard.excitation.reset_mock()
+            guard.excitation.side_effect=repeats
+            if isinstance(repeats[-1],Exception):
+                with self.assertRaisesRegex(workflow.drive_range.UnsettledStart,'moving'):
+                    workflow.Run.drive_level(run,48,[1],'level',0)
+            else:
+                self.assertEqual(workflow.Run.drive_level(run,48,[1],'level',0),['verified'])
+            self.assertEqual(events,['center','arm','release']*2)
+            self.assertEqual([c.args[2] for c in guard.excitation.call_args_list],['level-attempt-1','level-attempt-2'])
+
     def test_retryable_position_expiry_requires_an_owned_keepalive(self):
         from calibration_motion import Motion, PositionLeaseExpired
         servo=Servo()
@@ -441,8 +615,10 @@ class WorkflowTests(unittest.TestCase):
         run=workflow.Run(shared,{},3,servo.uid,"returns","bare",32)
         motion=Motion(run,io.StringIO())
         motion.token,motion.seq=1234,7
+        motion.arm_deadline=1_500_000
         for opcode,token,reason,retry in ((4,1234,2,True),(2,1234,2,False),(4,777,2,False),(4,1234,3,False)):
-            reply=struct.pack("<3sBIHBB",b"SM\x01",4,token,6,4,reason)+bytes(20)
+            reply=struct.pack("<3sBIHBBIIHHIHH",b"SM\x01",4,token,6,4,reason,
+                              2_200_000,2_000_000,1000,1000,2_000_001,980,1020)
             with patch("device.send_write"),patch("device.read_registers",return_value=reply):
                 with self.assertRaises(ValueError) as caught:
                     motion._command(bytes([opcode]),2)
@@ -495,7 +671,7 @@ class WorkflowTests(unittest.TestCase):
         servo=Servo()
         profile={"uid":servo.uid,"generation":0,"payload_hex":bytes(264).hex()}
         session=SimpleNamespace(lock=threading.RLock(),serial=servo,selected=3,scanning=[],closed=threading.Event(),
-                devices={3:dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2)},
+                devices={3:dict(uid=servo.uid,timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2)},
                 trace=Trace(2048))
         args=dict(id=3,stage="returns",radius_counts=32,request_id="run-once")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
@@ -515,14 +691,14 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(record["id"],3)
 
     def test_unqualified_fixtures_rejected_before_any_command(self):
-        session=SimpleNamespace(serial=object(),selected=3,scanning=[],devices={3:dict(timed=2,caps=63,board=1,motor=1,output=2)})
+        session=SimpleNamespace(serial=object(),selected=3,scanning=[],devices={3:dict(timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2)})
         for args in (dict(stage="rotor",fixture="mounted"),dict(stage="returns",fixture="mounted")):
             with self.assertRaisesRegex(ValueError,"supported load"):
                 workflow.execute(session,"calibrate",dict(args,id=3,request_id="preflight"))
 
     def test_output_only_wizard_requires_clearance_and_runs_only_the_selected_stages(self):
         servo=Servo()
-        dev=dict(uid=servo.uid,timed=2,caps=63,board=1,motor=1,output=2,output_correction=True,as5600_diagnostics=True)
+        dev=dict(uid=servo.uid,timed=2,clock=6_000_000,caps=63,board=1,motor=1,output=2,output_correction=True,as5600_diagnostics=True)
         session=SimpleNamespace(serial=servo,selected=3,devices={3:dev},lock=threading.RLock(),
                                 closed=threading.Event(),scanning=[])
         args=dict(id=3,uid=servo.uid,guided=True,ready=True,output_only=True,full_turn_output=True,request_id="output")
@@ -573,6 +749,57 @@ class WorkflowTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError,"configuration changed"):
             run.output_only()
 
+    def test_full_sequence_reads_the_output_sensor_before_commit_and_after_readback(self):
+        import commissioning
+        import profile_transactions as profiles
+        from test_profile_schemas import extended
+        base=extended()
+        candidate=bytearray(profiles.convert(base,3))
+        candidate[7]|=4
+        candidate[288]=2
+        new=bytes(candidate)
+        old=dict(uid=Servo.uid,generation=12,payload_hex=base.hex(),as5600_diagnostics=True)
+        saved=dict(old,generation=13,payload_hex=new.hex())
+        session=SimpleNamespace(serial=object(),lock=threading.RLock(),closed=threading.Event())
+        for readings in ([4,0],[4,4,0],[4,4,4]):
+            with self.subTest(readings=readings),tempfile.TemporaryDirectory() as tmp:
+                run=workflow.Run(session,{},1,Servo.uid,"sequence","bare",32)
+                run.directory,run.active=Path(tmp),old
+                run.metrics["output_correction"]=dict(state="candidate",reason="Independent fit passed.")
+                def accept(payload):
+                    run.candidate=payload
+                    run.tx=17
+                with patch.object(run,"sensor_conf",side_effect=readings),patch.object(run,"compare_candidate",side_effect=accept), \
+                        patch("calibration_models.output_candidate",return_value=new),patch.object(profiles,"_read",return_value=old), \
+                        patch.object(profiles,"commit_candidate",return_value=saved) as commit, \
+                        patch.object(workflow.device,"read_registers",side_effect=lambda p,n,a,l:bytes([int(a==55)])):
+                    if 0 in readings:
+                        with self.assertRaisesRegex(ValueError,"configuration changed"):
+                            commissioning.qualify_output(run)
+                        self.assertEqual(run.metrics["output_correction"]["state"],"inconclusive")
+                    else:
+                        commissioning.qualify_output(run)
+                        self.assertEqual(run.metrics["output_correction"]["state"],"verified")
+                        self.assertEqual(run.active["generation"],13)
+                    self.assertEqual(commit.call_count,int(readings[1]==4))
+                    self.assertEqual(run.metrics["output_sensor_configuration"]["before_commit"],readings[1])
+                    if len(readings)==3:
+                        self.assertEqual(run.metrics["output_sensor_configuration"]["after"],readings[2])
+
+    def test_full_sequence_retained_output_reports_its_own_reason_with_legacy_support(self):
+        from commissioning import qualify_output
+        from test_profile_schemas import extended
+        session=SimpleNamespace(serial=None)
+        run=workflow.Run(session,{},1,Servo.uid,"sequence","bare",32)
+        original=extended()
+        run.active=dict(payload_hex=original.hex(),as5600_diagnostics=False)
+        run.metrics.update(profile_decision="Stale rotor decision.",output_correction=dict(state="retained",reason="No independent gain."))
+        with patch("calibration_models.output_candidate",return_value=original),patch.object(run,"sensor_conf") as read:
+            qualify_output(run)
+        self.assertEqual(run.metrics["profile_decision"],"No independent gain.")
+        self.assertEqual(run.metrics["output_sensor_configuration"]["state"],"unavailable")
+        read.assert_not_called()
+
     def test_output_map_comparison_scores_both_runs_with_identical_reference_and_zero(self):
         from test_profile_schemas import extended
         import profile_transactions
@@ -585,7 +812,7 @@ class WorkflowTests(unittest.TestCase):
         run.staged_payload=bytes(proposed)
         run.center,run.amplitude,run.output_zero=1000,12,85
         def legs(origin_shift):
-            samples=[dict(tick=i*60_000,applied_pwm=3,native=1001+origin_shift,output_raw=1086)
+            samples=[dict(tick=i*60_000,output_tick=(i*60_000-900)&0xffffffff,applied_pwm=3,native=1001+origin_shift,output_raw=1086)
                      for i in range(15)]
             return [samples]*4
         with patch.object(run,"sweep",side_effect=[legs(0),legs(1)]):
@@ -639,7 +866,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse(endpoints_only)
             candidate_run="candidate" in label
             score=1 if candidate_run else 2
-            return {s:dict(mean_abs_counts=score,rms_pwm=score,final_counts=1000) for s in ("above","below")}
+            return {s:dict(mean_abs_counts=score,rms_pwm=score,final_counts=1000,settled=True,quiet_ms=180.) for s in ("above","below")}
         with tempfile.TemporaryDirectory() as tmp, patch("profile_transactions.stage_candidate",return_value=44), \
              patch("profile_transactions.preview_candidate") as preview, patch.object(run,"returns",side_effect=trial), \
              patch("profile_transactions._read",return_value=run.active), patch("device.read_registers",servo.read), \
@@ -665,7 +892,7 @@ class WorkflowTests(unittest.TestCase):
         def trial(label,reverse,*,endpoints_only):
             self.assertFalse(endpoints_only)
             cand="candidate" in label
-            return {s:dict(mean_abs_counts=(1 if s=="above" else 3) if cand else 2,rms_pwm=10,final_counts=1000)
+            return {s:dict(mean_abs_counts=(1 if s=="above" else 3) if cand else 2,rms_pwm=10,final_counts=1000,settled=True,quiet_ms=180.)
                     for s in ("above","below")}
         with tempfile.TemporaryDirectory() as tmp, patch("profile_transactions.stage_candidate",return_value=77), \
                 patch("profile_transactions.preview_candidate"),patch.object(run,"returns",side_effect=trial):

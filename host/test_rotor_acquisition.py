@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from contextlib import contextmanager
@@ -17,6 +18,28 @@ from calibration_motion import EndpointNotSettled
 
 
 class RotorAcquisitionTests(unittest.TestCase):
+    def test_guarded_slow_planner_release_uses_register_67(self):
+        import json
+        from calibration.analysis import ROTOR_PLANNER_BUILDS
+        ledger=Path(__file__).resolve().parents[1]/"firmware"/"released-identities.json"
+        release,=[r for r in json.loads(ledger.read_text(encoding="utf8")) if r["version"]=="0.3.5"]
+        self.assertIn(release["build_id"],ROTOR_PLANNER_BUILDS)
+
+    def test_native_floor_detected_from_device_clock_in_both_directions(self):
+        for sign in (-1,1):
+            for actual in (6,50):
+                origin=1800
+                observations=[]
+                for i in range(1,41):
+                    tick=(2**32-350_000+round(i*6_000_000/actual)) % 2**32
+                    observations.append((tick,origin+i*sign,(tick+60_000)%2**32))
+                ref=dict(origin=origin,goal=origin+48*sign,planner_observations=observations)
+                lower=capture.planner_rate_evidence(ref)["minimum_counts_s"]
+                self.assertLessEqual(lower,actual)
+                self.assertEqual(lower>1.2*6,actual==50)
+                ref["planner_observations"]=observations[5:8]
+                self.assertIsNone(capture.planner_rate_evidence(ref))
+
     def setup_run(self, percent=53, capable=True):
         self.payload = bytes((2, 1, 6, 12, 5, 7, percent, 1)) + bytes(range(256)) + bytes((3, 1, 0, 0, 0, 0, 0, 0))
         self.live = self.payload
@@ -27,11 +50,20 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.run = SimpleNamespace(
             fixture="bare", active=dict(uid=self.uid, payload_hex=self.payload.hex(), generation=12, loaded_output_sweep=capable),
             start_port=port, session=SimpleNamespace(serial=port, selected=3, lock=threading.RLock()),
-            node=3, uid=self.uid, tx=None, cap=110, amplitude=15, center=500, metrics={}, stop=threading.Event(),
+            node=3, uid=self.uid, tx=None, cap=110, amplitude=15, center=500, lo=468, hi=532,
+            metrics={}, stop=threading.Event(),
             stream=object(), sensor_conf=Mock(return_value=0x120), check=Mock(), arm=Mock(), progress=Mock(), sweep=Mock())
+        self.run.directory=Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.preview_count = self.arm_count = self.moves = 0
         self.staged_profiles, self.returned, self.failures = [], [], {}
         self.sensor_errors = 0
+        self.errors_on_next_flash = 0
+        def recovered(tx):
+            if len(self.staged_profiles)>1:
+                self.sensor_errors += self.errors_on_next_flash
+            return dict(tx=tx,tick=400000,motor_errors=self.sensor_errors,output_errors=0,
+                        stable_ticks=800000,frames=5)
+        self.run.arm.return_value.wait_after_staging.side_effect = recovered
         self.trial_gains = [9, 4, 7]
         self.lookup = Mock(return_value=dict(gains=self.trial_gains, source_run="matched-archive"))
         self.enterContext(patch.dict(sys.modules, {"rotor_trial_gains": SimpleNamespace(select=self.lookup)}))
@@ -44,12 +76,16 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.enterContext(patch.object(capture.profiles, 'preview_candidate', side_effect=self.start_preview))
         self.enterContext(patch.object(capture.profiles, 'discard_candidate', side_effect=self.discard))
         self.enterContext(patch.object(capture.device, 'read_registers', side_effect=self.regs))
-        self.enterContext(patch.object(capture, 'LoadedOutputSweep', side_effect=self.lease))
+        self.enterContext(patch.object(capture, 'BareSweep', side_effect=self.lease))
         self.convert = self.enterContext(patch.object(capture, 'rotor_pass', return_value=[{}]))
 
     def regs(self, port, node, addr, n):
         if addr == 40:
             return bytes(1)
+        if addr==16 and n==14:
+            return struct.pack("<H",1000)+bytes(10)+struct.pack("<H",310)
+        if addr==48 and n==2:
+            return struct.pack("<H",1000)
         raw = bytearray(n)
         if addr == 0xA1:
             raw[:4] = b'DS\2\0'
@@ -67,6 +103,7 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertEqual((uid, node, generation), (self.uid, 3, 12))
         expected = bytearray(self.payload)
         expected[6] = 0
+        expected[7] = 1
         if payload[2:5] != self.payload[2:5]:
             expected[2:5] = bytes(self.trial_gains)
         self.assertEqual(payload, expected)
@@ -91,7 +128,7 @@ class RotorAcquisitionTests(unittest.TestCase):
     def lease(self, run, stream):
         self.assertEqual(self.live[6], 0)
         self.arm_count += 1
-        def move(goal, speed, label, *, settling_extension_s):
+        def move(goal, speed, label, *, settling_extension_s, observe=None):
             self.assertTrue(485 <= goal <= 515 and speed <= 40)
             self.assertEqual(settling_extension_s, .5)
             if self.fail_move:
@@ -99,16 +136,36 @@ class RotorAcquisitionTests(unittest.TestCase):
             if label in self.failures:
                 raise self.failures[label]
             self.moves += 1
+            if observe:
+                observe(dict(tick=100,native=500))
+                observe(dict(tick=1000,native=500))
+                observe(dict(tick=5000,native=500))
+                if getattr(self,"interrupt_reference",False):
+                    raise ValueError("interrupted after reference read")
             return [{"motor_raw": 10, "label": label}]
         try:
-            yield SimpleNamespace(move=move, origin=504, errors={"motor_errors": 0, "output_errors": 0})
+            def read(a,n):
+                if (a,n)==(67,2):
+                    return struct.pack("<H",500)
+                if a==0xA5:
+                    return struct.pack("<4sIHBB",b"SM\x01\0",41,1,2,0)+bytes(20)+b"\x01"
+                if (a,n)==(0xa0,32):
+                    raw=bytearray(32)
+                    raw[:3]=b"DF\1"
+                    raw[4]=raw[11]=1
+                    return bytes(raw)
+                self.fail(f"Unexpected rotor speed reference {a:#x}/{n}")
+            yield SimpleNamespace(move=move, origin=504,token=41,seq=1,read=read,last_renewal=time.monotonic(),
+                                  errors={"motor_errors": self.sensor_errors, "output_errors": 0})
         finally:
             self.preview, self.live = False, self.payload
 
     def test_each_arm_previews_one_byte_then_restores_and_reads_incumbent(self):
         self.setup_run()
         rows = capture.acquire(self.run, self.payload)
-        self.assertEqual((len(rows), self.arm_count, self.moves, self.preview_count), (4, 8, 32, 8))
+        self.assertEqual((len(rows), self.arm_count, self.moves, self.preview_count), (4, 32, 32, 32))
+        self.assertEqual(self.run.metrics["rotor_acquisition"]["sweep_speeds"],[6,8,10,6])
+        self.assertEqual(len(self.run.metrics["rotor_acquisition"]["reference"]),32)
         self.assertEqual((self.tx, self.run.tx, self.live), (None, None, self.payload))
         self.run.arm.return_value.wait_after_staging.assert_called_once_with(77)
         self.assertEqual(self.convert.call_args.args[2], 70)
@@ -116,11 +173,51 @@ class RotorAcquisitionTests(unittest.TestCase):
         self.assertTrue(self.run.metrics["rotor_acquisition"]["sensor_settings_verified"])
         self.assertEqual(self.run.metrics["rotor_acquisition"]["verified_segments"], 8)
 
+    def test_native_reference_requires_matching_firmware_and_survives_partial_leg(self):
+        from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION
+        import json
+        self.setup_run()
+        self.run.id="test-run"
+        identity=dict(id=3,uid=self.uid,run_id=self.run.id,board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        self.run.metrics["rotor_firmware_identity"]=identity
+        self.interrupt_reference=True
+        cases=[(build,ROTOR_PLANNER_SELECTION) for build in ROTOR_PLANNER_BUILDS]+[("different",ROTOR_SPEED_SELECTION)]
+        for build,selection in cases:
+            identity["build_id"]=build
+            with self.assertRaisesRegex(ValueError,"interrupted after reference read"):
+                capture.acquire(self.run,self.payload)
+            record=self.run.metrics["rotor_acquisition"]
+            self.assertEqual(record["sample_selection"],selection)
+            leg=record["reference"]["rotor-1-1"]
+            self.assertEqual(leg["observations"],[[100,0,1000]])
+            self.assertEqual(leg["planner_observations"],[[1000,500,5000]])
+            self.assertEqual((leg["state"],leg["windows"]),("incomplete",[]))
+            self.assertEqual(self.live,self.payload)
+            saved=json.loads((self.run.directory/"rotor-reference.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(saved,dict(label="rotor-1-1",**leg))
+
     def test_active_zero_strength_skips_staging_and_discard(self):
         self.setup_run(percent=0)
         capture.acquire(self.run, self.payload)
-        self.assertEqual((self.arm_count, self.moves, self.preview_count, self.tx), (8, 32, 0, None))
+        self.assertEqual((self.arm_count, self.moves, self.preview_count, self.tx), (32, 32, 0, None))
         self.run.arm.assert_not_called()
+
+    def test_automatic_bare_window_respects_limits_and_is_restored_on_failure(self):
+        self.setup_run()
+        self.run.args=dict(ready=True)
+        self.run.guide=True
+        self.run.lo,self.run.hi=468,532
+        for limits,explicit,expected in [((0,4095),False,(446,554,48)),
+                                         ((468,540),False,(468,532,26)),
+                                         ((0,4095),True,(468,532,15))]:
+            self.run.native_limits=limits
+            self.run.args=dict(ready=True,**({"radius_counts":32} if explicit else {}))
+            def abort(run,old):
+                self.assertEqual((run.lo,run.hi,run.amplitude),expected)
+                raise ValueError("interrupted")
+            with patch.object(capture,"_acquire",side_effect=abort),self.assertRaisesRegex(ValueError,"interrupted"):
+                capture.acquire(self.run,self.payload)
+            self.assertEqual((self.run.lo,self.run.hi,self.run.amplitude),(468,532,15))
 
     def test_motor_fault_or_wrong_preview_does_not_keep_preview_or_perform_comparison(self):
         self.setup_run()
@@ -134,12 +231,33 @@ class RotorAcquisitionTests(unittest.TestCase):
 
     def test_legacy_never_issues_isolated_arm_and_reports_running_map(self):
         self.setup_run(capable=False)
-        capture.acquire(self.run, self.payload)
+        with self.assertRaisesRegex(ValueError,"isolate"):
+            capture.acquire(self.run,self.payload)
         metadata = self.run.metrics["rotor_acquisition"]
         self.assertFalse(metadata["outer_bias_suspended"])
         self.assertIn("0.3.0", metadata["reason"])
         self.assertEqual(metadata["capture_map_percent"], 53)
-        self.assertEqual((self.arm_count, self.run.sweep.call_count), (0, 8))
+        self.assertEqual((self.arm_count, self.run.sweep.call_count), (0, 0))
+        clean=bytearray(self.payload)
+        clean[6:8]=bytes(2)
+        self.run.active["payload_hex"]=clean.hex()
+        capture.acquire(self.run,bytes(clean))
+        self.assertEqual((self.arm_count,self.run.sweep.call_count),(0,8))
+
+    def test_capture_disables_output_map_and_drive_model_then_restores_all_original_bytes(self):
+        self.setup_run(percent=0)
+        original=bytearray(self.payload)+bytearray(424-len(self.payload))
+        original[0],original[7]=3,13
+        original[417],original[420],original[422]=60,100,45
+        self.payload=self.live=bytes(original)
+        self.run.active["payload_hex"]=self.payload.hex()
+        capture.acquire(self.run,self.payload)
+        self.assertEqual(self.staged_profiles[0][7],1)
+        self.assertEqual(self.returned,[self.payload])
+        record=self.run.metrics["rotor_acquisition"]
+        self.assertEqual(record["incumbent_flags"],13)
+        self.assertEqual(record["protection_limits"]["native_current_limit"],310)
+        self.assertEqual(record["attempts"][0]["capture_flags"],1)
 
     def rejected(self, kind):
         return EndpointNotSettled('observed endpoint miss',
@@ -150,10 +268,11 @@ class RotorAcquisitionTests(unittest.TestCase):
         import calibration_workflow
         self.setup_run()
         self.failures["rotor-2-1"] = self.rejected("effort_saturation")
-        self.convert.side_effect = lambda legs,*args: [leg[0]["label"] for leg in legs]
+        self.convert.side_effect = lambda legs,*args: [dict(label=leg[0]["label"],motor_raw=i*1024,direction=d)
+                                                       for leg in legs for i in range(16) for d in (-1,1)]
         def score(training, validation, incumbent):
             self.assertEqual((self.live, self.tx, self.run.tx, incumbent), (self.payload, None, None, self.payload))
-            labels = [name for series in [*training,validation] for name in series]
+            labels = [row["label"] for series in [*training,validation] for row in series]
             self.assertEqual(len(set(labels)), 32)
             self.assertTrue(all(name.startswith('rotor-trial-') and 'recenter' not in name for name in labels))
             return dict(knots=[[0,1]] * 128, direction_consistent=True, improves_both=True,
@@ -199,6 +318,31 @@ class RotorAcquisitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "encoder health"):
             capture.acquire(self.run, self.payload)
         self.assertTrue(all(p[2:5] == self.payload[2:5] for p in self.staged_profiles))
+
+    def test_count_change_during_released_flash_uses_verified_recovery_for_all_trial_legs(self):
+        self.setup_run()
+        self.failures["rotor-1-1"]=self.rejected("shaft_motion")
+        self.errors_on_next_flash=1
+        capture.acquire(self.run,self.payload)
+        trial=self.run.metrics["rotor_acquisition"]["attempts"][-1]
+        self.assertEqual(trial["verified_segments"],8)
+        self.assertEqual(trial["staging_recovery"]["before"]["motor_errors"],0)
+        self.assertEqual(trial["staging_recovery"]["after"]["motor_errors"],1)
+
+    def test_released_rotor_trial_requires_fresh_motor_and_output(self):
+        self.setup_run()
+        endpoint=self.rejected("shaft_motion").observation
+        errors=endpoint["encoder_errors"]
+        stale=((150000,148000,0,130000,0),errors)
+        fresh=((180000,179000,0,178000,0),errors)
+        with patch.object(capture.device,"read_calibration_snapshot"), patch.object(
+                capture.device,"decode_snapshot",side_effect=[stale,fresh]) as decoded:
+            capture._confirm_sensor_continuity(self.run,endpoint)
+            self.assertEqual(decoded.call_count,2)
+        with patch.object(capture.device,"read_calibration_snapshot"), patch.object(
+                capture.device,"decode_snapshot",side_effect=[stale,stale]):
+            with self.assertRaisesRegex(ValueError,"clock did not advance"):
+                capture._confirm_sensor_continuity(self.run,endpoint)
 
     def test_heldout_compares_actual_quantized_map_including_partial_strength_and_wrap(self):
         knots = np.zeros((128, 2), dtype=np.int64)

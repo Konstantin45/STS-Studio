@@ -12,10 +12,83 @@ from itertools import groupby
 from statistics import median
 
 from calibration_replay import plot, series
+from guided_calibration import STAGES
 from profile_transactions import validate
+from wizard_tasks import fixed_tasks, measured, return_pairs
 
 
-def list_runs(root, node=None, uid=None):
+def _recorded_readback(result):
+    reading=result.get("metrics",{}).get("device_readback",{})
+    if not reading or "purpose" in reading:
+        return reading
+    if result.get("state")=="snapshot" and not any(step.get("id")=="verify" and
+            step.get("state") in ("completed","verified") for step in result.get("steps",[])):
+        return dict(reading,purpose="checkpoint")
+    if result.get("state") in ("failed","stopped") or (result.get("state")=="rejected" and result.get("final_phase")!="verify"):
+        return dict(reading,purpose="after_interruption")
+    return reading
+
+
+def _stage_results(result, fixed_ceiling=None):
+    """Report recorded outcomes without fitting data or opening motion recordings."""
+    rows = {}
+
+    def add(key, state, detail=""):
+        if key in STAGES and state in ("completed", "verified", "retained", "warning", "rejected",
+                                       "inconclusive", "stopped", "failed"):
+            rows[key] = dict(state=state, detail=detail[:320] if isinstance(detail, str) else "")
+
+    if result.get("guided"):
+        for step in result.get("steps") or []:
+            if isinstance(step, dict) and isinstance(step.get("id"), str):
+                add(step["id"], step.get("state"), step.get("detail"))
+        return rows
+
+    metrics = result.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
+    readback = _recorded_readback(result)
+    if readback.get("purpose") in (None,"final") and type(readback.get("generation")) is int and all(
+            type(readback.get(key)) is int for key in ("torque", "lock", "alarm")):
+        released = (readback["torque"], readback["lock"], readback["alarm"]) == (0, 1, 0)
+        add("verify", "verified" if released else "warning",
+            f"Generation {readback['generation']}. Torque {readback['torque']}, settings lock {readback['lock']}, alarm {readback['alarm']}.")
+    stage, outcome = result["stage"], result["state"]
+    detail = metrics.get("profile_decision") or result.get("message")
+    if outcome == "completed":
+        if stage == "returns":
+            ret=metrics.get("returns",{})
+            if ret.get("feedback_goal_met") is False:
+                add(stage, "warning", detail)
+            elif {p["pair"] for p in return_pairs(ret)} == {1,2,3} and measured(ret.get("worst_gap_deg")):
+                add(stage, "completed", detail)
+        elif stage == "fixed_output":
+            fixed=fixed_tasks(metrics.get("fixed_output",{}),fixed_ceiling)
+            required=("rest","10","20","30","40")
+            if (fixed.get("10",[None])[0]=="completed" and
+                    all(fixed.get(key,[None])[0] in ("completed","skipped") for key in required)):
+                add(stage, "completed", detail)
+        elif stage == "rotor" and metrics.get("rotor_acquisition", {}).get("profile_restored") and (
+                isinstance(detail, str) and "retain" in detail.lower() and rows.get("verify", {}).get("state") == "verified"):
+            add(stage, "retained", detail)
+    model = metrics.get("motor_model", {})
+    if model.get("qualified_for_control") is True:
+        add("drive", "verified", model.get("reason"))
+    elif (model.get("fit_attempted") is not False and model.get("recorded_levels")!=0 and
+            (model.get("qualified_for_control") is False or model.get("status") == "rejected")):
+        add("drive", "rejected", model.get("reason"))
+    for key, event in metrics.get("commissioning", {}).items():
+        if key in ("controller", "rotor", "output") and type(event.get("accepted")) is bool and type(event.get("generation")) is int:
+            add("output_map" if key == "output" else key, "verified" if event["accepted"] else "retained", event.get("reason"))
+    if outcome in ("failed", "rejected", "stopped"):
+        phase = result.get("final_phase")
+        if phase == "compare" and stage in ("rotor", "controller", "output_map"):
+            phase = stage
+        add(phase, outcome, result.get("message"))
+    return rows
+
+
+def list_runs(root, node=None, uid=None, *, include_stage_results=False):
     records = []
     files=list(root.glob("*/*/*/result.json"))
     files.extend(p for p in root.glob("*/*/*/wizard-progress.json") if not p.with_name("result.json").is_file())
@@ -31,9 +104,23 @@ def list_runs(root, node=None, uid=None):
             result = json.loads(path.read_bytes())
             if (result["id"], result["uid"], result["run_id"]) != (bus_id, unit, run_id):
                 continue
-            completed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
-            records.append(dict(id=bus_id, uid=unit, run_id=run_id, stage=result["stage"],
-                                outcome=result["state"], completed_at=completed))
+            completed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
+            record = dict(id=bus_id, uid=unit, run_id=run_id, stage=result["stage"],
+                          outcome=result["state"], completed_at=completed)
+            if include_stage_results:
+                try:
+                    ceiling=None
+                    if result.get("stage")=="fixed_output":
+                        experiment=path.with_name("experiment.json")
+                        if experiment.is_file():
+                            ceiling=json.loads(experiment.read_bytes()).get("pwm_ceiling")
+                    stages = _stage_results(result,ceiling)
+                except (TypeError, AttributeError,KeyError,ValueError,OSError):
+                    # Older or incomplete metrics may still belong to a valid recording.
+                    stages = {}
+                if stages:
+                    record["stage_results"] = stages
+            records.append(record)
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return sorted(records, key=lambda r: (r["completed_at"], r["run_id"]), reverse=True)
@@ -41,6 +128,34 @@ def list_runs(root, node=None, uid=None):
 
 def _signed_delta(new, old):
     return (new-old+2**31) % 2**32 - 2**31
+
+
+def _drive_progress(result, groups, receipt):
+    """Recover only returned blocks from an older interrupted sequential capture."""
+    if result.get("final_phase")!="drive" or result.get("state") not in ("failed","rejected","stopped"):
+        return None
+    rng=result.get("metrics",{}).get("drive_range",{})
+    levels=list(reversed(rng.get("levels",[])))
+    mode=rng.get("capture_window",{}).get("mode")
+    if not levels or mode not in ("extended","standard"):
+        return None
+    from drive_resume import schedule, fingerprint
+    plan=list(schedule(levels,set(levels) if mode=="extended" else set()))
+    count=result.get("step")
+    if result.get("total")!=len(plan) or type(count) is not int or not 0<=count<=len(plan):
+        return None
+    blocks=receipt.get("blocks",{})
+    accepted=0
+    for n,(_,level,_,label,_,_) in enumerate(plan):
+        # The progress counter advances before the next command. A waveform
+        # from the interrupted command alone cannot establish a returned block.
+        sample=next((groups[label+suffix] for suffix in ("-attempt-2","-attempt-1","") if groups.get(label+suffix)),None)
+        if not sample or not any(abs(int(row.get("applied_pwm") or 0))==level for row in sample):
+            break
+        if n>=count and (not blocks.get(label) or blocks[label]!=fingerprint(sample)):
+            break
+        accepted+=1
+    return dict(completed=accepted,planned=len(plan),source="Recorded PWM and sequential block progress")
 
 
 def drive_plots(groups, experiment, model, level):
@@ -53,13 +168,21 @@ def drive_plots(groups, experiment, model, level):
             attempt = int(attempt or 1)
             if key not in pulses or attempt > pulses[key][0]:
                 pulses[key] = attempt, rows
-    validation = model.get("validation") if model.get("status") != "rejected" else None
+    measured_holdout = model.get("validation_method") == "free_running_pwm" and model.get("stable_on_levels") is True
+    validation = model.get("validation") if model.get("status") != "rejected" or measured_holdout else None
     levels = sorted({duty for rep, duty, block in pulses} | {v["level"] for v in validation or []})
     if not levels:
         return [], {}, []
     if level is None:
         rejected = model.get("invalid_poles") or []
         problem = rejected[0].get("pwm") if rejected else None
+        if problem is None and measured_holdout and model.get("status") == "rejected":
+            recorded = {example["level"] for example in model.get("examples", [])}
+            failing = [band["pwm"] for band in model.get("validation_bands", []) if not band["improves_baseline"]]
+            choices = [r for r in validation or [] if r["level"] in recorded and r["sign_mean_rmse"] > 0 and
+                       any(lo <= r["level"] <= hi for lo, hi in failing)]
+            if choices:
+                problem = max(choices, key=lambda r: r["model_rmse"] / r["sign_mean_rmse"])["level"]
         level = int(problem) if problem in levels else levels[-1]
     if type(level) is not int or level not in levels:
         raise ValueError("Choose a recorded PWM level.")
@@ -101,7 +224,11 @@ def drive_plots(groups, experiment, model, level):
     summary = dict(recorded_pwm_levels=len(levels), selected_pwm=level)
     if model:
         if model.get("status") == "rejected":
-            summary["model_fit"] = "Rejected"
+            if measured_holdout and validation:
+                summary["model_fit"] = "Fitted"
+                summary["independent_validation"] = "Rejected"
+            else:
+                summary["model_fit"] = "Rejected"
         summary["motor_model"] = model.get("reason") or ("Fitted" if model.get("validation") else model.get("status"))
     plots = []
     if effort:
@@ -231,8 +358,11 @@ def shaft_plot(rows, experiment):
 
 def fixed_output_plots(metrics):
     # Partial runs can have a PWM level with no complete pair.
-    levels = [level for level in metrics["levels"] if level["pairs_motor_counts"]]
+    levels = [level for level in metrics.get("levels",[]) if isinstance(level,dict) and measured(level.get("pwm"))
+              and level.get("pairs_motor_counts") and all(measured(v) for v in level["pairs_motor_counts"])]
     if not levels:
+        return []
+    if not measured(metrics.get("ratio")) or metrics["ratio"]<=0:
         return []
     motor_to_output_deg = 360 / (16384 * metrics["ratio"])
     pairs = defaultdict(list)
@@ -243,6 +373,8 @@ def fixed_output_plots(metrics):
     span = plot("Motor travel referred to output", "PWM duty (%)", "°", *curves)
     span["note"] = ("Each pair spans opposite pulse endpoints, scaled by the gear ratio. "
                     "The span includes gear clearance and elastic deflection.")
+    levels=[level for level in levels if measured(level.get("output_span_counts"))]
+    if not levels: return [span]
     output = plot("Clamped output encoder span", "PWM duty (%)", "AS5600 counts",
                   series("Output span", [level["pwm"] / 10 for level in levels],
                          [level["output_span_counts"] for level in levels]))
@@ -355,6 +487,12 @@ def read_run(root, record, level=None, segment=None):
     summary = {"run_outcome": result["state"], "decision": result["message"]}
     plots, groups, parts = [], defaultdict(list), []
     metrics = result.get("metrics", {})
+    reading=_recorded_readback(result)
+    if reading:
+        if reading.get("purpose")=="checkpoint":
+            metrics["checkpoint_readback"]=metrics.pop("device_readback")
+        else:
+            metrics["device_readback"]=reading
     if metrics.get("resumed_drive",{}).get("source_run"):
         summary["motor_recording_run"]=metrics["resumed_drive"]["source_run"]
     accepted_returns = metrics.get("accepted_return_recordings", {})
@@ -365,7 +503,37 @@ def read_run(root, record, level=None, segment=None):
                 rows=list(grouped)
                 parts.append((label,rows))
                 groups[label].extend(rows)
+    if "drive_blocks" not in metrics:
+        progress=load("drive-block-progress.json") or _drive_progress(result,groups,load("drive-capture-complete.json"))
+        if progress:
+            metrics["drive_blocks"]=progress
+    if ("rotor_coverage" not in metrics and metrics.get("rotor_acquisition",{}).get("fit_recording_prefix")
+            and result.get("run_id")==record["run_id"] and result.get("uid")==record["uid"]):
+        from rotor_coverage_replay import replay as replay_rotor_coverage
+        try:
+            metrics["rotor_coverage"]=replay_rotor_coverage(result,experiment,load("active-before.json"),parts)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            summary["rotor_coverage_replay"]=f"Unavailable. {exc}"
     resumed_samples=directory/"resumed-drive-samples.csv"
+    diagnostic=metrics.get("rotor_turn_diagnostic")
+    if ((not diagnostic or diagnostic.get("schema",0)<3) and result.get("state") in ("completed","rejected") and result.get("run_id")==record["run_id"]
+            and result.get("uid")==record["uid"] and metrics.get("rotor_acquisition",{}).get("fit_recording_prefix")):
+        from rotor_turns import replay as replay_turns
+        try:
+            diagnostic=replay_turns(result,experiment,load("active-before.json"),parts) or diagnostic
+        except (KeyError,TypeError,ValueError,OverflowError,ArithmeticError) as exc:
+            if diagnostic:
+                summary["rotor_replay_error"]=str(exc)
+            else:
+                diagnostic=dict(state="unavailable",reason=str(exc))
+        if diagnostic:
+            metrics["rotor_turn_diagnostic"]=diagnostic
+    if diagnostic:
+        from rotor_turns import chart as turn_chart
+        summary["whole_turn_check"]=diagnostic["reason"]
+        drive_error=turn_chart(diagnostic)
+        if drive_error:
+            plots.append(drive_error)
     if resumed_samples.is_file():
         # Keep earlier device times out of the new session's chronological shaft trace.
         with resumed_samples.open(encoding="utf8",newline="") as stream:
@@ -386,11 +554,15 @@ def read_run(root, record, level=None, segment=None):
     summary.update(drive)
     acquisition = load("motor-acquisition.json")
     if acquisition and levels:
-        measured = [p["ms"] for block in acquisition.get("blocks", [])
+        # Older hosts recorded the requested mode even when every level used short steps.
+        long_levels=acquisition.get("long_levels")
+        if isinstance(long_levels,list):
+            summary["selected_pwm_dwell"]="84 ms" if drive["selected_pwm"] in long_levels else "28 ms"
+        plateaus = [p["ms"] for block in acquisition.get("blocks", [])
                     if block["level"] == drive["selected_pwm"]
                     for p in block["plateaus"] if abs(p["pwm"]) == block["level"]]
-        if measured:
-            summary["median_pwm_plateau"] = f"{median(measured):.1f} ms ({len(measured)} measured intervals)"
+        if plateaus:
+            summary["median_pwm_plateau"] = f"{median(plateaus):.1f} ms ({len(plateaus)} measured intervals)"
     plots.extend(motor_plots)
     segments=[]
     shaft_segments = 0
@@ -429,18 +601,22 @@ def read_run(root, record, level=None, segment=None):
             plots.insert(0,as5600_window_plot(windows[segment - shaft_segments][1], experiment["clock_hz"]))
     fixed = metrics.get("fixed_output")
     if fixed:
-        summary.update(baseline_motor_span=f'{fixed["baseline_motor_span_counts"]:g} MT6701 counts',
-                       baseline_output_span=f'{fixed["baseline_output_span_counts"]:g} AS5600 counts')
+        for axis,sensor in (("motor","MT6701"),("output","AS5600")):
+            value=fixed.get("baseline_"+axis+"_span_counts")
+            if measured(value): summary["baseline_"+axis+"_span"]=f"{value:g} {sensor} counts"
+        metrics["fixed_pwm_ceiling"]=experiment.get("pwm_ceiling")
         plots[:0] = fixed_output_plots(fixed)
     returns = metrics.get("returns", {})
-    pairs = returns.get("pairs", [])
+    pairs = return_pairs(returns)
     if pairs:
-        target = returns["target_deg"]
+        target = returns.get("target_deg")
         x = [r["pair"] for r in pairs]
-        summary.update(worst_feedback_gap_deg=returns["worst_gap_deg"], mechanical_repeatability="External reference required")
-        plots.append(plot("Bidirectional return gap · output encoder", "return pair", "degrees",
-                          series("Below minus above", x, [r["signed_deg"] for r in pairs]),
-                          series("− target", x, [-target]*len(x)), series("+ target", x, [target]*len(x))))
+        if measured(returns.get("worst_gap_deg")): summary["worst_feedback_gap_deg"]=returns["worst_gap_deg"]
+        summary["mechanical_repeatability"]="External reference required"
+        curves=[series("Below minus above", x, [r["signed_deg"] for r in pairs])]
+        if measured(target):
+            curves.extend((series("− target", x, [-target]*len(x)), series("+ target", x, [target]*len(x))))
+        plots.append(plot("Bidirectional return gap · output encoder", "return pair", "degrees",*curves))
         settled=defaultdict(list)
         for pair in x:
             for suffix, side in ((2,"above" if pair%2 else "below"),(4,"below" if pair%2 else "above")):
@@ -457,7 +633,7 @@ def read_run(root, record, level=None, segment=None):
                 curves.append(series("From "+side,list(px),list(py)))
                 summary[f"settled_medians_from_{side}"]= ", ".join(f"{v:g}" for v in py)+" counts"
                 summary[f"settled_range_from_{side}"]=f"{min(py):g} – {max(py):g} counts"
-            plots.append(plot("Settled output · median of final 200 ms","return pair","native output counts",*curves))
+            plots.append(plot("Return angle · median of final 200 ms","return pair","native output counts",*curves))
     comparison = load("matched-comparison.json") or metrics.get("comparison")
     if comparison:
         for field, title, unit in [("mean_abs_counts", "Matched returns · mean absolute error", "output counts"),
@@ -470,6 +646,7 @@ def read_run(root, record, level=None, segment=None):
             plots.append(plot(title, "repeat", unit, *curves))
     positions = load("output-return-positions.json") or metrics.get("output_return_positions", [])
     if positions:
+        from output_returns import settling_evidence
         positions = sorted(positions, key=lambda row: row["center_counts"])
         targets = [row["center_counts"] * 360 / 4096 for row in positions]
         curves = []
@@ -477,8 +654,16 @@ def read_run(root, record, level=None, segment=None):
             peak = [max(abs(pair[side]["final_counts"] - row["center_counts"])
                         for pair in row["comparison"][name] for side in ("above", "below")) for row in positions]
             curves.append(series(name.title() + " map", targets, peak))
-        chart = plot("Local returns · peak settled error", "target (deg)", "output counts", *curves)
-        chart["note"] = "Worst absolute settled encoder error across repeats and approaches at each tested target."
+        try:
+            receipts=[settling_evidence(row['comparison']) for row in positions]
+        except ValueError:  # Earlier formats include single-pair comparisons.
+            receipts=[]
+        all_settled=bool(receipts) and all(proof[name]['settled']==4 for proof in receipts for name in ('active','candidate'))
+        label='settled' if all_settled else 'final-window'
+        chart = plot(f"Local returns · peak {label} error", "target (deg)", "output counts", *curves)
+        chart['note']='Worst absolute error of the final 200 ms median across both directions at each tested target.'
+        if all_settled:
+            chart['note']+=' Both shafts met the 150 ms settling criterion on every measured approach and return.'
         failed = [f"{angle:.2f}°" for angle, row in zip(targets, positions) if not row["accepted"]]
         if failed:
             chart["note"] += " Return criteria failed at " + ", ".join(failed) + "."
@@ -552,8 +737,9 @@ def read_run(root, record, level=None, segment=None):
             return plot(title, "validation pass", "PWM RMS", *curves)
         historical = any(r.get("effort_convention") != "positive_motor_direction" for r in folds)
         chart = fold_chart("Historical rotor fit · original sign" if historical else "Rotor fit · held-out error", folds)
+        chart["note"]="Recorded fit · "+metrics.get("rotor",{}).get("pwm_timing","Legacy packet-time PWM")+"."
         if historical:
-            chart["note"]="Historical calculation using the earlier effort sign. Use measured position and PWM in the matched return plots to judge this candidate."
+            chart["note"]+=" The original calculation used an earlier effort sign."
             from calibration.analysis import rotor_map, rotor_pass
             import numpy as np
             try:
@@ -562,7 +748,9 @@ def read_run(root, record, level=None, segment=None):
                 passes = [rotor_pass([groups[f"rotor-{i}-{leg}"] for leg in range(1,5)], speed, experiment["pwm_ceiling"])
                           for i,speed in enumerate((24,32,40,24),1)]
                 replay = [rotor_map(passes[:i]+passes[i+1:],p,active_knots=active) for i,p in enumerate(passes)]
-                plots.append(fold_chart("Rotor fit · corrected sign replay", replay))
+                replay_chart=fold_chart("Rotor fit · corrected sign replay", replay)
+                replay_chart["note"]="Read-only reconstruction using the corrected effort sign and PWM at motor acquisition."
+                plots.append(replay_chart)
                 summary["corrected_folds_improving_both_directions"]=f"{sum(r['improves_both'] for r in replay)} / {len(replay)}"
             except (KeyError, ValueError, IndexError) as exc:
                 summary["corrected_rotor_replay"]="Unavailable. "+str(exc)
@@ -574,27 +762,27 @@ def read_run(root, record, level=None, segment=None):
         plots.append(plot("Recorded output · "+label, "device time (s)", "native counts",
                           series("Output encoder", x, [int(r["native"]) for r in rows])))
     report = dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record)
+    if metrics.get("rotor_turn_diagnostic"):
+        report["rotor_turn_diagnostic"]=metrics["rotor_turn_diagnostic"]
     if result.get("guided"):
         report.update(guided=True, steps=result.get("steps", []),
                       device_readback=metrics.get("device_readback", {}), elapsed_s=result.get("elapsed_s"),
                       profile_decision=metrics.get("profile_decision", ""))
-        for key in ("current_stage","stage_progress","progress"):
+        for key in ("current_stage","stage_progress","progress","start_stage","test_stage","step_mode","stage_attempts"):
             if key in result:
                 report[key]=result[key]
         recorded=metrics.get("commissioning",{})
         for stage in ("controller","rotor"):
-            if stage in recorded and "observations" not in recorded[stage]:
+            event=recorded.get(stage,{})
+            if (type(event.get("base_generation")) is int and type(event.get("generation")) is int
+                    and type(event.get("accepted")) is bool and "observations" not in event):
                 archived=load(stage+"-comparison.json")
-                if (archived and archived.get("base_generation")==recorded[stage].get("base_generation") and
-                        archived.get("generation")==recorded[stage].get("generation") and
-                        archived.get("accepted")==recorded[stage].get("accepted")):
-                    recorded[stage]["observations"]=wizard_evidence.comparison_rows(archived.get("comparisons",{}))
-                    recorded[stage]["tracking_plot"]=wizard_evidence.tracking_plot(archived.get("comparisons",{}))
-        report["steps"]=wizard_evidence.attach(report["steps"],metrics,archived=True)
-        if result["state"]=="snapshot":
-            for step in report["steps"]:
-                if step["state"]=="running":
-                    step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
+                if (archived.get("base_generation")==event["base_generation"] and archived.get("generation")==event["generation"]
+                        and archived.get("accepted") is event["accepted"]):
+                    event["observations"]=wizard_evidence.comparison_rows(archived.get("comparisons",{}))
+                    event["tracking_plot"]=wizard_evidence.tracking_plot(archived.get("comparisons",{}))
+        report["steps"]=wizard_evidence.attach(report["steps"],metrics,archived=True,
+                                              expand_legacy=not (result.get("test_stage") or result.get("start_stage")))
         for key in ("encoder_health", "as5600", "drive_range", "commissioning", "controller_tuning", "drive_compensation", "output_correction",
                     "output_sensor_configuration","return_reference","center_map_change_counts","loaded_output"):
             if key in metrics:
@@ -606,4 +794,11 @@ def read_run(root, record, level=None, segment=None):
         if output and record["stage"] == "output_map" and comparison and not positions and "local_returns" not in output:
             report["output_correction"] = dict(output,local_returns=dict(state="recorded",
                 reason="Historical single-target trial. See the matched return plots."))
+    if not result.get("guided"):
+        report.update(wizard_evidence.individual(record["stage"],metrics,archived=True))
+        for stage,outcome in _stage_results(result,experiment.get("pwm_ceiling")).items():
+            if stage in report["individual_evidence"]:
+                report["individual_evidence"][stage].update(outcome)
+        report["final_phase"]=result.get("final_phase")
+        report["fixture"]=result.get("fixture",experiment.get("fixture"))
     return report

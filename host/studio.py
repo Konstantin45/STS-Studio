@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import secrets
 import threading
@@ -228,13 +229,24 @@ class Session:
         return {"job": job}
 
     def run(self, command, args):
-        if command in ("calibration_stop", "calibration_status","calibrate_load_confirm"):
+        if command == "ports":
+            # Opening the workspace refreshes OS discovery even during calibration.
+            # Listing port names does not use the selected serial connection.
+            return {"ports": device.ports()}
+        if command in ("calibration_stop", "calibration_status","calibrate_load_confirm","calibrate_step"):
             flow = calibration()
             if flow is None:
                 raise ValueError("Calibration workspace unavailable.")
             # Cancellation must reach the worker even while a bounded serial
             # transaction holds the port. The worker confirms torque release.
             return flow.execute(self, command, args)
+        if command == "archive_list":
+            from calibration_archive import list_runs
+            with self.lock:
+                node = self.selected
+                uid = self.devices.get(node, {}).get("uid")
+            return {"runs": list_runs(session_file().parent/"calibrations", node, uid,
+                                      include_stage_results=True)}
         with self.lock:
             flow = calibration()
             if command == "state":
@@ -282,8 +294,6 @@ class Session:
                     trace=self.trace.view(0 if live and args.get("compact") else 2048,
                                           last_seconds=30 if args.get("chart_window") else None),
                 )
-            if command == "ports":
-                return {"ports": device.ports()}
             if command == "view":
                 name = args.get("name")
                 if name == "control":
@@ -294,10 +304,6 @@ class Session:
                 return {"view": name}
             if command == "export":
                 return {"csv": self.trace.csv()}
-            if command == "archive_list":
-                from calibration_archive import list_runs
-                selected = self.devices.get(self.selected, {})
-                return {"runs": list_runs(session_file().parent/"calibrations", self.selected, selected.get("uid"))}
             if command == "archive_open":
                 import calibration_replay
                 if flow and flow.busy(self):
@@ -555,7 +561,15 @@ class Handler(BaseHTTPRequestHandler):
             value = self.server.session.run(request.get("command"), request.get("arguments", {}))
         except (ValueError, OSError, TypeError) as error:
             return self.reply(400, {"error": str(error)})
-        self.reply(200, value)
+        except Exception:
+            logging.exception("Studio could not finish its local API request")
+            return self.reply(500, {"error": "Studio could not finish the request. Check the current device state."})
+        try:
+            body = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        except (ValueError, TypeError, OverflowError):
+            logging.exception("Studio could not encode its local API response")
+            return self.reply(500, {"error": "Studio could not display the current data. Check the calibration report."})
+        self.reply(200, body)
 
 
 def main():

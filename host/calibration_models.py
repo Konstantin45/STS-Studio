@@ -77,6 +77,9 @@ def _drive_profile(model, payload):
                    for r in model['validation'])):
         raise ValueError("The recorded drive range or its held-out errors are insufficient.")
     a, b, emf = (model[k] for k in ('continuous_a','continuous_b','emf'))
+    damping=model.get('transient_fit',{}).get('damping_fit',{})
+    if a==0 and damping.get('moving_coast_qualified') is False:
+        raise ValueError("The motor was observed at rest before PWM, but its deceleration while moving with power off was not qualified. The drive correction needs that measurement.")
     if not all(math.isfinite(v) for v in (a, b, emf)) or a <= 0 or b <= 0 or emf < 0:
         raise ValueError("The fitted drive has an incompatible sign, damping or back-EMF.")
     examples = model['examples']
@@ -158,7 +161,7 @@ def _waypoints(start, end):
         start = target
 
 
-def _collect_revolutions(run):
+def _collect_revolutions(run, *, motor_reference=False):
     start = run.center
     train, validation = [], []
     fields = ('repeat','leg','tick','motor_tick','rotor','output_tick','output_raw')
@@ -177,7 +180,28 @@ def _collect_revolutions(run):
                     run.check()
                     run.lo,run.hi = max(0,min(low,goal)-16),min(4095,max(low,goal)+16)
                     run.progress('output_map',index,6,'Measuring output angle across the verified bare-shaft range')
-                    with run.arm() as guard:
+                    if motor_reference:
+                        from bare_sweep import BareSweep
+                        lease = BareSweep(run,run.stream)
+                    else:
+                        lease = run.arm()
+                    with lease as guard:
+                        if previous_errors is not None:
+                            guard.errors = previous_errors
+                        if motor_reference:
+                            # Adjacent guarded waypoints overlap by 16 counts.
+                            # Both ends must still allow a measured 359° traversal,
+                            # and the actual full-turn and sector coverage are scored separately.
+                            lo,hi=max(run.lo,goal-16),min(run.hi,goal+16)
+                            if goal==end and index<5:
+                                minimum=math.ceil(359*4096/360)
+                                if end==4:
+                                    hi=min(hi,4095-minimum)
+                                else:
+                                    lo=max(lo,minimum)
+                            if goal==end and index==5:
+                                lo,hi=max(lo,old_lo),min(hi,old_hi)
+                            guard.next_start=lo,hi
                         label = f"output-map-{index}-{goal}"
                         rows = guard.move(goal,80,label,settling_extension_s=2)
                         if previous_errors is not None and guard.errors != previous_errors:
@@ -219,8 +243,20 @@ def output_candidate(run, payload):
         if limits != b'\0\0\xff\x0f':
             report.update(state='skipped',reason='The configured joint limits do not permit complete revolutions.')
             return payload
-    train,validation = _collect_revolutions(run)
     active = bytes.fromhex(run.active['payload_hex'])
+    if active != payload:
+        raise ValueError("Output mapping requires the most recently verified controller profile.")
+    capture=bytearray(active)
+    if capture[0]>=3:
+        capture[7] &= ~4
+    # The full-turn fit uses raw shaft measurements. Its own previous table must
+    # also be bypassed in the feedback that drives the recording trajectory.
+    motor_reference=bool(run.active.get('loaded_output_sweep') and capture[0]>=2 and capture[7]&1)
+    report['capture']=dict(output_map_enabled=False,motor_reference=motor_reference,
+                           rotor_strength=capture[6],generation=run.active['generation'])
+    from measurement_profile import using
+    with using(run,bytes(capture),'output_map'):
+        train,validation = _collect_revolutions(run,motor_reference=motor_reference)
     previous = np.asarray(struct.unpack_from('<128b',active,272))/4 if active[7]&4 else None
     try:
         fit = output_map(train,validation,active_knots=previous,device_table=True)

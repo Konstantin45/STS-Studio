@@ -136,10 +136,10 @@ uint32_t __attribute__((noinline)) timer_tick_elapsed(uint8_t *ctrl)
     return 0;
 }
 
-/* ================================================================
- * Voltage monitoring — check voltage against min/max limits.
- * If out of range for 51+ ticks, sets voltage error flag.
- * ================================================================ */
+/* Set on the first in-range native supply reading. The initial ADC slot is zero. */
+uint8_t supply_in_range_since_reset;
+
+/* Undervoltage is immediate. Overvoltage has a 51-tick qualification period. */
 void __attribute__((noinline)) timer_tick_update(uint8_t *param)
 {
     volatile uint8_t *sr = servo_regs;
@@ -153,6 +153,7 @@ void __attribute__((noinline)) timer_tick_update(uint8_t *param)
         } else {
             sr = servo_regs;
             flag = sr[SR_ERROR_FLAGS] & 0xFE; /* within range: clear */
+            supply_in_range_since_reset = 1;
         }
         sr = servo_regs;
         sr[SR_ERROR_FLAGS] = flag;

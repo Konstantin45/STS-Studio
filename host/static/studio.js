@@ -31,20 +31,49 @@ function notice(message) {
   $('notification').textContent = message;
   $('notification').hidden = !message;
 }
+class StudioConnectionError extends Error {}
+function showConnectionStatus(message = '') {
+  const banner = $('workspace-link');
+  if (banner.textContent !== message) banner.textContent = message;
+  banner.hidden = !message;
+}
 async function api(command, args = {}) {
-  const res = await fetch('/api', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Studio-Key': key },
-    body: JSON.stringify({ command, arguments: args })
-  });
-  const data = await res.json();
+  let res, data;
+  const body = JSON.stringify({ command, arguments: args });
+  try {
+    res = await fetch('/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio-Key': key },
+      body
+    });
+    data = await res.json();
+  } catch (cause) {
+    throw new StudioConnectionError('Studio could not confirm the request. Check the live state before trying again.', {cause});
+  }
   if (!res.ok) throw Error(data.error || res.statusText);
   return data;
 }
+let stateRequest=0, lastStateResponse=0;
 async function refresh() {
+  const request=++stateRequest;
   const previous = state?.analysis;
   const known = previous && !previous.deferred ? [previous.run_id,previous.state] : null;
-  const next = await api('state', {compact:true, known_analysis:known, chart_window:true});
+  let next;
+  try {
+    next = await api('state', {compact:true, known_analysis:known, chart_window:true});
+  } catch (error) {
+    if (request < lastStateResponse) return;
+    if (error instanceof StudioConnectionError) {
+      showConnectionStatus(state?.calibration?.state === 'running'
+        ? 'Reconnecting to Studio. Calibration status may be out of date.'
+        : 'Reconnecting to Studio. Waiting for live status.');
+    } else {
+      showConnectionStatus(error.message);
+    }
+    return;
+  }
+  if (request<lastStateResponse) return;
+  lastStateResponse=request;
   // Running hosts from before chart windows still return the full preview.
   next.trace.points = ShaftChart.recentPoints(next.trace.points, next.trace.seconds);
   // An already running host can still report the former register view.
@@ -53,6 +82,7 @@ async function refresh() {
     next.analysis=previous;
   state = next;
   render();
+  showConnectionStatus();
 }
 async function action(command, args = {}) {
   try {
@@ -214,22 +244,6 @@ function render() {
   if (state.view==='monitor') Overview.render(state, d, active, maintenance);
   const motion = Boolean(d && d.caps & 16);
   const trials = Boolean(d && d.caps & 32);
-  if (active && cal.fixture) $('fixture').value = cal.fixture;
-  else if (active && cal.stage === 'fixed_output') $('fixture').value = 'fixed_output';
-  else if (active && $('fixture').value === 'fixed_output') $('fixture').value = 'bare';
-  if (active && cal.stage) $('stage').value = cal.stage;
-  const mounted = $('fixture').value === 'mounted';
-  const fixed = $('fixture').value === 'fixed_output';
-  for (const option of $('stage').options) {
-    option.disabled = (fixed !== (option.value === 'fixed_output')) || (mounted && option.value !== 'returns') ||
-      (Boolean(d) && !trials && ['sequence', 'rotor'].includes(option.value));
-  }
-  if ($('stage').selectedOptions[0]?.disabled)
-    $('stage').value = [...$('stage').options].find(option => !option.disabled).value;
-  $('radius-label').hidden = fixed;
-  $('load-label').hidden = !mounted;
-  $('load-supported').required = mounted;
-  $('calibrate').textContent = fixed ? 'Run pulse test' : 'Run selected test';
   fields($('cal-detail'), [
     ['Timed capture', d && d.timed ? 'Available' : d ? 'Unavailable' : 'Awaiting device'],
     ['Persistent calibration', capable ? 'Supported' : 'Unavailable'],
@@ -343,17 +357,14 @@ function render() {
     motion &&
       capable &&
       d.timed === 2 &&
+      d.clock === 6000000 &&
       d.motor === 1 &&
       d.output === 2 &&
       d.board === 1 &&
       cal.state !== 'unavailable' &&
       !maintenance
   );
-  const stageAvailable = !$('stage').selectedOptions[0]?.disabled;
-  CalibrationGuide.render(state, d, cal, active, canCal && trials);
-  $('calibrate').disabled = !canCal || !stageAvailable || active || Boolean(state.scanning);
-  $('stage').disabled = $('fixture').disabled = active || maintenance;
-  $('radius').disabled = fixed || active || maintenance;
+  CalibrationGuide.render(state, d, cal, active, canCal && trials, canCal);
   $('stop-run').disabled = !active;
   const progress = Math.max(
     0,
@@ -362,8 +373,8 @@ function render() {
   $('cal-progress').value = progress;
   $('cal-progress').hidden = !cal.run_id || cal.guided;
   $('run-state').textContent = cal.run_id ? cal.message || StudioLayout.stageLabel(cal.phase)
-    : !canCal ? 'Automatic calibration requires a supported servo with two encoders.'
-    : !trials ? 'This servo supports individual tests. Automatic calibration requires profile trials.' : '';
+    : !canCal ? 'Calibration requires a supported servo with two encoders.'
+    : !trials ? 'This servo supports individual tests. The full sequence requires profile trials.' : '';
   $('flash-start').disabled = !allow || (capable && (!report || savedGeneration !== report.generation));
   $('flash-note').textContent = capable
     ? 'Save the currently active profile under Calibration before installing firmware.'
@@ -400,14 +411,9 @@ function render() {
         ]
       : [])
   ]);
-  $('travel-description').textContent = fixed
-    ? 'Keep the output clamped. Short pulses alternate direction with a ±2-count output guard.'
-    : 'From current position: ±' +
-    fmt((Number($('radius').value || 0) * 360) / 4096, 2) +
-    '° of output travel.';
   StudioLayout.update(cal, state.analysis, active);
   if (!$('calibration').hidden) {
-    if (!active && !$('cal-results-view').hidden) updateHistory(d, cal);
+    updateHistory(d, cal, active);
     renderLive(cal, active);
     $('results-card').hidden = active;
     const a = state.analysis || {};
@@ -418,16 +424,17 @@ function render() {
     }
   }
 }
-async function updateHistory(device, cal) {
+async function updateHistory(device, cal, active) {
   const finished = cal.run_id && ['completed', 'rejected', 'failed', 'stopped'].includes(cal.state);
   const latest = finished ? cal.run_id : '';
-  const scope = [device?.id, device?.uid, latest].join(':');
+  const scope = [device?.id, device?.uid, active ? 'live' : latest].join(':');
   if (scope === archiveScope) return;
   archiveScope = scope;
   try {
     const { runs } = await api('archive_list');
     if (scope !== archiveScope) return;
     archiveData = runs;
+    CalibrationGuide.loadHistory(device?.uid,runs);
     const menu = $('archive-run');
     const seen = state.analysis?.archive?.run_id;
     menu.replaceChildren(...runs.map((r) => {
@@ -440,7 +447,7 @@ async function updateHistory(device, cal) {
     $('archive-show').disabled = !runs.length;
     const current = runs.some(r => r.run_id === seen);
     if (current) menu.value = seen;
-    if (menu.value && state.analysis?.state !== 'running' &&
+    if (!active && menu.value && state.analysis?.state !== 'running' &&
         (!current && (!cal.live_plot || finished) && (!state.analysis?.method || state.analysis?.archive))) {
       await action('archive_open', {run_id:menu.value});
     }
@@ -453,7 +460,7 @@ async function updateHistory(device, cal) {
 }
 function renderLive(cal, active) {
   const live = cal.live_plot;
-  if (cal.guided && active && (!live?.points?.length || CalibrationGuide.inspectedStage()!==cal.current_stage)) {
+  if (active && (!live?.points?.length || CalibrationGuide.inspectedStage()!==CalibrationGuide.activeStage())) {
     const selected=CalibrationGuide.stagePlots([],true);
     $('run-live').hidden=$('live-tools').hidden=!selected.length;
     $('live-empty').hidden=true;
@@ -486,7 +493,7 @@ function renderLive(cal, active) {
     if (chart) plots.unshift(chart);
   }
   const registerTick = registerWindow?.points?.at(-1)?.[2];
-  renderPlots($('live-plots'), cal.guided?CalibrationGuide.stagePlots(plots,true):plots, [live.run_id,live.stage,live.label,live.revision,registerTick,CalibrationGuide.inspectedStage()].join(':'));
+  renderPlots($('live-plots'), CalibrationGuide.stagePlots(plots,true), [live.run_id,live.stage,live.label,live.revision,registerTick,CalibrationGuide.inspectedStage()].join(':'));
 }
 function renderAnalysis(a) {
   $('analysis-status').classList.toggle('visually-hidden', Boolean(a.archive && !a.error && a.state === 'completed'));
@@ -494,7 +501,7 @@ function renderAnalysis(a) {
     'Servo ID ' + a.archive.id + ' · ' + StudioLayout.stageLabel(a.archive.stage) + (a.state === 'running' ? ' · Loading…' : '') :
     a.message || [a.method, a.state].filter(Boolean).join(' · '));
   $('save-analysis').hidden = a.state !== 'completed';
-  const selected=a.guided?CalibrationGuide.inspectedStage():null;
+  const selected=a.guided || a.archive ? CalibrationGuide.inspectedStage():null;
   const k = JSON.stringify([a.run_id, a.state, a.method, !!a.deferred, selected]);
   if (k !== analysisKey) {
     analysisKey = k;
@@ -719,7 +726,8 @@ async function listPorts() {
     if (r.ports.includes(selected)) $('port').value = selected;
     else if (r.ports.length === 1) $('port').value = r.ports[0];
   } catch (e) {
-    notice(e.message);
+    if (e instanceof StudioConnectionError) showConnectionStatus('Reconnecting to Studio. Waiting for live status.');
+    else notice(e.message);
   }
 }
 for (const btn of document.querySelectorAll('.nav')) btn.onclick = () => tab(btn.dataset.tab);
@@ -887,6 +895,7 @@ $('archive-form').onsubmit = async (e) => {
   e.preventDefault();
   const run_id = $('archive-run').value;
   if (!run_id) return;
+  CalibrationGuide.inspectArchive(run_id);
   const args = {run_id};
   if (state.analysis?.archive?.run_id === run_id && !$('archive-duty-label').hidden)
     args.pwm_level = Number($('archive-duty').value);
@@ -901,19 +910,6 @@ $('archive-run').onchange = () => {
 };
 $('archive-duty').onchange = () => $('archive-form').requestSubmit();
 $('archive-segment').onchange = () => $('archive-form').requestSubmit();
-$('radius').oninput = () => state && render();
-$('fixture').onchange = $('stage').onchange = () => state && render();
-$('cal-run').onsubmit = (e) => {
-  e.preventDefault();
-  action('calibrate', {
-    id: state.selected,
-    stage: $('stage').value,
-    fixture: $('fixture').value,
-    supported_load: $('load-supported').checked,
-    radius_counts: $('fixture').value === 'fixed_output' ? 2 : Number($('radius').value),
-    request_id: crypto.randomUUID()
-  });
-};
 $('stop-run').onclick = () => action('calibration_stop', { id: state.selected });
 $('analysis-method').onchange = () => {
   $('optical-index-label').hidden = $('analysis-method').value !== 'optical';

@@ -12,6 +12,7 @@ class AlarmFrameTests(unittest.TestCase):
             body = bytes([1, len(payload) + 2, 4]) + payload
             frame = b"\xff\xff" + body + bytes([~sum(body) & 255])
             port = Mock(in_waiting=len(frame))
+            port.write.side_effect=len
             port.read.return_value = frame
             if success:
                 self.assertEqual(device.read_registers(port, 1, 65, 1, allow_alarm_status=allow_alarm), payload)

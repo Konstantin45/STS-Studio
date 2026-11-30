@@ -1,22 +1,60 @@
 """Check for repeatable local degradation after full-turn output-map validation."""
+import math
 import device
 from calibration_models import _waypoints
+from calibration_motion import Motion
+from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
 
 
-def feedback_goal(runs,target):
+def settling_evidence(runs):
+    """Four signed A/B returns per profile. Each side includes its departure and return."""
+    result=dict(time_basis='fixed_duration',required_quiet_ms=150,reason='')
+    for name in ('active','candidate'):
+        pairs=runs.get(name,[])
+        if len(pairs)!=2 or any(set(pair)!= {'above','below'} for pair in pairs):
+            raise ValueError('The matched comparison needs two complete opposite-order pairs per profile.')
+        durations=[]
+        issues=[]
+        confirmed=0
+        for number,pair in enumerate(pairs,1):
+            for side in ('above','below'):
+                obs=pair[side]
+                quiet=obs.get('quiet_ms')
+                known=(type(obs.get('settled')) is bool and type(quiet) in (int,float) and math.isfinite(quiet)
+                       and quiet>=0 and obs['settled']==(quiet>=result['required_quiet_ms']))
+                if known:
+                    durations.append(quiet)
+                if known and obs['settled']:
+                    confirmed+=1
+                    continue
+                issues.append(dict(pair=number,side=side,quiet_ms=quiet if known else None))
+                if not result['reason'] and (name=='candidate' or not known):
+                    detail=(f'{quiet:.1f} ms quiet, 150 ms required' if known else 'settling evidence unavailable')
+                    result['reason']=f'{name.title()} pair {number} from {side} at the fixed deadline ({detail}).'
+        result[name]=dict(settled=confirmed,total=4,minimum_quiet_ms=min(durations,default=None),issues=issues)
+    return result
+
+
+def feedback_goal(runs,target,settling=None):
     """A candidate outside the requested tolerance must improve the incumbent's worst pair."""
     gaps={}
     for name in ("active","candidate"):
         gaps[name]=max(abs((r["below"]["final_counts"]-r["above"]["final_counts"]+2048)%4096-2048)
                        for r in runs[name])*360/4096
+    settling=settling_evidence(runs) if settling is None else settling
+    baseline_settled=settling['active']['settled']==4
     return dict(target_deg=target,active_deg=gaps["active"],candidate_deg=gaps["candidate"],
-                qualified=gaps["candidate"]<=target or gaps["candidate"]<gaps["active"])
+                baseline_settled=baseline_settled,qualified=not settling['reason'] and
+                (gaps["candidate"]<=target or (baseline_settled and gaps["candidate"]<gaps["active"])))
 
 
-def local_regression(runs, center):
+def local_regression(runs, center, settling=None):
     """Two independent candidate results must both exceed both baseline repeats."""
+    settling=settling_evidence(runs) if settling is None else settling
+    if settling['reason']:
+        return settling['reason']
     for side in ("above", "below"):
-        for field, quantum, description in (("final_counts", 1, "settled error"),
+        for field, quantum, description in (("final_counts", 1, "final-window position error"),
                                            ("mean_abs_counts", 1, "tracking error"),
                                            ("rms_pwm", 1, "RMS drive")):
             def measured(pair):
@@ -29,14 +67,55 @@ def local_regression(runs, center):
     return ""
 
 
+class ReturnPositioning(Motion):
+    """Place the released shaft inside the next measurement's usable start area."""
+    def settled(self,rows,goal):
+        end=rows[-1]["tick"]
+        tail=[r for r in rows if 0<=delta(end,r["tick"])<=1_200_000]
+        for axis in ("motor_tick","output_tick"):
+            ticks=[r[axis] for r in tail]
+            gaps=[delta(b,a) for a,b in zip(ticks,ticks[1:])]
+            if len(set(ticks))<3 or delta(ticks[-1],ticks[0])<900_000 or min(gaps)<0 or max(gaps)>180_000:
+                self.settle_failure="Positioning needs 150 ms of fresh readings from both shafts."
+                return False
+        lo,hi=self.next_start
+        positions=[r["native"] for r in tail]
+        travel=[delta(r["rotor"],tail[0]["rotor"]) for r in tail]
+        if (min(positions)<lo or max(positions)>hi or max(positions)-min(positions)>1
+                or max(travel)-min(travel)>MOTOR_COUNTS_PER_OUTPUT_COUNT):
+            self.settle_failure=f"Both shafts must settle inside the next start area ({lo} to {hi} counts)."
+            return False
+        native=self.read(56,13)
+        if len(native)!=13 or native[9]:
+            raise ValueError("Missing positioning readback or servo alarm.")
+        actual=int.from_bytes(native[:2],"little")
+        planner=int.from_bytes(native[11:13],"little")
+        self.settle_failure=f"Native planner at {planner}, target {goal}, output {actual}, next start area {lo} to {hi}."
+        return planner==goal and lo<=actual<=hi
+
+
 def visit(run, target):
     with run.session.lock:
         run.check()
-        position = int.from_bytes(device.read_registers(run.session.serial, run.node, 56, 2), "little")
+        raw=device.read_registers(run.session.serial,run.node,56,2)
+        if len(raw)!=2 or int.from_bytes(raw,"little")>4095:
+            raise ValueError("Invalid native output position before the local comparison.")
+        position=int.from_bytes(raw,"little")
     for start, goal in _waypoints(position, target):
         run.lo, run.hi = max(0, min(start, goal)-16), min(4095, max(start, goal)+16)
-        with run.arm() as guard:
+        # Adjacent 224-count segments overlap by 16 counts on each side.
+        # At the comparison center, leave room for both +/- amplitude starts.
+        margin=min(12,run.amplitude)-1 if goal==target else 16
+        if margin<0:
+            raise ValueError("Local comparisons need travel on both sides of the target.")
+        with ReturnPositioning(run, run.stream) as guard:
+            guard.next_start=max(0,goal-margin),min(4095,goal+margin)
             guard.move(goal, 80, f"output-return-position-{goal}", settling_extension_s=2)
+        with run.session.lock:
+            run.check()
+            released=device.read_registers(run.session.serial,run.node,56,2)
+            if len(released)!=2 or not guard.next_start[0]<=int.from_bytes(released,"little")<=guard.next_start[1]:
+                raise ValueError("The released shaft is outside the next positioning or comparison area.")
 
 
 def compare_positions(run):
@@ -55,8 +134,9 @@ def compare_positions(run):
             visit(run, target)
             run.center, run.lo, run.hi = target, target-run.radius, target+run.radius
             runs = run.matched_returns(f"output-{target}", index*4, 16)
-            reason = local_regression(runs, target)
-            results.append(dict(center_counts=target, comparison=runs, accepted=not reason, reason=reason))
+            settling=settling_evidence(runs)
+            reason = local_regression(runs, target, settling)
+            results.append(dict(center_counts=target, comparison=runs, settling=settling, accepted=not reason, reason=reason))
             _save(run.directory / "output-return-positions.json", results)
         visit(run, center)
     finally:
@@ -67,6 +147,10 @@ def compare_positions(run):
     failure = next((entry for entry in results if not entry["accepted"]), None)
     decision = (f"At {failure['center_counts']*360/4096:.2f}°, {failure['reason']}" if failure else
                 "No repeatable local regression at four targets on matched returns.")
-    local.update(state="rejected" if failure else "passed", reason=decision, peak_settled_error_counts=worst)
+    all_settled=all(entry['settling'][name]['settled']==4 for entry in results for name in ('active','candidate'))
+    local.update(state="rejected" if failure else "passed", reason=decision, peak_fixed_time_error_counts=worst,
+                 all_returns_settled=all_settled)
+    if all_settled:
+        local['peak_settled_error_counts']=worst
     run.metrics["profile_decision"] = decision
     return failure is None

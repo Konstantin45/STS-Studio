@@ -15,6 +15,16 @@ from calibration_replay import execute
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_motor_fit_and_independent_validation_have_distinct_outcomes(self):
+        from wizard_tasks import observations
+        rejected = dict(status="rejected", qualified_for_control=False, reason="Speed prediction missed its target.")
+        tasks = observations({"motor_model": dict(rejected, stable=True, series=[{"level":45}])})["drive"]
+        self.assertEqual(tasks["fit"][0], "completed")
+        self.assertEqual(tasks["holdout"], ["rejected", rejected["reason"]])
+        tasks = observations({"motor_model":rejected})["drive"]
+        self.assertEqual(tasks["fit"][0], "rejected")
+        self.assertEqual(tasks["holdout"][0], "not_run")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -30,6 +40,56 @@ class ArchiveTests(unittest.TestCase):
     def put(self, file, data):
         (self.path/file).write_text(json.dumps(data),encoding='utf8')
 
+    def test_history_only_lists_recorded_stage_outcomes_for_the_same_physical_servo(self):
+        snapshot = dict(self.result, guided=True, state="snapshot", steps=[
+            dict(id="preflight", state="completed", detail="Travel verified.", plots=[dict(title="Unused plot")]),
+            dict(id="output_filter", state="candidate"), dict(id="drive", state="running"),
+            dict(id="rotor", state="not_run"), dict(id="verify", state="pending")])
+        self.put("wizard-progress.json", snapshot)
+        (self.path / "result.json").unlink()
+        def entries(): return list_runs(self.root, 12, self.uid, include_stage_results=True)
+        self.assertEqual(entries()[0]["stage_results"], {"preflight":dict(state="completed", detail="Travel verified.")})
+        final = dict(snapshot, state="failed", steps=[dict(id="drive",state="failed",detail="Fit failed"),
+                    dict(id="returns",state="skipped"),dict(id="verify",state="verified", detail="Generation 12")])
+        self.put("result.json", final)
+        self.assertEqual(entries()[0]["stage_results"], {"drive":dict(state="failed",detail="Fit failed"),
+                                                         "verify":dict(state="verified",detail="Generation 12")})
+        self.assertNotIn("stage_results", list_runs(self.root, 12, self.uid)[0])
+        self.assertEqual(list_runs(self.root,3,"c"*24,include_stage_results=True),[])
+        self.assertFalse((self.path / "samples.csv").exists())
+
+    def test_individual_history_distinguishes_range_failure_from_readback_and_does_not_invent_outcomes(self):
+        def outcomes(): return list_runs(self.root,3,self.uid,include_stage_results=True)[0].get("stage_results", {})
+        self.assertEqual(outcomes(),{})
+        self.put("result.json",dict(self.result, final_phase="range",metrics={
+            "device_readback":dict(generation=12, torque=0, lock=1, alarm=0)}))
+        self.assertEqual({k:v["state"] for k,v in outcomes().items()},{"range":"failed"})
+        report=read_run(self.root,list_runs(self.root)[0])
+        self.assertEqual(report["individual_metrics"]["device_readback"]["purpose"],"after_interruption")
+        self.assertNotIn("tasks",report["individual_evidence"]["verify"])
+        self.put("result.json",dict(self.result, stage="returns", state="completed",
+            metrics={"returns":dict(pairs=[{"pair":1}],feedback_goal_met=False)}))
+        self.assertEqual(outcomes()["returns"]["state"],"warning")
+
+    def test_individual_rotor_archive_preserves_attempts_and_coverage_without_inventing_a_profile_comparison(self):
+        coverage=dict(phase_deg=[0,22.5],minimum_per_bin=3,pooled={"increasing":[0,3],"decreasing":[4,0]},
+                      folds=[],passed=False,reason="Missing phase samples.",source="live")
+        metrics=dict(rotor_coverage=coverage,rotor_acquisition=dict(attempts=[
+            dict(prefix="rotor",state="incomplete",verified_segments=4,gains=[6,24,5]),
+            dict(prefix="rotor-trial",state="captured",verified_segments=8,gains=[9,4,7])],
+            profile_restored=True,incumbent_generation=12,incumbent_map_percent=100),
+            device_readback=dict(generation=12,map_percent=100,torque=0,lock=1,alarm=0))
+        self.result.update(stage="rotor",state="completed",metrics=metrics)
+        self.put("result.json",self.result)
+        def read(): return read_run(self.root,list_runs(self.root)[0])["individual_evidence"]["rotor"]
+        stage=read()
+        self.assertEqual([stage["tasks"][k][0] for k in ("capture","trial","coverage","stored")],
+                         ["stopped","completed","rejected","retained"])
+        self.assertNotIn("compare",stage["tasks"])
+        self.assertEqual(stage["plots"][0]["series"][0]["y"],[0,3])
+        self.result.pop("metrics");self.put("result.json",self.result)
+        self.assertNotIn("tasks",read())
+
     def test_guided_archive_reopens_verification_and_original_step_outcomes(self):
         steps = [dict(id='rotor', label='Rotor map', state='retained', detail='Settling error increased')]
         verified = dict(generation=11, map_percent=100)
@@ -40,6 +100,113 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(report['guided'])
         self.assertEqual([{k:s[k] for k in steps[0]} for s in report['steps']],steps)
         self.assertEqual((report['device_readback'],report['elapsed_s']),(verified,151))
+
+    def test_fixed_output_history_and_archive_use_the_same_receipts(self):
+        def evidence():
+            row,=list_runs(self.root,3,self.uid,include_stage_results=True)
+            fixed=read_run(self.root,row)["individual_evidence"]["fixed_output"]
+            return row.get("stage_results",{}).get("fixed_output",{}).get("state"),fixed
+        self.put("experiment.json",dict(pwm_ceiling=20))
+        fixed=dict(baseline_motor_span_counts=2,levels=[dict(pwm=10,pairs_motor_counts=[0,5,8]),
+            dict(pwm=20,pairs_motor_counts=[4])])
+        self.result.update(stage="fixed_output",state="completed",metrics=dict(fixed_output=fixed))
+        self.put("result.json",self.result)
+        state,stage=evidence()
+        self.assertIsNone(state)
+        self.assertNotIn("state",stage)
+        self.assertNotIn("rest",stage["tasks"])
+        self.assertEqual({k:v[0] for k,v in stage["tasks"].items()},
+                         {"10":"completed","20":"partial","30":"skipped","40":"skipped"})
+        fixed.update(baseline_output_span_counts=0)
+        fixed["levels"][1]["pairs_motor_counts"]=[4,5,6]
+        self.put("result.json",self.result)
+        state,stage=evidence()
+        self.assertEqual((state,stage["state"]),("completed","completed"))
+        self.assertEqual(stage["tasks"]["rest"][0],"completed")
+        self.put("experiment.json",{})
+        self.assertIsNone(evidence()[0])
+
+    def test_returns_with_an_incomplete_pair_does_not_become_completed(self):
+        ret=dict(pairs=[dict(pair=1,signed_deg=.08),dict(pair=2),dict(pair=3,signed_deg=0)],
+                 target_deg=.1,worst_gap_deg=.08)
+        self.result.update(stage="returns",state="completed",metrics=dict(returns=ret))
+        self.put("result.json",self.result)
+        row,=list_runs(self.root,3,self.uid,include_stage_results=True)
+        self.assertNotIn("returns",row.get("stage_results",{}))
+        stage=read_run(self.root,row)["individual_evidence"]["returns"]
+        self.assertEqual(set(stage["tasks"]),{"1","3"})
+        self.assertNotIn("state",stage)
+
+    def test_interrupted_pwm_uses_completed_blocks_even_without_a_model(self):
+        from calibration_archive import _drive_progress
+        from wizard_tasks import observations
+        from drive_resume import schedule
+        levels=list(range(50,61))
+        plan=list(schedule(list(reversed(levels)),set(levels)))
+        self.result.update(final_phase="drive",step=23,total=44,metrics=dict(drive_range=dict(
+            levels=levels,capture_window=dict(mode="extended"))))
+        groups={label+"-attempt-1":[dict(applied_pwm=level)] for _,level,_,label,_,_ in plan[:24]}
+        counts=_drive_progress(self.result,groups,{})
+        self.assertEqual((counts["completed"],counts["planned"]),(23,44))
+        tasks=observations(dict(drive_blocks=counts))["drive"]
+        self.assertEqual(tasks["record"],["partial","23/44 PWM blocks recorded."])
+        self.assertEqual([tasks[k][0] for k in ("fit","holdout")],["not_run","not_run"])
+        del groups[plan[11][3]+"-attempt-1"]
+        self.assertEqual(_drive_progress(self.result,groups,{})["completed"],11)
+        self.assertEqual(observations(dict(drive_blocks=dict(completed=0,planned=44)))["drive"]["record"][0],"not_run")
+        blocked=observations(dict(motor_model=dict(status="rejected",recorded_levels=0,reason="Range failed.")))["drive"]
+        self.assertEqual([blocked[k][0] for k in ("fit","holdout")],["not_run","not_run"])
+
+    def test_preflight_and_readback_report_individual_observations_only(self):
+        from wizard_evidence import individual
+        data=individual("rotor",dict(preflight_checks={"identity":"UID and generation read."},
+                        device_readback={"torque":0, "lock":0, "alarm":None},
+                        rotor_acquisition=dict(profile_restored=True,incumbent_generation=12)))
+        evidence=data["individual_evidence"]
+        self.assertEqual(evidence["preflight"]["tasks"],{"identity":["verified","UID and generation read."]})
+        self.assertEqual(evidence["verify"]["tasks"],{"torque":["verified","0"],"lock":["warning","0"]})
+        data=individual("rotor",dict(device_readback=dict(generation=12),rotor_acquisition=dict(
+            profile_restored=True,incumbent_generation=12)))
+        self.assertNotIn("tasks",data["individual_evidence"]["rotor"])
+        self.assertEqual(data["individual_evidence"]["verify"]["tasks"],{"profile":["verified","Generation 12"]})
+
+    def test_unknown_or_unrelated_measurements_never_verify_suboperations(self):
+        from wizard_tasks import observations
+        moves=[dict(direction=1,motor_counts=2000,output_counts=3)]*2
+        metrics=dict(encoder_health=dict(moves=moves),as5600=dict(state="retained",runs=[dict(usable=False)]),
+            comparison=dict(active=[1],candidate=[1]),commissioning=dict(controller=dict(accepted=True)),
+            rotor_acquisition=dict(attempts=[dict(prefix="rotor",state="captured",verified_segments=3)]),
+            output_correction=dict(scores=dict(ascending=dict(active_deg=.3,candidate_deg=.2))))
+        tasks=observations(metrics)
+        self.assertEqual(tasks["encoders"]["moves"][0],"partial")
+        self.assertEqual(tasks["output_filter"]["trial"][0],"partial")
+        self.assertEqual(tasks["rotor"]["capture"][0],"partial")
+        self.assertNotIn("compare",tasks["rotor"])
+        self.assertNotIn("controller",tasks)
+        self.assertEqual(tasks["output_map"]["travel"][0],"partial")
+        metrics["encoder_health"]["moves"].append(dict(direction=-1,motor_counts=2000,output_counts=-3))
+        self.assertEqual(observations(metrics)["encoders"]["moves"][0],"failed")
+
+    def test_stopped_archive_has_no_running_tasks_or_out_of_scope_evidence(self):
+        from wizard_evidence import attach
+        metrics=dict(encoder_health=dict(sensors=dict(motor=dict(name="MT6701",stationary_span_counts=0))),
+                     rotor_acquisition=dict(attempts=[dict(prefix="rotor",verified_segments=3)]),
+                     device_readback=dict(generation=12,map_percent=80,torque=0,lock=1,alarm=0),
+                     commissioning=dict(controller=dict(accepted=True,generation=12)))
+        steps=[dict(id="rotor",state="running",tasks={"coverage":["running","Recording"]}),
+               dict(id="verify",state="not_run"),dict(id="encoders",state="completed")]
+        live={s["id"]:s for s in attach(steps,metrics)}
+        self.assertEqual(live["rotor"]["tasks"]["capture"][0],"running")
+        self.assertNotIn("tasks",live["verify"])
+        self.assertEqual(live["encoders"]["facts"],[["MT6701","Rest span 0 counts"]])
+        self.result.update(stage="rotor",state="failed",test_stage="rotor",guided=True,metrics=metrics,steps=steps)
+        self.put("result.json",self.result)
+        archived={s["id"]:s for s in read_run(self.root,list_runs(self.root)[0])["steps"]}
+        self.assertEqual(set(archived),{"rotor","verify","encoders"})
+        self.assertEqual(archived["rotor"]["state"],"partial")
+        self.assertEqual([t[0] for t in archived["rotor"]["tasks"].values()],["partial","partial"])
+        self.assertNotIn("tasks",archived["verify"])
+        self.assertNotIn("facts",archived["verify"])
 
     def test_progress_snapshot_exposes_partial_stage_without_claiming_a_final_readback(self):
         snapshot=dict(self.result,state="snapshot",stage="sequence",guided=True,current_stage="drive",
@@ -273,10 +440,21 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(graph["y_unit"],"centered residual (deg)")
             self.assertEqual(graph["series"][0]["x"],phases)
             self.assertEqual([s["y"] for s in graph["series"]],list(curves[side].values()))
-        local=plots["Local returns · peak settled error"]
+        local=plots["Local returns · peak final-window error"]
         self.assertEqual(local["series"][0]["x"],[90,180])
         self.assertEqual([s["y"] for s in local["series"]],[[3,3],[1,4]])
         self.assertIn("180.00°",local["note"])
+        for position in positions:
+            for group in position['comparison'].values():
+                for trial in group:
+                    for side in trial.values():side.update(settled=True,quiet_ms=180.)
+        self.put('output-return-positions.json',positions)
+        full=read_run(self.root,list_runs(self.root)[0])
+        self.assertTrue(any(p['title']=='Local returns · peak settled error' for p in full['plots']))
+        positions[0]['comparison']['candidate'][1]['above'].update(settled=False,quiet_ms=136.4)
+        self.put('output-return-positions.json',positions)
+        mixed=read_run(self.root,list_runs(self.root)[0])
+        self.assertTrue(any(p['title']=='Local returns · peak final-window error' for p in mixed['plots']))
 
     def test_historical_single_target_evidence_stays_a_single_target(self):
         self.result.update(stage="output_map",guided=True,metrics={"output_correction":{"state":"retained"}})
@@ -336,6 +514,12 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual([p["title"] for p in read_run(self.root,record,30)["plots"]],["Holdout motor speed error"])
         self.put("motor-model.json",dict(model,status="rejected"))
         self.assertEqual(read_run(self.root,record,40)["plots"],[])
+        self.put("motor-model.json",dict(model,status="rejected",stable_on_levels=True,
+            validation_method="free_running_pwm",validation_bands=[dict(pwm=[39,40],improves_baseline=False)]))
+        result=read_run(self.root,record)
+        self.assertEqual(result["summary"]["selected_pwm"],40)
+        self.assertEqual(result["summary"]["independent_validation"],"Rejected")
+        self.assertEqual(result["plots"][-1]["series"],fitted["series"])
 
     def test_offline_reanalysis_preserves_recorded_outcome_and_exposes_new_predictions(self):
         self.put("motor-model.json",dict(status="rejected", reason="Invalid pole"))

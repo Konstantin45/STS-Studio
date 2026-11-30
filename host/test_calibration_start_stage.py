@@ -1,0 +1,292 @@
+"""Selected-stage commissioning through the same request/worker path as Studio."""
+import os
+import json
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import calibration_workflow as flow
+import commissioning
+import encoder_health
+from guided_calibration import validate_request
+
+
+UID = "0123456789abcd0123456789"
+PROFILE = dict(uid=UID, generation=14, crc32=123, payload_hex=(bytes((1,1,6,24,5,12,100,0))+bytes(256)).hex())
+
+
+class SelectedStageTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.bad_range = False
+        self.bad_coverage = False
+        self.sensor_conf=4
+        self.basis=dict(version=1,build="test-build",native_settings="test-settings",sensors=[1,1,2,2,6000000])
+        self.session = SimpleNamespace(
+            serial=object(), selected=1, lock=threading.RLock(), closed=threading.Event(), scanning=False,
+            devices={1:dict(uid=UID, timed=2, clock=6_000_000, caps=63, board=1, motor=1, output=2,
+                            output_correction=True,as5600_diagnostics=True)})
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ,STS_STUDIO_HOME=tmp))
+        self.enterContext(patch.object(flow.step_control,"read_boundary",side_effect=lambda run:dict(run.active)))
+        for method in ("preflight","prepare_drive_range","record_drive_model","measure_filter",
+                       "return_report","finish","interrupted_readback"):
+            def call(run,*args,op=method):
+                return getattr(self,op)(run,*args)
+            self.enterContext(patch.object(flow.Run,method,call))
+        self.enterContext(patch.object(encoder_health,"measure",side_effect=self.encoders))
+        self.enterContext(patch.object(flow.Run,"sensor_conf",lambda run:self.sensor_conf))
+        self.enterContext(patch.object(flow.Run,"measure_output",lambda run:self.qualify_output(run)))
+        for method in ("qualify_controller","qualify_rotor","qualify_output"):
+            self.enterContext(patch.object(commissioning,method,side_effect=getattr(self,method)))
+
+    def args(self,**options):
+        return dict(id=1,uid=UID,ready=True,guided=True,request_id="run") | options
+
+    def launch(self,**options):
+        flow.execute(self.session,"calibrate",self.args(**options))
+        run=self.session.calibration_run
+        self.addCleanup(self.stop_run,run)
+        return run
+
+    @staticmethod
+    def stop_run(run):
+        run.stop.set()
+        run.thread.join(5)
+
+    def finish_run(self,run):
+        run.thread.join(5)
+        self.assertFalse(run.thread.is_alive())
+        return flow.status(self.session)
+
+    def preflight(self,run):
+        self.calls.append("preflight")
+        run.active = dict(PROFILE)
+        flow._save(run.directory/"active-before.json",run.active)
+        run.metrics["commissioning_basis"]=dict(self.basis)
+        run.lo, run.center, run.hi = 1968,2000,2032
+
+    def encoders(self,run):
+        self.calls.append("encoders")
+        run.metrics["encoder_health"]=dict(state="ok",reason="Signed reversals qualified.")
+
+    def measure_filter(self,run):
+        self.calls.append("output_filter")
+        run.metrics["as5600"]=dict(state="retained",active_conf=self.sensor_conf,reason="Original verified sensor setup retained.")
+
+    def prepare_drive_range(self,run):
+        self.calls.append("range")
+        if self.bad_range:
+            run.metrics["drive_range"]=dict(state="rejected",reason="No qualified common working interval.")
+            return
+        run.metrics["drive_range"]=dict(state="qualified",working_pwm=[45,60])
+        return [60,52,45],set(),None
+
+    def record_drive_model(self,run,levels,longs,source):
+        self.calls.append("drive")
+        self.assertEqual(([60,52,45],set(),None),(levels,longs,source))
+        self.assertEqual("qualified",run.metrics["drive_range"]["state"])
+        run.drive_model={"status":"fitted","qualified_for_control":True,"improved":3,"levels":3}
+        run.metrics["motor_model"]=run.drive_model
+
+    def qualify_controller(self,run):
+        self.calls.append("controller")
+        self.assertTrue(run.drive_model["qualified_for_control"])
+        run.metrics["controller_tuning"]=dict(state="retained",reason="Active gains qualified.",
+            baseline_worst_discrete_pole=.98,baseline_gains=dict(position_gain=6,velocity_kp=24,velocity_ki=5))
+
+    def qualify_rotor(self,run):
+        self.calls.append("rotor")
+        self.assertEqual(run.active,PROFILE)
+        run.metrics["rotor_coverage"]={"passed":not self.bad_coverage,"reason":"Missing directional phase samples."}
+        run.metrics["profile_decision"]="Retained existing map."
+
+    def qualify_output(self,run):
+        self.calls.append("output_map")
+        self.assertTrue(run.args["full_turn_output"])
+        run.metrics["output_correction"]=dict(state="retained",reason="Existing map qualified.")
+
+    def return_report(self,run):
+        self.calls.append("returns")
+        run.metrics["returns"]=dict(worst_gap_deg=.08789)
+
+    def finish(self,run):
+        self.calls.append("verify")
+        flow._save(run.directory/"active-after.json",run.active)
+        run.metrics["device_readback"]=dict(torque=0,lock=1,alarm=0,generation=14,map_percent=100)
+
+    def interrupted_readback(self,run):
+        self.calls.append("interrupted_readback")
+        run.metrics["device_readback"]=dict(torque=0,lock=1,alarm=0,generation=14,map_percent=100)
+
+    def complete_baseline(self):
+        run=self.launch(request_id="baseline")
+        result=self.finish_run(run)
+        self.assertEqual(result["state"],"completed",result["message"])
+        self.calls.clear()
+        return run.directory
+
+    def test_automatic_start_at_rotor_runs_remaining_stages_only(self):
+        self.complete_baseline()
+        end=self.finish_run(self.launch(start_stage="rotor"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(end["start_stage"],"rotor")
+        self.assertEqual(self.calls,["preflight","rotor","returns","verify"])
+        self.assertEqual([s["id"] for s in end["steps"]],self.calls)
+        self.assertNotIn("motor_model",end["metrics"])
+        self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
+
+    def test_controller_acquires_dependencies_then_runs_suffix_with_enabled_output(self):
+        self.complete_baseline()
+        end=self.finish_run(self.launch(start_stage="controller",full_turn_output=True))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","range","drive","controller","rotor","output_map","returns","verify"])
+        self.assertEqual([s["id"] for s in end["steps"]],self.calls)
+
+    def test_sensor_filter_rechecks_both_encoders_before_launching_the_suffix(self):
+        end=self.finish_run(self.launch(start_stage="output_filter"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","encoders","output_filter","range","drive","controller","rotor","returns","verify"])
+
+    def test_supported_mounted_returns_run_only_returns_and_readback(self):
+        self.complete_baseline()
+        end=self.finish_run(self.launch(start_stage="returns",fixture="mounted",supported_load=True,radius_counts=18))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(end["fixture"],"mounted")
+        self.assertEqual(self.calls,["preflight","returns","verify"])
+
+    def test_insufficient_range_stops_before_controller_or_profile_write(self):
+        self.complete_baseline()
+        self.bad_range=True
+        with patch.object(flow.profiles,"commit_candidate") as commit:
+            end=self.finish_run(self.launch(start_stage="controller"))
+            commit.assert_not_called()
+        self.assertEqual(end["state"],"rejected",end["message"])
+        self.assertEqual(self.calls,["preflight","range","interrupted_readback"])
+        self.assertIn("interval",end["message"])
+        self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
+
+    def test_rejected_rotor_stops_before_output_mapping_and_returns(self):
+        self.complete_baseline()
+        self.bad_coverage=True
+        end=self.finish_run(self.launch(start_stage="rotor",full_turn_output=True))
+        self.assertEqual(end["state"],"rejected",end["message"])
+        self.assertEqual(self.calls,["preflight","rotor","interrupted_readback"])
+        self.assertEqual({s["id"]:s["state"] for s in end["steps"]}["returns"],"not_run")
+
+    def test_individual_rotor_does_not_run_following_stages(self):
+        end=self.finish_run(self.launch(test_stage="rotor"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","rotor","verify"])
+
+    def test_individual_success_cannot_qualify_a_missing_commissioning_prefix(self):
+        self.finish_run(self.launch(test_stage="encoders",request_id="diagnostic"))
+        self.calls.clear()
+        end=self.finish_run(self.launch(start_stage="rotor"))
+        self.assertEqual(self.calls,["preflight","interrupted_readback"])
+        self.assertEqual(end["state"],"rejected")
+        self.assertIn("Start calibration from Preflight",end["message"])
+        self.assertEqual(next(s["state"] for s in end["steps"] if s["id"]=="rotor"),"rejected")
+
+    def test_new_upstream_measurement_invalidates_older_commissioning(self):
+        self.complete_baseline()
+        self.finish_run(self.launch(test_stage="encoders",request_id="remeasure"))
+        self.calls.clear()
+        end=self.finish_run(self.launch(start_stage="rotor",request_id="old-foundation"))
+        self.assertEqual(end["state"],"rejected")
+        self.assertIn("measured again",end["message"])
+        self.assertEqual(self.calls,["preflight","interrupted_readback"])
+
+    def test_native_fingerprint_covers_overload_and_current_gains_but_excludes_the_live_goal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            from pathlib import Path
+            run=SimpleNamespace(args=dict(test_stage='encoders'),directory=Path(temp),stage='encoders',
+                session=self.session,node=1,uid=UID,metrics={})
+            self.session.devices[1].update(clock=6_000_000,max_profile_schema=3)
+            regs=bytearray(71)
+            with patch.object(flow.device,'read_registers',return_value=b'SF\1\0'+bytes(12)+bytes(range(16))):
+                flow.step_control.record_basis(run,regs)
+                original=dict(run.metrics['commissioning_basis'])
+                regs[42]=20
+                flow.step_control.record_basis(run,regs)
+                self.assertEqual(original,run.metrics['commissioning_basis'])
+                for address in (16,26,35,39,48,50,53):
+                    regs[address]=1
+                    flow.step_control.record_basis(run,regs)
+                    self.assertNotEqual(original,run.metrics['commissioning_basis'])
+                    regs[address]=0
+
+    def test_firmware_configuration_profile_and_order_must_match(self):
+        path=self.complete_baseline()
+        result=json.loads((path/"result.json").read_bytes())
+        saved=json.loads((path/"active-after.json").read_bytes())
+        for index,change in enumerate(("build","controls","sensor","basis-missing","profile","order","model","controller","scope","resume")):
+            with self.subTest(change=change):
+                recorded=json.loads(json.dumps(result))
+                stored=dict(saved)
+                if change=="build": recorded["metrics"]["commissioning_basis"]["build"]="different"
+                if change=="controls": recorded["metrics"]["commissioning_basis"]["native_settings"]="other"
+                if change=="basis-missing": recorded["metrics"].pop("commissioning_basis")
+                if change=="sensor": recorded["metrics"]["as5600"]["active_conf"]+=1
+                if change=="profile": stored["generation"]+=1
+                if change=="order": recorded["steps"]=list(reversed(recorded["steps"]))
+                if change=="model": recorded["metrics"]["motor_model"]["qualified_for_control"]=False
+                if change=="controller": recorded["metrics"]["controller_tuning"]["baseline_worst_discrete_pole"]=1.1
+                if change=="scope": recorded["test_stage"]="controller"
+                flow._save(path/"result.json",recorded)
+                flow._save(path/"active-after.json",stored)
+                args=(dict(resume_drive_run=path.name,keep_sensor_settings=True) if change=="resume"
+                      else dict(start_stage="rotor"))
+                end=self.finish_run(self.launch(request_id=f"mismatch-{index}",**args))
+                self.assertEqual(end["state"],"rejected")
+                self.assertEqual(self.calls,["preflight","interrupted_readback"])
+                self.calls.clear()
+
+    def test_output_suffix_requires_explicit_clearance_and_runs_returns(self):
+        self.complete_baseline()
+        with self.assertRaises(ValueError):
+            validate_request(self.args(start_stage="output_map"),UID)
+        end=self.finish_run(self.launch(start_stage="output_map",full_turn_output=True))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","output_map","returns","verify"])
+
+    def test_incompatible_fixture_and_conflicting_launch_are_rejected_before_any_motion(self):
+        invalid=[
+            dict(start_stage="rotor",test_stage="rotor"),
+            dict(start_stage="rotor",output_only=True,full_turn_output=True),
+            dict(start_stage="fixed_output"),
+            dict(start_stage="rotor",fixture="mounted",radius_counts=20,supported_load=True),
+            dict(start_stage="output_map",full_turn_output=True,loaded_output=True,load_mass_g=200,
+                 pulley_radius_mm=30,release_supported=True),
+            dict(start_stage="returns",fixture="mounted",radius_counts=20),
+            dict(start_stage="unknown"),dict(start_stage=[]),
+        ]
+        for options in invalid:
+            with self.subTest(options=options),self.assertRaises(ValueError):
+                self.launch(**options)
+        self.assertFalse(self.calls)
+        self.assertFalse(hasattr(self.session,"calibration_run"))
+
+    def test_manual_mode_waits_before_first_and_each_following_physical_operation(self):
+        self.complete_baseline()
+        run=self.launch(start_stage="returns",step_mode="manual")
+        for current,expected in (("preflight",["preflight"]),("returns",["preflight","returns"])):
+            deadline=time.monotonic()+4
+            while time.monotonic()<deadline:
+                state=flow.status(self.session)
+                pending=state.get("waiting_step")
+                if pending and pending["stage"]==current:
+                    break
+                if state["state"]!="running":
+                    self.fail(state.get("message"))
+                time.sleep(.01)
+            else:
+                self.fail(f"Missing {current} checkpoint")
+            self.assertEqual(self.calls,expected)
+            self.assertTrue(pending["can_continue"])
+            flow.execute(self.session,"calibrate_step",{**pending,"action":"continue"})
+        self.assertEqual(self.finish_run(run)["state"],"completed")
+        self.assertEqual(self.calls,["preflight","returns","verify"])

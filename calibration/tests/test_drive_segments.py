@@ -35,6 +35,18 @@ def recording(level, lengths=(120,), *, idle=False):
 
 
 class DriveSegmentsTests(unittest.TestCase):
+    def test_host_read_latency_and_device_acquisition_age_have_independent_clocks(self):
+        a=dict(tick=2**32-6000,motor_tick=2**32-6600,output_tick=2**32-9600,pwm_seq=20,
+               host_read_start_ns=500_000_000,host_read_end_ns=501_500_000)
+        b=dict(tick=18_000,motor_tick=17_400,output_tick=14_400,pwm_seq=23,
+               host_read_start_ns=506_000_000,host_read_end_ns=513_000_000)
+        report=drive.timing_evidence([{45:[a,b]}])
+        self.assertEqual(report["interval_ms"]["max"],4.)
+        self.assertEqual(report["motor_age_ms"]["max"],.1)
+        self.assertEqual(report["output_age_ms"]["max"],.6)
+        self.assertEqual(report["host_read_ms"]["max"],7.)
+        self.assertEqual(report["edge_sequence_gaps"],1)
+
     def test_all_independent_segments_and_exact_source_coverage(self):
         segments, coverage = drive._excitation_segments(recording(30,(95,15,110)),**GEOMETRY)
         self.assertEqual([info["first_row"] for _,info in segments],[0,110])
@@ -51,6 +63,122 @@ class DriveSegmentsTests(unittest.TestCase):
         corrupt[5]["motor_tick"]=corrupt[4]["motor_tick"]
         with self.assertRaisesRegex(ValueError,"same acquisition"):
             drive._excitation_segments(corrupt,**GEOMETRY)
+
+    def test_host_arrival_jitter_cannot_change_the_identification_waveform(self):
+        rows=recording(45,(120,120),idle=True)
+        expected,coverage=drive._excitation_segments(rows,**GEOMETRY)
+        host_ns=90_000_000_000
+        for i,row in enumerate(rows):
+            row["host_read_start_ns"]=host_ns
+            host_ns+=(2,29,115,340)[i%4]*1_000_000
+            row["host_read_end_ns"]=host_ns
+        observed,actual=drive._excitation_segments(rows,**GEOMETRY)
+        self.assertEqual(actual,coverage)
+        self.assertEqual(len(observed),len(expected))
+        for (wave,_),(reference,_) in zip(observed,expected):
+            np.testing.assert_array_equal(wave,reference)
+
+    def test_inconsistent_motor_sample_preserves_an_independent_pwm_edge(self):
+        rows=recording(30)
+        for row in rows:
+            row["motor_raw"]=row["rotor"] % 16384
+        i=next(i for i in range(1,len(rows)-1) if rows[i]["applied_pwm"]!=rows[i-1]["applied_pwm"])
+        expected,_=drive._excitation_segments(rows,**GEOMETRY)
+        rows[i]["motor_raw"] ^= 1
+        measured,report=drive._excitation_segments(rows,**GEOMETRY)
+        self.assertEqual(sum(s["inconsistent_motor_samples"] for s in report["segments"]),1)
+        self.assertEqual(len(expected),len(measured))
+        for (e,_),(m,_) in zip(expected,measured):
+            np.testing.assert_equal(e[:,2],m[:,2])
+
+    def test_two_pwm_edges_between_grid_points_produce_the_measured_motion(self):
+        # A pulse starts and ends between 48 and 52 ms. Every grid sample reads
+        # zero PWM, even though the independent device edges show a real impulse.
+        t = np.arange(64)*.004
+        a,b = 40.,80.
+        def step(start):
+            dt = np.maximum(0.,t-start)
+            return b*8/a*(dt+np.expm1(-a*dt)/a)
+        position = step(.0492)-step(.0509)
+        rows = np.column_stack((t,position,np.zeros(len(t)),t))
+        predicted, measured = drive._held_out_velocity(rows,[a,b,0.,0.],LINEAR,[(.0492,8),(.0509,0)])
+        np.testing.assert_allclose(predicted,measured,atol=1.e-10)
+        lost, _ = drive._held_out_velocity(rows,[a,b,0.,0.],LINEAR)
+        self.assertEqual(np.max(np.abs(lost)),0.)
+        self.assertGreater(max(measured),.5)
+
+    def test_only_measured_initial_rest_can_precede_an_unqualified_coast(self):
+        times=np.arange(90)*.004
+        first=.0375
+        dt=np.maximum(0.,times-first)
+        # At PWM 8 the driven decay is 5/s; the unconstrained zero-duty
+        # intercept is -3/s and has never been measured during a coast.
+        position=(4*8/5)*(dt+np.expm1(-5*dt)/5)
+        rows=np.column_stack((times,position,np.where(times>=first,8,0),times))
+        model=[-3.,4.,0.,1.]
+        pred,obs=drive._held_out_velocity(rows,model,LINEAR,[(first,8)],verified_initial_rest=True)
+        np.testing.assert_allclose(pred,obs,atol=1e-11)
+        with self.assertRaisesRegex(ValueError,"PWM 0"):
+            drive._held_out_velocity(rows,model,LINEAR,[(first,8)])
+        with self.assertRaisesRegex(ValueError,"PWM 0"):
+            drive._held_out_velocity(rows,model,LINEAR,[(first,8)],.2,verified_initial_rest=True)
+        with self.assertRaisesRegex(ValueError,"PWM 0"):
+            drive._held_out_velocity(rows,model,LINEAR,[(first,8),(.1,0)],verified_initial_rest=True)
+        with self.assertRaisesRegex(ValueError,"PWM 1"):
+            drive._held_out_velocity(rows,model,LINEAR,[(first,1)],verified_initial_rest=True)
+
+    def test_negative_unexcited_intercept_refits_the_passive_training_line(self):
+        levels=[4,5,6,7]
+        rates=np.array([1.,2.,3.,4.])
+        params=(-3.,5.,1.,1.,None)
+        fit,receipt=drive._passive_damping(params,LINEAR,levels,rates)
+        self.assertEqual(fit[0],0.)
+        self.assertAlmostEqual(fit[3],np.dot(levels,rates)/np.dot(levels,levels))
+        self.assertAlmostEqual(np.dot(levels,rates-fit[3]*np.array(levels)),0.)
+        self.assertEqual(receipt["unconstrained_intercept_per_s"],-3.)
+        self.assertFalse(receipt["moving_coast_qualified"])
+        positive=(2.,5.,1.,1.,None)
+        self.assertEqual(drive._passive_damping(positive,LINEAR,levels,rates),(positive,None))
+        with self.assertRaisesRegex(ValueError,"positive measured decay"):
+            drive._passive_damping(params,LINEAR,levels,[-1.,2.,3.,4.])
+
+    def test_separate_released_preludes_produce_one_measured_pole_per_pwm_level(self):
+        levels=[40,45,50,55]
+        def capture(level):
+            t=np.arange(400)*.004
+            u=np.where(t<.06,0,level*np.where((np.arange(len(t))//30)%2,1,-1))
+            position=np.zeros(len(t));v=0.
+            for i in range(1,len(t)):
+                v=.83*v+.17*u[i-1]
+                position[i]=position[i-1]+.004*v
+            return np.column_stack((t,position,u,t))
+        groups=[[capture(level),capture(level)] for level in levels]
+        blocks=[b for group in groups for b in group]
+        model=drive.SystemIdentificationObject(blocks[0],additionalData=blocks[1:],recordingGroups=groups)
+        np.testing.assert_array_equal(model.pwmList,levels)
+
+    def test_training_reversals_identify_transient_scale_and_preserve_steady_gain(self):
+        t = np.arange(300)*.004
+        a,b = 40.,20.
+        scale = 2.4
+        training = {}
+        for duty in (30,60):
+            edges = [(edge,duty*(-1)**i) for i,edge in enumerate(np.arange(.03,t[-1],.0293))]
+            pwm,position = np.zeros(len(t)),np.zeros(len(t))
+            previous = 0
+            for edge,u in edges:
+                elapsed=np.maximum(0.,t-edge)
+                position+=(b/a)*(u-previous)*(elapsed+np.expm1(-a*scale*elapsed)/(a*scale))
+                pwm[t>=edge]=u
+                previous=u
+            rows=np.column_stack((t,position,pwm,t))
+            training[duty]=[[(rows,{"pwm_edges":edges})]]
+        curve=[[0,30,60],[0,30,60]]
+        fitted,report=drive._fit_transient_scale(training,[a,b,0.,0.,curve],LINEAR)
+        self.assertAlmostEqual(report["time_scale"],scale,delta=.25)
+        self.assertAlmostEqual(fitted[1]/fitted[0],b/a)
+        self.assertIs(fitted[4],curve)
+        self.assertLess(report["training_rmse_after"],.2*report["training_rmse_before"])
 
     def test_only_observed_stationary_zero_pwm_skips_washout(self):
         rested,_=drive._excitation_segments(recording(30,idle=True),**GEOMETRY)

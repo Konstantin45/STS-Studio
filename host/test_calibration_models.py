@@ -106,6 +106,9 @@ class ProfileModelsTests(unittest.TestCase):
             self.assertEqual(models.velocity_slope_bound(without_emf),0.)
             with self.assertRaisesRegex(ValueError,'independent'):
                 models._drive_profile(dict(fit,improves_every_level=False),active)
+            coast=dict(fit,continuous_a=0,transient_fit={"damping_fit":{"moving_coast_qualified":False}})
+            with self.assertRaisesRegex(ValueError,'deceleration while moving with power off'):
+                models._drive_profile(coast,active)
             active[7]=2
             with self.assertRaisesRegex(ValueError,'already selected'):
                 models._drive_profile(fit,active)
@@ -150,6 +153,23 @@ class ProfileModelsTests(unittest.TestCase):
             with (run.directory/'output-map-records.csv').open() as file:
                 self.assertEqual(len(list(csv.DictReader(file))),len(train)+len(test))
             (run.directory/'output-map-records.csv').unlink()
+            # The unloaded motor-referenced scan releases and verifies a stop
+            # at every waypoint, including the final partial leg at each end.
+            run.stream=object()
+            with patch('bare_sweep.BareSweep',return_value=nullcontext(guard)) as lease:
+                guard.move.reset_mock()
+                intervals=[]
+                def bare_move(goal,speed,label,**options):
+                    intervals.append((goal,guard.next_start,run.lo,run.hi))
+                    return move(goal,speed,label,**options)
+                guard.move.side_effect=bare_move
+                self.assertEqual(models._collect_revolutions(run,motor_reference=True),(train,test))
+                self.assertEqual(lease.call_count,guard.move.call_count)
+                self.assertGreater(lease.call_count,0)
+                self.assertTrue(all(lo<=a<=goal<=b<=hi for goal,(a,b),lo,hi in intervals))
+                self.assertEqual({ab for goal,ab,_,_ in intervals if goal==4},{(0,10)})
+                self.assertEqual({ab for goal,ab,_,_ in intervals if goal==4091},{(4085,4095)})
+            (run.directory/'output-map-records.csv').unlink()
             guard.move.side_effect=TimeoutError('expired')
             with self.assertRaisesRegex(TimeoutError,'expired'):
                 models._collect_revolutions(run)
@@ -170,7 +190,7 @@ class ProfileModelsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         run=SimpleNamespace(active={'payload_hex':p.hex(),'generation':1}, session=SimpleNamespace(
             devices={1:{'output_correction':True}},lock=nullcontext(),serial=object()),node=1,uid=bytes(12).hex(),
-            directory=Path(directory.name), guide=object(),fixture='bare',args={'full_turn_output':True,'ready':True},
+            directory=Path(directory.name), guide=object(),tx=None,fixture='bare',args={'full_turn_output':True,'ready':True},
             metrics={},check=Mock())
         with patch.object(profiles,'_identity',return_value=(bytes(12),{})),patch.object(
                 profiles,'_status',return_value={'generation':1}),patch.object(models.device,'read_registers',

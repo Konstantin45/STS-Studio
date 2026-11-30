@@ -7,6 +7,29 @@ TICK_HZ = 6_000_000
 MASK = (1 << 32) - 1
 
 
+class STSReadError(ValueError):
+    """A checksummed frame from this ID that could not satisfy the addressed read."""
+    def __init__(self,node,address,length,packet):
+        self.node,self.address,self.length=node,address,length
+        self.frame=bytes(packet)
+        self.status=packet[4]
+        self.data_reply=len(packet)==length+6
+        if self.data_reply and length==2 and self.status==2:
+            kind="data-length frame; a different READ request echo has the same shape"
+        elif self.data_reply:
+            kind="read reply with data"
+        elif len(packet)==6:
+            kind="status-only reply; possibly a preceding write acknowledgement"
+        elif len(packet)==8 and packet[4]==2:
+            kind="unexpected READ-shaped frame; possibly an earlier request echo"
+        else:
+            kind="unexpected frame length"
+        detail=f"frame {self.frame.hex(' ')}" if len(packet)<=8 else f"header {self.frame[:5].hex(' ')}"
+        field="STS status" if self.data_reply or len(packet)==6 else "byte 4"
+        super().__init__(f"ID {node} READ 0x{address:02X} ({length} bytes): {kind}, "
+                         f"{field} 0x{self.status:02X}, received {len(packet)} bytes, expected {length+6}; {detail}.")
+
+
 def ports():
     try:
         from serial.tools.list_ports import comports
@@ -35,7 +58,8 @@ def read_registers(port, node, address, length, *, allow_alarm_status=False):
     body = bytes((node, 4, 2, address, length))
     frame = b"\xff\xff" + body + bytes((~sum(body) & 255,))
     port.reset_input_buffer()
-    port.write(frame)
+    if port.write(frame) != len(frame):
+        raise OSError(f"Incomplete STS register read request for ID {node}, address 0x{address:02X}, {length} bytes.")
     buffer = bytearray()
     end = time.monotonic() + 0.065
     while time.monotonic() < end:
@@ -51,15 +75,20 @@ def read_registers(port, node, address, length, *, allow_alarm_status=False):
             if len(buffer) < size:
                 break
             packet = bytes(buffer[:size])
+            if sum(packet[2:]) & 255 != 255:
+                # A dropped byte can put the next reply's header inside this
+                # candidate. Search again from the next byte.
+                del buffer[0]
+                continue
             del buffer[:size]
-            if packet == frame or sum(packet[2:]) & 255 != 255:
+            if packet == frame:
                 continue
             if size == 6 and packet[4] == 0:
                 continue  # A preceding register write may have returned a late acknowledgement.
             if size != length + 6 or (packet[4] and not allow_alarm_status):
-                raise ValueError(f"ID {node} returned STS status 0x{packet[4]:02x}.")
+                raise STSReadError(node,address,length,packet)
             return packet[5:-1]
-    raise TimeoutError(f"No valid reply from ID {node}.")
+    raise TimeoutError(f"No valid reply from ID {node} for READ 0x{address:02X} ({length} data bytes, {length+6} frame bytes).")
 
 
 def require_free_id(port, node):
@@ -86,14 +115,17 @@ def require_free_id(port, node):
         raise ValueError(f"ID {node} returned an ambiguous response. Choose a free address.")
 
 
-def send_write(port, node, address, payload):
+def send_write(port, node, address, payload, *, guard_readback=False):
     if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= len(payload) <= 250:
         raise ValueError("Invalid addressed write.")
+    if guard_readback and address!=0xA5:
+        raise ValueError("Immediate guard readback requires register A5.")
     body = bytes((node, len(payload) + 3, 3, address)) + bytes(payload)
     packet = b"\xff\xff" + body + bytes((~sum(body) & 255,))
     if port.write(packet) != len(packet):
         raise OSError("Incomplete STS register write.")
-    port.flush()
+    if not guard_readback:
+        port.flush()
 
 
 def profile_support(description):
@@ -151,6 +183,18 @@ def probe(port, node):
             device["timed"] = version
             break
     return device
+
+
+def read_calibration_snapshot(port, node):
+    """Keep a torn motor phase from entering a calibration on an older GD32."""
+    for _ in range(2):
+        raw = read_registers(port, node, 0xA1, 70)
+        if len(raw) != 70 or raw[:4] != b"DS\2\0":
+            raise ValueError("Unrecognized calibration snapshot.")
+        turns, phase = struct.unpack_from("<IH", raw, 44)
+        if turns % 16384 == phase:
+            return raw
+    raise ValueError("Motor phase and unwrapped angle disagree on consecutive device snapshots.")
 
 
 def decode_snapshot(raw):

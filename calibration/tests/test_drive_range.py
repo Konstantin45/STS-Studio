@@ -1,4 +1,6 @@
 """Independent physical direction, late sustained movement and wizard stage gating."""
+import json
+import contextlib
 import tempfile
 import threading
 import unittest
@@ -11,7 +13,7 @@ import struct
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"host"))
 import calibration_workflow as workflow
 import drive_range
-from calibration_motion import Motion
+from calibration_motion import InsufficientPulseRoom, Motion
 
 
 def frames(level,sign,motion):
@@ -52,7 +54,7 @@ class DriveRangeTests(unittest.TestCase):
 
     def test_measure_uses_both_repeatable_directions_and_hard_limits(self):
         run=SimpleNamespace(cap=120,metrics={},progress=Mock())
-        def probe(run,pwm,sign,repeat):
+        def probe(run,pwm,sign,repeat,attempt=1):
             minimum=45 if sign>0 else 40
             return dict(level=pwm,physical_sign=sign,repeat=repeat,moved=pwm>=25,working=pwm>=minimum,
                         late_increments_motor_counts=[450,450])
@@ -73,6 +75,18 @@ class DriveRangeTests(unittest.TestCase):
             drive_range.measure(run,Mock())
         self.assertEqual(run.metrics["drive_range"]["state"],"rejected")
         self.assertTrue(all(r["level"]<=46 for r in run.metrics["drive_range"]["probes"]))
+
+    def test_offset_start_can_disqualify_an_apparent_lower_bound(self):
+        run=SimpleNamespace(cap=60,metrics={},progress=Mock())
+        def probe(run,level,sign,repeat,attempt=1):
+            sustained=level>=45 and (level,sign,repeat)!=(45,1,4)
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=sustained,working=sustained)
+        with patch("drive_range.probe",side_effect=probe):
+            levels=drive_range.measure(run,Mock())
+        self.assertEqual((min(levels),max(levels)),(50,60))
+        probes=run.metrics["drive_range"]["probes"]
+        self.assertEqual([p["repeat"] for p in probes if p["level"]==45 and p["physical_sign"]==1],[1,2,3,4])
+        self.assertEqual(len([p for p in probes if p["level"]==60]),4)
 
     def test_rejection_before_any_dependent_guided_motion_or_setting(self):
         s=SimpleNamespace(lock=threading.RLock(),closed=threading.Event(),serial=None)
@@ -100,11 +114,139 @@ class DriveRangeTests(unittest.TestCase):
                                (dict(validation=m["validation"][1:]),"every working")):
             self.assertIn(reason,drive_range.model_rejection(dict(m,**invalid),levels,(.0005,.001)))
 
+    def test_measured_radius_is_local_to_bare_shaft_pwm_and_clips_to_configured_limits(self):
+        levels=list(range(45,61))
+        # A high-duty increment of 2112 motor counts requires 34.48 output counts
+        # after accounting for sign dwell, the command lease and margins.
+        data=dict(state="qualified",levels=levels,probes=[
+            dict(level=60,working=True,late_increments_motor_counts=[1500,2112]) for _ in range(4)])
+        self.assertAlmostEqual(drive_range.required_plateau_room(data),34.48,places=2)
+        for center,limits,args,expected in (
+                (1000,(0,4095),{},(963,1037,"extended")),
+                (32,(0,4095),{},(0,64,"standard")),
+                (4063,(0,4095),{},(4031,4095,"standard")),
+                (1000,(967,1033),{},(968,1032,"standard")),
+                (1000,(0,4095),{"radius_counts":32},(968,1032,"standard")),
+                (1000,(0,4095),{"low_duty_capture":"standard"},(968,1032,"standard"))):
+            run=SimpleNamespace(args=args,guide=True,fixture="bare",center=center,radius=32,
+                lo=center-32,hi=center+32,native_limits=limits,metrics={"drive_range":dict(data)},
+                directory=Path("."),session=SimpleNamespace(lock=threading.RLock()),view={})
+            with self.subTest(center=center,limits=limits,args=args), patch.object(drive_range,"measure",return_value=levels),patch("calibration_workflow._save"):
+                _,longs,_=workflow.Run.prepare_drive_range(run)
+                window=run.metrics["drive_range"]["capture_window"]
+                self.assertEqual((window["low"],window["high"],window["mode"]),expected)
+                self.assertEqual(longs,set(levels) if expected[2]=="extended" else set())
+                self.assertEqual((run.lo,run.hi),(center-32,center+32))
+        self.assertEqual(drive_range.capture_window(data,1000,32,36,"extended")["mode"],"standard")
+
+    def test_release_allowance_uses_measured_excursion_and_respects_native_window(self):
+        # Reproduce the room and measured launch excursions of the interrupted free-shaft capture.
+        report=dict(state="qualified",levels=[45,60],probes=[dict(level=60,working=True,
+                    late_increments_motor_counts=[1700,2184],start_excursion_counts=v) for v in (3,4,0,3)])
+        self.assertAlmostEqual(drive_range.required_plateau_room(report),35.56,places=2)
+        for available,expected in ((100,42),(40,40),(38,38),(37,32)):
+            window=drive_range.capture_window(report,1628,32,available,"extended")
+            self.assertEqual((window["low"],window["high"]),(1628-expected,1628+expected))
+            self.assertEqual(window["mode"],"extended" if available>=38 else "standard")
+        for probe in report["probes"]:
+            del probe["start_excursion_counts"]
+        self.assertEqual(drive_range.capture_window(report,1628,32,100,"extended")["low"],1590)
+
+    def test_off_center_pwm_start_recenters_once_then_checks_a_fresh_arm_before_pwm(self):
+        report=dict(state="qualified",levels=[45,60],probes=[dict(level=60,working=True,
+                    late_increments_motor_counts=[1700,2184]) for _ in range(4)])
+        for second_origin,should_pass in ((1628,True),(1625,False)):
+            with self.subTest(second_origin=second_origin):
+                run=Mock(center=1628,lo=1590,hi=1666,metrics={"drive_range":report})
+                events=[]
+                starts=iter((1631,second_origin))
+                @contextlib.contextmanager
+                def arm():
+                    guard=Mock(run=run,origin=next(starts),seq=0,token=4)
+                    def start(label):
+                        run.metrics.setdefault('motor_start_conditions',{})[label]={}
+                        return [dict(motor_tick=0,pwm_seq=8,native=guard.origin,output_tick=i*30000,tick=i*30000+300)
+                                for i in range(13)]
+                    guard.confirm_drive_start.side_effect=start
+                    guard.sample.return_value=dict(pwm_tick=10,motor_tick=10,pwm_seq=9,applied_pwm=-60)
+                    events.append(("arm",guard.origin))
+                    guard.excitation.side_effect=lambda *a,**kw:Motion.excitation(guard,*a,**kw)
+                    guard.move.side_effect=lambda goal,speed,label,**options:events.append(("center",goal))
+                    def command(packet,state):
+                        events.append(("pwm",guard.origin))
+                        ack=bytearray(32)
+                        struct.pack_into('<II',ack,12,10,360010)
+                        return ack
+                    guard._command.side_effect=command
+                    try:
+                        yield guard
+                    finally:
+                        events.append(("release",guard.origin))
+                run.arm.side_effect=arm
+                if should_pass:
+                    with patch("calibration_motion.time.monotonic",side_effect=(i/100 for i in range(100))):
+                        workflow.Run.drive_level(run,60,[1,-1],"drive-2-60-block-1",33,84)
+                else:
+                    with self.assertRaisesRegex(InsufficientPulseRoom,r"ARM origin 1625 leaves 35 counts of travel.*35\.56"):
+                        workflow.Run.drive_level(run,60,[1,-1],"drive-2-60-block-1",33,84)
+                self.assertEqual(events[:4],[("arm",1631),("center",1628),("release",1631),("arm",second_origin)])
+                self.assertEqual([e for e in events if e[0]=="pwm"],[("pwm",1628)]*6 if should_pass else [])
+                self.assertEqual(events[-1],("release",second_origin))
+                self.assertEqual(run.metrics["off_center_pwm_starts"][0]["origin"],1631)
+
+    def test_capture_metadata_distinguishes_short_steps_from_the_requested_extended_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run=Mock(directory=Path(folder),session=SimpleNamespace(lock=threading.RLock()),view={},
+                     metrics={"drive_range":{"capture_window":{"requested_mode":"extended","mode":"standard"}}})
+            run.sample_periods.return_value=(.0005,.001)
+            with patch("calibration_workflow.pulse_evidence",return_value=[]),patch("calibration_workflow.motor_model",side_effect=ValueError("Incomplete model")):
+                workflow.Run.fit_drive(run,[{},{}],[45,60],set())
+            result=json.loads((run.directory/"motor-acquisition.json").read_bytes())
+            self.assertEqual(result["mode"],"standard")
+            self.assertEqual(result["capture_window"]["requested_mode"],"extended")
+            self.assertEqual(result["long_levels"],[])
+
+    def test_original_window_restored_on_success_interruption_and_recovery(self):
+        setup=dict(lo=968,hi=1032,metrics={"drive_range":{"capture_window":{"low":963,"high":1037}}})
+        for resumed,interrupted in ((False,False),(False,True),(True,False)):
+            with self.subTest(resumed=resumed,interrupted=interrupted):
+                run=Mock(**setup)
+                observed=[]
+                def capture(*args):
+                    observed.append(("capture",run.lo,run.hi))
+                    if interrupted: raise RuntimeError("interrupted")
+                    return []
+                run.record_drive_blocks.side_effect=capture
+                run.final_drive_recenter.side_effect=lambda bounds:observed.append(("park",run.lo,run.hi,bounds))
+                run.fit_drive.side_effect=lambda *args:observed.append(("fit",run.lo,run.hi))
+                source={"capture_limits":(963,1037),"repeats":[]} if resumed else None
+                if interrupted:
+                    with self.assertRaisesRegex(RuntimeError,"interrupted"):
+                        workflow.Run.record_drive_model(run,[45],{45},source)
+                    self.assertEqual(observed,[("capture",963,1037)])
+                else:
+                    workflow.Run.record_drive_model(run,[45],{45},source)
+                    self.assertEqual(observed,([] if resumed else [("capture",963,1037)])+
+                                     [("fit",968,1032),("park",963,1037,(968,1032))])
+                self.assertEqual((run.lo,run.hi),(968,1032))
+
+    def test_handoff_failure_keeps_the_completed_fit_and_restores_the_normal_bounds(self):
+        run=Mock(lo=968,hi=1032,metrics={"drive_range":{"capture_window":{"low":963,"high":1037}}})
+        run.record_drive_blocks.return_value=[["first"],["second"]]
+        run.final_drive_recenter.side_effect=ValueError("unsafe handoff")
+        with self.assertRaisesRegex(ValueError,"unsafe handoff"):
+            workflow.Run.record_drive_model(run,[45],{45},None)
+        run.fit_drive.assert_called_once_with([["first"],["second"]],[45],{45})
+        self.assertEqual((run.lo,run.hi),(968,1032))
+
     def test_high_measured_level_uses_short_device_leases_and_remaining_native_travel(self):
         motor=Mock(seq=0,token=7,origin=32)
         info=dict(state="qualified",levels=list(range(45,61)),
                   probes=[dict(level=60,working=True,late_increments_motor_counts=[500,500]) for _ in range(4)])
         motor.run=SimpleNamespace(lo=0,hi=64,metrics={"drive_range":info})
+        motor.run.metrics['motor_start_conditions']={'test':{}}
+        motor.confirm_drive_start.return_value=[dict(motor_tick=0,pwm_seq=0)]
+        motor.sample.return_value=dict(pwm_tick=3000,motor_tick=3000,pwm_seq=1,applied_pwm=-60)
         ack=bytearray(32)
         struct.pack_into("<II",ack,12,3000,363000)
         motor._command.return_value=ack

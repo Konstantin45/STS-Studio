@@ -881,8 +881,12 @@ class SystemIdentificationObject:
 
             pwmList, paramsList = calcParamsAndPwmLists(
                     pwmData, velData, dStep, calcPhiAndY,
+                    # STS groups contain independent blocks at the same
+                    # measured duty. A released prelude establishes rest and
+                    # contributes no driven gain. Counting it as a new level
+                    # would split the same amplitude into two regressions.
                     nrOfPwmAmpsToCombine=1, skipSampleIf=
-                    lambda d: sign(d[2]) != sign(d[1])
+                    lambda d: (recordingGroups is not None and d[2] == 0) or sign(d[2]) != sign(d[1])
                     )
 
             pwmList = pwmList[::-1]

@@ -2,6 +2,7 @@
 
 #include "gd32f1x0.h"
 #include "servo_types.h"
+#include "cal_motion.h"
 #include "dual_feedback.h"
 #include <stdint.h>
 #include <string.h>
@@ -128,9 +129,8 @@ void __attribute__((noinline)) position_pid(int32_t *s)
         /* Clamp to min torque */
         {
             uint8_t *pc = pwm_ctrl_arr;
-            if (iVar2 < *(int32_t *)(pc + PWM_MIN_SPEED)) {
-                iVar2 = *(int32_t *)(pc + PWM_MIN_SPEED);
-            }
+            int32_t floor = motion_position_rate_floor(*(int32_t *)(pc + PWM_MIN_SPEED));
+            if (iVar2 < floor) iVar2 = floor;
         }
         /* Clamp to max torque */
         {

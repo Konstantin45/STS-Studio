@@ -81,6 +81,58 @@ class ResumeTests(unittest.TestCase):
         validate_request(base,self.uid)
         with self.assertRaisesRegex(ValueError,"original sensor"): validate_request(dict(base,keep_sensor_settings=False),self.uid)
 
+    def test_legacy_starts_unknown_but_new_capture_keeps_and_rechecks_the_stationary_interval(self):
+        legacy=self.load()
+        self.assertNotEqual(int(legacy['repeats'][0][self.levels[0]][0]['requested_pwm']),0)
+        first=self.waves[0]
+        edge=first['pwm_tick']
+        idle=[]
+        for i in range(13):
+            tick=(edge-6000-(12-i)*30000)&0xffffffff
+            idle.append(dict(first,requested_pwm=0,applied_pwm=0,tick=tick,motor_tick=tick,output_tick=tick,
+                             motor_raw=500,rotor=500,pwm_tick=(edge-500000)&0xffffffff,pwm_seq=first['pwm_seq']-1))
+        self.samples([*idle,*self.waves,self.tail])
+        current=self.load()
+        block=current['repeats'][0][self.levels[0]]
+        self.assertEqual([int(row['requested_pwm']) for row in block[:13]],[0]*13)
+        receipt=resume.marker(current['repeats'],current['levels'],current['longs'])
+        self.write('drive-capture-complete',receipt)
+        self.assertTrue(self.load()['receipt'])
+        idle[5].update(rotor=505,motor_raw=505)
+        self.samples([*idle,*self.waves,self.tail])
+        with self.assertRaisesRegex(ValueError,'Motor rest'):
+            self.load()
+
+    def test_scoped_capture_geometry_and_actual_native_readings_are_validated(self):
+        levels=self.measured["levels"]
+        measured=dict(self.measured,probes=[dict(level=max(levels),working=True,
+            late_increments_motor_counts=[1500,2112]) for _ in range(4)])
+        window=resume.drive_range.capture_window(measured,1000,32,100,"extended")
+        self.write("drive-range",dict(measured,capture_window=dict(window,low=900)))
+        with self.assertRaisesRegex(ValueError,"limits disagree"):
+            self.load()
+        self.write("drive-range",dict(measured,capture_window=window))
+        rows=[]
+        clk=seq=0
+        for _,level,_,label,signs,dwell in resume.schedule(self.levels,set(levels)):
+            for sign in signs:
+                seq+=1
+                edge=clk
+                for _ in range(dwell//4):
+                    row=dict.fromkeys(self.header,0)
+                    row.update(stage=label+"-attempt-1",requested_pwm=sign*level,applied_pwm=-sign*level,
+                               native=1035,pwm_seq=seq,pwm_tick=edge,tick=clk,motor_tick=clk,rotor=clk//20)
+                    rows.append(row)
+                    clk+=24000
+        self.samples(rows+[dict(rows[-1],stage="recenter",native=1000)])
+        source=self.load()
+        self.assertEqual(source["capture_limits"],(963,1037))
+        self.assertEqual(source["longs"],set(levels))
+        rows[-1]["native"]=1038
+        self.samples(rows+[dict(rows[-1],stage="recenter",native=1000)])
+        with self.assertRaisesRegex(ValueError,"outside the recorded"):
+            self.load()
+
     def test_current_stepper_preserves_resume_after_motor_capture_only(self):
         result=json.loads((self.dir/"result.json").read_bytes())
         result.update(step=11,total=12)
@@ -119,12 +171,14 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"counter"):resume.check_clock(src,packet,20)
 
     def test_recenter_retries_one_transport_failure_only_after_verified_release(self):
-        run=Mock(lo=40,hi=80,metrics={})
+        run=Mock(lo=40,hi=80,center=60,metrics={})
         run.recenter.side_effect=[TimeoutError(),None]
-        Run.final_drive_recenter(run)
+        with patch('encoder_health.rest_frames'),patch('drive_range.park_evidence',return_value={}):
+            Run.final_drive_recenter(run,(44,76))
         self.assertEqual(run.recenter.call_count,2)
-        run.check_drive_release.assert_called_once_with(40,80)
+        self.assertEqual([c.args for c in run.check_drive_release.call_args_list],[(40,80),(45,75)])
+        self.assertEqual(run.metrics['drive_park']['state'],'verified')
         run.recenter.reset_mock();run.recenter.side_effect=[TimeoutError(),None]
         run.check_drive_release.side_effect=ValueError("foreign")
-        with self.assertRaisesRegex(ValueError,"foreign"):Run.final_drive_recenter(run)
+        with self.assertRaisesRegex(ValueError,"foreign"):Run.final_drive_recenter(run,(44,76))
         self.assertEqual(run.recenter.call_count,1)

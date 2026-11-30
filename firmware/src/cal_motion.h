@@ -8,4 +8,5 @@ void motion_deadline_irq(uint32_t now);
 int motion_exclusive(void);
 int motion_gate_off(void);
 int motion_bias_paused(void);
+int32_t motion_position_rate_floor(int32_t configured);
 void motion_stop(void);

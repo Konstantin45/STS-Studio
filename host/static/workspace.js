@@ -1,10 +1,7 @@
 'use strict';
 const StudioLayout = (() => {
   const byId = id => document.getElementById(id);
-  const modes = ['run', 'results', 'setup'];
-  const remembered = new URLSearchParams(location.search).get('panel');
-  let mode = modes.includes(remembered) ? remembered : 'run';
-  let previousRun = '', previouslyActive = false, previousAnalysis = null, chosenView = Boolean(remembered);
+  let previousAnalysis=null;
   const facts = new Set(['servo_id','uid','run_id','source','selected_pwm','selected_segment']);
   const factLabels = {
     worst_feedback_gap_deg: 'Feedback return gap',
@@ -52,21 +49,6 @@ const StudioLayout = (() => {
     document.dispatchEvent(new Event('studio-view-changed'));
   }
 
-  function selectMode(next, user=false) {
-    const changed = next !== mode;
-    mode = next;
-    if (user) chosenView = true;
-    for (const name of modes) {
-      const selected = name === mode;
-      const tab = byId('cal-tab-' + name);
-      tab.setAttribute('aria-selected', selected);
-      tab.tabIndex = selected ? 0 : -1;
-      byId('cal-' + name + '-view').hidden = !selected;
-    }
-    byId('run-controls').hidden = mode !== 'run';
-    if (changed || user) viewChanged();
-  }
-
   function redraw() {
     if (typeof state !== 'undefined' && state) render();
   }
@@ -82,18 +64,8 @@ const StudioLayout = (() => {
   }
 
   function init() {
-    for (const [i,name] of modes.entries()) {
-      const tab = byId('cal-tab-' + name);
-      tab.onclick = () => { selectMode(name,true); redraw(); };
-      tab.onkeydown = event => {
-        const at = {ArrowLeft:(i+2)%3, ArrowRight:(i+1)%3, Home:0, End:2}[event.key];
-        if (at === undefined) return;
-        event.preventDefault();
-        const to = byId('cal-tab-' + modes[at]);
-        if (!to.disabled) { to.click(); to.focus(); }
-      };
-    }
-    byId('setup-section').onchange = () => { selectSetup(); viewChanged(); redraw(); };
+    byId('setup-section').onchange = () => { selectSetup(); redraw(); };
+    byId('cal-setup-view').ontoggle=redraw;
     for (const id of ['analysis-plot-choice','live-plot-choice']) byId(id).onchange = redraw;
     for (const btn of byId('firmware-options').querySelectorAll('button')) btn.onclick = () => {
       for (const b of byId('firmware-options').querySelectorAll('button')) {
@@ -103,7 +75,6 @@ const StudioLayout = (() => {
       }
       viewChanged();
     };
-    selectMode(mode);
     selectSetup();
   }
 
@@ -114,24 +85,17 @@ const StudioLayout = (() => {
   function update(cal,analysis,active) {
     if(byId('calibration').hidden)return;
     const analysisId = analysis?.archive?.run_id || analysis?.run_id || '';
-    if(active && (!previouslyActive || cal.run_id!==previousRun)) {
-      chosenView=false; selectMode('run');
-    } else if(!active && previouslyActive) {
-      chosenView=false;
-      selectMode(analysis?.archive?.run_id===cal.run_id ? 'results' : 'run');
-    } else if(!active && analysisId && analysisId!==previousAnalysis && (previousAnalysis!==null || !chosenView)) {
-      selectMode('results');
-    }
     if(analysisId!==previousAnalysis) {
       byId('analysis-plot-choice').dataset.structure='';
     }
-    previousAnalysis=analysisId; previousRun=cal.run_id; previouslyActive=active;
+    previousAnalysis=analysisId;
     const live=Boolean(active && cal.live_plot?.points?.length);
-    byId('cal-run-view').hidden = mode !== 'run' || !active;
+    byId('cal-run-view').hidden=!active;
+    byId('run-controls').hidden=!active;
+    byId('cal-results-view').hidden=active;
+    byId('cal-setup-view').hidden=active;
     byId('live-empty').hidden=live;
     byId('live-tools').hidden=!live;
-    byId('cal-tab-results').disabled=active;
-    byId('cal-tab-setup').disabled=active;
     for(const option of byId('setup-section').options) {
       if(['profile-box','tuning-box'].includes(option.value))option.disabled=byId(option.value).hidden;
     }
@@ -141,7 +105,7 @@ const StudioLayout = (() => {
   }
 
   function showFacts(archive,source) {
-    if(archive && source!=='live' && !byId('calibration').hidden && mode==='results') {
+    if(archive && source!=='live' && !byId('calibration').hidden) {
       byId('source').textContent='Saved recording';
     }
     const pairs=definitionItems('analysis-summary');

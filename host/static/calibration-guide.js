@@ -1,66 +1,487 @@
 'use strict';
 const CalibrationGuide = (() => {
   const el = id => document.getElementById(id);
-  let available = false, preparation = null, submitting = false, resumable = null;
-  let tracker=null, inspected=null, trackerKey=null, railNodes=[], redrawScope=null;
-  let waitingOperator=null, confirmingToken=null;
+  let available = false, basicAvailable=false, launchContext=null, submitting=false, resumable=null;
+  let launchDevice=null, launchIdentity=null, request=null;
+  let tracker=null, inspected=null, railNodes=[], redrawScope=null;
+  let observedRun=null, transitionFrom=null, lastActive=null, selectedArchive=null, latestArchive=null;
+  const stageHistory=new Map();
+  const outcomes=new Set(['completed','verified','retained','warning','inconclusive','failed','rejected','stopped']);
+  let waitingOperator=null, confirmingToken=null, waitingStep=null, submittedStep=null;
+  let awaitingArchive=null;
+  let catalogue={};
   const statuses={pending:['○','Waiting','gray'],not_run:['–','Not run','gray'],running:['▶','Running','active'],
     completed:['✓','Complete','green'],verified:['✓','Verified','green'],retained:['↶','Retained','amber'],
     inconclusive:['?','Inconclusive','amber'],warning:['!','Check','amber'],candidate:['◈','Awaiting readback','amber'],
     skipped:['–','Skipped','gray'],stopped:['■','Stopped','amber'],failed:['×','Failed','red'],
-    rejected:['×','Rejected','red'],retry:['↻','Retry','amber'],partial:['◷','Partial record','amber']};
+    rejected:['×','Rejected','red'],retry:['↻','Retry','amber'],partial:['◷','Partial record','amber'],
+    unknown:['·','Not recorded','gray'],outside:['–','Outside run','gray']};
 
-  function paintTracker(item, key, active=false, preview=false) {
-    const steps=item?.steps || [];
-    const panel=el('wizard-tracker');
-    panel.hidden=el('wizard-detail').hidden=!steps.length;
-    if (!steps.length) { tracker=null; return; }
-    const signature=JSON.stringify([key,steps.map(s=>s.id || s.label)]);
-    if (signature!==trackerKey) {
-      inspected=null; trackerKey=signature;
-      const rail=el('wizard-rail');
-      railNodes=steps.map((step,i)=>{
-        const li=document.createElement('li'),button=document.createElement('button');
-        const icon=document.createElement('span'),label=document.createElement('small');
-        button.type='button'; icon.className='wizard-dot'; icon.setAttribute('aria-hidden','true');
-        button.append(icon,label); li.append(button);
-        button.onclick=()=>{ inspected=i; repaint(); };
-        return {li,button,icon,label};
-      });
-      rail.replaceChildren(...railNodes.map(row=>row.li));
+  const stages=[
+    ['preflight','Preflight','Check servo and travel limits'],['encoders','Encoders','Check both encoders'],
+    ['output_filter','Hysteresis','Test output sensor hysteresis'],['range','PWM range','Find usable motor drive'],
+    ['drive','Motor model','Identify motor response'],['controller','Gains','Qualify controller gains'],
+    ['rotor','Rotor map','Measure rotor disturbance'],['compare','Compare','Compare matched active and candidate returns'],
+    ['output_map','Output map','Calibrate output encoder'],['fixed_output','Fixed output','Measure clamped shaft travel'],
+    ['returns','Returns','Measure bidirectional returns'],['verify','Readback','Verify stored profile and torque']
+  ];
+  const railStages=stages.filter(([id])=>id!=='compare');
+  const basicTests=['preflight','verify','fixed_output','returns'];
+  const canTest=id=>available || basicAvailable && basicTests.includes(id);
+  const descriptions={
+    preflight:'Studio reads the servo ID, saved profile, travel limits and alarms before allowing motion.',
+    encoders:'Studio records both encoders at rest, then turns the shaft a short distance each way to check that both sensors detect the change in direction.',
+    output_filter:'Studio checks whether one count of hysteresis reduces flicker in the output encoder reading. Small reversals show whether the encoder still detects a change in direction.',
+    range:'Starting from rest, the motor receives short pulses in each direction. Studio finds the lowest drive level that keeps the motor turning reliably.',
+    drive:'Studio measures how motor speed changes at several drive levels. It builds a model from the first pass and checks how well it predicts speed on a separate pass.',
+    controller:'The servo repeats the same moves with the saved gains and the proposed gains. Studio compares how closely it follows the target, how it settles and how much drive it uses.',
+    rotor:'Some rotor angles take more motor effort than others. Studio measures that effort in both directions and tests the proposed correction on separate recordings before trying it on the servo.',
+    compare:'The servo approaches the same targets from both directions with each profile. Studio compares position error and motor effort to decide which profile to keep.',
+    output_map:'The servo turns through a full revolution in both directions. Studio compares the output angle with the geared motor angle, then checks the correction on fresh passes and at several stopping positions.',
+    fixed_output:'With the output clamped, short motor pulses take up play in the gears and flex in the mechanism. The motor encoder measures their combined effect while the output encoder checks that the clamp holds.',
+    returns:'The servo approaches the same target from opposite directions three times. Studio compares each pair of settled output angles to show how much the stopping position depends on the direction of approach.',
+    verify:'Studio reads the stored profile from the servo and checks that torque is off, settings are locked and no alarm is active.'
+  };
+  function describeStage(s, eligible, mounted, loaded, unavailable) {
+    const current=tracker.active && tracker.stage===tracker.current;
+    let setup='';
+    if (current) {
+      if (s.id==='verify') setup='Leave the servo connected until readback finishes.';
+      else if (s.id==='preflight') setup='Keep the shaft clear while Studio checks the servo.';
+      else if (s.id==='fixed_output') setup='Keep the output clamped and your hands clear until the pulses finish.';
+      else if (mounted || loaded) setup='Keep the load supported even when torque is released.';
+      else setup='Leave the shaft free and keep your hands clear until motion stops.';
+    } else if (!tracker.active) {
+      if (s.id==='preflight') setup=eligible && available
+        ? 'Release torque for a stationary test. To start the calibration sequence, remove the lever and load, secure the housing and clear a full turn.'
+        : 'Support any attached load before releasing torque.';
+      else if (s.id==='verify') setup='Leave the servo connected with torque released until readback finishes.';
+      else if (s.id==='fixed_output') setup='Clamp the output in both directions and keep your hands clear of the shaft.';
+      else if (mounted) setup='Support the joint even when torque is released and keep the allowed arc clear.';
+      else if (loaded) setup='Secure the pulley, clear a full turn and support the load whenever torque is released. Start unloaded and change the load only when prompted.';
+      else if (s.id==='encoders') setup='Remove the lever and load, and keep your hands clear during these moves.';
+      else setup='Secure the housing, remove the lever and load, and keep the shaft clear through a full turn.';
     }
-    tracker={item,key,active,preview};
-    let current=steps.findIndex(s=>item.current_stage ? s.id===item.current_stage : s.state==='running');
-    if (current<0) current=steps.findIndex(s=>['failed','rejected','stopped'].includes(s.state));
-    if (current<0) current=steps.reduce((last,s,i)=>!['pending','not_run','skipped'].includes(s.state)?i:last,0);
-    const focused=inspected??current;
+    if (current && waitingOperator && s.id==='output_map') setup='';
+    if (unavailable) setup=unavailable;
+    const description=descriptions[s.id] || s.description || [s.what,s.how].filter(Boolean).join(' ') || s.benefit || '';
+    text('wizard-explanation',[description,setup].filter(Boolean).join(' '));
+  }
+  const operations={
+    preflight:{identity:'Servo identity and saved profile',range:'Native travel and operating mode',guard:'Torque and alarm checks'},
+    encoders:{output:'AS5600 at rest',motor:'MT6701 at rest',moves:'Small reversals'},
+    output_filter:{baseline:'Read sensor configuration',trial:'Compare hysteresis settings',decision:'Select sensor setting'},
+    range:{positive:'Positive drive threshold',negative:'Negative drive threshold',interval:'Qualify PWM range'},
+    drive:{record:'Record motor response',fit:'Fit drive model',holdout:'Check independent data'},
+    controller:{candidate:'Calculate gains',compare:'Matched controller returns',stored:'Read saved gains'},
+    rotor:{capture:'Capture with stored gains',trial:'Capture with temporary gains',coverage:'Check phase coverage',
+      compare:'Compare active and candidate maps',stored:'Read saved rotor map'},
+    compare:{a:'Record active profile',b:'Record candidate profile',decision:'Evaluate matched returns'},
+    output_map:{positive:'Confirm positive preload',negative:'Confirm negative preload',remove:'Remove preload',
+      travel:'Validate full-turn sweeps',returns:'Check local returns',decision:'Select output map'},
+    fixed_output:{rest:'Record clamped baseline','10':'1% PWM','20':'2% PWM','30':'3% PWM','40':'4% PWM'},
+    returns:{'1':'Return pair 1','2':'Return pair 2','3':'Return pair 3',decision:'Check return gap'},
+    verify:{profile:'Read stored profile',torque:'Confirm release',lock:'Check settings lock',alarm:'Check alarm flags'}
+  };
+  const requiredChecks={
+    preflight:['identity','range','guard'],encoders:['motor','output','moves'],
+    output_filter:['baseline','decision'],range:['positive','negative','interval'],drive:['record','fit','holdout'],
+    controller:['candidate','compare','stored'],rotor:['coverage','compare','stored'],
+    output_map:['travel','returns','decision'],returns:['1','2','3'],verify:['profile','torque','lock','alarm']
+  };
+  function evidencedStep(step) {
+    if (step.state!=='completed' && step.state!=='verified') return step;
+    const tasks=step.tasks || {};
+    const keys=step.id==='fixed_output' ? ['rest',...Object.keys(operations.fixed_output).filter(k=>/^\d+$/.test(k) && tasks[k]?.[0]!=='skipped')] : requiredChecks[step.id];
+    if (!keys) return step;
+    const good=k=>['completed','verified','applied','retained'].includes(tasks[k]?.[0]);
+    if (keys.every(good) && (step.id!=='fixed_output' || keys.length>1)) return step;
+    const state=Object.values(tasks).some(t=>['completed','verified','applied','retained'].includes(t[0]))?'partial':'unknown';
+    return {...step,state,detail:'The run reported completion. Evidence for all required checks is unavailable.'};
+  }
+  function operationNote(stage,task,status,note) {
+    if (!note) return '';
+    if (stage==='rotor') {
+      const pass=note.match(/^(\d+)\/(\d+) verified\b/i);
+      if ((task==='capture' || task==='trial') && pass) return pass[1]+' of '+pass[2]+' passes verified.';
+      if (task==='coverage' && status==='rejected' && /phase|samples/i.test(note))
+        return 'Some motor angles had too few samples to validate the map.';
+      if (task==='stored' && /original map verified/i.test(note))
+        return 'The servo returned the original map on readback.';
+    }
+    if (note.length<=104) return note;
+    const sentence=note.split(/(?:\. (?=[A-Z])| · |; )/)[0];
+    if (sentence.length<=104) return sentence.replace(/[.,;:]?$/,'.');
+    return note.substring(0,100).replace(/\s+\S*$/,'').replace(/[.,;:]?$/,'…');
+  }
+  function drawOperations(s,item,live) {
+    const box=el('wizard-tasks');
+    const evidence=['outside','not_run','pending'].includes(s.state)?{}:{...s.tasks};
+    if (live && s.state==='running' && !item.waiting_step) {
+      const m=item.message || '', phase=item.phase;
+      let key;
+      if (s.id==='range' && phase==='range') key=m.match(/\b(positive|negative)\b/i)?.[1].toLowerCase();
+      if (s.id==='drive' && phase==='drive') key=/fitting|validating/i.test(m)?'fit':'record';
+      if (s.id==='rotor' && phase==='rotor' && item.total===8) key=/temporary.gain/i.test(m)?'trial':'capture';
+      if (s.id==='rotor' && phase==='compare') key='compare';
+      if (s.id==='returns' && phase==='returns') key=m.match(/pair (\d+) of/i)?.[1];
+      const duty=s.id==='fixed_output' && phase==='fixed_output' && m.match(/([\d.]+)% PWM/);
+      if (duty) key=String(Number(duty[1])*10);
+      if (s.id==='compare' && phase==='compare') key=/candidate profile/i.test(m)?'b':'a';
+      if (s.id==='controller' && phase==='compare') key='compare';
+      if (s.id==='output_filter' && /compar/i.test(m)) key='trial';
+      if (s.id==='encoders' && /reversals/i.test(m)) key='moves';
+      if (s.id==='output_map') key=item.waiting_operator?.phase;
+      if (s.id==='drive' && key==='record' && ['partial','not_run'].includes(evidence[key]?.[0]))
+        evidence[key]=['running',evidence[key][1]];
+      else if (key && !evidence[key]) evidence[key]=['running',m];
+    }
+    let pending=tracker.preview || s.state==='pending' || live ? 'pending' : 'unknown';
+    if (s.state==='not_run' || s.state==='outside' || s.state==='skipped') pending=s.detail?.includes('No verified')?'unknown':'not_run';
+    const rows=Object.entries(operations[s.id] || {}).sort(([a],[b])=>Number(b==='rest')-Number(a==='rest')).filter(([k])=>
+      s.id!=='output_map' || !['positive','negative','remove'].includes(k) || item.loaded_output || evidence[k]);
+    const measurements=[];
+    const content=rows.map(([k,label])=>{
+      const [status,detail]=evidence[k] || [pending,''];
+      const [icon,name,tone]=statuses[status] || statuses.unknown;
+      const raw=String(detail ?? '').trim();
+      const prefix=[' · ',': ','. '].find(separator=>raw.startsWith(name+separator));
+      const note=raw===name?'':prefix?raw.slice(name.length+prefix.length):raw;
+      const summary=operationNote(s.id,k,status,note);
+      if (summary!==note) measurements.push([label,note]);
+      return [label,icon,name,summary,tone];
+    });
+    const key=JSON.stringify(content);
+    if (box.dataset.content===key) return measurements;
+    box.dataset.content=key;
+    box.replaceChildren(...content.map(([label,mark,outcome,summary,tone])=>{
+      const li=document.createElement('li'),icon=document.createElement('span'),title=document.createElement('strong');
+      const status=document.createElement('span'), detail=document.createElement('span');
+      li.dataset.tone=tone;
+      icon.className='operation-icon';icon.textContent=mark;icon.setAttribute('aria-hidden','true');
+      title.className='operation-title';title.textContent=label;
+      status.className='operation-status';status.textContent=outcome;
+      li.append(icon,title,status);
+      if (summary) {detail.className='operation-note';detail.textContent=summary;li.append(detail);}
+      return li;
+    }));
+    box.hidden=!content.length;
+    return measurements;
+  }
+  function comparisonOwner(cal) {
+    const owners=['controller','rotor','output_map'];
+    const stage=cal.test_stage || cal.archive?.stage || cal.stage;
+    if (owners.includes(stage)) return stage;
+    const labels=[cal.live_plot?.label,...(cal.segments || []).map(s=>s.label).reverse()];
+    for (const label of labels) {
+      const name=/^compare-(controller|rotor|output)-/.exec(label || '')?.[1];
+      if (name) return name==='output'?'output_map':name;
+    }
+    if (owners.includes(cal.current_stage)) return cal.current_stage;
+    return null;
+  }
+  function individual(cal) {
+    const record=cal.archive, stage=record?.stage || cal.stage;
+    const metrics={...cal.metrics,...cal.individual_metrics}, evidence=cal.individual_evidence || {};
+    const outcome=record?.outcome || cal.state, live=outcome==='running';
+    const message=cal.summary?.decision || cal.message || metrics.profile_decision || '';
+    const segments=cal.segments || [], phase=cal.phase || '';
+    const rotor=metrics.rotor_acquisition || {}, readback=metrics.device_readback || cal.device_readback;
+    const comparison=phase==='compare' || metrics.comparison || evidence.compare || segments.some(s=>s.label?.startsWith('compare-')) ||
+      cal.plots?.some(p=>/^Matched (returns|tracking)/i.test(p.title));
+    const owner=comparison?comparisonOwner(cal):null;
+    const included=new Set(['preflight',stage,'verify']);
+    if (stage==='drive') included.add('range');
+    if (stage==='sequence') ['range','drive','controller','rotor','returns'].forEach(id=>included.add(id));
+    if (owner) included.add(owner);
+    const failed=['failed','stopped','rejected'].includes(outcome);
+    const finalReadback=readback && (readback.purpose==='final' ||
+      (!readback.purpose && !live && (outcome==='completed' || (outcome==='rejected' && cal.final_phase==='verify'))));
+    let current=live ? phase : failed && cal.final_phase ? cal.final_phase : stage;
+    if (current==='compare') current=owner;
+    if (current && !included.has(current)) current=stage;
+    const attempts=rotor.attempts || [];
+    const rows=stages.filter(([id])=>id!=='compare' && included.has(id)).map(([id,short,label])=>{
+      const row={id,short,label};
+      if (evidence[id]) Object.assign(row,evidence[id]);
+      row.state='pending'; row.detail='';
+      if (id==='preflight' && ['identity','range','guard'].every(key=>evidence[id]?.tasks?.[key]?.[0]==='verified'))
+        Object.assign(row,{state:'completed',detail:'Preflight passed before acquisition.'});
+      if (id==='range' && metrics.drive_range?.state==='qualified') row.state='completed';
+      if (id===stage && !live && (!failed || current===stage)) {
+        row.state=outcome==='completed' ? (evidence[id]?.state || (/retain/i.test(message)?'retained':'unknown')) :
+          outcome==='snapshot'?'partial':outcome || 'unknown';
+        row.detail=evidence[id]?.detail || message;
+      } else if (id===stage && failed && (attempts.length || segments.length)) {
+        row.state='partial';
+        row.detail='Measurements were recorded before the run stopped.';
+      }
+      if (id==='rotor') {
+        row.criterion='Cover every motor phase bin in both directions and improve held-out effort.';
+        row.facts=[...attempts.filter(a=>a.reason).map(a=>['Capture interruption',a.reason]),
+          ...(row.facts || []).filter(([k])=>!['Phase coverage','After capture'].includes(k))];
+        if (live && phase==='rotor' && current===id) {
+          const trial=attempts.length>1 || /temporary.gain/i.test(cal.message || '');
+          row.retry=trial;
+          if (!attempts.length) row.facts.push(['Attempt',trial?'2 · temporary gains':'1 · saved gains']);
+          if (cal.total===8) row.facts.push(['Recording',String(Math.min(8,cal.step+1))+' / 8']);
+        }
+        row.tasks={...row.tasks};
+        for (const [i,a] of attempts.entries()) {
+          const key=i||a.prefix==='rotor-trial'?'trial':'capture';
+          row.tasks[key] ||= [{captured:a.verified_segments===8?'completed':'partial',incomplete:'stopped',blocked_before_staging:'rejected'}[a.state] || (live?'running':'partial'),
+            (a.verified_segments??0)+'/8 verified'];
+        }
+        if (live && phase==='rotor' && current===id && cal.total===8) {
+          const key=row.retry?'trial':'capture';
+          row.tasks[key]=['running','Recording '+(cal.step+1)+' of 8'];
+        }
+        if (!live && /phase bin/i.test(message)) row.tasks.coverage ||= ['rejected','Incomplete training coverage.'];
+        if (row.tasks.coverage?.[0]==='rejected' && !comparison) row.tasks.compare=['not_run','Phase coverage failed.'];
+        if (rotor.profile_restored && Number.isInteger(readback?.generation) && Number.isInteger(readback.map_percent) &&
+            rotor.incumbent_generation===readback.generation &&
+            rotor.incumbent_map_percent===readback.map_percent) row.tasks.stored ||= ['retained','Original map verified.'];
+        if (attempts.length===1 && !live && !row.tasks.trial) row.tasks.trial=['not_run',''];
+      }
+      if (id===owner) {
+        const key=id==='output_map'?'returns':'compare';
+        row.tasks={...row.tasks};
+        const previous=evidence.compare;
+        if (previous?.facts?.length) row.facts=[...(row.facts || []),...previous.facts];
+        if (previous?.plots?.length) row.plots=[...(row.plots || []),...previous.plots];
+        if (previous?.tasks?.decision) row.tasks[key] ||= previous.tasks.decision;
+        if (live && phase==='compare') row.tasks[key]=['running',cal.message || 'Recording matched returns.'];
+        else if (!row.tasks[key]) {
+          if (metrics.comparison) row.tasks[key]=['partial','A comparison was recorded. Its outcome was not verified.'];
+          else if (!live) row.tasks[key]=['partial','Comparison recording exists. Its decision was not recorded.'];
+        }
+      }
+      if (id==='returns' && metrics.returns?.pairs)
+        row.facts=row.facts || metrics.returns.pairs.filter(p=>Number.isFinite(p.signed_deg)).map(p=>['Pair '+p.pair,p.signed_deg.toFixed(5)+'°']);
+      if (id==='verify' && finalReadback) {
+        row.tasks={};row.facts=[];
+        if (Number.isInteger(readback.generation)) {
+          row.tasks.profile=['verified','Generation '+readback.generation];
+          row.facts.push(['Stored profile','Generation '+readback.generation]);
+        }
+        if (Number.isFinite(readback.map_percent)) row.facts.push(['Rotor map',readback.map_percent+'%']);
+        for (const [key,label,expected] of [['torque','Torque',0],['lock','Settings lock',1],['alarm','Alarm',0]]) {
+          if (!Number.isInteger(readback[key])) continue;
+          row.tasks[key]=[readback[key]===expected?'verified':'warning',String(readback[key])];
+          row.facts.push([label,key==='torque'?(readback.torque===0?'Released':'Enabled'):String(readback[key])]);
+        }
+        const checks=Object.values(row.tasks);
+        row.state=checks.some(([state])=>state==='warning')?'warning':checks.length===4?'verified':'partial';
+      } else if (!live && row.state==='pending') {
+        row.state='not_run';row.detail='No verified result was recorded for this step.';
+      }
+      if (id==='verify' && readback && !finalReadback) {row.tasks={};row.facts=[];}
+      if (live && current===id) Object.assign(row,{state:'running',fraction:cal.progress,detail:cal.message});
+      if (failed && current===id && (id!=='verify' || !finalReadback)) Object.assign(row,{state:outcome,detail:message});
+      return row;
+    });
+    return {steps:rows,individual:true,state:outcome,uid:record?.uid || cal.uid,fixture:cal.fixture,phase,total:cal.total,current_stage:current,
+      comparisonOwner:owner,stage_progress:live?cal.progress:null,
+      message:cal.message,archive:record,device_readback:readback};
+  }
+  function historyFor(uid) {
+    if (!stageHistory.has(uid)) {
+      let stored={};
+      try { stored=JSON.parse(localStorage.getItem('sts-stage-results:'+uid)) || {}; } catch (_) { /* No browser storage. */ }
+      stageHistory.set(uid,stored);
+    }
+    return stageHistory.get(uid);
+  }
+  function remember(uid,run,rows,time,archived=false) {
+    if (!uid || !run || !Number.isFinite(time)) return;
+    const history=historyFor(uid);
+    let changed=false;
+    for (const row of rows) {
+      if (!outcomes.has(row.state) || !railStages.some(([id])=>id===row.id)) continue;
+      const old=history[row.id],detail=row.detail || '';
+      if (old && (old.time>time && !(archived && old.run===run) || old.run===run && old.state===row.state && old.detail===detail)) continue;
+      history[row.id]={run,time,state:row.state,detail};
+      changed=true;
+    }
+    if (changed) {
+      try {localStorage.setItem('sts-stage-results:'+uid,JSON.stringify(history));} catch (_) { /* The live session still has the results. */ }
+    }
+  }
+  function loadHistory(uid,runs) {
+    if (!uid || uid!==launchDevice?.uid) return;
+    latestArchive=runs.find(run=>run.uid===uid)?.run_id || null;
+    for (const run of [...runs].reverse()) {
+      if (run.uid!==uid || !run.stage_results) continue;
+      const rows=Object.entries(run.stage_results).map(([id,row])=>({...row,id}));
+      remember(uid,run.run_id,rows,Date.parse(run.completed_at),true);
+    }
+    if (tracker) repaint();
+  }
+  function showInterruption(stopped,active,preview,step,reason) {
+    const panel=el('wizard-interruption');
+    panel.hidden=!stopped || active || preview;
+    if (panel.hidden) return;
+    const raw=tracker.raw;
+    const result=raw.archive?.outcome || raw.state || step.state;
+    text('wizard-stop-title',step.short+' · '+(statuses[result]?.[1] || 'Calibration stopped'));
+    const model=raw.metrics?.motor_model || raw.motor_model;
+    const bands=(model?.validation_bands || []).filter(b=>b.improves_baseline===false && Number.isFinite(b.relative_rmse));
+    const figures=bands.map(b=>'At '+b.pwm.map(level=>(level/10).toFixed(1)).join('–')+'% PWM, prediction error was '+
+      b.relative_rmse.toFixed(3)+' × baseline error (must be below 1).');
+    if (!figures.length && step.id==='drive') {
+      for (const [key,value] of step.facts || []) {
+        const range=/^PWM (\d+)[–-](\d+)$/.exec(key);
+        if (range && /baseline/.test(value) && parseFloat(value)>=1)
+          figures.push('At '+range.slice(1).map(level=>(Number(level)/10).toFixed(1)).join('–')+'% PWM, prediction error was '+value+'.');
+      }
+    }
+    const message=reason || (result==='stopped'?'The run was stopped.':'This recording contains no failure detail.');
+    const baseline=/held.out velocity|directional baseline/i.test(message);
+    text('wizard-stop-reason',[baseline?'The motor model must predict speed better than the reference in every drive band.':message,...figures].join(' '));
+    let recovery='Inspect the recorded checks for this stage before running it again.';
+    if (result==='stopped') recovery='Select the stage and use Run test when the fixture is ready.';
+    else if (baseline)
+      recovery='Inspect the measured and predicted speeds in Motor model. Remove any lever or load before repeating the test. A new run measures the usable PWM range again.';
+    else if (/sweep endpoint|failed to settle|phase coverage|phase bins/i.test(message))
+      recovery='Open the shaft and drive recordings for this stage. For the free-shaft test, check that the shaft can turn freely in both directions before retrying.';
+    else if (/serial|timed out|timeout|reconnect|no response/i.test(message))
+      recovery='Check the device connection and confirm the servo ID before retrying.';
+    const readback=raw.metrics?.device_readback || raw.device_readback;
+    const released=readback?.torque===0?'Torque released at the end of this run. ':'';
+    text('wizard-stop-recovery',released+recovery);
+    const jump=el('wizard-inspect-stop');
+    jump.hidden=tracker.item.steps.find(s=>s.id===inspected)?.id===step.id || inspected===null;
+    jump.onclick=()=>{inspected=step.id;repaint();};
+  }
+
+  function paintTracker(raw, key, active=false, preview=false) {
+    const uid=raw.archive?.uid || raw.uid || launchDevice?.uid;
+    const same=tracker?.key===key && tracker.uid===uid;
+    if (!same) { inspected=null; transitionFrom=null; lastActive=null; }
+    if (active) selectedArchive=null;
+    const archived=Boolean(raw.archive);
+    const reviewing=archived && (selectedArchive===key ||
+      (key!==latestArchive && (key!==observedRun?.id || uid!==observedRun?.uid)));
+    const inSession=!preview && !reviewing && uid && uid===launchDevice?.uid;
+    const recorded=new Map((raw.steps || []).filter(s=>s.id).map(s=>[s.id,evidencedStep(s)]));
+    const oldCompare=recorded.get('compare');
+    let currentId=raw.current_stage;
+    if (oldCompare) {
+      const owner=comparisonOwner(raw) || 'rotor';
+      const parent=recorded.get(owner) || {id:owner,state:oldCompare.state};
+      const task=owner==='output_map'?'returns':'compare';
+      recorded.set(owner,{...parent,facts:[...(parent.facts || []),...(oldCompare.facts || [])],
+        plots:[...(parent.plots || []),...(oldCompare.plots || [])],
+        tasks:{...parent.tasks,[task]:parent.tasks?.[task] || [oldCompare.state,oldCompare.detail || '']}});
+      if (currentId==='compare') currentId=owner;
+    }
+    if (inSession && !archived) {
+      if (!observedRun || observedRun.id!==key || observedRun.uid!==uid)
+        observedRun={id:key,uid,rows:new Map()};
+      for (const [id,row] of recorded) {
+        const prior=observedRun.rows.get(id);
+        if (prior && outcomes.has(prior.state) && ['pending','outside','not_run'].includes(row.state)) continue;
+        observedRun.rows.set(id,row);
+      }
+      for (const [id,row] of observedRun.rows) recorded.set(id,row);
+      remember(uid,key,[...recorded.values()],Date.now());
+    } else if (archived) {
+      remember(uid,key,[...recorded.values()],Date.parse(raw.archive.completed_at),true);
+    }
+    const history=uid && !reviewing ? historyFor(uid) : {};
+    const steps=railStages.map(([id,short,label])=>{
+      const data=recorded.get(id);
+      const row={...catalogue[id],label,state:preview?'pending':'outside',...data,id,short};
+      if (row.state==='outside') {
+        if (id==='fixed_output') row.detail='Separate fixture test. Clamp the output before running this test on its own.';
+        else if (raw.test_stage || raw.archive?.test_stage || raw.stage==='output_map') row.detail='Outside the selected test.';
+        else if (id==='output_map') row.detail='Full-turn output mapping was not included in this run.';
+        else row.detail='Outside the selected sequence.';
+      }
+      if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
+      const past=history[id];
+      if (past && past.run!==key && ['outside','pending','not_run'].includes(row.state)) row.previousResult=past;
+      return row;
+    });
+    const item={...raw,steps};
+    el('wizard-tracker').hidden=el('wizard-detail').hidden=false;
+    if (!railNodes.length) {
+      railNodes=railStages.map(([id,short])=>{
+        const li=document.createElement('li'),button=document.createElement('button');
+        const icon=document.createElement('span'),label=document.createElement('small'),status=document.createElement('small');
+        button.type='button'; icon.className='wizard-dot'; icon.setAttribute('aria-hidden','true');
+        label.textContent=short;status.className='wizard-state-label';button.append(icon,label,status); li.append(button);
+        button.onclick=()=>{ inspected=id; repaint(); };
+        return {li,button,icon,label,status};
+      });
+      el('wizard-rail').replaceChildren(...railNodes.map(row=>row.li));
+    }
+    tracker={raw,item,key,uid,active,preview};
+    const failed=steps.find(s=>['failed','rejected','stopped'].includes(s.state));
+    const currentStep=(!active && failed) || steps.find(s=>s.id===currentId) || steps.find(s=>s.state==='running') ||
+      steps.filter(s=>!['pending','outside','not_run','skipped'].includes(s.state)).at(-1) || steps[0];
+    const current=steps.indexOf(currentStep);
+    const focused=inspected===null?current:steps.findIndex(s=>s.id===inspected);
+    const runState=raw.archive?.outcome || raw.state;
+    const phaseName=s=>s.short+' '+(statuses[s.state]?.[1] || s.state).toLowerCase();
+    let noticeText=preview?'Ready to calibrate':'';
+    if (active) {
+      if (lastActive && lastActive!==currentStep.id) transitionFrom=lastActive;
+      lastActive=currentStep.id;
+      const previous=steps.find(s=>s.id===transitionFrom);
+      const now=waitingOperator?'waiting for load':waitingStep?'waiting for operator':'running';
+      noticeText=(previous?phaseName(previous)+' → ':'')+currentStep.short+' '+now;
+    } else if (!preview) {
+      const outcome=runState==='completed'?'complete':(runState==='snapshot'?'partially recorded':runState);
+      const prefix=reviewing?'Recorded run':'Calibration';
+      const date=Date.parse(raw.archive?.completed_at);
+      noticeText=prefix+(outcome?' '+outcome:'')+' · '+currentStep.short+
+        (reviewing && Number.isFinite(date)?' · '+new Date(date).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}):'');
+    }
+    text('wizard-transition',noticeText);
+    el('wizard-transition').dataset.tone=active?'active':failed?'red':'idle';
+    const failureState=['failed','rejected','stopped'].includes(runState);
+    const failureMessage=(!active && !preview && (failureState || failed)) ?
+      (failed?.detail || raw.summary?.decision || raw.message || '') : '';
+    showInterruption(failureState || Boolean(failed),active,preview,failed || currentStep,failureMessage);
     const fraction = (n)=>Number.isFinite(n)?Math.max(0,Math.min(1,n)):null;
     steps.forEach((s,i)=>{
-      const {button,icon,label}=railNodes[i];
+      const {button,icon,label,status:caption}=railNodes[i];
       const [mark,status,tone]=statuses[s.retry?'retry':s.state] || ['·',s.state || 'Waiting','gray'];
-      icon.textContent=mark; label.textContent=s.short || s.label;
-      button.dataset.tone=tone; button.title=s.label+' · '+status;
+      textNode(icon,mark);
+      textNode(caption,status);
+      button.dataset.tone=tone; button.title=s.label+' · '+caption.textContent;
       button.setAttribute('aria-label', 'Step '+(i+1)+' of '+steps.length+' · '+button.title);
       button.setAttribute('aria-pressed',String(focused===i));
-      button.setAttribute('aria-current',s.state==='running'?'step':'false');
+      button.setAttribute('aria-current',active && i===current?'step':'false');
     });
-    const s=steps[focused], currentStep=steps[current];
-    const pct=fraction(item.stage_progress??currentStep.fraction);
-    const oldInterrupted=!item.current_stage && ['failed','rejected','stopped'].includes(item.archive?.outcome);
-    const total=oldInterrupted?null:fraction(item.progress);
-    text('wizard-stage-title',(preview?'Ready · ':'')+'Step '+(current+1)+' of '+steps.length+' · '+currentStep.label+
-      (active && pct!==null?' · '+Math.round(100*pct)+'%':''));
-    text('wizard-total',total===null ? (oldInterrupted?steps.filter(s=>['verified','completed','retained','inconclusive'].includes(s.state)).length+
-      '/'+steps.length+' stages completed':'') : 'Overall '+Math.round(total*100)+'%');
-    const bar=el('wizard-overall'); bar.hidden=total===null; bar.value=total??0;
+    const s=steps[focused];
+    el('guided-open').title=s.id==='compare'?'Start from Rotor map to compare profiles':
+      'Start from '+(s.short || s.label || 'Preflight');
     const state=(statuses[s.retry?'retry':s.state]||['',s.state])[1];
-    text('wizard-inspected','Step '+(focused+1)+' · '+s.label+' · '+state+
+    text('wizard-inspected',s.label+' · '+state+
       (['running','partial'].includes(s.state) && fraction(s.fraction)!==null?' · '+Math.round(s.fraction*100)+'%':''));
-    text('wizard-benefit',s.benefit || '');
     text('wizard-criterion',s.criterion?'Target · '+s.criterion:'');
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
-    text('wizard-actual',actual?(s.state==='running'?'Now · ':'Result · ')+actual:'');
-    const list=el('wizard-facts'), facts=s.facts || [], factKey=JSON.stringify(facts);
+    const past=s.previousResult;
+    text('wizard-previous',past?(s.state==='pending'?'Queued in this run. ':s.state==='not_run'?'Not reached in this run. ':preview?'':'Outside this run. ')+
+      'Previous run · '+statuses[past.state][1]+' · '+new Date(past.time).toLocaleString()+
+      (past.detail?' · '+past.detail:''):'');
+    const measurements=drawOperations(s,item,active);
+    const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
+    if (summarized) measurements.push(['Recorded decision',actual]);
+    const sharedReason=failureMessage && s.id===failed?.id && actual===failureMessage &&
+      Object.values(s.tasks || {}).some(task=>task[1]===actual);
+    text('wizard-actual',actual && !summarized && !sharedReason?(s.state==='running'?'Now · ':'Result · ')+actual:'');
+    const stepAction=active && Boolean(waitingStep && waitingStep.stage===s.id);
+    el('wizard-step-action').hidden=!stepAction;
+    if (stepAction) {
+      text('wizard-step-message',waitingStep.message);
+      el('wizard-continue').hidden=item.step_mode!=='manual';
+      el('wizard-continue').disabled=!waitingStep.can_continue || submittedStep===waitingStep.token;
+    }
+    const list=el('wizard-facts'), facts=[...(s.facts || []),...measurements], factKey=JSON.stringify(facts);
+    el('wizard-measurements').hidden=!facts.length;
     if(list.dataset.facts!==factKey) {
       list.dataset.facts=factKey;
       list.replaceChildren(...facts.flatMap(([k,v])=>{
@@ -68,13 +489,15 @@ const CalibrationGuide = (() => {
       }));
     }
     el('wizard-follow').hidden=inspected===null || !active;
-    el('wizard-rerun').hidden=active || preview || !available || !key;
-    el('wizard-rerun').textContent=s.id==='output_map'?'Repeat output map…':resumable?'Resume recording…':'Run wizard again…';
+    const runTest=el('wizard-rerun');
+    runTest.hidden=active ? !stepAction : !canTest(s.id) || !s.id;
+    runTest.disabled=submitting || (active && (!waitingStep?.can_repeat || submittedStep===waitingStep?.token));
     tracker.stage=s.id; tracker.current=currentStep.id;
+    updateLaunchControls();
   }
   function repaint() {
     if (!tracker) return;
-    paintTracker(tracker.item,tracker.key,tracker.active,tracker.preview);
+    paintTracker(tracker.raw,tracker.key,tracker.active,tracker.preview);
     if (redrawScope) redrawScope();
   }
   function stagePlots(plots, live=false) {
@@ -83,10 +506,16 @@ const CalibrationGuide = (() => {
     const extra=s?.plots || [];
     if (live) return tracker.active && tracker.stage===tracker.current ? [...plots,...extra] : extra;
     const tests={drive:/model speed|held-out speed|holdout motor speed|applied motor drive|measured rotor speed/i,
-      output_filter:/AS5600 register/i,rotor:/rotor fit|rotor compensation|directional friction|cogging/i,
+      output_filter:/AS5600 register/i,rotor:/rotor fit|rotor compensation|periodic rotor correction|rotor phase coverage|directional friction|cogging/i,
       output_map:/independent passes|full-turn encoder|stored output encoder|local returns|loaded output|preload/i,
-      returns:/settled output|bidirectional return gap/i};
-    const matches=plots.filter(p=>p.wizard_stage ? p.wizard_stage===tracker.stage : tests[tracker.stage]?.test(p.title));
+      fixed_output:/fixed output|clamped|backlash|motor travel referred/i,
+      returns:/return angle|settled output|bidirectional return gap/i};
+    const owner=tracker.item.comparisonOwner || comparisonOwner(tracker.item);
+    const matches=plots.filter(p=>{
+      if (p.wizard_stage && p.wizard_stage!=='compare') return p.wizard_stage===tracker.stage;
+      if (p.wizard_stage==='compare' || /^Matched (returns|tracking)/i.test(p.title)) return owner===tracker.stage;
+      return tests[tracker.stage]?.test(p.title);
+    });
     return [...extra.filter(p=>!matches.some(other=>other.title===p.title)),...matches];
   }
 
@@ -96,7 +525,9 @@ const CalibrationGuide = (() => {
   }
 
   function text(id, value) {
-    const node = el(id);
+    textNode(el(id),value);
+  }
+  function textNode(node,value) {
     if (node.textContent !== value) node.textContent = value;
   }
 
@@ -274,6 +705,8 @@ const CalibrationGuide = (() => {
     }
     for (const [stage, decision] of Object.entries(metrics.commissioning || {}))
       lines.push(stage[0].toUpperCase() + stage.slice(1) + ' comparison · ' + decision.reason);
+    if (Number.isFinite(metrics.returns?.worst_target_error_deg))
+      lines.push('Largest final-window error from target · ' + metrics.returns.worst_target_error_deg.toFixed(3) + '°');
     const conf = metrics.output_sensor_configuration;
     if (Number.isInteger(conf?.before)) {
       const sensor = value => [16,8,4,2][value >> 8 & 3] + '× filter, HYST ' +
@@ -312,10 +745,12 @@ const CalibrationGuide = (() => {
       }
       const local = output.local_returns;
       if (local) {
-        const peak = local.peak_settled_error_counts;
+        const peak = local.peak_fixed_time_error_counts || local.peak_settled_error_counts;
         let detail = 'Local returns · ' + local.state;
-        if (Number.isFinite(peak?.active) && Number.isFinite(peak?.candidate))
-          detail += ' · peak settled error ' + peak.active.toFixed(2) + ' → ' + peak.candidate.toFixed(2) + ' counts';
+        if (Number.isFinite(peak?.active) && Number.isFinite(peak?.candidate)) {
+          const label = local.all_returns_settled === true ? 'peak settled error' : 'peak final-window error';
+          detail += ' · ' + label + ' ' + peak.active.toFixed(2) + ' → ' + peak.candidate.toFixed(2) + ' counts';
+        }
         lines.push(detail + (local.reason ? '. ' + local.reason : ''));
       } else if (output.travel_improves_both === false) {
         lines.push('Local returns · skipped after full-turn validation');
@@ -327,15 +762,20 @@ const CalibrationGuide = (() => {
     el(id).hidden = !lines.length;
   }
 
-  function render(session, device, cal, active, supported) {
+  function render(session, device, cal, active, supported, basic=supported) {
+    if (cal.wizard_plan?.length) catalogue=Object.fromEntries(cal.wizard_plan.map(s=>[s.id,s]));
     const current = identity(session, device);
-    available = Boolean(current && supported && !active && !session.scanning && session.view === 'calibration');
+    const free=Boolean(current && !active && !session.scanning && session.view==='calibration');
+    available=free && supported; basicAvailable=free && basic;
     el('guided-open').disabled = !available || submitting;
     el('guided-open').hidden = active;
     el('stop-run').hidden = !active;
-    const dialog = el('guided-dialog');
-    if (dialog.open && (!available || preparation?.key !== current)) dialog.close();
+    launchDevice=device;
+    launchIdentity=current;
     const guided = Boolean(active && cal.guided);
+    const step=cal.waiting_step;
+    waitingStep=active && step?.token && step.run_id===cal.run_id && step.uid===device?.uid
+      ? {...step,id:device.id} : null;
     const pending=cal.waiting_operator;
     waitingOperator=guided && pending?.token && pending.run_id===cal.run_id && device?.uid===pending.uid ?
       {...pending,id:device.id}:null;
@@ -344,28 +784,34 @@ const CalibrationGuide = (() => {
       text('wizard-operator-instruction',waitingOperator.message);
       el('wizard-confirm').disabled=confirmingToken===waitingOperator.token;
     }
-    el('advanced-tests').hidden = guided;
     el('guided-live').hidden = !guided;
-    if (guided) {
-      paintTracker(cal,cal.run_id || current,true);
-    } else if (active || !current || !supported || (tracker?.item.archive?.uid && tracker.item.archive.uid!==device?.uid)) {
-      paintTracker(null,null);
-    } else if (cal.wizard_plan && (!tracker || tracker.preview || !tracker.key)) {
-      paintTracker({steps:cal.wizard_plan.filter(s=>s.id!=='output_map'),progress:0},current,false,true);
-    } else if (!tracker && cal.guided && cal.steps) {
-      paintTracker(cal,cal.run_id || current);
+    const archive=session.analysis?.archive;
+    if (active && cal.run_id) awaitingArchive=cal.run_id;
+    const archiveReady=session.analysis?.state!=='running' && !session.analysis?.deferred;
+    if (!active && archiveReady && archive?.run_id===awaitingArchive) awaitingArchive=null;
+    const showArchive=!active && archiveReady && archive && (!device?.uid || archive.uid===device.uid) &&
+      (!awaitingArchive || cal.run_id!==awaitingArchive || cal.run_id===archive.run_id);
+    if (active || (cal.run_id && (!device?.uid || cal.uid===device.uid) && !showArchive)) {
+      const progress=cal.guided && cal.steps?.length ? cal : individual(cal);
+      paintTracker(progress,cal.run_id || current,active);
+    } else if (showArchive) {
+      const data=session.analysis, match=cal.run_id===archive.run_id;
+      const progress=data.guided && data.steps?.length ? data : individual(match?{...cal,...data}:data);
+      paintTracker(progress,archive.run_id);
+    } else {
+      paintTracker({},current || 'offline',false,true);
     }
     if (guided) {
       const steps = cal.steps || [];
       text('guided-phase', cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
-        steps.find(s => s.state === 'running')?.label || 'Automatic calibration');
+        steps.find(s => s.state === 'running')?.label || 'Calibration in progress');
       const timing = [];
       if (Number.isFinite(cal.elapsed_s)) timing.push(duration(cal.elapsed_s) + ' elapsed');
       if (Number.isFinite(cal.remaining_s)) timing.push('~' + duration(cal.remaining_s) + ' left');
       if (cal.max_minutes) timing.push(cal.max_minutes + ' min limit');
       text('guided-time', timing.join(' · '));
-      drawEncoders('guided-live-encoders', !tracker || tracker.stage==='encoders'?cal.encoder_health:null,
-        !tracker || tracker.stage==='output_filter'?cal.as5600:null);
+      drawEncoders('guided-live-encoders', !cal.steps?.length || tracker.stage==='encoders'?cal.encoder_health:null,
+        !cal.steps?.length || tracker.stage==='output_filter'?cal.as5600:null);
       drawModels('guided-live-models', !tracker ? cal.metrics||cal :
         tracker.stage==='output_map'?{output_correction:(cal.metrics||cal).output_correction}:{});
     }
@@ -373,14 +819,28 @@ const CalibrationGuide = (() => {
 
   function renderResult(analysis, cal, uid) {
     const record = analysis.archive;
+    if (record && uid && record.uid && record.uid!==uid) {
+      launchContext=null;
+      el('guided-open').disabled=el('wizard-rerun').disabled=true;
+      el('guided-result').hidden=true;
+      return;
+    }
+    if (record && (analysis.deferred || analysis.state==='running')) {
+      el('guided-result').hidden=true;
+      return;
+    }
     resumable = record?.uid && analysis.resume_drive_run === record.run_id
       ? {uid:record.uid, run:record.run_id} : null;
+    updateLaunchControls();
     const recent = cal.guided && (!uid || uid === cal.uid) && record?.run_id === cal.run_id;
-    const result = analysis.guided ? analysis : recent ? cal : null;
+    const individualArchive=record && !analysis.guided && (!uid || record.uid===uid);
+    const result = analysis.guided ? analysis : recent ? cal : individualArchive ?
+      individual(cal.run_id===record.run_id ? {...cal,...analysis} : analysis) : null;
     const panel = el('guided-result');
     panel.hidden = !result;
     if (!result) return;
-    if (result.steps?.length) paintTracker(result,record?.run_id || cal.run_id);
+    if (result.steps?.length && (!awaitingArchive || cal.run_id!==awaitingArchive || cal.run_id===record?.run_id))
+      paintTracker(result,record?.run_id || cal.run_id);
     const outcome = record?.outcome || cal.state;
     const steps = result.steps || [];
     const rejected = steps.some(step => step.state === 'rejected');
@@ -393,9 +853,10 @@ const CalibrationGuide = (() => {
     const scoped=result.steps?.some(s=>s.id) ? tracker?.stage : null;
     el('guided-outcome').hidden=el('guided-decision').hidden=Boolean(scoped && scoped!=='verify');
     drawModels('guided-result-models', scoped ? (scoped==='output_map'?{output_correction:(result.metrics||result).output_correction}:{}) : result.metrics || result);
-    const readback = result.device_readback || result.metrics?.device_readback;
+    const readback = result.device_readback || result.metrics?.device_readback || result.individual_metrics?.device_readback;
     const facts = [];
     if (readback) {
+      if (readback.purpose==='after_interruption') facts.push('Read after interruption');
       if (Number.isInteger(readback.generation)) facts.push('Stored profile ' + readback.generation);
       if (Number.isFinite(readback.map_percent)) facts.push('rotor compensation ' + readback.map_percent + '%');
     }
@@ -412,9 +873,149 @@ const CalibrationGuide = (() => {
     el('guided-final-steps').parentElement.hidden = Boolean(scoped) || !steps.length;
   }
 
+  function updateLaunchControls() {
+    const stage=tracker?.stage, device=launchDevice;
+    const outputMap=Boolean(device?.as5600_diagnostics && device?.output_correction);
+    const eligible=Boolean(stage && launchIdentity && !tracker.active && canTest(stage) &&
+      (!tracker.item.archive?.uid || tracker.item.archive.uid===device.uid) &&
+      (stage!=='output_map' || outputMap));
+    const resume=eligible && resumable?.uid===device.uid &&
+      ['preflight','encoders','output_filter','range','drive','controller'].includes(stage) ? resumable.run : null;
+    const context=eligible ? JSON.stringify([launchIdentity,tracker.key,stage,resume]) : null;
+    if (context!==launchContext) {
+      launchContext=context;
+      request=null;
+      showError('');
+      el('guided-options').open=false;
+      for (const id of ['guided-limit','guided-gap','guided-load-mass','guided-load-radius']) el(id).value='';
+      for (const id of ['guided-keep-filter','guided-full-turn','guided-use-load']) el(id).checked=false;
+      el('guided-fixture').value='bare';
+      el('guided-arc').value='2.8125';
+      el('guided-resume-drive').checked=Boolean(resume);
+    }
+    el('guided-options').hidden=!eligible;
+    const s=tracker?.item.steps.find(step=>step.id===stage);
+    const mounted=stage==='returns' && (eligible ? el('guided-fixture').value : tracker.item.fixture)==='mounted';
+    const loaded=stage==='output_map' && (eligible ? device.loaded_output_sweep && el('guided-use-load').checked
+      : tracker.item.loaded_output || tracker.item.fixture==='constant_torque');
+    let unavailable='';
+    if (s && launchIdentity && !tracker.active && (!tracker.item.archive?.uid || tracker.item.archive.uid===device.uid)) {
+      if (device.board!==1 || device.motor!==1 || device.output!==2 || device.timed!==2 || device.clock!==6000000)
+        unavailable='This wizard requires board 1, MT6701 and AS5600 encoders, and 6 MHz timed feedback.';
+      else if ((device.caps & 18)!==18) unavailable='This wizard requires guarded motion and writable profiles.';
+      else if (!(device.caps & 32) && !basicTests.includes(stage)) unavailable='This test requires temporary profile trials in the servo firmware.';
+      else if (stage==='output_map' && !outputMap) unavailable='An individual output map requires output correction and AS5600 diagnostics in the servo firmware.';
+      else if (stage==='output_filter' && !device.as5600_diagnostics) unavailable='AS5600 hysteresis diagnostics are unavailable on this servo.';
+    }
+    if (s) describeStage(s,eligible,mounted,loaded,unavailable);
+    if (tracker?.active) return;
+    const single=el('wizard-rerun'),sequence=el('guided-open');
+    single.hidden=!eligible || Boolean(unavailable);
+    single.disabled=single.hidden || submitting;
+    sequence.hidden=!available || stage==='fixed_output' || Boolean(loaded);
+    sequence.disabled=!eligible || !available || submitting || sequence.hidden;
+    if (!eligible) return;
+    const returns=stage==='returns';
+    const filters=available && device.as5600_diagnostics && ['preflight','encoders','output_filter'].includes(stage);
+    el('guided-load-label').hidden=stage!=='output_map' || !device.loaded_output_sweep;
+    el('guided-load-fields').hidden=!loaded;
+    el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
+    el('guided-filter-label').hidden=!filters;
+    el('guided-resume-label').hidden=!resume || !available;
+    const keep=el('guided-keep-filter');
+    keep.disabled=Boolean(resume && el('guided-resume-drive').checked);
+    if (keep.disabled) keep.checked=true;
+    el('guided-full-turn-label').hidden=!available || !device.output_correction || ['output_map','fixed_output','returns','verify'].includes(stage);
+    el('guided-gap-label').hidden=(!available && !returns) || stage==='fixed_output' || stage==='verify' || Boolean(loaded);
+    single.title=stage==='compare'?'Run the rotor test and compare matched returns':'Run this test and its required checks';
+  }
+
+  async function launch(single) {
+    const device=state?.devices.find(d=>d.id===state.selected);
+    const selected=tracker?.stage;
+    const stage=selected==='compare'?'rotor':selected;
+    const button=el(single?'wizard-rerun':'guided-open');
+    if (!launchContext || submitting || tracker.active || button.disabled || button.hidden ||
+        !canTest(stage) || identity(state,device)!==launchIdentity || (tracker.item.archive?.uid && tracker.item.archive.uid!==device.uid)) return;
+    const args={id:device.id,uid:device.uid,guided:true,ready:true};
+    const loaded=stage==='output_map' && device.loaded_output_sweep && el('guided-use-load').checked;
+    const onlyMap=single && stage==='output_map';
+    if (onlyMap) args.output_only=args.full_turn_output=true;
+    else if (single) args.test_stage=stage;
+    else if (stage!=='preflight' || !tracker.preview) args.start_stage=stage;
+    if (!single && (stage==='output_map' || (!el('guided-full-turn-label').hidden && el('guided-full-turn').checked)))
+      args.full_turn_output=true;
+    const invalid=message=>{ el('guided-options').open=true; showError(message); };
+    if (loaded) {
+      const mass=Number(el('guided-load-mass').value), radius=Number(el('guided-load-radius').value);
+      if (!Number.isFinite(mass) || !Number.isFinite(radius) || mass<=0 || radius<=0)
+        return invalid('Enter the hanging mass in grams and the pulley radius in millimetres.');
+      Object.assign(args,{loaded_output:true,load_mass_g:mass,pulley_radius_mm:radius,release_supported:true});
+    }
+    if (stage==='returns') {
+      const degrees=Number(el('guided-arc').value), counts=Math.round(degrees*4096/360);
+      if (!Number.isFinite(degrees) || counts<12 || counts>100 || !el('guided-arc').reportValidity())
+        return invalid('Choose a travel guard between 1.055° and 8.789°.');
+      args.radius_counts=counts;
+      if (el('guided-fixture').value==='mounted') Object.assign(args,{fixture:'mounted',supported_load:true});
+    }
+    if (!single && !el('guided-resume-label').hidden && el('guided-resume-drive').checked) {
+      args.resume_drive_run=resumable.run;
+      args.keep_sensor_settings=true;
+    } else if (!single && !el('guided-filter-label').hidden && el('guided-keep-filter').checked) {
+      args.keep_sensor_settings=true;
+    }
+    const gap=el('guided-gap');
+    if ((!single || stage==='returns') && !el('guided-gap-label').hidden && gap.value!=='') {
+      const value=Number(gap.value);
+      if (!(value>0 && value<=180) || !gap.reportValidity()) return invalid('Choose a return gap above 0° and at most 180°.');
+      args.return_gap_target_deg=value;
+    }
+    const limit=el('guided-limit');
+    if (limit.value!=='') {
+      const value=Number(limit.value);
+      if (!Number.isInteger(value) || value<1 || value>60 || !limit.reportValidity()) return invalid('Enter a time limit of 1 to 60 minutes.');
+      args.max_minutes=value;
+    }
+    const signature=JSON.stringify(args);
+    if (request?.signature!==signature) request={signature,id:crypto.randomUUID()};
+    args.request_id=request.id;
+    const context=launchContext;
+    submitting=true;
+    el('wizard-rerun').disabled=el('guided-open').disabled=true;
+    showError('');
+    try {
+      await api('calibrate',args);
+      inspected=null;
+      notice('');
+      await refresh();
+      request=null;
+    } catch (error) {
+      if (context===launchContext) showError(error.message);
+      else notice(error.message);
+    } finally {
+      submitting=false;
+      updateLaunchControls();
+    }
+  }
+
   function init() {
-    const dialog = el('guided-dialog');
-    const scope = el('guided-scope');
+    paintTracker({},'offline',false,true);
+    async function advance(action) {
+      const step=waitingStep;
+      if (!step || tracker?.stage!==step.stage || !step['can_'+action] || submittedStep===step.token) return;
+      submittedStep=step.token;
+      el('wizard-continue').disabled=el('wizard-rerun').disabled=true;
+      try {
+        await api('calibrate_step',{id:step.id,uid:step.uid,stage:step.stage,run_id:step.run_id,token:step.token,action});
+        await refresh();
+      } catch (error) {
+        notice(error.message);
+        try { await refresh(); } catch (_) { return; }
+        if (waitingStep?.token===step.token) { submittedStep=null; repaint(); }
+      }
+    }
+    el('wizard-continue').onclick=()=>advance('continue');
     el('wizard-confirm').onclick=async()=>{
       const pending=waitingOperator;
       if (!pending || confirmingToken===pending.token) return;
@@ -426,135 +1027,16 @@ const CalibrationGuide = (() => {
       } catch(error) {confirmingToken=null; el('wizard-confirm').disabled=false; notice(error.message);}
     };
     el('wizard-follow').onclick=()=>{inspected=null; repaint();};
-    el('wizard-rerun').onclick=()=>{
-      if (!available || submitting || !tracker || tracker.active || tracker.preview) return;
-      const steps=tracker.item.steps;
-      const record=tracker.item.archive;
-      const device=state.devices.find(d=>d.id===state.selected);
-      if (!device?.uid || (record?.uid && device.uid!==record.uid)) return;
-      el('guided-open').onclick();
-      if (!dialog.open || !steps) return;
-      if (device.output_correction && device.as5600_diagnostics &&
-          (tracker.stage==='output_map' || (steps.some(s=>s.id==='output_map') && !steps.some(s=>s.id==='drive')))){
-        scope.value=tracker.item.loaded_output && device.loaded_output_sweep?'loaded_output':'output_only';chooseScope(device);
-      } else if (device.output_correction && steps.some(s=>s.id==='output_map')) el('guided-full-turn').checked=true;
-    };
-    function syncResume() {
-      const selected=!el('guided-resume-label').hidden && el('guided-resume-drive').checked;
-      const keep=el('guided-keep-filter');
-      keep.disabled=Boolean(selected);
-      if (selected) keep.checked=true;
-    }
-    el('guided-resume-drive').onchange=syncResume;
-    function chooseScope(device) {
-      const supported=Boolean(device.loaded_output_sweep && device.output_correction && device.as5600_diagnostics);
-      const loaded=scope.value==='loaded_output' && supported;
-      const only = loaded || (scope.value === 'output_only' && device.output_correction && device.as5600_diagnostics);
-      el('guided-loaded-option').disabled=el('guided-loaded-option').hidden=!supported;
-      el('guided-load-fields').hidden=!loaded;
-      text('guided-instructions',loaded?
-        'Secure the housing and install a reversible, constant-torque pulley fixture. Leave 360° clear. Support the load during torque-off intervals. Start unloaded and wait for each load prompt.':
-        'Secure the servo housing. Remove the lever, payload and any clamp from the output shaft. Leave the shaft free to rotate through 360° and keep your hands clear.');
-      el('guided-filter-label').hidden = only || !device.as5600_diagnostics;
-      el('guided-gap-label').hidden = el('guided-gap-note').hidden = only;
-      el('guided-resume-label').hidden = only || !preparation?.resume;
-      text('guided-scope-info', loaded ? 'Studio pauses for positive load, negative load and removal. A hanging weight on a rotating lever changes torque with angle.' : only ?
-        'Studio measures the AS5600 across a full turn and tests the correction on matched returns. Motor gains, rotor and drive compensation, and sensor filtering keep their current settings.' :
-        'Ready releases holding torque. Studio checks both encoders, measures the motor response and compares the proposed settings on matched returns.');
-      el('guided-full-turn-label').hidden = only || !device.output_correction;
-      el('guided-full-turn').disabled = only || !device.output_correction;
-      el('guided-full-turn').checked = Boolean(only);
-      syncResume();
-    }
-    scope.onchange = () => {
-      const device = state.devices.find(d => d.id === state.selected);
-      if (dialog.open && device) chooseScope(device);
-    };
-    el('guided-open').onclick = () => {
-      if (!available || submitting || dialog.open) return;
-      const device = state.devices.find(d => d.id === state.selected);
-      const key = identity(state, device);
-      if (!key) return;
-      preparation = {id:device.id, uid:device.uid, key, request:crypto.randomUUID(),
-        resume:resumable?.uid === device.uid ? resumable.run : null};
-      text('guided-target', 'Servo ID ' + device.id + ' · MT6701 motor encoder · AS5600 output encoder');
-      el('guided-form').reset();
-      scope.value = 'sequence';
-      el('guided-scope-label').hidden = !(device.output_correction && device.as5600_diagnostics);
-      chooseScope(device);
-      el('guided-keep-filter').checked = false;
-      el('guided-resume-drive').checked = Boolean(preparation.resume);
-      syncResume();
-      el('guided-limit').closest('details').open = false;
-      el('guided-ready').disabled = false;
-      showError('');
-      dialog.showModal();
-    };
-    el('guided-cancel').onclick = () => dialog.close();
-    dialog.addEventListener('cancel', event => { if (submitting) event.preventDefault(); });
-    dialog.addEventListener('close', () => { if (!dialog.open) preparation = null; });
-    el('guided-form').onsubmit = async event => {
-      event.preventDefault();
-      const device = state.devices.find(d => d.id === state.selected);
-      if (!dialog.open || !available || !preparation || preparation.key !== identity(state, device) || submitting) return;
-      const limit = el('guided-limit');
-      if (!limit.reportValidity()) return;
-      const {id, uid, request} = preparation;
-      const args = {id, uid, guided:true, ready:true, request_id:request};
-      const outputScope=scope.value==='output_only' || scope.value==='loaded_output';
-      const gap = el('guided-gap');
-      if (scope.value === 'sequence' && gap.value !== '') {
-        const value = Number(gap.value);
-        if (!(value > 0 && value <= 180) || !gap.reportValidity()) {
-          showError('Choose an encoder return gap above 0° and at most 180°.');
-          return;
-        }
-        args.return_gap_target_deg = value;
-      }
-      if (!outputScope && preparation.resume && el('guided-resume-drive').checked) {
-        args.resume_drive_run = preparation.resume;
-        args.keep_sensor_settings = true;
-      }
-      if (!outputScope && device.as5600_diagnostics && el('guided-keep-filter').checked)
-        args.keep_sensor_settings = true;
-      if (device.output_correction && el('guided-full-turn').checked) args.full_turn_output = true;
-      if (outputScope) {
-        if (!device.output_correction || !device.as5600_diagnostics) {
-          showError('The selected servo does not support AS5600 output correction.');
-          return;
-        }
-        args.output_only = args.full_turn_output = true;
-        if (scope.value==='loaded_output') {
-          const mass=Number(el('guided-load-mass').value),radius=Number(el('guided-load-radius').value);
-          if (!device.loaded_output_sweep || !Number.isFinite(mass) || !Number.isFinite(radius) ||
-              mass<=0 || radius<=0 || !el('guided-load-supported').checked) {
-            showError('Enter a positive mass and pulley radius and confirm the supported load.');return;
-          }
-          Object.assign(args,{loaded_output:true,load_mass_g:mass,pulley_radius_mm:radius,release_supported:true});
-        }
-      }
-      if (limit.value !== '') args.max_minutes = Number(limit.value);
-      submitting = true;
-      el('guided-ready').disabled = el('guided-cancel').disabled = true;
-      showError('');
-      try {
-        await api('calibrate', args);
-        if (dialog.open) dialog.close();
-        notice('');
-        await refresh();
-      } catch (error) {
-        if (dialog.open) showError(error.message);
-        else notice(error.message);
-      } finally {
-        submitting = false;
-        el('guided-ready').disabled = el('guided-cancel').disabled = false;
-        el('guided-open').disabled = !available;
-      }
-    };
+    el('wizard-rerun').onclick=()=>tracker?.active ? advance('repeat') : launch(true);
+    el('guided-open').onclick=()=>launch(false);
+    for (const id of ['guided-fixture','guided-use-load','guided-resume-drive'])
+      el(id).onchange=()=>{ showError(''); updateLaunchControls(); };
   }
 
   document.addEventListener('DOMContentLoaded', init);
-  return {render, renderResult, registerPlot,stagePlots,
+  return {render, renderResult, registerPlot,stagePlots,loadHistory,
+    inspectArchive:run=>{selectedArchive=run;},
     inspectedStage:()=>tracker && !tracker.preview ? tracker.stage : null,
+    activeStage:()=>tracker?.current,
     onStageChange:fn=>{redrawScope=fn;}};
 })();

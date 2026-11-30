@@ -8,7 +8,7 @@ import time
 
 import device
 import profile_transactions as profiles
-from encoder_health import difference, publish, rest_frames, summarize
+from encoder_health import EncoderMotion, difference, publish, rest_frames, summarize
 
 PACKET = struct.Struct("<2sBBIIIIHHHBBHBB")
 FIELDS = ("segment","tick","raw","angle_tick","angle","motor_tick","rotor","native","goal","native_tick",
@@ -247,7 +247,7 @@ def boundary_pose(run,record,report):
         goal=run.center+offset
         segment=f"as5600-probe-{goal}"
         if offset:
-            with run.arm() as guard:
+            with EncoderMotion(run,run.stream) as guard:
                 guard.move(goal,12,segment+"-move")
         record.start(segment,report["baseline_conf"],False)
         rest_frames(run,segment,.50,record.capture)
@@ -261,7 +261,7 @@ def boundary_pose(run,record,report):
         if not data["usable"]:
             break
     if len(probes)>1:
-        with run.arm() as guard:
+        with EncoderMotion(run,run.stream) as guard:
             guard.move(run.center,12,"as5600-probe-center")
     return None
 
@@ -291,7 +291,7 @@ def measure(run):
         publish(run,"as5600",report)
         raise ValueError("AS5600 magnet check failed before PWM identification")
     if candidate==original:
-        report.update(state="skipped",reason="HYST already reads 1 LSB. No change required.")
+        report.update(state="verified",reason="Read back one count of hysteresis. The requested setting is already active.")
         publish(run,"as5600",report)
         return
     try:
@@ -304,7 +304,7 @@ def measure(run):
                 report.update(state="inconclusive",reason="No stable, noisy RAW boundary was resolved in the bounded probe. Original setting retained.")
                 return
             # Establish the same final approach used between all four blocks.
-            with run.arm() as guard:
+            with EncoderMotion(run,run.stream) as guard:
                 guard.move(pose-3,12,"as5600-prepare-approach")
                 guard.move(pose,12,"as5600-prepare-center")
             for index,mode in enumerate(("baseline","trial","trial","baseline")):
@@ -317,7 +317,7 @@ def measure(run):
                 record.start(segment,expected,mode=="trial")
                 rest_frames(run,segment,.65,record.capture)
                 report["runs"].append(summary(record.rows,mode,"rest",0,repeat,segment))
-                with run.arm() as guard:
+                with EncoderMotion(run,run.stream) as guard:
                     for offset,tag in ((-3,"approach"),(3,"positive"),(-3,"negative"),(0,"center")):
                         goal = pose+offset
                         segment = f"as5600-{mode}-{repeat}-{tag}"
@@ -330,7 +330,7 @@ def measure(run):
                 stream.flush()
                 publish(run,"as5600",report)
             if pose!=run.center:
-                with run.arm() as guard:
+                with EncoderMotion(run,run.stream) as guard:
                     guard.move(run.center,12,"as5600-finish-center")
         report["state"],report["reason"] = decision(report["runs"])
     finally:

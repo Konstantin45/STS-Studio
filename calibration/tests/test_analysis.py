@@ -80,12 +80,41 @@ class CalibrationTests(unittest.TestCase):
     def test_ds2_sweeps_preserve_signed_timer_effort_in_both_directions(self):
         legs=[]
         for side in (1,-1):
-            leg=[dict(motor_tick=t,rotor=delta*side,motor_raw=512,native=100+offset*side,applied_pwm=23*side)
+            leg=[dict(tick=t,motor_tick=t,rotor=delta*side,motor_raw=(delta*side)%16384,native=100+offset*side,
+                      pwm_tick=9000,pwm_seq=1,applied_pwm=23*side)
                  for t,delta,offset in ((10000,0,0),(16000,44,0),(22000,88,10))]
             legs.append([{k:str(v) for k,v in r.items()} for r in leg])
         rows=rotor_pass(legs,32,120)
         self.assertEqual([(r["direction"],r["effort"]) for r in rows],[(1,23),(1,23),(-1,-23),(-1,-23)])
         self.assertEqual(rotor_pass(legs,32,23),[])
+
+    def test_phase_pwm_uses_only_the_duty_proven_at_the_motor_acquisition(self):
+        from calibration.analysis import phase_pwm
+        def row(tick,motor,edge,seq,pwm):
+            return dict(tick=tick,motor_tick=motor,pwm_tick=edge,pwm_seq=seq,applied_pwm=pwm)
+        a=row(100,99,40,7,30)
+        for b,expected in ((row(200,185,172,8,-12),-12), (row(200,155,172,8,-12),30),
+                           (row(200,155,172,9,-12),None), (row(200,185,172,9,-12),-12),
+                           (row(200,172,172,8,-12),None), (row(200,90,172,8,-12),None),
+                           (row(200,155,172,7,-12),None), (row(200,155,172,8,30),None),
+                           (row(200,155,40,7,30),30), (row(200,155,201,8,-12),None),
+                           (row(200,155,50,8,-12),None), (row(200,201,172,8,-12),None)):
+            with self.subTest(b=b): self.assertEqual(phase_pwm(a,b)[0],expected)
+        a=row(2**32-8,2**32-10,2**32-18,2**32-1,60)
+        self.assertEqual(phase_pwm(a,row(4,2**32-2,0,0,-20)),(60,"previous"))
+        partial={"tick":10,"motor_tick":10,"applied_pwm":4,"pwm_tick":8}
+        self.assertIsNone(phase_pwm(None,partial)[0])
+        for tick in (9,10):
+            self.assertEqual(phase_pwm(None,dict(tick=10,motor_tick=tick,applied_pwm=4)),(None,"missing_edges"))
+
+    def test_rotor_pass_rejects_torn_motor_words_and_uses_the_previous_duty_after_a_late_single_edge(self):
+        def row(t,rotor,phase,native,seq,edge,pwm):
+            return dict(tick=t+900,motor_tick=t,rotor=rotor,motor_raw=phase,native=native,pwm_seq=seq,pwm_tick=edge,applied_pwm=pwm)
+        leg=[row(10000,0,0,100,7,9000,11),row(16000,44,44,101,8,16200,21),
+             row(22000,88,88,102,10,22100,30),row(28000,132,132,108,12,27600,40)]
+        self.assertEqual([r["effort"] for r in rotor_pass([leg],32,120)],[11,40])
+        leg[2]["motor_raw"]=89
+        self.assertEqual([r["effort"] for r in rotor_pass([leg],32,120)],[11])
 
     def test_optical_requires_simultaneous_ab(self):
         with self.assertRaisesRegex(ValueError,"optical channels"):

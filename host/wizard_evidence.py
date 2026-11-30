@@ -1,5 +1,6 @@
 """Small stage-specific observations from live measurements or verified run archives."""
-from guided_calibration import STAGES
+from guided_calibration import STAGES, description
+from wizard_tasks import measured, observations, return_pairs
 
 
 BENEFITS = {
@@ -11,6 +12,7 @@ BENEFITS = {
     "controller":"Tests whether new loop gains improve tracking on the real servo.",
     "rotor":"Corrects periodic motor torque and directional friction.",
     "output_map":"Corrects periodic disagreement between the two encoders.",
+    "fixed_output":"Measures motor travel under opposing drive with the output clamped.",
     "returns":"Quantifies the directional return gap at a single target.",
     "verify":"Confirms the profile that the servo will use after restart.",
 }
@@ -22,19 +24,23 @@ def comparison_rows(runs):
         for side in ("below","above"):
             a,b=before.get(side,{}),after.get(side,{})
             if not all(k in obs for obs in (a,b) for k in ("mean_abs_counts","rms_pwm")): continue
-            rows.append([f"{side.title()} · {i}",
-                         f"{a['mean_abs_counts']:.3f} → {b['mean_abs_counts']:.3f} counts MAE · "
-                         f"{a['rms_pwm']:.1f} → {b['rms_pwm']:.1f} PWM RMS"])
+            detail=(f"{a['mean_abs_counts']:.3f} → {b['mean_abs_counts']:.3f} counts MAE · "
+                    f"{a['rms_pwm']:.1f} → {b['rms_pwm']:.1f} PWM RMS")
+            if all(type(obs.get("settled")) is bool and measured(obs.get("quiet_ms")) for obs in (a,b)):
+                def endpoint(obs):
+                    return f"{obs['quiet_ms']:.1f} ms ({'settled' if obs['settled'] else 'below 150 ms'})"
+                detail+=f" · Quiet time at endpoint: {endpoint(a)} → {endpoint(b)}"
+            rows.append([f"{side.title()} · {i}",detail])
     return rows
 
 
-def attach(steps, metrics, archived=False):
+def attach(steps, metrics, archived=False, *, expand_legacy=True):
     rows={s.get("id"):dict(s) for s in steps}
     # Old runs grouped measured range and matched controller trials into other stages.
     for key,data in (("range",metrics.get("drive_range",{})),
                      ("controller",metrics.get("commissioning",{}).get("controller",{}))):
-        if not archived or key in rows or not data: continue
-        if key=="controller" and "accepted" in data:
+        if not (archived and expand_legacy) or key in rows or not data: continue
+        if key=="controller" and type(data.get("accepted")) is bool and type(data.get("generation")) is int:
             state="verified" if data["accepted"] else "retained"
         elif key=="range" and data.get("state") in ("qualified","rejected"):
             state="completed" if data["state"]=="qualified" else "rejected"
@@ -47,22 +53,53 @@ def attach(steps, metrics, archived=False):
         if k in rows and series: charts.setdefault(k,[]).append(dict(title=title,x_unit=axis,y_unit=unit,series=series))
     def add(k,label,value):
         if k in facts and value is not None: facts[k].append([label,str(value)])
+    def conditions(item):
+        if all(measured(item.get(k)) for k in ("supply_v","temperature_c","position_counts")):
+            return f"{item['supply_v']:.1f} V · {item['temperature_c']} °C · output {item['position_counts'] * 360 / 4096:.2f}°"
+    add("preflight","Starting conditions",conditions(metrics.get("start_conditions",{})))
+    for stage,profiles in metrics.get("measurement_profiles",{}).items():
+        key="controller" if stage in ("controller-active","controller-candidate") else stage
+        for profile in profiles:
+            initial=conditions(profile)
+            if initial:
+                label={"controller-active":"Installed gains","controller-candidate":"Trial gains"}.get(stage,"Before motion")
+                add(key,label,initial)
     for name,sensor in metrics.get("encoder_health",{}).get("sensors",{}).items():
-        if "stationary_span_counts" in sensor:
-            add("encoders",sensor.get("name",name),f"Rest span {sensor['stationary_span_counts']:g} counts · {sensor.get('errors_delta',0)} read errors")
+        if measured(sensor.get("stationary_span_counts")):
+            detail=f"Rest span {sensor['stationary_span_counts']:g} counts"
+            if type(sensor.get("errors_delta")) is int:
+                detail+=f" · {sensor['errors_delta']} read errors"
+            add("encoders",sensor.get("name",name),detail)
     moves=metrics.get("encoder_health",{}).get("moves",[])
     for axis in ("motor","output"):
         chart("encoders",f"{axis.title()} encoder travel","move",axis+" counts",list(range(1,len(moves)+1)),
               [(axis.title(),[m.get(axis+"_counts") for m in moves])])
     rng=metrics.get("drive_range",{})
-    if rng.get("working_pwm"): add("range","Working interval","–".join(map(str,rng["working_pwm"]))+" PWM")
+    if rng.get("working_pwm"):
+        add("range","Working interval","–".join(f"{v/10:g}" for v in rng["working_pwm"])+"% PWM")
     if metrics.get("resumed_drive"): add("range","Source","Verified motor recording")
     probes=rng.get("probes",[])
     for sign,name in ((1,"positive"),(-1,"negative")):
         samples=[p for p in probes if p.get("physical_sign")==sign]
         chart("range","PWM probes · "+name,"PWM","motor counts",[p["level"] for p in samples],
               [("Measured travel",[p.get("displacement_motor_counts") for p in samples])])
+        variable=sorted({p["level"] for p in samples if p.get("working") is True}
+                        & {p["level"] for p in samples if p.get("working") is False})
+        if variable:
+            add("range","Inconsistent starts · "+name,", ".join(f"{v/10:g}%" for v in variable)+" PWM")
     series=metrics.get("motor_model",{}).get("series",[])
+    starts=metrics.get("motor_start_conditions",{})
+    confirmed=[s for s in starts.values() if s.get("qualified") and measured(s.get("first_edge_delay_ms"))]
+    if confirmed:
+        add("drive","Verified starts",f"{len(confirmed)} blocks started from measured rest")
+        delays=[s["first_edge_delay_ms"] for s in confirmed]
+        add("drive","Rest sample to first PWM edge",f"{min(delays):.1f}–{max(delays):.1f} ms on the servo clock")
+    timing=metrics.get("acquisition_timing",{})
+    for key,label in (("interval_ms","Snapshot interval"),("host_read_ms","Host read round trip"),
+                      ("motor_age_ms","Motor sample age"),("output_age_ms","Output sample age")):
+        if timing.get(key):
+            item=timing[key]
+            add("drive",label,f"{item['median']:.2f} ms median · {item['p95']:.2f} ms at 95% · {item['max']:.2f} ms max")
     chart("drive","Held-out speed error","PWM","output counts/s",[v["level"] for v in series],
           [(label,[v.get(key) for v in series]) for key,label in (("model_rmse","Model"),("sign_mean_rmse","Baseline"))])
     compared=[v for v in series if v.get("model_rmse") is not None and v.get("sign_mean_rmse") is not None]
@@ -75,19 +112,59 @@ def attach(steps, metrics, archived=False):
         if b.get("pwm") and "relative_rmse" in b:
             add("drive","PWM "+"–".join(map(str,b["pwm"])),f"{b['relative_rmse']:.3f} × baseline RMS (target < 1)")
     tuning=metrics.get("controller_tuning",{})
+    first_dual=tuning.get("baseline_mode")=="Native"
+    if first_dual: add("controller","Control comparison","Native versus Dual feedback with motor position")
+    drive_compensation=metrics.get("drive_compensation",{})
+    add("controller","Drive correction",drive_compensation.get("reason"))
     for field,label in (("baseline_gains","Active P / speed P / I"),("candidate_gains","Candidate P / speed P / I"),
                         ("stored_gains","Stored P / speed P / I")):
-        if tuning.get(field): add("controller",label," / ".join(str(tuning[field].get(k,"—")) for k in ("position_gain","velocity_kp","velocity_ki")))
+        if tuning.get(field): add("controller","Initial Dual P / speed P / I" if first_dual and field=="baseline_gains" else label," / ".join(str(tuning[field].get(k,"—")) for k in ("position_gain","velocity_kp","velocity_ki")))
     for k in ("controller","rotor"):
         event=metrics.get("commissioning",{}).get(k,{})
         if k in facts: facts[k].extend(event.get("observations",[]))
         if k in rows and event.get("tracking_plot"): charts.setdefault(k,[]).append(event["tracking_plot"])
     folds=metrics.get("rotor",{}).get("folds",[])
+    turned=metrics.get("rotor_turn_diagnostic",{})
+    if turned and "rotor" in rows:
+        from rotor_turns import chart as turn_chart
+        add("rotor","Whole-turn check",turned.get("reason"))
+        add("rotor","Whole-turn PWM timing",turned.get("pwm_timing","Legacy packet-time PWM"))
+        domain=turned.get("inertia_model_domain",{})
+        if domain and not domain["coverage"]["passed"]:
+            add("rotor","Torque observability",f"Only {domain['samples']} of {domain['all_samples']} samples fall in the identified motor-model PWM range. Some phases have no usable data to separate inertia from torque.")
+        graph=turn_chart(turned)
+        if graph: charts.setdefault("rotor",[]).append(graph)
     acquisition=metrics.get("rotor_acquisition",{})
     if acquisition:
-        add("rotor","Slow output correction","Paused during capture" if acquisition["outer_bias_suspended"] else "Normal position control")
-        add("rotor","Rotor map during capture",f"{acquisition['capture_map_percent']}%")
+        if "outer_bias_suspended" in acquisition:
+            add("rotor","Slow output correction","Paused during capture" if acquisition["outer_bias_suspended"] else "Normal position control")
+        if "capture_map_percent" in acquisition: add("rotor","Rotor map during capture",f"{acquisition['capture_map_percent']}%")
         if acquisition.get("profile_restored"): add("rotor","After capture","Original profile verified")
+    coverage=metrics.get("rotor_coverage",{})
+    phase=coverage.get("phase_deg",[])
+    if phase:
+        add("rotor","Phase coverage",coverage.get("reason"))
+        source=coverage.get("source","")
+        timing=coverage.get("pwm_timing","Legacy packet-time PWM")
+        add("rotor","Coverage source",f"{source} · {timing}" if source else timing)
+        counts=coverage.get("pwm_samples",{})
+        if counts:
+            kept=counts.get("current",0)+counts.get("previous",0)
+            add("rotor","Phase-matched PWM",
+                f"{kept} usable, including {counts.get('previous',0)} reconstructed from the previous duty. "
+                f"{sum(counts.values())-kept} excluded.")
+        minimum=coverage.get("minimum_per_bin",3)
+        for key,label in (("increasing","Increasing"),("decreasing","Decreasing")):
+            counts=coverage.get("pooled",{}).get(key,[])
+            if len(counts)==len(phase):
+                missing=", ".join(f"{angle:g}°" for angle,count in zip(phase,counts) if count==0)
+                add("rotor",label+" · empty bins",missing or "None")
+        chart("rotor","Rotor phase coverage · all passes","motor phase (°)","samples",phase,
+              [(s.title(),coverage.get("pooled",{}).get(s,[])) for s in ("increasing","decreasing")])
+        for fold in coverage.get("folds",[]):
+            chart("rotor",f"Rotor phase coverage · fold {fold['fold']}","motor phase (°)","samples",phase,
+                  [(kind.title()+" · "+s,fold.get(kind,{}).get(s,[]))
+                   for kind in ("training","holdout") for s in ("increasing","decreasing")]+[("Minimum",[minimum]*len(phase))])
     # Python uses signed integer keys in a live run; JSON archives use strings.
     def rms(fold,key,direction):
         values=fold.get(key,{})
@@ -99,9 +176,9 @@ def attach(steps, metrics, archived=False):
     chart("rotor","Held-out rotor effort","fold","PWM RMS",list(range(1,len(folds)+1)),
           [(f"{label} · {d:+d}",[rms(f,key,d) for f in folds])
            for key,label in (("active_pwm_rmse","Active"),("candidate_pwm_rmse","Candidate")) for d in (-1,1)])
-    for p in metrics.get("returns",{}).get("pairs",[]):
+    pairs=return_pairs(metrics.get("returns",{}))
+    for p in pairs:
         add("returns",f"Pair {p['pair']}",f"{p['signed_deg']:+.5f}°")
-    pairs=metrics.get("returns",{}).get("pairs",[])
     chart("returns","Feedback return gap","pair","degrees",[p["pair"] for p in pairs],
           [("Below minus above",[p["signed_deg"] for p in pairs])])
     readback=metrics.get("as5600",{})
@@ -120,15 +197,18 @@ def attach(steps, metrics, archived=False):
     if "returns" in rows:
         add("returns","Mechanical target","±0.05 mm at 111 mm · external measurement required")
         ret=metrics.get("returns",{})
-        if "feedback_goal_met" in ret:
+        if type(ret.get("feedback_goal_met")) is bool and measured(ret.get("target_deg")):
             add("returns","Requested encoder gap",f"≤ {ret['target_deg']:g}° · "+("met" if ret["feedback_goal_met"] else "exceeded"))
     device=metrics.get("device_readback",{})
-    for key,label in (("generation","Stored generation"),("map_percent","Rotor map (%)"),("alarm","Alarm flags")):
-        add("verify",label,device.get(key))
+    if device.get("purpose") in (None,"final"):
+        for key,label in (("generation","Stored generation"),("map_percent","Rotor map (%)"),("alarm","Alarm flags")):
+            add("verify",label,device.get(key))
     enriched=[]
+    tasks=observations(metrics)
     for key in [*STAGES,*(k for k in rows if k not in STAGES)]:
         if key not in rows: continue
         step=rows[key]
+        step.update(description(key))
         if key in STAGES:
             step.setdefault("short",STAGES[key][0])
             if not archived or "criterion" in step or key in ("range","drive","controller","preflight"):
@@ -138,10 +218,38 @@ def attach(steps, metrics, archived=False):
             else:
                 step["criterion"]="This archive did not record a numeric threshold."
             step["benefit"]=BENEFITS[key]
-        if facts[key]: step["facts"]=facts[key]
-        if key in charts: step["plots"]=charts[key]
+        if archived and step.get("state")=="running":
+            step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
+        if step.get("state") in ("pending","not_run","outside"):
+            # Other stages may have read the same registers, including emergency cleanup.
+            for field in ("facts","plots","tasks"):
+                step.pop(field,None)
+        else:
+            if facts[key]: step["facts"]=facts[key]
+            if key in charts: step["plots"]=charts[key]
+            if key in tasks: step["tasks"]={**step.get("tasks",{}),**tasks[key]}
+            if archived and step.get("tasks"):
+                step["tasks"]={name:(["partial", detail or "No final outcome recorded."] if state=="running" else [state,detail])
+                               for name,(state,detail) in step["tasks"].items()}
         enriched.append(step)
     return enriched
+
+
+def individual(stage,metrics,*,archived=False):
+    """Compact observations for the same stage rail in stand-alone tests and archives."""
+    keys={"drive":["range","drive"],"rotor":["rotor"],"returns":["returns"],
+          "fixed_output":["fixed_output"],"output_map":["output_map"]}.get(stage,[])
+    keys=["preflight",*keys,"verify"]
+    evidence={s["id"]:s for s in attach([dict(id=key) for key in keys],metrics,
+                                        archived=archived,expand_legacy=False)}
+    data={key:metrics[key] for key in ("device_readback","profile_decision") if key in metrics}
+    if metrics.get("drive_range"): data["drive_range"]={"state":metrics["drive_range"].get("state")}
+    comparison=metrics.get("comparison") or {}
+    if all(comparison.get(name) for name in ("active","candidate")): data["comparison"]=True
+    if metrics.get("rotor_acquisition"):
+        data["rotor_acquisition"]={"attempts":[{key:a[key] for key in ("prefix","gains","verified_segments","reason","state") if key in a}
+                                              for a in metrics["rotor_acquisition"].get("attempts",[])]}
+    return dict(individual_evidence=evidence,individual_metrics=data)
 
 
 def tracking_plot(runs):

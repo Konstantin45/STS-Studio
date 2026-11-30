@@ -121,11 +121,22 @@ class LoadedOutputSweep(Motion):
             return self._reject(f"controller configured/active {precision[4]}/{precision[5]}, saturation {precision[6]}, bias {bias}/16")
         if planned != goal:
             return self._reject(f"native planner is at {planned} counts")
-        if abs(motor_error) > 2 * MOTOR_TICKS_PER_OUTPUT_COUNT:
-            return self._reject(f"motor error {motor_error} ticks exceeds the ±2760-tick limit")
+        if not self._arrival_tracking():
+            return False
         if precision[6]:
             return self._reject(f"motor controller saturated, shaft spans {output_span} output counts and {motor_span} motor ticks",
                                 "effort_saturation")
+        return self._arrival_motion(window,positions,travel)
+
+    def _arrival_tracking(self):
+        error=self.endpoint["motor_error"]
+        if abs(error)>2*MOTOR_TICKS_PER_OUTPUT_COUNT:
+            return self._reject(f"motor error {error} ticks exceeds the ±2760-tick limit")
+        return True
+
+    def _arrival_motion(self,window,positions,travel):
+        output_span=self.endpoint["output_span"]
+        motor_span=self.endpoint["motor_span"]
         if output_span > 1 or motor_span > MOTOR_TICKS_PER_OUTPUT_COUNT // 4:
             return self._reject(f"shaft spans {output_span} output counts and {motor_span} motor ticks (limits 1 and 345)",
                                 "shaft_motion")

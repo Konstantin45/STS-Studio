@@ -98,6 +98,25 @@ for old_bank,length in ((0x90,64),(0x91,44),(0x92,48),(0x93,64)):
 assert call('reg_read',0xa1,scratch,59)==0xffffffff
 initial_ram=bytes(m.mem_read(0x20000000,4096))
 call('encoder_bus_init')
+# Model every possible UART IDLE interrupt boundary during the first four motor
+# acquisitions. The snapshot reader can only see the previous or next whole tuple.
+def motor_publication():
+    count,_,latest,gap=struct.unpack("<IIII",bytes(m.mem_read(symbols["motor"],16)))
+    return (count,latest,gap,getword(symbols["total_motor"]),
+            int.from_bytes(m.mem_read(symbols["previous_motor"],2),"little"))
+
+allowed_motor={motor_publication()}
+dual_arguments=[]
+def check_motor_interrupt(machine,address,size,user_data):
+    if not machine.reg_read(UC_ARM_REG_PRIMASK)&1:
+        frame=motor_publication()
+        assert frame in allowed_motor, ("partial motor angle/timestamp visible to UART",frame,allowed_motor)
+    if address in (symbols["dual_motor_sample"],symbols["kinematics_sample"]):
+        assert not machine.reg_read(UC_ARM_REG_PRIMASK)&1, "motor control or kinematics ran masked"
+        if address==symbols["dual_motor_sample"]:
+            dual_arguments.append(tuple(machine.reg_read(reg) for reg in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2)))
+
+interrupt=m.hook_add(UC_HOOK_CODE,check_motor_interrupt)
 for n in range(351):
     t=6000*n
     set_time(t)
@@ -109,8 +128,18 @@ for n in range(351):
     call('encoder_bus_output_sample',462)
     for dt in (1500,4500):
         set_time(t+dt)
-        transaction(3,0xaa)
-        transaction(4,0xbc)
+        raw=0x2ab0 if n==0 and dt==4500 else 0x2aaf
+        if n<2:
+            previous=motor_publication()
+            allowed_motor={previous,(previous[0]+1,t+dt,3000 if previous[0] else 0,raw,raw)}
+        transaction(3,raw>>6)
+        transaction(4,(raw<<2)&0xff)
+        if n<2:
+            assert motor_publication() in allowed_motor and motor_publication()!=previous
+            allowed_motor={motor_publication()}
+    if n==1:
+        m.hook_del(interrupt)
+        assert dual_arguments==[(4500,1,3000),(7500,0xffffffff,3000),(10500,0,3000)]
 assert snapshot()[11]==(462<<16)|0x2aaf
 assert call('reg_read',0xaa,scratch,72)==72
 current=bytes(m.mem_read(scratch,72))
@@ -399,6 +428,81 @@ def precision():
     state=bank(0xa8,24)
     return struct.unpack_from('<BBbiiiI',state,5)
 
+def verify_startup_supply():
+    saved=bytes(m.mem_read(0x20000000,4096))
+    ctrl,timer,pc=(symbols[name] for name in ('i2c_ctrl_arr','timer_ctrl_arr','pwm_ctrl_arr'))
+
+    def cold_start():
+        m.mem_write(0x20000000,bytes(4096))
+        m.mem_write(symbols['_sdata'],bytes(m.mem_read(symbols['_sidata'],symbols['_edata']-symbols['_sdata'])))
+        call('servo_defaults_init')
+        m.mem_write(sr+14,bytes((140,60)))
+        m.mem_write(sr+16,struct.pack('<H',700));m.mem_write(sr+18,b'\x0c')
+        m.mem_write(sr+48,struct.pack('<H',120));m.mem_write(ctrl+0x2a,b'\x02')
+        word(pc+44,1)
+        call('encoder_bus_init');call('profile_boot')
+        assert bank(40,1)==b'\0' and bank(0xa0,32)[4]==1 and bank(0xa8,24)[4]&1
+
+    def output_cycle(supply=None,*,native_overload=False):
+        if supply is not None:
+            m.mem_write(ctrl+8,struct.pack('<H',supply*16))
+        m.mem_write(sr+62,bytes([call('adc_read_voltage',ctrl)]))
+        call('timer_tick_update',timer+12)
+        if native_overload:
+            m.mem_write(sr+19,b'\x08');m.mem_write(sr+38,b'\x01')
+            m.mem_write(sr+28,struct.pack('<H',20));m.mem_write(pc+20,struct.pack('<h',80))
+            for _ in range(12):
+                call('overload_protect',timer+12)
+            assert bank(40,1)==b'\0' and bank(65,1)[0]&8
+            call('dual_watch',99000)
+            assert bank(0xa0,32)[11]==0
+        call('motor_output_apply',symbols['adc_state_arr'])
+        assert bank(40,1)==b'\0' and m.mem_read(pc+6,2)==bytes(2)
+        report=bank(0xa0,32)
+        return bank(65,1)[0],report[9],report[3]  # native alarm, Dual fault, alarm at trip
+
+    try:
+        cold_start()
+        assert output_cycle()==(1,0,0)  # Voltage ADC slot has not been populated.
+        assert output_cycle(30)==(1,0,0)
+        assert output_cycle(120)==(0,0,0)
+        call('motion_stop');call('profile_boot')  # Neither resets supply qualification.
+        assert output_cycle(30)==(1,4,1)
+        assert output_cycle(120)==(0,4,1)
+
+        cold_start()
+        assert output_cycle(30)==(1,0,0)
+        m.mem_write(sr+40,b'\1')
+        assert output_cycle(30)==(1,4,1)
+        cold_start()
+        m.mem_write(sr+65,b'\x04')
+        assert output_cycle()==(5,4,5)
+        cold_start()
+        m.mem_write(sr+18,b'\x04')
+        assert output_cycle()==(1,4,1)
+        cold_start()
+        for _ in range(51):
+            assert output_cycle(150)==(0,0,0)
+        assert output_cycle(150)==(1,4,1)
+
+        # Enter genuine regulation with nonzero effort. A native overload can
+        # release torque and reset regulating before the final Dual effort check.
+        for supply,overload,alarm in ((30,False,1),(120,True,8),(30,True,9)):
+            cold_start()
+            assert output_cycle(120)==(0,0,0)
+            for t in range(3000,96001,3000):
+                call('dual_motor_sample',t,0,3000);call('dual_output_sample',t)
+            m.mem_write(sr+40,b'\1')
+            call('dual_position_output',500,506);call('dual_motor_sample',99000,0,3000)
+            report=bank(0xa0,32)
+            assert report[11]==1 and int.from_bytes(report[20:24],'little',signed=True)!=0
+            assert output_cycle(supply,native_overload=overload)==(alarm,4,alarm)
+    finally:
+        m.mem_write(0x20000000,saved)
+
+verify_startup_supply()
+print('Compiled Dual controller passed supply startup, energizing under undervoltage, overvoltage, combined alarms and verified native overload shutdown during regulation.')
+
 # Fresh native output is continuous through its raw 4095->0 seam. Each
 # motor-count listener can see a fractional position between output samples.
 tick=1000000
@@ -600,6 +704,117 @@ assert bank(40,1)==bytes(1)
 # The maintenance integration continues with the released servo and its active profile.
 m.mem_write(0x20000000,native_initial_ram)
 print('Compiled UART passed zero-command arming, cancellation on a back-to-back write, signed speed and atomic relative step/limit.')
+
+# Start with independently programmed native rate and acceleration. Observe the
+# real reference integrator, including its sign, before and after an A5 lease.
+def travel_window(direction,rate):
+    for _ in range(180):
+        call('position_motion_guard',pid)
+    start=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+    for _ in range(220):
+        call('position_motion_guard',pid)
+    end=struct.unpack('<q',m.mem_read(pid+24,8))[0]
+    assert end-start==direction*220*10*rate,(end-start,direction,rate)
+
+for direction in (-1,1):
+    for prior_rate,prior_accel,rate in ((64,31,6),(2,1,10)):
+        m.mem_write(0x20000000,native_initial_ram)
+        m.mem_write(sr+33,b'\0');m.mem_write(sr+40,b'\0');m.mem_write(sr+18,b'\x0c')
+        m.mem_write(sr+30,b'\1');m.mem_write(sr+55,b'\1');m.mem_write(sr+64,bytes(2))
+        assert configure(0)==7
+        m.mem_write(sr+9,struct.pack('<HH',0,4095));m.mem_write(sr+16,struct.pack('<H',700))
+        m.mem_write(sr+48,struct.pack('<H',120));m.mem_write(sr+56,struct.pack('<H',500))
+        m.mem_write(sr+85,bytes((0,1)))
+        word(native_motor,symbols['motor_calibrate_vtable'])
+        word(pc+44,1);word(pc+40,100000);word(pc+36,10)
+        word(symbols['encoder_ctrl_arr']+4,500);word(pc+8,500);word(pid,0)
+        native_write(41,bytes([prior_accel]));native_tick()
+        native_write(46,struct.pack('<H',prior_rate));native_tick()
+        call('position_pid_reset',pid)
+        assert (getword(pid+8),getword(pid+16))==(prior_accel,10*prior_rate)
+        ready(36000);token=3000+direction+prior_rate
+        accepted=arm(token)
+        assert accepted[3]==0,(accepted[3],bank(0xa5,32),bank(0xa0,32),getword(pid))
+        assert step(2,token,1,direction*28,rate)[3]==0
+        native_tick()
+        assert (getword(pid+8),getword(pid+16))==(5,10*rate)
+        travel_window(direction,rate)
+        assert motion(5,token)[3]==0
+        # No native callback or PID tick is needed to restore the old limits.
+        assert m.mem_read(sr+40,2)==bytes((0,prior_accel)) and getword(pid)==0
+        assert bank(46,4)==struct.pack('<HH',prior_rate,120)
+        assert (getword(pid+8),getword(pid+16))==(prior_accel,10*prior_rate)
+        native_tick()
+        assert m.mem_read(sr+40,1)==b'\0'
+        call('position_pid_reset',pid)
+        native_write(42,struct.pack('<H',500-direction*100));native_tick()
+        travel_window(-direction,prior_rate)
+m.mem_write(0x20000000,native_initial_ram)
+print('Compiled A5 MOVE used its requested native rate and acceleration in both directions; STOP restored the previous trajectory limits with torque released.')
+
+# Actual boot defaults, native goal consumer, 1 kHz reference integrator and
+# the STS present-goal publisher. The model supplies fresh stationary encoders.
+def check_low_rate(rate, direction, start, loaded=False):
+    if not loaded:
+        m.mem_write(0x20000000,native_initial_ram)
+    call('servo_defaults_init')
+    assert bank(82,2)==bytes([50,1])
+    call('usart1_baud_init',pc)
+    assert getword(pc+36)==500
+    if loaded:
+        prepare_sweep()
+    else:
+        assert configure(0)==7
+    # Program a native speed below the floor, independently of the test rate.
+    m.mem_write(sr+48,struct.pack('<H',120));m.mem_write(sr+64,bytes(3))
+    word(native_motor,symbols['motor_calibrate_vtable'])
+    word(symbols['encoder_ctrl_arr']+4,start);word(pc+8,start);word(pid,0)
+    native_write(46,struct.pack('<H',2));native_tick()
+    assert getword(pid+16)==500
+    call('position_pid_reset',pid);call('pid_output_apply',pc)
+    assert bank(56,2)==struct.pack('<H',start) and bank(67,2)==struct.pack('<H',start)
+    token=3900+rate+direction
+    initial=tick if loaded else 36000
+    ready(initial,start)
+    armed=motion(6 if loaded else 1,token,uid+struct.pack('<HHB',start-100,start+100,60))
+    assert armed[3]==0,(armed,bank(0xa0,32),bank(0xa7,24))
+    seq=1
+    assert step(2,token,seq,direction*90,rate)[3]==0
+    native_tick()
+    assert getword(pid+16)==rate*10,('A5 loaded planner speed',rate,getword(pid+16))
+    references=[]
+    for ms in range(1,8001):
+        now=initial+ms*6000
+        ready(now,start)
+        call('motion_poll',now)
+        call('motion_deadline_irq',now)
+        if ms%100==0:
+            seq+=1
+            assert motion(4,token,struct.pack('<H',seq))[3]==0
+        native_tick();call('position_motion_guard',pid)
+        if ms%100==0:
+            call('pid_output_apply',pc)
+            value=int.from_bytes(bank(67,2),'little')
+            assert abs(value-(start+direction*rate*ms/1000))<=1.1,(rate,direction,ms,value)
+            references.append(value)
+    assert all((b-a)*direction>=0 for a,b in zip(references,references[1:]))
+    assert bank(48,2)==struct.pack('<H',60) and bank(82,2)==bytes([50,1])
+    assert motion(5,token)[3]==0
+    native_tick()
+    assert bank(40,1)==bytes(1) and bank(46,4)==struct.pack('<HH',2,120)
+    assert getword(pid+16)==500 and getword(pc+36)==500
+    call('position_pid_reset',pid)
+    native_write(42,struct.pack('<H',start-direction*90));native_tick()
+    for _ in range(1000):call('position_motion_guard',pid)
+    call('pid_output_apply',pc)
+    after=int.from_bytes(bank(67,2),'little')
+    assert abs(after-(start-direction*50))<=1,(after,start,direction)
+    print(f'A5 {rate} counts/s, direction {direction:+d}, opcode {6 if loaded else 1}, R67 at 0/1/8 s: {start}/{references[9]}/{references[-1]}; normal STS at 1 s: {after}.')
+
+for low_rate in (6,8,10):
+    for sign in (-1,1):
+        check_low_rate(low_rate,sign,400 if sign<0 else 1600)
+m.mem_write(0x20000000,native_initial_ram)
 
 # A routed command writes the speed and the continuous goal in the same foreground dispatch.
 m.mem_write(sr+33,b'\0'); m.mem_write(sr+30,b'\1'); m.mem_write(sr+18,b'\x0c')
@@ -1276,6 +1491,10 @@ def prepare_sweep():
     m.mem_write(sr+64,bytes(2))
     m.mem_write(symbols['pid_state_arr'],bytes(4))
     ready(tick,500)
+
+prior_loaded_test=bytes(m.mem_read(0x20000000,4096))
+check_low_rate(6,-1,500,loaded=True)
+m.mem_write(0x20000000,prior_loaded_test)
 
 for token,loaded in ((1601,True),(1602,False)):
     prepare_sweep()

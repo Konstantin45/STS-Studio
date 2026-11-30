@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -76,6 +77,45 @@ class TrialGainTests(unittest.TestCase):
         self.put(self.source,"controller-comparison",self.comparison)
         self.assertIsNone(trial.select(self.run,self.original))
 
+    def test_coherent_target_requires_motor_fields_on_all_scored_returns_only(self):
+        name032=next(key for key,v in trial.BUILDS.items() if v=="0.3.2")
+        self.put(self.current,"controller-identity",dict(self.identity,build_id=name032,run_id=self.current.name))
+        self.run.metrics={}
+        self.assertIsNone(trial.select(self.run,self.original))
+        self.assertIn("lacks a motor timestamp",self.run.metrics["rotor_trial_evidence_rejection"])
+        samples=self.source/"samples.csv"
+        with samples.open(newline="") as fd:
+            rows=list(csv.DictReader(fd))
+        for i,row in enumerate(rows):
+            row.update(motor_tick=(0xffff0000+i*100_000)&0xffffffff,rotor=-16380,motor_raw=4)
+        fields=list(rows[0])
+        def write_rows(content):
+            with samples.open("w",newline="") as fd:
+                writer=csv.DictWriter(fd,fields)
+                writer.writeheader()
+                writer.writerows(content)
+        unscored=dict(rows[0],stage="unselected-attempt",motor_raw=100)
+        data=[*rows,unscored]
+        write_rows(data)
+        good=trial.select(self.run,self.original)
+        self.assertEqual((good["source_firmware"],good["current_firmware"],good["checked_motor_samples"]),
+                         ("0.3.0","0.3.2",120))
+        self.assertNotIn("rotor_trial_evidence_rejection",self.run.metrics)
+        for modified,reason in ((dict(rows[3],motor_raw=5),"inconsistent motor data"),
+                                (dict(rows[3],motor_tick=rows[2]["motor_tick"],rotor=4),"one motor timestamp")):
+            with self.subTest(modified=modified):
+                write_rows(data[:3]+[modified]+data[4:])
+                self.assertIsNone(trial.select(self.run,self.original))
+                self.assertIn(reason,self.run.metrics["rotor_trial_evidence_rejection"])
+        write_rows(data)
+        self.put(self.source,"controller-identity",dict(self.identity,build_id=name032,run_id=self.source.name))
+        self.assertEqual(trial.select(self.run,self.original)["source_firmware"],"0.3.2")
+        self.put(self.source,"experiment",dict(self.experiment,stage="controller"))
+        self.put(self.source,"result",dict(self.result,stage="controller",test_stage="controller",guided=True))
+        self.assertEqual(trial.select(self.run,self.original)["gains"],[9,4,7])
+        self.put(self.source,"result",dict(self.result,stage="controller",test_stage="drive",guided=True))
+        self.assertIsNone(trial.select(self.run,self.original))
+
     def test_unknown_firmware_changed_schema_and_stability_or_incomplete_run_disqualify(self):
         mutations=[("controller-identity","build_id","123"),("controller-identity","output",3),
                    ("active-after","generation",13),("active-before","uid","other"),("experiment","pwm_ceiling",100),
@@ -90,12 +130,107 @@ class TrialGainTests(unittest.TestCase):
         self.put(self.source,"controller-comparison",dict(self.comparison,proposed=self.candidate.hex()))
         self.assertIsNone(trial.select(self.run,self.original))
 
+    def test_completed_comparison_survives_a_later_verified_interruption(self):
+        firmware=next(key for key,value in trial.BUILDS.items() if value=="0.3.2")
+        for folder in (self.current,self.source):
+            self.put(folder,"controller-identity",dict(self.identity,build_id=firmware,run_id=folder.name))
+        path=self.source/"samples.csv"
+        with path.open(newline="") as stream:
+            rows=list(csv.DictReader(stream))
+        with path.open("w",newline="") as stream:
+            writer=csv.DictWriter(stream,[*rows[0],"motor_tick","rotor","motor_raw"])
+            writer.writeheader()
+            for index,row in enumerate(rows):
+                writer.writerow(dict(row,motor_tick=index*1000,rotor=4,motor_raw=4))
+        steps=[dict(id="controller",state="retained"),dict(id="rotor",state="failed")]
+        metrics=dict(self.metrics,profile_decision="Previous profile retained and verified.")
+        result=dict(self.result,state="failed",guided=True,current_stage="rotor",final_phase="rotor",steps=steps,metrics=metrics)
+        self.put(self.source,"result",result)
+        selected=trial.select(self.run,self.original)
+        self.assertEqual((selected["gains"],selected["checked_motor_samples"]),([9,4,7],120))
+        updated=next(key for key,value in trial.BUILDS.items() if value=="0.3.3")
+        self.put(self.current,"controller-identity",dict(self.identity,build_id=updated,run_id=self.current.name))
+        self.assertIsNone(trial.select(self.run,self.original))
+        self.put(self.source,"controller-identity",dict(self.identity,build_id=updated,run_id=self.source.name))
+        selected=trial.select(self.run,self.original)
+        self.assertEqual((selected["source_firmware"],selected["checked_motor_samples"]),("0.3.3",120))
+        slow=next(key for key,value in trial.BUILDS.items() if value=='0.3.5')
+        self.put(self.current,'controller-identity',dict(self.identity,build_id=slow,run_id=self.current.name))
+        self.assertIsNone(trial.select(self.run,self.original))
+        self.put(self.source,'controller-identity',dict(self.identity,build_id=slow,run_id=self.source.name))
+        self.assertEqual(trial.select(self.run,self.original)['source_firmware'],'0.3.5')
+        for bad in (dict(final_phase="controller"),dict(current_stage="controller"),
+                    dict(state="stopped",final_phase="controller",current_stage="controller"),
+                    dict(steps=steps[::-1]),dict(steps=steps[:1]),
+                    dict(steps=[dict(id="controller",state="stopped"),steps[1]]),
+                    dict(state="snapshot"),dict(guided=False),
+                    dict(message="Staged profile cleanup requires reconnection: missing reply."),
+                    dict(metrics=self.metrics),
+                    dict(metrics=dict(metrics,device_readback=dict(self.metrics["device_readback"],alarm=1)))):
+            with self.subTest(bad=bad):
+                self.put(self.source,"result",dict(result,**bad))
+                self.assertIsNone(trial.select(self.run,self.original))
+        self.put(self.source,"result",result)
+        self.put(self.source,"active-after",dict(self.profile,generation=13))
+        self.assertIsNone(trial.select(self.run,self.original))
+
     def test_ambiguous_previous_qualifications_cannot_select_one_implicitly(self):
         other=self.root/("c"*32)
         shutil.copytree(self.source,other)
         for name in ("result","controller-identity"):
             old=trial.read_json(other,name+".json")
             self.put(other,name,dict(old,run_id=other.name))
+        self.assertIsNone(trial.select(self.run,self.original))
+
+    def test_latest_exact_build_wins_unless_newer_evidence_rules_out_those_gains(self):
+        build=trial.read_json(self.current,"controller-identity.json")["build_id"]
+        self.put(self.source,"controller-identity",dict(self.identity,build_id=build,run_id=self.source.name))
+        def clone(letter):
+            folder=self.root/(letter*32)
+            shutil.copytree(self.source,folder)
+            for name in ("result","controller-identity"):
+                self.put(folder,name,dict(trial.read_json(folder,name+".json"),run_id=folder.name))
+            return folder
+        def stamp(folder,seconds):
+            t=1_700_000_000+seconds
+            os.utime(folder/"controller-comparison.json",(t,t))
+        other=clone("c")
+        candidate=bytearray(self.candidate)
+        candidate[2:5]=bytes([7,3,7])
+        self.put(other,"controller-comparison",dict(self.comparison,proposed=candidate.hex()))
+        self.put(other,"controller-tuning",dict(self.tune,candidate_gains=dict(zip(trial.GAIN_NAMES,candidate[2:5]))))
+        stamp(self.source,1)
+        stamp(other,2)
+        self.assertEqual(trial.select(self.run,self.original)["gains"],[7,3,7])
+        stamp(self.source,2)
+        self.assertIsNone(trial.select(self.run,self.original))
+        stamp(self.source,3)
+        self.assertEqual(trial.select(self.run,self.original)["source_run"],self.source.name)
+        # A real measured loss for that same triple is stronger than its old win.
+        failed=clone("d")
+        samples=failed/"samples.csv"
+        with samples.open(newline="") as stream:
+            rows=list(csv.DictReader(stream))
+        with samples.open("w",newline="") as stream:
+            writer=csv.DictWriter(stream,list(rows[0]))
+            writer.writeheader()
+            for row in rows:
+                if "candidate" in row["stage"] and row["applied_pwm"]!="0":
+                    row["applied_pwm"]="50"
+                writer.writerow(row)
+        comparison=trial.read_json(failed,"controller-comparison.json")
+        for pair in comparison["comparisons"]["candidate"]:
+            for side in pair.values():
+                side.update(rms_pwm=50,peak_pwm=50)
+        self.put(failed,"controller-comparison",comparison)
+        stamp(failed,4)
+        self.assertEqual(trial.select(self.run,self.original)["source_run"],other.name)
+        stamp(self.source,5)
+        self.assertEqual(trial.select(self.run,self.original)["source_run"],self.source.name)
+        # An older build's successful trace cannot override the target build's loss.
+        legacy=next(k for k,v in trial.BUILDS.items() if v=="0.3.0")
+        self.put(self.source,"controller-identity",dict(self.identity,build_id=legacy,run_id=self.source.name))
+        self.put(other,"active-after",dict(self.profile,generation=13))
         self.assertIsNone(trial.select(self.run,self.original))
 
     def test_current_checkpoint_can_supply_qualified_gains_before_run_end(self):
@@ -105,12 +240,52 @@ class TrialGainTests(unittest.TestCase):
         self.run.stage="sequence"
         self.run.id=self.current.name
         self.run.stream=None
-        self.run.metrics=self.metrics
+        self.run.metrics={**self.metrics,"checkpoint_readback":self.metrics["device_readback"]}
         self.assertEqual(trial.select(self.run,self.original)["source_run"],self.current.name)
-        self.run.metrics=dict(self.metrics,device_readback=dict(torque=1,lock=1,alarm=0,generation=12))
+        self.run.metrics=dict(self.metrics,checkpoint_readback=dict(torque=1,lock=1,alarm=0,generation=12))
+        self.assertIsNone(trial.select(self.run,self.original))
+
+    def test_quieter_archived_gains_must_differ_from_the_measured_rejected_triple(self):
+        for filename in self.source.iterdir():
+            if filename.name not in ("result.json","controller-identity.json"):
+                shutil.copyfile(filename,self.current/filename.name)
+        self.run.stage="sequence"
+        self.run.id=self.current.name
+        self.run.stream=None
+        self.metrics["checkpoint_readback"]=self.metrics["device_readback"]
+        self.run.metrics=self.metrics
+        samples=self.current/"samples.csv"
+        with samples.open(newline="") as stream:
+            rows=list(csv.DictReader(stream))
+        with samples.open("w",newline="") as stream:
+            writer=csv.DictWriter(stream,list(rows[0]))
+            writer.writeheader()
+            for row in rows:
+                if "candidate" in row["stage"] and row["applied_pwm"]!="0":
+                    row["applied_pwm"]="50"
+                writer.writerow(row)
+        for pair in self.comparison["comparisons"]["candidate"]:
+            for side in pair.values():
+                side.update(rms_pwm=50,peak_pwm=50)
+        self.put(self.current,"controller-comparison",self.comparison)
+        self.assertIsNone(trial.select(self.run,self.original))
+        self.assertIn("Current gains [9, 4, 7]",self.metrics["rotor_trial_evidence_rejection"])
+
+        # Only the current candidate's gains differ; its measured loss still stands.
+        other=bytearray(self.candidate)
+        other[2:5]=bytes([7,3,7])
+        self.put(self.current,"controller-comparison",dict(self.comparison,proposed=other.hex()))
+        self.put(self.current,"controller-tuning",dict(self.tune,candidate_gains=dict(zip(trial.GAIN_NAMES,other[2:5]))))
+        result=trial.select(self.run,self.original)
+        self.assertEqual((result["source_run"],result["gains"]),(self.source.name,[9,4,7]))
+        self.assertIn("Current gains [7, 3, 7]",result["current_candidate_rejection"])
+        # A damaged checkpoint is not a valid negative measurement.
+        self.comparison["comparisons"]["candidate"][1]["below"]["peak_pwm"]=49
+        self.put(self.current,"controller-comparison",dict(self.comparison,proposed=other.hex()))
         self.assertIsNone(trial.select(self.run,self.original))
 
     def test_record_identity_reads_firmware_only_on_capable_boards(self):
+        self.run.metrics={}
         self.run.session=SimpleNamespace(serial=None,devices={1:dict(self.identity,max_profile_schema=3)})
         self.run.stage="rotor"
         self.run.id=self.current.name
@@ -118,4 +293,5 @@ class TrialGainTests(unittest.TestCase):
         with patch.object(trial.device,"read_registers",return_value=raw) as read:
             trial.record_identity(self.run)
         read.assert_called_once_with(None,1,0xa6,32)
+        self.assertEqual(self.run.metrics["rotor_firmware_identity"]["build_id"],raw[16:].hex())
         self.assertEqual(trial.identity(self.current,self.run),"0.3.1")

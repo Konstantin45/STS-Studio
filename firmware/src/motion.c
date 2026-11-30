@@ -2,6 +2,7 @@
 
 #include "gd32f1x0.h"
 #include "servo_types.h"
+#include "cal_motion.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -292,10 +293,11 @@ void __attribute__((noinline)) motion_profile_update(int32_t *s, uint32_t unused
 {
     (void)unused;
     int32_t accel = s[4];
+    int32_t floor = motion_position_rate_floor(*(int32_t *)(pwm_ctrl + PWM_MIN_SPEED));
 
     if ((delta_lo == 0 && delta_hi == 0) || accel == 0) {
         /* No distance or no acceleration: use rate limiting */
-        motion_rate_limit(s, 0, s[2], *(int32_t *)(pwm_ctrl + PWM_MIN_SPEED));
+        motion_rate_limit(s, 0, s[2], floor);
         return;
     }
 
@@ -304,24 +306,24 @@ void __attribute__((noinline)) motion_profile_update(int32_t *s, uint32_t unused
         if (delta_hi < 0) {
             if (*(uint8_t *)((uint8_t *)s + PID_PROFILE_RESET) != 0 ||
                 (motion_profile_reverse(s, 0, delta_lo, delta_hi,
-                    -accel, -s[2], *(int32_t *)(pwm_ctrl + PWM_MIN_SPEED)),
+                    -accel, -s[2], floor),
                  *(uint8_t *)((uint8_t *)s + PID_PROFILE_RESET) != 0)) {
                 volatile int32_t neg_accel = -s[4];
                 volatile int32_t neg_speed = -s[2];
                 motion_profile_forward(s, 0, delta_lo, delta_hi, neg_accel,
-                                       neg_speed, *(int32_t *)(pwm_ctrl + PWM_MIN_SPEED));
+                                       neg_speed, floor);
             }
         }
     } else {
         /* Positive direction */
         if (*(uint8_t *)((uint8_t *)s + PID_PROFILE_RESET) != 0 ||
             (motion_profile_reverse(s, 0, delta_lo, delta_hi,
-                accel, s[2], *(int32_t *)(pwm_ctrl + PWM_MIN_SPEED)),
+                accel, s[2], floor),
              *(uint8_t *)((uint8_t *)s + PID_PROFILE_RESET) != 0)) {
             volatile int32_t pos_accel = s[4];
             volatile int32_t pos_speed = s[2];
             motion_profile_forward(s, 0, delta_lo, delta_hi, pos_accel,
-                                   pos_speed, *(int32_t *)(pwm_ctrl + PWM_MIN_SPEED));
+                                   pos_speed, floor);
         }
     }
 }

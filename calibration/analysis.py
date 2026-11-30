@@ -226,8 +226,65 @@ def output_map(train_rows, validation_rows, *, active_knots=None, device_table=F
                 improves_both=all(s["candidate_deg"] < s["active_deg"] for s in scores.values()))
 
 
-def rotor_pass(legs, speed, pwm_ceiling):
+ROTOR_PWM_TIMING = "DS2 PWM at motor acquisition"
+_TICK_MASK = 0xffffffff
+
+
+def motor_phase_matches(row):
+    """Board 1 seeds the unwrapped position with the first unsigned MT6701 sample."""
+    return int(row["rotor"]) % 16384 == int(row["motor_raw"])
+
+
+def phase_pwm(previous, row):
+    """Return the proven PWM at motor_tick and how it was identified on the 32-bit clock."""
+    def word(value):
+        n = int(value)
+        if not 0 <= n <= _TICK_MASK:
+            raise ValueError("Invalid DS2 clock or PWM sequence")
+        return n
+
+    if row.get("tick") in (None, ""):
+        return None, "missing_clock"
+    now, motor = word(row["tick"]), word(row["motor_tick"])
+    age = (now - motor) & _TICK_MASK
+    if age > 60_000:
+        return None, "stale_phase"
+    value = int(row["applied_pwm"])
+    if any(row.get(k) in (None, "") for k in ("pwm_tick", "pwm_seq")):
+        # Older packet-only recordings cannot establish which effort belongs to the angle.
+        return None, "missing_edges"
+    edge, sequence = word(row["pwm_tick"]), word(row["pwm_seq"])
+    edge_age = (now - edge) & _TICK_MASK
+    have_previous = previous is not None and all(previous.get(k) not in (None, "") for k in ("tick","pwm_tick","pwm_seq"))
+    if have_previous:
+        interval = (now - word(previous["tick"])) & _TICK_MASK
+        changes = (sequence - word(previous["pwm_seq"])) & _TICK_MASK
+        last = int(previous["applied_pwm"])
+        if (interval >= 2**31 or changes >= 2**31
+                or (changes == 0 and (edge != word(previous["pwm_tick"]) or last != value))
+                or (changes > 0 and edge_age > interval) or (changes == 1 and last == value)):
+            return None, "inconsistent_edges"
+        if changes == 0 and age < interval:
+            return value, "current"
+    if edge_age >= 2**31:
+        return None, "unproven_interval"
+    if edge_age == age:
+        # Distinct acquisitions can share a 6 MHz tick; their order is unknown.
+        return None, "coincident_edge"
+    if edge_age > age:
+        return value, "current"
+    if have_previous and changes == 1 and edge_age < interval and age <= interval:
+        return last, "previous"
+    return None, "unproven_interval"
+
+
+def rotor_pass(legs, speed, pwm_ceiling, timing_counts=None, reference=None):
     """Extract steady samples from a board-1 DS2 sweep in the qualified 0x0c coordinate frame."""
+    if reference is not None:
+        if len(reference)!=len(legs):
+            raise ValueError("Every rotor leg needs its own recorded planner trajectory.")
+        return [row for leg,ref in zip(legs,reference) for row in
+                rotor_travel_pass(leg,ref["origin"],ref["goal"],pwm_ceiling,ref["windows"],timing_counts)]
     rows = []
     for leg in legs:
         target = int(leg[-1]["native"])
@@ -240,12 +297,223 @@ def rotor_pass(legs, speed, pwm_ceiling):
             velocity = rotor_delta*6_000_000/(elapsed*4*345)
             if to_target*velocity <= 0 or not .4*speed <= abs(velocity) <= 1.7*speed:
                 continue
-            duty = int(b["applied_pwm"])
-            if max(abs(int(a["applied_pwm"])), abs(duty)) >= pwm_ceiling:
+            if max(abs(int(a["applied_pwm"])), abs(int(b["applied_pwm"]))) >= pwm_ceiling:
+                continue
+            duty, timing = (phase_pwm(a,b) if motor_phase_matches(a) and motor_phase_matches(b)
+                            else (None,"inconsistent_motor_phase"))
+            if timing_counts is not None:
+                timing_counts[timing]=timing_counts.get(timing,0)+1
+            if duty is None:
                 continue
             # DS2 records CH2CV minus CH0CV after the native command polarity conversion.
             rows.append(dict(motor_raw=int(b["motor_raw"]), direction=1 if velocity > 0 else -1, effort=duty))
     return rows
+
+
+def rotor_reference_windows(observations, origin, goal, speed):
+    """Intervals during which the native planner advanced at >=40% of requested speed."""
+    intervals = []
+    direction = int(np.sign(goal - origin))
+    if not observations or not direction:
+        return intervals
+    first_tick = observations[0][0]
+    previous = None
+    history = []
+    for before, position, after in observations:
+        lo, hi = (before-first_tick) & _TICK_MASK, (after-first_tick) & _TICK_MASK
+        if (hi < lo or hi-lo > 60_000 or hi >= 2**31 or
+                (previous is not None and (lo < previous[1] or hi-previous[1] > 900_000
+                                           or direction*(position-previous[0]) < 0))):
+            history = []
+        previous = (position,hi)
+        if (hi < lo or hi-lo > 60_000 or hi >= 2**31 or direction*(position-origin) <= 3
+                or direction*(goal-position) <= 3):
+            history = []
+            continue
+        if history and position==history[-1][2]:
+            continue
+        if history and (hi-history[-1][0] > 6_000_000*2.5/speed or
+                        direction*(position-history[-1][2])>2):
+            history = []
+        # Three native counts bound the effect of position quantization. The
+        # slowest possible mean uses the full read brackets and one count less.
+        history.append((lo,hi,position))
+        while len(history)>1 and direction*(position-history[1][2])>=3:
+            history.pop(0)
+        start_lo,start_hi,old = history[0]
+        distance = direction*(position-old)
+        slowest=(distance-1)*6_000_000
+        duration=hi-start_lo
+        if distance<3 or not .4*speed*duration<=slowest<=1.2*speed*duration:
+            continue
+        if intervals and start_hi<=intervals[-1][1]:
+            intervals[-1][1]=max(intervals[-1][1],lo)
+        else:
+            intervals.append([start_hi,lo])
+    return [[(first_tick+a)&_TICK_MASK,(first_tick+b)&_TICK_MASK] for a,b in intervals]
+
+
+ROTOR_SPEED_SELECTION = "motor_velocity_target_q4_steady_turns_v2"
+ROTOR_PLANNER_SELECTION = "native_planner_r67_steady_turns_v3"
+ROTOR_PLANNER_BUILD = "ead7cff6a4358df6a3994c6085600332"  # 0.3.3 loads MOVE speed into the native planner.
+ROTOR_PLANNER_BUILDS = {
+    ROTOR_PLANNER_BUILD,
+    "9b1ee643a52a22ffa1be4281d36d67a4",  # 0.3.4
+    "cab22bceb3c260b8e5d4934c8c343fee",  # 0.3.5 honors low rates during a guarded MOVE.
+}
+
+
+def rotor_selected_windows(reference, leg, selection):
+    origin,goal,speed=(reference[key] for key in ("origin","goal","speed"))
+    if selection==ROTOR_PLANNER_SELECTION:
+        command=rotor_reference_windows(reference["planner_observations"],origin,goal,speed)
+    elif selection==ROTOR_SPEED_SELECTION:
+        command=rotor_command_windows(reference["observations"],int(np.sign(goal-origin)),speed)
+    else:
+        raise ValueError("Unrecognized rotor speed reference.")
+    windows,turns=rotor_steady_windows(leg,origin,goal,speed,command)
+    return command,windows,turns
+
+
+def rotor_command_windows(observations, direction, speed):
+    """Bound a plateau using consecutive bracketed reads of the inner loop's velocity target."""
+    if direction not in (-1,1) or not 1<=speed<=80 or not observations:
+        return []
+    base=observations[0][0]
+    # One phase bin at the requested speed. A long reply or missed poll breaks the evidence.
+    gap_limit=min(900_000,round(6_000_000*1024/(1380*speed)))
+    segments=[]
+    previous=None
+    for before,target,after in observations:
+        lo,hi=(before-base)&_TICK_MASK,(after-base)&_TICK_MASK
+        if not (0<=lo<=hi<2**31 and hi-lo<=min(300_000,gap_limit) and target==direction*speed*16):
+            previous=None
+            continue
+        if previous is None or not previous[1]<=lo or hi-previous[0]>gap_limit:
+            segments.append([hi,lo])
+        else:
+            segments[-1][1]=lo
+        previous=lo,hi
+    return [[(base+a)&_TICK_MASK,(base+b)&_TICK_MASK] for a,b in segments if b>a]
+
+
+def rotor_steady_windows(leg, origin, goal, speed, command):
+    """Compare adjacent revolution means without censoring repeatable intra-turn speed ripple."""
+    windows=[]
+    turns=[]
+    direction=int(np.sign(goal-origin))
+    if len(leg)<3 or not direction or speed<=0 or not command:
+        return windows,turns
+    t=np.array([int(row["motor_tick"]) for row in leg],dtype=np.int64)
+    t=(t-t[0])&_TICK_MASK
+    base=int(leg[0]["motor_tick"])
+    raw=np.array([int(row["rotor"]) for row in leg],dtype=np.int64)
+    x=np.r_[0,np.cumsum(direction*((np.diff(raw)+2**31)%2**32-2**31))]
+    native=np.array([int(row["native"]) for row in leg])
+    central=(direction*(native-origin)>3)&(direction*(goal-native)>3)
+    resolved=np.r_[True,(np.diff(t)>0)&(np.diff(t)<=300_000)&(np.abs(np.diff(x))<=1024)]
+    for start,end in command:
+        inside=((t+base-start)&_TICK_MASK)<=((end-start)&_TICK_MASK)
+        selected=np.flatnonzero(inside&central&resolved)
+        for indices in np.split(selected,np.flatnonzero(np.diff(selected)>1)+1):
+            if len(indices)<3:
+                continue
+            pos=x[indices]
+            clock=t[indices]
+            peak=np.maximum.accumulate(pos)
+            # A full-bin backwards excursion invalidates this signed travel interval.
+            if np.max(peak-pos)>1024:
+                continue
+            levels=np.arange(pos[0],peak[-1]+1,16384)
+            if len(levels)<2:
+                continue
+            crossings=np.searchsorted(peak,levels)
+            edges=[float(clock[0])]
+            for i,level in zip(crossings[1:],levels[1:]):
+                edges.append(clock[i-1]+(level-pos[i-1])*(clock[i]-clock[i-1])/(pos[i]-pos[i-1]))
+            rates=(6_000_000*16384/1380)/np.diff(edges)
+            good=(rates>=.8*speed)&(rates<=1.2*speed)
+            pairs=good[:-1]&good[1:]&(np.abs(np.diff(rates))<=.2*speed)
+            kept=np.r_[False,pairs]|np.r_[pairs,False]
+            for i,rate in enumerate(rates):
+                span=[(base+math.ceil(edges[i]))&_TICK_MASK,(base+math.floor(edges[i+1]))&_TICK_MASK]
+                turns.append(dict(ticks=span,mean_counts_s=float(rate),accepted=bool(kept[i])))
+                if kept[i]:
+                    windows.append(span)
+    return windows,turns
+
+
+def rotor_travel_pass(leg, origin, goal, pwm_ceiling, windows=None, timing_counts=None):
+    """Central signed movement under timestamped PWM. Windows can further require planner evidence."""
+    direction=int(np.sign(goal-origin))
+    rows=[]
+    for a,b in zip(leg,leg[1:]):
+        mt=int(b["motor_tick"])
+        elapsed=(mt-int(a["motor_tick"]))&_TICK_MASK
+        if not 0<elapsed<=60_000 or not all(direction*(int(row["native"])-origin)>3 and
+            direction*(goal-int(row["native"]))>3 for row in (a,b)):
+            continue
+        if windows is not None and not any(((mt-start)&_TICK_MASK)<=((end-start)&_TICK_MASK)<2**31 for start,end in windows):
+            continue
+        delta=(int(b["rotor"])-int(a["rotor"])+2**31) % 2**32-2**31
+        # The map uses sixteen phase bins. A sample pair that skips an entire
+        # bin cannot resolve local direction across that bin.
+        if not 0<direction*delta<=16384//16 or max(abs(int(r["applied_pwm"])) for r in (a,b))>=pwm_ceiling:
+            continue
+        duty,timing=(phase_pwm(a,b) if motor_phase_matches(a) and motor_phase_matches(b)
+                     else (None,"inconsistent_motor_phase"))
+        if timing_counts is not None:
+            timing_counts[timing]=timing_counts.get(timing,0)+1
+        if duty is not None and abs(duty)<pwm_ceiling:
+            rows.append(dict(motor_raw=int(b["motor_raw"]),direction=direction,effort=duty))
+    return rows
+
+
+ROTOR_MIN_SAMPLES = 3
+
+
+def _rotor_bins(phase, direction, motor_cpr):
+    if (not math.isfinite(motor_cpr) or motor_cpr < 16 or not np.all(np.isfinite(phase))
+            or np.any((phase < 0) | (phase >= motor_cpr)) or not np.all(np.isin(direction, [-1, 1]))):
+        raise ValueError("Invalid motor phase, resolution or direction")
+    bins = np.rint(phase * 16 / motor_cpr).astype(int) % 16
+    return bins, {s:np.bincount(bins[direction == s], minlength=16) for s in (-1, 1)}
+
+
+def rotor_coverage(passes, speeds, *, motor_cpr=16384):
+    """Number of accepted steady-speed measurements per phase and direction in each split."""
+    if len(passes) != len(speeds) or len(passes) < 2:
+        raise ValueError("Rotor coverage requires independently recorded speed conditions")
+    phase_deg = [22.5*i for i in range(16)]
+    def named(counts):
+        return {"increasing": counts[1].tolist(), "decreasing": counts[0].tolist()}
+    def deficits(counts):
+        return [name + " at " + ", ".join(f"{phase_deg[i]:g}°" for i,n in enumerate(values) if n < ROTOR_MIN_SAMPLES)
+                for name,values in named(counts).items() if min(values) < ROTOR_MIN_SAMPLES]
+    histograms = []
+    for rows in passes:
+        _, c = _rotor_bins(np.array([r["motor_raw"] for r in rows], dtype=float),
+                           np.array([r["direction"] for r in rows]), motor_cpr)
+        histograms.append(np.stack([c[-1],c[1]]))
+    pooled = np.sum(histograms, axis=0)
+    folds = []
+    for index,(holdout,speed) in enumerate(zip(histograms,speeds),1):
+        training = pooled - holdout
+        gaps = []
+        for kind,counts in (("Training",training), ("Holdout",holdout)):
+            short = deficits(counts)
+            if short:
+                gaps.append(kind + " below minimum for " + " and ".join(short))
+        folds.append(dict(fold=index,speed=speed,training=named(training),holdout=named(holdout),
+                          passed=not gaps,reason=". ".join(gaps)))
+    failed = [str(f["fold"]) for f in folds if not f["passed"]]
+    reason = ("Folds " + ", ".join(failed) + f" have fewer than {ROTOR_MIN_SAMPLES} samples per phase and direction."
+              if failed else "Every training and holdout bin reached the minimum sample count.")
+    pooled_gaps = deficits(pooled)
+    if pooled_gaps:
+        reason += " Across all recordings, coverage is insufficient for " + " and ".join(pooled_gaps) + "."
+    return dict(phase_deg=phase_deg,minimum_per_bin=ROTOR_MIN_SAMPLES,pooled=named(pooled),
+                folds=folds,passed=not failed,reason=reason)
 
 
 def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=16384):
@@ -258,22 +526,19 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
         if values.ndim != 2 or values.shape[1] != 3 or not np.all(np.isfinite(values)):
             raise ValueError("Invalid rotor map data")
         phase, _, direction = values.T
-        if np.any((phase < 0) | (phase >= motor_cpr)) or np.any(~np.isin(direction, [-1, 1])):
-            raise ValueError("Invalid motor phase or direction")
-        bins = np.rint(phase * 16 / motor_cpr).astype(int) % 16
-        cover = {s:np.bincount(bins[direction == s], minlength=16) for s in (-1,1)}
+        bins, cover = _rotor_bins(phase, direction, motor_cpr)
         if any(not counts.any() for counts in cover.values()):
             raise ValueError("No coverage in one motor direction")
         # Equal weight per observed phase separates direction-dependent friction from cogging.
         differences = [np.median(values[(bins==i)&(direction==1),1])-np.median(values[(bins==i)&(direction==-1),1])
-                       for i in range(16) if min(cover[1][i], cover[-1][i]) >= 3]
+                       for i in range(16) if min(cover[1][i], cover[-1][i]) >= ROTOR_MIN_SAMPLES]
         signed_friction = float(np.median(differences)/2) if differences else None
         return values, min(int(v.min()) for v in cover.values()), signed_friction
     train_passes = list(train_passes)
     if not train_passes or any(p is validation_pass for p in train_passes):
         raise ValueError("Use an independent motor validation pass")
     training, train_min, train_friction = prepare([r for series in train_passes for r in series])
-    if train_min < 3:
+    if train_min < ROTOR_MIN_SAMPLES:
         raise ValueError("Both directions need training coverage of every motor phase bin")
     phase, effort, _ = training.T
     model = CoggingTorqueCalibrationGenerator(np.column_stack((phase*0, phase*0, effort, phase*2048/motor_cpr)), posRes=128)
@@ -295,4 +560,4 @@ def rotor_map(train_passes, validation_pass, *, active_knots=None, motor_cpr=163
                 direction_consistent=held_friction is not None and min(train_friction, held_friction)>=0,
                 min_validation_samples_per_directional_bin=validation_min,
                 improves_both=all(new[s] < old[s] for s in (-1,1)),
-                all_validation_bins_repeated=validation_min>=3)
+                all_validation_bins_repeated=validation_min>=ROTOR_MIN_SAMPLES)

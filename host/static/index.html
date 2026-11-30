@@ -37,6 +37,7 @@
         </nav>
       </aside>
       <main>
+        <div id="workspace-link" role="status" hidden></div>
         <div id="notification" role="alert" hidden></div>
         <section id="monitor" class="pane">
           <div class="section-head">
@@ -199,61 +200,59 @@
               <h1>Calibration</h1>
             </div>
           </div>
-          <div class="cal-toolbar"><div id="cal-view-switch" class="view-switch" role="tablist" aria-label="Calibration views">
-            <button role="tab" id="cal-tab-run" aria-controls="cal-run-view" aria-selected="true">Run</button>
-            <button role="tab" id="cal-tab-results" aria-controls="cal-results-view" aria-selected="false" tabindex="-1">Results</button>
-            <button role="tab" id="cal-tab-setup" aria-controls="cal-setup-view" aria-selected="false" tabindex="-1">Setup</button>
-          </div>
-            <button type="button" class="primary" id="guided-open" disabled>Start Calibration Wizard</button>
-            <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
-          </div>
-          <section id="wizard-tracker" aria-label="Calibration wizard progress" hidden>
-            <div class="wizard-heading"><strong id="wizard-stage-title"></strong><span id="wizard-total"></span>
-              <button type="button" id="wizard-rerun" class="outline" hidden>Run again</button></div>
-            <progress id="wizard-overall" value="0" max="1" aria-label="Overall wizard progress"></progress>
+          <section id="wizard-tracker" aria-label="Calibration progress">
+            <p id="wizard-transition" role="status" aria-atomic="true">Ready to calibrate</p>
             <ol id="wizard-rail" aria-label="Select a calibration stage"></ol>
+          </section>
+          <section id="wizard-interruption" aria-labelledby="wizard-stop-title" hidden>
+            <strong id="wizard-stop-title"></strong>
+            <p id="wizard-stop-reason"></p>
+            <p id="wizard-stop-recovery"></p>
+            <button type="button" id="wizard-inspect-stop" class="outline">Show test</button>
           </section>
           <section id="wizard-detail" hidden>
             <div id="wizard-stage-evidence">
-              <div class="wizard-heading"><strong id="wizard-inspected"></strong><button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button></div>
-              <span id="wizard-benefit"></span><span id="wizard-criterion"></span><span id="wizard-actual"></span>
-              <dl id="wizard-facts"></dl>
+              <div class="wizard-heading"><h2 id="wizard-inspected"></h2>
+                <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button>
+                <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button></div>
+              <div class="wizard-launch">
+                <p id="wizard-explanation"></p>
+                <div class="wizard-launch-actions">
+                  <button type="button" class="primary" id="guided-open" aria-describedby="wizard-explanation" disabled>Start calibration</button>
+                  <button type="button" id="wizard-rerun" class="outline" aria-describedby="wizard-explanation" hidden>Run test</button>
+                </div>
+              </div>
+              <p id="guided-error" role="alert" hidden></p>
+              <p id="wizard-previous"></p>
+              <span id="wizard-criterion"></span>
+              <ol id="wizard-tasks" aria-label="Operations in the selected stage"></ol>
+              <span id="wizard-actual"></span>
             </div>
+            <div id="wizard-step-action" hidden><strong id="wizard-step-message"></strong>
+              <button type="button" id="wizard-continue" class="primary">Continue</button></div>
             <div id="wizard-operator" hidden><strong id="wizard-operator-instruction"></strong>
               <button type="button" id="wizard-confirm" class="primary">Confirm setup</button></div>
-          </section>
-          <dialog id="guided-dialog" aria-labelledby="guided-title" aria-describedby="guided-instructions">
-            <form id="guided-form">
-              <h2 id="guided-title">Prepare the servo</h2>
-              <p id="guided-target"></p>
-              <p id="guided-instructions">Secure the servo housing. Remove the lever, payload and any clamp from the output shaft. Leave the shaft free to rotate through 360° and keep your hands clear.</p>
-              <label id="guided-scope-label" hidden>Calibration<select id="guided-scope">
-                <option value="sequence">Complete calibration</option>
-                <option value="output_only">AS5600 output correction only</option>
-                <option value="loaded_output" id="guided-loaded-option" hidden disabled>Output correction with measured preload</option>
-              </select></label>
-              <p id="guided-scope-info">Ready releases holding torque. Studio checks both encoders, measures the motor response and compares the proposed settings on matched returns.</p>
+            <div class="wizard-disclosures">
+              <details id="wizard-measurements"><summary>Measurement details</summary><dl id="wizard-facts"></dl></details>
+              <details id="guided-options" hidden><summary>Test settings</summary>
+              <div class="guided-fields">
+              <label id="guided-fixture-label" hidden>Fixture<select id="guided-fixture">
+                <option value="bare">Free shaft</option><option value="mounted">Mounted joint with supported load</option></select></label>
+              <label id="guided-arc-label" hidden>Travel guard · ± degrees<input id="guided-arc" type="number" min="1.0546875" max="8.7890625" value="2.8125" step="any"></label>
+              <label id="guided-load-label" hidden><span><input id="guided-use-load" type="checkbox"> Use a constant-torque pulley</span></label>
               <fieldset id="guided-load-fields" hidden><legend>Constant tangential load</legend>
                 <label>Hanging mass (g)<input id="guided-load-mass" type="number" min="0" step="any"></label>
                 <label>Pulley radius (mm)<input id="guided-load-radius" type="number" min="0" step="any"></label>
-                <label><span><input type="checkbox" id="guided-load-supported"> The fixture supports the load whenever torque is released.</span></label>
               </fieldset>
               <label id="guided-filter-label" hidden><span><input id="guided-keep-filter" type="checkbox" /> Keep current output sensor filter</span></label>
               <label id="guided-resume-label" hidden><span><input id="guided-resume-drive" type="checkbox" /> Use the motor recording from the selected interrupted run</span></label>
               <label id="guided-full-turn-label" hidden><span><input id="guided-full-turn" type="checkbox" /> Measure output encoder correction across the full turn</span></label>
-              <details class="time-limit"><summary>Optional criteria</summary>
                 <label id="guided-gap-label">Maximum encoder return gap (°)<input id="guided-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
-                <p id="guided-gap-note">One output encoder count is 0.08789°. Tip accuracy requires an external reference.</p>
                 <label>Stop after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
-                <p>At the limit, Studio stops and saves the recording.</p>
-              </details>
-              <p id="guided-error" role="alert" hidden></p>
-              <div class="dialog-actions">
-                <button type="button" class="outline" id="guided-cancel" autofocus>Cancel</button>
-                <button type="submit" class="primary" id="guided-ready">Ready · start calibration</button>
               </div>
-            </form>
-          </dialog>
+              </details>
+            </div>
+          </section>
           <div class="card form-card" id="run-controls">
             <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>
             <div id="guided-live" hidden>
@@ -261,45 +260,10 @@
               <p id="guided-live-models" hidden></p>
               <div id="guided-live-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
             </div>
-            <details id="advanced-tests">
-              <summary>Advanced tests</summary>
-            <form id="cal-run">
-              <label
-                >Fixture<select id="fixture">
-                  <option value="bare">Bare servo</option>
-                  <option value="mounted">Installed joint</option>
-                  <option value="fixed_output">Output clamped in both directions</option>
-                </select></label
-              >
-              <label
-                >Stage<select id="stage">
-                  <option value="sequence">Calibration sequence</option>
-                  <option value="drive">Motor response</option>
-                  <option value="rotor">Rotor compensation</option>
-                  <option value="returns">Bidirectional returns</option>
-                  <option value="fixed_output" disabled>Fixed-output pulse test</option>
-                </select></label
-              >
-              <label id="radius-label"
-                >Travel from center (counts)<input
-                  id="radius"
-                  type="number"
-                  min="12"
-                  max="100"
-                  value="32"
-                  required
-              /></label>
-              <label id="load-label" class="check" hidden
-                ><input type="checkbox" id="load-supported" />Joint is supported when torque releases</label
-              >
-              <button id="calibrate" class="outline">Run selected test</button>
-            </form>
-            <p id="travel-description"></p>
-            </details>
             <progress id="cal-progress" value="0" max="1" aria-label="Calibration completion"></progress>
             <p id="run-state" role="status"></p>
           </div>
-          <div id="cal-run-view" class="card form-card" role="tabpanel" aria-labelledby="cal-tab-run">
+          <div id="cal-run-view" class="card form-card" aria-label="Live measurements" hidden>
             <div class="plot-tools" id="live-tools" hidden><label>Signal<select id="live-plot-choice"></select></label></div>
             <p id="live-empty">Live feedback appears here when calibration records a movement.</p>
             <div id="run-live" hidden>
@@ -307,7 +271,7 @@
               <div class="result-plots" id="live-plots"></div>
             </div>
           </div>
-          <div id="cal-results-view" role="tabpanel" aria-labelledby="cal-tab-results" hidden>
+          <div id="cal-results-view" aria-label="Recorded measurements">
             <div id="results-card" class="card form-card">
               <section id="guided-result" aria-live="polite" hidden>
                 <h3 id="guided-outcome"></h3>
@@ -339,7 +303,7 @@
               </div>
             </div>
           </div>
-          <div id="cal-setup-view" role="tabpanel" aria-labelledby="cal-tab-setup" hidden>
+          <details id="cal-setup-view"><summary>Tools and settings</summary>
             <label class="panel-picker">Settings<select id="setup-section">
               <option value="hardware-setup">Hardware and control loops</option>
               <option value="joint-setup">Installed joint</option>
@@ -510,7 +474,7 @@
               <button class="primary" id="controller-save">Save controller profile</button>
             </form>
           </div>
-          </div>
+          </details>
         </section>
         <section id="maintenance" class="pane" hidden>
           <div class="section-head">

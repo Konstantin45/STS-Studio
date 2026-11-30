@@ -22,8 +22,8 @@ import studio
 from traces import MASK, Trace, load_trace
 
 
-def status(node, payload):
-    body = bytes((node, len(payload) + 2, 0)) + payload
+def status(node, payload, error=0):
+    body = bytes((node, len(payload) + 2, error)) + payload
     return b"\xff\xff" + body + bytes((~sum(body) & 255,))
 
 
@@ -99,6 +99,64 @@ class FakeWire:
 
 
 class Tests(unittest.TestCase):
+    def test_alarm_data_short_ack_and_nonmatching_read_echo_are_distinct(self):
+        for payload,kind,is_data in ((bytes(32),"read reply with data",True),
+                                     (b"","status-only reply",False),
+                                     (b"\x41\x01","earlier request echo",False)):
+            reply=status(1,payload,2)
+            wire=FakeWire()
+            def write(request):
+                wire.buffer.extend(request+reply)
+                return len(request)
+            with self.subTest(kind=kind),patch.object(wire,"write",side_effect=write):
+                with self.assertRaises(device.STSReadError) as caught:
+                    device.read_registers(wire,1,0xa0,32)
+                error=caught.exception
+                self.assertEqual((error.node,error.address,error.length,error.status,error.data_reply),(1,0xa0,32,2,is_data))
+                self.assertEqual(error.frame,reply)
+                self.assertIn(kind,str(error))
+                self.assertIn(f"received {len(reply)} bytes, expected 38",str(error))
+                if is_data:
+                    self.assertEqual(device.read_registers(wire,1,0xa0,32,allow_alarm_status=True),payload)
+                else:
+                    with self.assertRaises(device.STSReadError):
+                        device.read_registers(wire,1,0xa0,32,allow_alarm_status=True)
+
+    def test_read_recovers_next_fragmented_reply_after_a_truncated_frame(self):
+        class Wire(FakeWire):
+            def write(self, packet):
+                good = status(packet[2], b"\x09\x03\x01")
+                # A lost UART byte and then a complete reply. The first byte
+                # of the second header falls inside the old declared length.
+                self.buffer.extend(packet + status(packet[2], b"") + good[:-1] + good)
+                return len(packet)
+
+            def read(self, n):
+                return super().read(min(n, 3))
+
+        self.assertEqual(device.read_registers(Wire(), 1, 3, 3), b"\x09\x03\x01")
+
+    def test_incomplete_read_request_cannot_consume_a_delayed_response(self):
+        port = FakeWire()
+        with patch.object(port, "write", return_value=7), patch.object(port, "read") as read:
+            with self.assertRaisesRegex(OSError, "Incomplete STS register read request"):
+                device.read_registers(port, 1, 3, 3)
+            read.assert_not_called()
+
+    def test_calibration_retries_torn_motor_phase_before_recording(self):
+        raw = bytearray(70)
+        raw[:4] = b"DS\2\0"
+        struct.pack_into("<IH", raw, 44, 0xffffffff, 16383)
+        valid = bytes(raw)
+        struct.pack_into("<H", raw, 48, 0)
+        with patch.object(device, "read_registers", side_effect=[raw, valid]) as read:
+            self.assertEqual(device.read_calibration_snapshot(None, 1), valid)
+            self.assertEqual(read.call_count, 2)
+        with patch.object(device, "read_registers", return_value=raw) as read:
+            with self.assertRaisesRegex(ValueError, "Motor phase"):
+                device.read_calibration_snapshot(None, 1)
+            self.assertEqual(read.call_count, 2)
+
     def test_encoder_status_is_passive_and_works_on_both_firmware_generations(self):
         from as5600_trial import PACKET
         session, wire = studio.Session(), FakeWire()
@@ -208,6 +266,34 @@ class Tests(unittest.TestCase):
                     caller.start()
                     self.assertTrue(signal.wait(0.5))
                 caller.join()
+        finally:
+            session.close()
+
+    def test_port_discovery_does_not_hold_the_acquisition_lock(self):
+        session = studio.Session()
+        enumerating = threading.Event()
+        finish_discovery = threading.Event()
+        results = []
+        def list_ports():
+            enumerating.set()
+            finish_discovery.wait(2)
+            return ["offline"]
+        def request_ports():
+            results.append(session.run("ports", {}))
+        try:
+            with patch.object(device, "ports", list_ports):
+                caller = threading.Thread(target=request_ports)
+                caller.start()
+                try:
+                    self.assertTrue(enumerating.wait(1))
+                    acquired = session.lock.acquire(timeout=.2)
+                    if acquired:
+                        session.lock.release()
+                    self.assertTrue(acquired, "OS port discovery blocked calibration acquisition")
+                finally:
+                    finish_discovery.set()
+                    caller.join()
+            self.assertEqual(results, [{"ports": ["offline"]}])
         finally:
             session.close()
 
@@ -478,6 +564,33 @@ class Tests(unittest.TestCase):
         with studio.StudioHTTPServer(("127.0.0.1", 0), studio.Handler) as server, ExitStack() as clients:
             for _ in range(12):
                 clients.enter_context(socket.create_connection(server.server_address, timeout=1))
+
+    def test_state_failure_and_unencodable_results_return_json_and_allow_the_next_poll(self):
+        def run(command,args):
+            if command=='failure':raise RuntimeError('test request failed')
+            if command=='bad_data':return {'measurement':float('nan')}
+            return {'state':'running'}
+        with studio.StudioHTTPServer(('127.0.0.1',0),studio.Handler) as server:
+            server.key='local-test'
+            server.session=SimpleNamespace(run=run)
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            def request(command):
+                return Request(f'http://127.0.0.1:{server.server_port}/api',
+                    data=json.dumps({'command':command}).encode(),headers={'X-Studio-Key':server.key})
+            try:
+                for cmd,message in (('failure','finish the request'),('bad_data','display the current data')):
+                    with self.subTest(cmd=cmd),self.assertLogs(level='ERROR'),self.assertRaises(HTTPError) as caught:
+                        urlopen(request(cmd),timeout=2)
+                    with caught.exception as response:
+                        self.assertEqual(response.code,500)
+                        self.assertEqual(response.headers.get_content_type(),'application/json')
+                        self.assertIn(message,json.load(response)['error'])
+                with urlopen(request('state'),timeout=2) as response:
+                    self.assertEqual(json.load(response),{'state':'running'})
+            finally:
+                server.shutdown()
+                thread.join(2)
 
     def test_shared_http_and_mcp_session(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, STS_STUDIO_HOME=directory):

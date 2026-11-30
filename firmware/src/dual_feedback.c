@@ -10,6 +10,7 @@
 #include <string.h>
 
 extern uint8_t servo_regs_arr[], timer_ctrl_arr[], pwm_ctrl_arr[],pid_state_arr[];
+extern uint8_t supply_in_range_since_reset;
 extern void pwm_apply_output(uint8_t *, int32_t, uint32_t, uint32_t);
 
 enum { CLOCK_HZ=6000000, MAX_GAP=CLOCK_HZ*3/2000, WARM_SAMPLES=16 };
@@ -260,6 +261,12 @@ static int effort_cap(void)
 int dual_protected_effort(int effort)
 {
     if(!features || !dual_active())return effort;
+    /* The native undervoltage flag is visible while the supply rises with torque
+     * released. Once supply is qualified, a native shutdown can drop torque
+     * before this call and the original alarm must still be latched. */
+    if (!supply_in_range_since_reset && servo_regs_arr[SR_TORQUE_ENABLE]==0 &&
+        servo_regs_arr[SR_CONFIG]==0x0c && servo_regs_arr[SR_ERROR_FLAGS]==1 &&
+        servo_regs_arr[SR_VOLTAGE]<servo_regs_arr[SR_MIN_VOLTAGE]) return 0;
     if(servo_regs_arr[SR_ERROR_FLAGS] || servo_regs_arr[SR_CONFIG]!=0x0c) {trip(4);return 0;}
     if(servo_regs_arr[SR_TORQUE_ENABLE]!=1)return 0;
     return limit(effort,effort_cap());

@@ -1,14 +1,19 @@
 """Bare-shaft rotor disturbance capture with the motor-position loop engaged."""
+import json
+import time
 import zlib
+from contextlib import contextmanager
 
 import numpy as np
 
 import device
 import profile_transactions as profiles
-from calibration.analysis import rotor_map, rotor_pass
+from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_selected_windows
 from calibration_motion import EndpointNotSettled
-from loaded_output_sweep import LoadedOutputSweep
+from bare_sweep import BareSweep
 
+SWEEP_SPEEDS = (24, 32, 40, 24)
+REFERENCE_SPEEDS = (6, 8, 10, 6)
 
 def _port(run):
     if run.session.serial is not run.start_port or run.session.selected != run.node:
@@ -36,9 +41,108 @@ def _released(run, old):
             or device.read_registers(port, run.node, 40, 1) != b"\0"):
         raise ValueError("Rotor capture needs the original released servo, saved profile and exclusive trial ownership")
     _settings(port, run.node, old)
+    limits=device.read_registers(port,run.node,16,14)
+    runtime=device.read_registers(port,run.node,48,2)
+    if len(limits)!=14 or len(runtime)!=2:
+        raise ValueError("Rotor capture needs the native current and drive ceilings.")
+    limits=dict(native_max_pwm=int.from_bytes(limits[:2],"little"),native_current_limit=int.from_bytes(limits[12:],"little"),
+                released_pwm_limit=int.from_bytes(runtime,"little"),lease_pwm_limit=run.cap,profile_pwm_limit=10*old[5])
+    record=run.metrics["rotor_acquisition"]
+    if record.setdefault("protection_limits",limits)!=limits:
+        raise ValueError("The native current or drive limits changed during rotor recording.")
 
 
-def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, recenter=False):
+def _referenced_move(run, guard, goal, speed, label, reference):
+    observations=reference["observations"]
+    planner=reference["planner_observations"]=[]
+    pending=None
+    last=None
+    last_planner=None
+    origin=None
+    def observe(row):
+        nonlocal pending,last,last_planner,origin
+        tick=row["tick"]
+        if origin is None:
+            origin=row["native"]
+            reference["origin"]=origin
+            # The first observation precedes MOVE. Account for one count of
+            # coordinate rounding and the full 1.5 s endpoint settling budget.
+            if (abs(goal-origin)+1)/speed+1.5>11:
+                raise ValueError(f"Rotor leg from {origin} to {goal} at {speed} counts/s "
+                                 "does not fit the 12 s motion lease.")
+        if pending is not None:
+            destination,before,value=pending
+            destination.append([before,value,tick])
+            pending=None
+        if last is None or ((tick-last)&device.MASK)>=300_000:
+            dual=guard.read(0xa0,32)
+            if len(dual)!=32 or dual[:3]!=b"DF\1" or dual[4]!=1 or dual[9]:
+                raise ValueError("The inner controller did not report a healthy Dual feedback speed target.")
+            target=int.from_bytes(dual[16:20],"little",signed=True) if dual[11] else None
+            pending=(observations,tick,target)
+            last=tick
+        elif ((last_planner is None or ((tick-last_planner)&device.MASK)>=600_000)
+              and ((tick-last)&device.MASK)<210_000 and time.monotonic()-guard.last_renewal<.060):
+            # At most one optional read between DS2 packets. Leave room for A0
+            # and the next MOVE renewal, even if this reference poll must wait.
+            data=guard.read(67,2)
+            if len(data)!=2 or int.from_bytes(data,"little")>4095:
+                raise ValueError("Invalid native trajectory position at register 67.")
+            pending=(planner,tick,int.from_bytes(data,"little"))
+            last_planner=tick
+    rows=guard.move(goal,speed,label,observe=observe,settling_extension_s=.5)
+    if origin is None:
+        raise ValueError("The rotor recording has no initial shaft observation.")
+    return rows
+
+
+def _store_reference(run,leg,reference):
+    run.metrics["rotor_acquisition"]["reference"][leg]=reference
+    with (run.directory/"rotor-reference.jsonl").open("a",encoding="utf8") as stream:
+        stream.write(json.dumps(dict(label=leg,**reference))+"\n")
+
+
+def planner_rate_evidence(reference):
+    """Bound the central trajectory rate using the servo clock and one count of quantization."""
+    origin,goal=reference["origin"],reference["goal"]
+    direction=1 if goal>origin else -1
+    central=[]
+    for before,position,after in reference["planner_observations"]:
+        if min(direction*(position-origin),direction*(goal-position))<=3:
+            continue
+        if central:
+            previous=central[-1]
+            if ((before-previous[2])&device.MASK)>=2**31 or direction*(position-previous[1])<0:
+                return None
+            if position==previous[1]:
+                continue
+        if ((after-before)&device.MASK)>=2**31:
+            return None
+        central.append((before,position,after))
+    if len(central)<4:
+        return None
+    first,last=central[0],central[-1]
+    distance=direction*(last[1]-first[1])
+    ticks=(last[2]-first[0])&device.MASK
+    if distance<8 or not 0<ticks<2**31:
+        return None
+    return dict(distance_counts=distance,samples=len(central),elapsed_ms=ticks/6000,
+                minimum_counts_s=(distance-1)*device.TICK_HZ/ticks)
+
+
+@contextmanager
+def _archive_partial(run,leg,reference):
+    try:
+        yield
+    except Exception as exc:
+        if reference is not None and "origin" in reference:
+            # The inner motion context has already handled STOP and its readback.
+            reference.update(state="incomplete",error=str(exc),windows=[],turns=[])
+            _store_reference(run,leg,reference)
+        raise
+
+
+def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, recenter=False, leg_index=None):
     with run.session.lock:
         run.check()
         port = _port(run)
@@ -46,51 +150,101 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
             receipt = profiles.preview_candidate(port, run.node, run.tx)
             if receipt != dict(crc32=zlib.crc32(capture_profile), generation=run.active["generation"]):
                 raise ValueError("Rotor capture preview did not match its verified profile and generation")
-    with LoadedOutputSweep(run, run.stream) as guard:
+    reference=None
+    leg=label
+    if not recenter:
+        amplitude = -run.amplitude if reverse else run.amplitude
+        delta=(amplitude,0,-amplitude,0)[leg_index]
+        leg=f"{label}-{leg_index+1}"
+        reference=dict(goal=run.center+delta,speed=speed,observations=[])
+    with _archive_partial(run,leg,reference), BareSweep(run, run.stream) as guard:
         with run.session.lock:
             _settings(_port(run), run.node, capture_profile)
         # Motion samples DS2 before the first MOVE. Catch counter changes between
         # leases even if the new lease started after the bus had already recovered.
         if expected_errors is not None:
             guard.errors = expected_errors
+        goal=run.center if recenter else reference["goal"]
+        # The original guard already includes this clearance beyond the measured
+        # amplitude; preserve it for the next start instead of retuning holding accuracy.
+        margin=min(run.center-run.amplitude-run.lo,run.hi-run.center-run.amplitude)
+        if margin<0:
+            raise ValueError("Rotor legs exceed the armed measurement range.")
+        guard.next_start=max(run.lo,goal-margin),min(run.hi,goal+margin)
+        guard.record_rotor=not recenter
         if recenter:
             if guard.origin != run.center:
                 guard.move(run.center, speed, label, settling_extension_s=.5)
             return [], guard.errors
-        amplitude = -run.amplitude if reverse else run.amplitude
-        # Four nominal moves total under 8 s at the slowest condition. Allow a
-        # bounded recheck of the same endpoint within the servo's 12 s hard lease.
-        legs = [guard.move(run.center + delta, speed, f"{label}-{n}", settling_extension_s=.5)
-                for n, delta in enumerate((amplitude, 0, -amplitude, 0), 1)]
-        return legs, guard.errors
+        rows=_referenced_move(run,guard,reference["goal"],speed,leg,reference)
+    endpoint=getattr(guard,"endpoint",None)
+    if endpoint and "planned" in endpoint and "bracket_ticks" in endpoint:
+        before=endpoint["tick"]
+        reference["endpoint_planner"]=[before,endpoint["planned"],(before+endpoint["bracket_ticks"])&device.MASK]
+    # Release the MOVE lease before analysing samples or writing to disk.
+    method=run.metrics["rotor_acquisition"]["sample_selection"]
+    command,windows,turns=rotor_selected_windows(reference,rows,method)
+    reference.update(state="captured",command_windows=command,windows=windows,turns=turns)
+    if method==ROTOR_PLANNER_SELECTION:
+        rate=planner_rate_evidence(reference)
+        if rate:
+            reference["planner_rate"]=rate
+            if rate["minimum_counts_s"]>1.2*speed:
+                reason=(f"The servo trajectory advanced at least {rate['minimum_counts_s']:.1f} counts/s "
+                        f"with {speed} counts/s requested. Check calibration MOVE speed and the native minimum "
+                        "speed before recording a rotor map.")
+                reference.update(state="rate_mismatch",error=reason)
+                _store_reference(run,leg,reference)
+                raise ValueError(reason)
+    _store_reference(run,leg,reference)
+    return [rows], guard.errors
 
 
 def _passes(run, sweep, ceiling, prefix="rotor"):
     passes = []
+    timing_counts = run.metrics["rotor_acquisition"].setdefault("pwm_samples",{}).setdefault(prefix,{})
     description = "Temporary-gain rotor recording" if prefix == "rotor-trial" else "Rotor disturbance recording"
-    for index, speed in enumerate((24, 32, 40, 24)):
+    acquisition=run.metrics["rotor_acquisition"]
+    for index, speed in enumerate(acquisition["sweep_speeds"]):
         rows = []
         for repeat in range(2):
             step = 2 * index + repeat
             run.progress("rotor", step, 8, f"{description} {step + 1} of 8")
             label = f"{prefix}-{index + 1}" + ("-repeat" if repeat else "")
-            rows.extend(rotor_pass(sweep(speed, bool(index % 2), label), speed, ceiling))
+            legs=sweep(speed,bool(index%2),label)
+            if "reference" in acquisition:
+                refs=[acquisition["reference"][f"{label}-{n}"] for n in range(1,5)]
+                rows.extend(rotor_pass(legs,speed,ceiling,timing_counts,refs))
+            else:
+                rows.extend(rotor_pass(legs,speed,ceiling,timing_counts))
         passes.append(rows)
     return passes
 
 
 def _confirm_sensor_continuity(run, endpoint):
-    raw = device.read_registers(_port(run), run.node, 0xA1, 70)
-    sample, errors = device.decode_snapshot(raw)
-    now = sample[0]
-    if (raw[:4] != b"DS\2\0" or errors != endpoint["encoder_errors"]
-            or not 0 < ((now - endpoint["tick"]) & device.MASK) < (1 << 31)
-            or max((now - t) & device.MASK for t in (sample[1], sample[3])) >= 12_000):
-        raise ValueError("Servo time or encoder health changed before the temporary gain trial")
+    previous = endpoint["tick"]
+    # The shaft is released. A single stale register snapshot can be replaced
+    # by a fresh observation before arming, provided clock and error counters agree.
+    for _ in range(3):
+        run.check()
+        sample, errors = device.decode_snapshot(device.read_calibration_snapshot(_port(run), run.node))
+        now = sample[0]
+        if errors != endpoint["encoder_errors"]:
+            raise ValueError(f"Motor or output encoder health changed before the rotor trial: "
+                             f"{endpoint['encoder_errors']} to {errors}.")
+        if not 0 < ((now - previous) & device.MASK) < (1 << 31):
+            raise ValueError(f"Device clock did not advance before the rotor trial ({previous} to {now} ticks).")
+        previous = now
+        motor_age, output_age = ((now - t) & device.MASK for t in (sample[1], sample[3]))
+        if max(motor_age, output_age) < 12_000:
+            return
+    raise ValueError(f"Rotor trial needs both samples younger than 2 ms. Measured motor "
+                     f"{1000*motor_age/device.TICK_HZ:.2f} ms and output {1000*output_age/device.TICK_HZ:.2f} ms.")
 
 
 def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
-    attempt = dict(prefix=prefix, gains=list(capture[2:5]), capture_crc32=zlib.crc32(capture), verified_segments=0)
+    attempt = dict(prefix=prefix, gains=list(capture[2:5]),capture_flags=capture[7],rotor_percent=capture[6],
+                   capture_crc32=zlib.crc32(capture), verified_segments=0)
     record["attempts"].append(attempt)
     try:
         with run.session.lock:
@@ -104,16 +258,26 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
     record.update(capture_crc32=attempt["capture_crc32"], verified_segments=0, profile_restored=False,
                   sensor_settings_verified=False)
     try:
+        continuity = prior_failure
         if capture != old:
             with run.session.lock:
                 run.check()
                 run.tx = profiles.stage_candidate(_port(run), run.node, run.uid, run.active["generation"], capture)
-            run.arm().wait_after_staging(run.tx)
+            recovered = run.arm().wait_after_staging(run.tx)
+            if prior_failure:
+                if recovered["tx"] != run.tx or not 0 < ((recovered["tick"] - prior_failure["tick"]) & device.MASK) < (1 << 31):
+                    raise ValueError("The released encoder recovery did not follow this profile transaction.")
+                counters = {k:recovered[k] for k in ("motor_errors","output_errors")}
+                if any(((counters[k]-prior_failure["encoder_errors"][k]) & device.MASK) >= (1 << 31) for k in counters):
+                    raise ValueError("Encoder error counters restarted during staging.")
+                attempt["staging_recovery"] = dict(before=prior_failure["encoder_errors"],after=counters,
+                                                   stable_ticks=recovered["stable_ticks"],frames=recovered["frames"])
+                continuity = dict(tick=recovered["tick"], encoder_errors=counters)
 
-        previous_errors = prior_failure["encoder_errors"] if prior_failure else None
+        previous_errors = continuity["encoder_errors"] if continuity else None
         if prior_failure:
             with run.session.lock:
-                _confirm_sensor_continuity(run, prior_failure)
+                _confirm_sensor_continuity(run, continuity)
             # An incomplete first series can leave the output at either endpoint.
             # This positioning lease has its own tag and never contributes fit data.
             _, errors = _legs(run, 24, False, prefix + "-recenter", capture, expected_errors=previous_errors, recenter=True)
@@ -121,14 +285,18 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
                 raise ValueError("Encoder acquisition errors changed before the trial-gain recording")
         def sweep(speed, reverse, label):
             nonlocal previous_errors
-            with run.session.lock:
-                _released(run, old)
-            legs, errors = _legs(run, speed, reverse, label, capture, expected_errors=previous_errors)
-            with run.session.lock:
-                _released(run, old)
-            if previous_errors is not None and errors != previous_errors:
-                raise ValueError("Encoder acquisition errors changed across rotor capture leases")
-            previous_errors = errors
+            legs=[]
+            # Each slow leg has its own 12 s device deadline and profile readback.
+            for n in range(4):
+                with run.session.lock:
+                    _released(run,old)
+                part,errors=_legs(run,speed,reverse,label,capture,expected_errors=previous_errors,leg_index=n)
+                with run.session.lock:
+                    _released(run,old)
+                if previous_errors is not None and errors!=previous_errors:
+                    raise ValueError("Encoder acquisition errors changed across rotor capture leases")
+                previous_errors=errors
+                legs.extend(part)
             attempt["verified_segments"] += 1
             record["verified_segments"] = attempt["verified_segments"]
             return legs
@@ -151,13 +319,31 @@ def _attempt(run, old, capture, record, prefix, conf, prior_failure=None):
             if any(saved[key] != run.active[key] for key in ("uid", "generation", "payload_hex")):
                 raise ValueError("The committed rotor profile changed during isolated capture")
         record["profile_restored"] = attempt["profile_restored"] = True
+        attempt.update(restored_flags=old[7],restored_gains=list(old[2:5]),restored_rotor_percent=old[6])
         if not run.stop.is_set():
             if run.sensor_conf() != conf:
                 raise ValueError("AS5600 configuration changed during rotor acquisition")
             record["sensor_settings_verified"] = attempt["sensor_settings_verified"] = True
 
 
-def acquire(run, old):
+def acquire(run,old):
+    # Keep later comparisons and their default 12-count returns at the original geometry.
+    if (getattr(run,"guide",None) and run.fixture=="bare" and run.args.get("ready") is True
+            and "radius_counts" not in run.args and run.active.get("loaded_output_sweep") and old[1] and old[7]&1):
+        previous=run.lo,run.hi,run.amplitude
+        low,high=run.native_limits
+        amplitude=min(48,run.center-low-6,high-run.center-6)
+        try:
+            if amplitude>run.amplitude:
+                run.amplitude=amplitude
+                run.lo,run.hi=run.center-amplitude-6,run.center+amplitude+6
+            return _acquire(run,old)
+        finally:
+            run.lo,run.hi,run.amplitude=previous
+    return _acquire(run,old)
+
+
+def _acquire(run, old):
     if (run.fixture != "bare" or old.hex() != run.active["payload_hex"] or run.tx is not None
             or run.uid != run.active["uid"]):
         raise ValueError("Rotor acquisition requires the unloaded shaft and its current saved profile")
@@ -168,16 +354,28 @@ def acquire(run, old):
         method="motor_position_with_outer_bias_paused" if isolated else "ordinary_position_sweep",
         outer_bias_suspended=isolated, capture_map_percent=0 if isolated else incumbent_strength,
         incumbent_map_percent=incumbent_strength, incumbent_crc32=zlib.crc32(old),
-        incumbent_generation=run.active["generation"], verified_segments=0,
+        incumbent_generation=run.active["generation"], incumbent_flags=old[7],incumbent_gains=list(old[2:5]), verified_segments=0,
         effort_source="DS2 CH2CV minus CH0CV, signed native PWM", analysis_pwm_ceiling=ceiling,
+        sweep_speeds=list(REFERENCE_SPEEDS if isolated else SWEEP_SPEEDS),
     )
     if not isolated:
         record["reason"] = ("The firmware does not advertise the isolated lease (including 0.3.0)."
                             if not run.active.get("loaded_output_sweep")
                             else "The saved profile does not enable the motor-position controller.")
+        if incumbent_strength or old[7]:
+            raise ValueError("This profile needs a motor-position sweep lease to isolate the rotor map and controller corrections.")
         return _passes(run, run.sweep, ceiling)
     capture = bytearray(old)
     capture[6] = 0
+    capture[7] = 1  # Motor position only. Also isolates the initial output anchor from its angle map.
+    ident=run.metrics.get("rotor_firmware_identity",{})
+    use_planner=(ident.get("build_id") in ROTOR_PLANNER_BUILDS and ident.get("uid")==run.uid
+                 and ident.get("id")==run.node and ident.get("run_id")==getattr(run,"id",None)
+                 and [ident.get(k) for k in ("board","motor","output","timed","clock")]==[1,1,2,2,6_000_000])
+    record.update(sample_selection=ROTOR_PLANNER_SELECTION if use_planner else ROTOR_SPEED_SELECTION,
+                  reference_build=ident.get("build_id"),reference={},capture_flags=1,
+                  amplitude_counts=run.amplitude,
+                  lease_opcode=6,velocity_feedforward_enabled=False,output_map_enabled=False,drive_model_enabled=False)
     conf = run.sensor_conf()
     record.update(as5600_conf=conf, attempts=[])
     try:
@@ -191,7 +389,8 @@ def acquire(run, old):
         from rotor_trial_gains import select
         evidence = select(run, old)
         if evidence is None:
-            record["gain_trial"] = dict(state="unavailable", reason="No matching controller comparison qualified")
+            record["gain_trial"] = dict(state="unavailable", reason=run.metrics.get("rotor_trial_evidence_rejection")
+                                      or "No matching controller comparison qualified")
             raise
         gains = evidence["gains"]
         if (len(gains) != 3 or any(type(g) is not int for g in gains)
@@ -203,6 +402,8 @@ def acquire(run, old):
         # Run a fresh set of eight. Any second miss or cleanup failure propagates.
         passes = _attempt(run, old, capture, record, "rotor-trial", conf, endpoint)
     record["fit_recording_prefix"] = record["attempts"][-1]["prefix"]
+    from rotor_turns import finish
+    finish(run)
     return passes
 
 

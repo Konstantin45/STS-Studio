@@ -3,9 +3,11 @@ import csv
 import secrets
 import struct
 import time
+from time import perf_counter_ns
 import zlib
 
 import device
+import measurement_profile
 import profile_transactions as profiles
 
 
@@ -17,8 +19,12 @@ class PulseExpired(ValueError):
     """The selected servo released an accepted PWM pulse at its own deadline."""
 
 
+class InsufficientPulseRoom(ValueError):
+    """The actual ARM origin leaves too little travel before any PWM was sent."""
+
+
 class PositionLeaseExpired(ValueError):
-    """A confirmed deadline stop during a position keepalive."""
+    """The device's own position lease expired; another run must use a fresh ARM."""
 
 
 class EndpointNotSettled(ValueError):
@@ -28,6 +34,8 @@ class EndpointNotSettled(ValueError):
 
 
 class Motion:
+    position_status_size = 32
+
     def __init__(self, run, stream):
         self.run = run
         self.session = run.session
@@ -39,6 +47,62 @@ class Motion:
         self.writer = csv.writer(stream)
         self.errors = None
         self.last_renewal = 0
+        self.snapshot_host_times = None
+        self.last_snapshot = None
+        self.segment = None
+        self.arm_deadline = None
+        self.check_stop_owner = False
+        self.last_guard_ack = None
+        self.guard_io = None
+        self.last_guard_io = None
+        self.release_receipt = None
+        self.pulse_timings = []
+
+    def _guard_event(self,status,operation,*,packet=None,request_ns=None):
+        """Preserve the reply as received, before STOP changes the last command result."""
+        event=dict(operation=operation,segment=self.segment,expected_token=self.token,
+                   expected_sequence=self.seq,status_hex=bytes(status).hex(),host_ns=perf_counter_ns())
+        if request_ns is not None:
+            event["host_request_start_ns"]=request_ns
+        if packet is not None:
+            event["command_hex"]=bytes(packet).hex()
+            if self.guard_io is not None:
+                event.update(self.guard_io)
+        if self.last_guard_ack is not None:
+            previous,issued,received=self.last_guard_ack
+            event.update(previous_A5_hex=previous.hex(),previous_request_ns=issued,previous_reply_ns=received)
+            if self.last_guard_io:
+                event["previous_io"]=self.last_guard_io.copy()
+        if len(status)==32 and status[:3]==b"SM\1":
+            result,token,seq,state,reason,now,deadline,origin,raw,stop,low,high=struct.unpack_from("<BIHBBIIHHIHH",status,3)
+            reasons=("none","explicit release","deadline expired","stale sensor","travel limit",
+                     "alarm or controller fault","mode or torque changed","pulse duration limit")
+            name=reasons[reason] if reason<len(reasons) else "unknown"
+            event.update(result=result,token=token,sequence=seq,state=state,reason=reason,reason_name=name,
+                         device_tick=now,deadline_tick=deadline,stop_tick=stop,origin=origin,raw_origin=raw,low=low,high=high)
+            if self.arm_deadline is not None and token==self.token and state==4 and reason==2:
+                # The ARMED reply carries its first 250 ms deadline. The 12 s
+                # whole-lease limit runs from the same ARM tick.
+                hard=(self.arm_deadline+12*device.TICK_HZ-device.TICK_HZ//4)&device.MASK
+                event["hard_deadline_tick"]=hard
+                soft_first=0<((hard-deadline)&device.MASK)<(1<<31)
+                limit_tick=deadline if soft_first else hard
+                if ((stop-limit_tick)&device.MASK)<1<<31 and ((now-stop)&device.MASK)<1<<31:
+                    event["deadline_kind"]="command" if soft_first else "12 s lease"
+                else:
+                    event["deadline_kind"]="inconsistent timestamps"
+            summary=(f"result {result}, state {state}, reason {reason} ({name}), sequence {seq}/{self.seq}, "
+                     f"token {'matched' if token==self.token else 'differs'}, device tick {now}, stop tick {stop}")
+            if token!=self.token:
+                self.check_stop_owner=True
+        else:
+            summary="invalid A5 reply"
+            self.check_stop_owner=True
+        if self.last_snapshot is not None:
+            event["last_sample"]=self.last_snapshot.copy()
+        if hasattr(self.run,"metrics"):
+            self.run.metrics.setdefault("motion_guard_events",[]).append(event)
+        return summary,event
 
     def check(self):
         if getattr(self.run,"guide",None):
@@ -50,6 +114,11 @@ class Motion:
     def read(self, address, length):
         with self.session.lock:
             self.check()
+            if address == 0xA1 and length == 70:
+                sent = perf_counter_ns()
+                raw = device.read_calibration_snapshot(self.port, self.node)
+                self.snapshot_host_times = (sent, perf_counter_ns())
+                return raw
             return device.read_registers(self.port,self.node,address,length)
 
     def wait_after_staging(self, tx):
@@ -58,23 +127,42 @@ class Motion:
         first=None
         previous=None
         frames=0
+        status_polls=0
         diagnostic="waiting for encoder data"
+        def check_bank(address,data):
+            if address==0 and (data[40] or data[55]!=1 or data[33] or data[18]!=12 or data[65]&~2):
+                raise ValueError(f"Changed servo state after staging: torque {data[40]}, lock {data[55]}, "
+                                 f"mode {data[33]}, config {data[18]}, alarm {data[65]}")
+            if address==0xa0 and (data[:3]!=b"DF\1" or data[9]):
+                raise ValueError(f"Invalid Dual feedback status or latched fault after staging (fault {data[9]})")
         while time.monotonic()<deadline:
             self.check()
             try:
                 regs=self.read(0,66)
+                check_bank(0,regs)
                 dual=self.read(0xa0,32)
+                check_bank(0xa0,dual)
                 raw=self.read(0xa1,70)
+            except device.STSReadError as exc:
+                # Only a sized data reply can carry the selected GD32's native
+                # sensor status here. An empty write ACK or a request echo cannot.
+                if (not exc.data_reply or exc.node!=self.node or exc.status!=0x02 or
+                        (exc.address,exc.length) not in ((0,66),(0xa0,32),(0xa1,70))):
+                    raise
+                alarm_data=exc.frame[5:-1]
+                check_bank(exc.address,alarm_data)
+                if exc.address==0xa1:
+                    device.decode_snapshot(alarm_data)
+                status_polls+=1
+                diagnostic=f"Output encoder I2C status 0x02 on {status_polls} post-flash reads; last {exc}"
+                first=previous=None
+                self.run.stop.wait(.015)
+                continue
             except TimeoutError as exc:
                 diagnostic=str(exc)
                 first=previous=None
                 self.run.stop.wait(.015)
                 continue
-            if regs[40] or regs[55]!=1 or regs[33]!=0 or regs[18]!=12 or regs[65]&~2:
-                raise ValueError(f"Changed servo state after staging: torque {regs[40]}, lock {regs[55]}, "
-                                 f"mode {regs[33]}, config {regs[18]}, alarm {regs[65]}")
-            if dual[:3]!=b"DF\1" or dual[9]:
-                raise ValueError(f"Invalid Dual feedback status or latched fault after staging (fault {dual[9]})")
             row,errors=device.decode_snapshot(raw)
             now,mt,_,ot,_=row
             mc,oc=struct.unpack_from("<I",raw,12)[0],struct.unpack_from("<I",raw,28)[0]
@@ -106,29 +194,67 @@ class Motion:
                     self.check()
                     if time.monotonic()>=deadline:
                         break
-                    self.run.metrics["post_flash_encoders"]=dict(motor_errors=counters[0],output_errors=counters[1],
-                        warm=dual[10],frames=frames,stable_ticks=(now-first)&device.MASK,motor_age=ages[0],output_age=ages[1])
+                    recovery=dict(tx=tx,tick=now,motor_errors=counters[0],output_errors=counters[1],
+                        warm=dual[10],frames=frames,stable_ticks=(now-first)&device.MASK,motor_age=ages[0],
+                        output_age=ages[1],output_i2c_status_replies=status_polls)
+                    self.run.metrics["post_flash_encoders"]=recovery
                     self.run.ready_profile_tx=tx
-                    return
+                    return recovery
             elif any(((v-u)&device.MASK)>=0x80000000 for u,v in zip(previous[0],frame)):
                 raise ValueError(f"Servo acquisition clock or sequence restarted after staging: {diagnostic}")
             self.run.stop.wait(.015)
         self.check()
         raise ValueError(f"Encoders did not recover after profile staging within two seconds: {diagnostic}")
 
+    def _exchange_guard(self, packet):
+        # The caller holds the session lock. Serial writes are ordered. Readback
+        # verifies the command on the servo; Win32 Serial.flush() can sleep 50 ms.
+        timing=self.guard_io=dict(host_write_start_ns=perf_counter_ns(),host_write_end_ns=None,
+                                  host_read_start_ns=None,host_read_end_ns=None)
+        status=b""
+        error=""
+        try:
+            try:
+                device.send_write(self.port,self.node,0xa5,packet,guard_readback=True)
+            finally:
+                timing["host_write_end_ns"]=perf_counter_ns()
+            timing["host_read_start_ns"]=perf_counter_ns()
+            try:
+                status=device.read_registers(self.port,self.node,0xa5,32)
+            finally:
+                timing["host_read_end_ns"]=perf_counter_ns()
+            return status
+        except (ValueError,OSError) as exc:
+            error=str(exc)
+            _,event=self._guard_event(b"","A5 I/O",packet=packet,request_ns=timing["host_write_start_ns"])
+            event["error"]=error
+            if isinstance(exc,device.STSReadError):
+                event["wire_reply_hex"]=exc.frame.hex()
+            raise
+        finally:
+            if len(packet)==11 and packet[0]==3:
+                _,token,seq,duty,lease=struct.unpack("<BIHhH",packet)
+                self.pulse_timings.append(dict(segment=self.segment,token=token,sequence=seq,requested_pwm=duty,
+                                              lease_ms=lease,**timing,status_hex=status.hex(),error=error))
+
     def _command(self, packet, expected_state):
         with self.session.lock:
             self.check()
-            device.send_write(self.port,self.node,0xa5,packet)
-            status = device.read_registers(self.port,self.node,0xa5,32)
+            issued=time.monotonic()
+            status=self._exchange_guard(packet)
+            request_ns=self.guard_io["host_write_start_ns"]
+        if len(status)!=32:
+            detail,_=self._guard_event(status,"command",packet=packet,request_ns=request_ns)
+            raise ValueError(f"Servo rejected calibration command: {detail}")
         magic, result, token, seq, state, reason = struct.unpack_from("<3sBIHBB",status)
-        if (magic == b"SM\x01" and token == self.token and state == 4 and reason == 2 and seq > 0
-                and ((result == 4 and seq == self.seq - 1) or (result == 0 and seq == self.seq))):
-            if expected_state == 3:
-                raise PulseExpired("The servo released the motor at the PWM pulse deadline.")
-            if expected_state == 2 and packet[:1] == b"\x04":
-                raise PositionLeaseExpired("The servo released the motor before the next position keepalive.")
-        if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state:
+        if magic != b"SM\x01" or token != self.token or seq != self.seq or result or state != expected_state or reason:
+            detail,event=self._guard_event(status,f"command {packet[0] if packet else '?'}",packet=packet,request_ns=request_ns)
+            if (magic == b"SM\x01" and token == self.token and state == 4 and reason == 2 and seq > 0
+                    and ((result == 4 and seq == self.seq - 1) or (result == 0 and seq == self.seq))):
+                if expected_state == 3 and event.get("deadline_kind")=="command":
+                    raise PulseExpired(f"The servo released the motor at the PWM pulse deadline ({detail}).")
+                if expected_state == 2 and packet[:1] == b"\x04" and event.get("deadline_kind")=="command":
+                    raise PositionLeaseExpired(f"The position keepalive expired ({detail}).")
             if magic==b"SM\x01" and expected_state==1 and result==6:
                 dual = self.read(0xA0, 40)
                 if dual[:3] == b"DF\x01" and dual[9]:
@@ -139,12 +265,21 @@ class Motion:
                     )
                 raise ValueError(f"Servo rejected ARM as UNHEALTHY (6), state {state}, previous stop reason {reason}. "
                                  "Inspect fresh encoder samples, alarms and pending native motion.")
-            raise ValueError(f"Servo rejected calibration command (result {result}, state {state}, reason {reason})")
-        self.last_renewal=time.monotonic()
+            raise ValueError(f"Servo rejected calibration command ({detail})")
+        if expected_state==1:
+            self.arm_deadline=int.from_bytes(status[16:20],"little")
+        self.last_guard_ack=(bytes(status),request_ns,self.guard_io["host_read_end_ns"])
+        self.last_guard_io=self.guard_io
+        # The lease starts on the servo before its acknowledgement reaches the PC.
+        self.last_renewal=issued
         return status
 
     def __enter__(self):
         self.check()
+        self.release_receipt=None
+        setup=getattr(self.run,"measurement_setup",None)
+        if setup:
+            measurement_profile.prepare(self,setup)
         tx=getattr(self.run,"tx",None)
         if tx is not None and tx!=getattr(self.run,"ready_profile_tx",None):
             self.wait_after_staging(tx)
@@ -159,6 +294,8 @@ class Motion:
             self.origin,self.raw_origin=struct.unpack_from("<HH",status,20)
             if not self.run.lo<=self.origin<=self.run.hi:
                 raise ValueError("Servo reported an origin outside the selected range")
+            if setup:
+                measurement_profile.verify(self,setup)
             return self
         except BaseException:
             # A rejected ARM can belong to another caller. STOP is a device-wide
@@ -177,14 +314,32 @@ class Motion:
         with self.session.lock:
             if self.port is not self.session.serial:
                 raise OSError("Connection lost. The device lease must expire before another run")
-            device.send_write(self.port,self.node,0xa5,struct.pack("<BI",5,self.token))
-            status=device.read_registers(self.port,self.node,0xa5,32)
+            if self.check_stop_owner:
+                status=device.read_registers(self.port,self.node,0xa5,32)
+                if len(status)!=32 or status[:3]!=b"SM\1":
+                    raise OSError("Could not verify the owner before releasing the calibration lease")
+                if int.from_bytes(status[4:8],"little")!=self.token:
+                    self.armed=False
+                    return  # STOP is device-wide, regardless of the token it carries.
+            status=self._exchange_guard(struct.pack("<BI",5,self.token))
             if status[:4]!=b"SM\1\0" or status[10] not in (0,4) or device.read_registers(self.port,self.node,40,1)!=b"\0":
                 raise OSError("Torque release was not confirmed")
+            self.release_receipt=status
         self.armed=False
 
     def __exit__(self, *exc):
-        self.release()
+        try:
+            self.release()
+        finally:
+            if self.pulse_timings and getattr(self.run,"directory",None):
+                path=self.run.directory/"a5-pulse-timing.csv"
+                # A physical lease has ended. Keep disk writes out of the sampling window.
+                with path.open("a",encoding="utf8",newline="") as stream:
+                    writer=csv.DictWriter(stream,fieldnames=self.pulse_timings[0])
+                    if not stream.tell():
+                        writer.writeheader()
+                    writer.writerows(self.pulse_timings)
+                self.pulse_timings.clear()
 
     def sample(self, label, goal, duty):
         raw=self.read(0xa1,70)
@@ -205,6 +360,16 @@ class Motion:
         rec=dict(tick=tick,motor_tick=mt,rotor=rotor,output_tick=ot,output_raw=angle,
                  motor_raw=int.from_bytes(raw[48:50],"little"),pwm_tick=edge,pwm_seq=pwm_seq,
                  applied_pwm=pwm,native=native)
+        # Diagnostic host times bracket this entire addressed read, including any retry.
+        # Motor, output and effort observations retain their own firmware timestamps.
+        host_times = self.snapshot_host_times or ("", "")
+        self.last_snapshot=dict(tick=tick,motor_tick=mt,output_tick=ot,native=native,pwm=pwm,
+                                host_read_start_ns=host_times[0],host_read_end_ns=host_times[1])
+        self.snapshot_host_times = None
+        motor_sample, = struct.unpack_from("<I",raw,12)
+        output_sample, = struct.unpack_from("<I",raw,28)
+        rec.update(host_read_start_ns=host_times[0],host_read_end_ns=host_times[1],
+                   motor_sample_count=motor_sample,output_sample_count=output_sample)
         self.writer.writerow([label,goal,duty,*rec.values()])
         with self.session.lock:
             self.session.trace.append(row, output_zero=(self.raw_origin-self.origin) % 4096)
@@ -212,9 +377,17 @@ class Motion:
             self.run.plot_sample(label,row,native,goal,pwm)
         return rec
 
-    def move(self, goal, speed, label, observe=None, *, settling_extension_s=0):
+    def move(self, goal, speed, label, observe=None, *, settling_extension_s=0, output_comparison_distance=None,
+             launch_interval=None):
+        self.segment=label
         if not 0 <= settling_extension_s <= 2:
             raise ValueError("Settling extension exceeds the supported range")
+        self.output_comparison = output_comparison_distance is not None
+        if launch_interval is not None and (label!="recenter" or self.output_comparison or settling_extension_s
+                or not self.run.lo<=launch_interval[0]<=goal<=launch_interval[1]<=self.run.hi):
+            raise ValueError("The PWM launch interval applies only to preparation within the armed travel.")
+        if self.output_comparison and (not 1 <= output_comparison_distance <= 12 or speed != 32 or settling_extension_s):
+            raise ValueError("Output comparisons require matched short moves at 32 counts/s")
         if not self.run.lo<=goal<=self.run.hi:
             raise ValueError("Target outside approved calibration travel")
         initial_row=self.sample(label,goal,0)
@@ -225,6 +398,14 @@ class Motion:
         self._command(struct.pack("<BIHhH",2,self.token,self.seq,goal-self.origin,speed),2)
         check_at=time.monotonic()+abs(goal-initial)/speed+1.0
         deadline=check_at+settling_extension_s
+        if self.output_comparison:
+            # The output bias has a one-second time scale. Observe two seconds
+            # beyond nominal travel on both profiles, including an early arrival.
+            compare_ticks=round((output_comparison_distance/speed+2)*device.TICK_HZ)
+            # A dedicated repeatability test can observe the existing command
+            # for two further 150 ms rest windows. ABBA uses equal fixed times.
+            settle_ticks=1_800_000 if getattr(self,"allow_feedback_settling",False) is True else 0
+            deadline=time.monotonic()+(compare_ticks+settle_ticks)/device.TICK_HZ+.25
         rows=[]
         endpoint_verified=False
         while time.monotonic()<deadline:
@@ -232,18 +413,56 @@ class Motion:
                 self.seq+=1
                 self._command(struct.pack("<BIH",4,self.token,self.seq),2)
             row=self.sample(label,goal,0)
+            if self.output_comparison and rows and ((row["output_tick"]-rows[-1]["output_tick"]) & device.MASK)>=1<<31:
+                raise ValueError("Output acquisition time reversed during a matched return")
             rows.append(row)
             if observe is not None:
                 observe(row)
+            if self.output_comparison and ((row["output_tick"]-rows[0]["output_tick"])&device.MASK)>=compare_ticks:
+                if settle_ticks and ((row["output_tick"]-rows[0]["output_tick"])&device.MASK)<compare_ticks+settle_ticks:
+                    if not self.settled(rows,goal):
+                        continue
+                    endpoint_verified=True
+                break
             if settling_extension_s and time.monotonic()>=check_at:
                 if self.settled(rows,goal):
                     endpoint_verified=True
                     break
                 check_at=time.monotonic()+.1
-        status=self.read(0xa5,32)
-        if status[10]!=2 or status[11] or not rows:
-            raise ValueError("Servo stopped before the end of the move")
-        if not endpoint_verified and not self.settled(rows,goal):
+        request_ns=perf_counter_ns()
+        status=self.read(0xa5,self.position_status_size)
+        if (len(status)!=self.position_status_size or status[:4]!=b"SM\1\0" or status[10:12]!=b"\2\0"
+                or int.from_bytes(status[4:8],"little")!=self.token or int.from_bytes(status[8:10],"little")!=self.seq):
+            detail,event=self._guard_event(status[:32],"position end",request_ns=request_ns)
+            if (event.get("token")==self.token and event["sequence"]==self.seq and event["result"]==0
+                    and event["state"]==4 and event["reason"]==2 and event.get("deadline_kind")=="command"):
+                raise PositionLeaseExpired(f"The servo released its position lease during {label} ({detail}).")
+            raise ValueError(f"Servo stopped before the end of {label} ({detail}).")
+        if self.position_status_size==33 and status[32]!=1:
+            raise ValueError(f"The motor-position sweep lease was inactive at the end of {label}.")
+        if not rows:
+            self._guard_event(status,"position end without observations",request_ns=request_ns)
+            raise ValueError(f"No shaft observations during {label}.")
+        if self.output_comparison and ((rows[-1]["output_tick"]-rows[0]["output_tick"])&device.MASK)<compare_ticks:
+            raise ValueError("Output acquisition did not cover the fixed matched-return duration")
+        if launch_interval is not None:
+            # This MOVE prepares a separate torque-off lease for direct PWM.
+            # The precision of a return to a commanded goal is assessed elsewhere.
+            end=rows[-1]["output_tick"]
+            tail=[r for r in rows if ((end-r["output_tick"])&device.MASK)<=1_200_000]
+            native=[r["native"] for r in tail]
+            span=(end-tail[0]["output_tick"])&device.MASK
+            if (len({r["output_tick"] for r in tail})<3 or span<900_000
+                    or not launch_interval[0]<=min(native)<=max(native)<=launch_interval[1]):
+                self.run.metrics["last_failed_pwm_preparation"]=dict(
+                    goal=goal,launch_interval_counts=list(launch_interval),observed_counts=[min(native),max(native)],
+                    window_ms=span/6000,output_samples=len({r["output_tick"] for r in tail}))
+                raise EndpointNotSettled(f"PWM preparation needs released-start room in {launch_interval[0]}–"
+                                         f"{launch_interval[1]} counts. Positioning observed {min(native)}–"
+                                         f"{max(native)} over {span/6000:.1f} ms.")
+        elif not endpoint_verified and not self.settled(rows,goal):
+            if getattr(self,"endpoint",None) is not None:
+                self.run.metrics["last_failed_endpoint"]=dict(self.endpoint,segment=label)
             raise EndpointNotSettled(getattr(self, "settle_failure", "Output failed to settle within two counts"),
                                      getattr(self, "endpoint", None))
         return rows
@@ -252,28 +471,103 @@ class Motion:
         # Require a full settled window, including distinct device acquisitions.
         end=rows[-1]["output_tick"]
         settled=[s for s in rows if ((end-s["output_tick"])&0xffffffff)<=1_200_000]
-        payload = getattr(self.run,"expected_profile",None)
+        setup=getattr(self.run,"measurement_setup",None)
+        payload = setup["payload"] if setup else getattr(self.run,"expected_profile",None)
         if payload is None and getattr(self.run,"active",None):
             payload = bytes.fromhex(self.run.active["payload_hex"])
-        if payload and payload[0] == 3 and payload[1] and payload[7] & 4:
+        corrected=bool(payload and payload[0] == 3 and payload[1] and payload[7] & 4)
+        persistent_zero=corrected or getattr(self,"output_comparison",False)
+        if persistent_zero:
             from calibration_models import corrected_native
             positions = [corrected_native(payload,s,self.run.output_zero) for s in settled]
         else:
             positions = [s["native"] for s in settled]
-        return (len({s["output_tick"] for s in settled})>=3 and
-                ((end-settled[0]["output_tick"])&0xffffffff)>=900_000 and
-                all(abs(position-goal)<=2 for position in positions))
+        unique=len({s["output_tick"] for s in settled})
+        span=(end-settled[0]["output_tick"])&device.MASK
+        errors=[position-goal for position in positions]
+        outside=[i for i,error in enumerate(errors) if abs(error)>2]
+        if unique>=3 and span>=900_000 and not outside:
+            return True
+        frame="calibrated output" if corrected else "native output"
+        self.endpoint=dict(goal=goal,frame=frame,output_zero=self.run.output_zero if persistent_zero else None,
+                           limit_counts=2,window_ms=span/6000,samples=len(settled),unique_samples=unique,
+                           outside_samples=len(outside),min_error_counts=min(errors),max_error_counts=max(errors),
+                           final_error_counts=errors[-1])
+        if outside:
+            self.endpoint["last_outside_ms_ago"]=((end-settled[outside[-1]]["output_tick"])&device.MASK)/6000
+        self.settle_failure=(f"Output failed to settle within two counts of target {goal}. "
+                             f"{frame.capitalize()} error {min(errors):+g} to {max(errors):+g} counts "
+                             f"(final {errors[-1]:+g}). {len(outside)}/{len(settled)} samples outside ±2 counts, "
+                             f"{unique} distinct acquisitions over {span/6000:.1f} ms.")
+        return False
 
-    def excitation(self, level, signs, label, *, dwell_ms=28):
+    def confirm_drive_start(self,label):
+        from drive_range import UnsettledStart,delta,start_evidence,start_noise_limit
+        # The guarded PULSE itself checks token and sequence on the servo. Read A5
+        # and torque before DS2 so extra serial transactions cannot split the
+        # stationary motor segment from its first physical PWM edge.
+        before_status=time.monotonic()
+        status=self.read(0xa5,32)
+        if len(status)!=32 or status[:3]!=b'SM\1' or int.from_bytes(status[4:8],'little')!=self.token:
+            self.check_stop_owner=True
+        if (len(status)!=32 or status[:4]!=b'SM\1\0' or status[10:12]!=b'\1\0' or
+                struct.unpack_from('<IH',status,4)!=(self.token,0) or self.read(40,1)!=b'\0'):
+            raise ValueError('Direct drive requires the same unused ARM lease with torque released.')
+        tick,deadline=struct.unpack_from('<II',status,12)
+        host_deadline=before_status+delta(deadline,tick)/device.TICK_HZ
+        end=min(time.monotonic()+.14,host_deadline-.045)
+        rows=[]
+        checks=self.run.metrics.setdefault('motor_start_conditions',{})
+        try:
+            while time.monotonic()<end:
+                row=self.sample(label,'',0)
+                rows.append(row)
+                if row['applied_pwm']:
+                    raise ValueError('The motor received PWM during the released initial measurement.')
+                if delta(row['motor_tick'],rows[0]['motor_tick'])>=360_000:
+                    break
+            evidence=start_evidence(rows,start_noise_limit(self.run.metrics))
+            margin=min(host_deadline-time.monotonic(),delta(deadline,rows[-1]['tick'])/device.TICK_HZ)
+            if margin<.032:
+                raise UnsettledStart('Too little time remains on the released ARM lease to start identification.')
+        except UnsettledStart as exc:
+            checks[label]=dict(qualified=False,reason=str(exc),rows=len(rows))
+            raise
+        checks[label]=dict(evidence,qualified=True,remaining_lease_ms=1000*margin)
+        return rows
+
+    def excitation(self, level, signs, label, *, dwell_ms=28, launch_interval=None):
+        from drive_range import UnsettledStart,released_launch,start_edge_delay
+        self.segment=label
         if dwell_ms not in (28,84) or (dwell_ms==84 and (len(signs)>12 or level>60 or
                 any(a==b for a,b in zip(signs,signs[1:])))):
             raise ValueError("Extended motor identification requires low PWM and a bounded pulse block")
-        if dwell_ms==84 and level>41:
-            from drive_range import extended_safe
+        required=None
+        if launch_interval is not None or (dwell_ms==84 and level>41):
+            from drive_range import longest_plateau,required_plateau_room
             report=self.run.metrics.get("drive_range")
-            if not isinstance(report,dict) or not extended_safe(report,level,min(self.origin-self.run.lo,self.run.hi-self.origin)):
-                raise ValueError("Longer identification pulses require proven motion and available travel.")
-        rows=[]
+            required=required_plateau_room(report,longest_plateau(signs,dwell_ms))
+            if required is None or level not in report["levels"]:
+                raise ValueError("Identification pulses require a qualified PWM level and measured travel.")
+            room=min(self.origin-self.run.lo,self.run.hi-self.origin)
+            if room<required:
+                raise InsufficientPulseRoom(
+                    f"ARM origin {self.origin} leaves {room} counts of travel in "
+                    f"[{self.run.lo}, {self.run.hi}]. PWM {level} requires {required:.2f} counts.")
+        rows=self.confirm_drive_start(label)
+        idle=rows[-1]
+        evidence=self.run.metrics['motor_start_conditions'][label]
+        if launch_interval is not None:
+            try:
+                evidence.update(released_launch(rows,travel=(self.run.lo,self.run.hi),reserve=required),
+                                arm_native_counts=self.origin)
+            except UnsettledStart as exc:
+                positions=[r["native"] for r in rows]
+                evidence.update(qualified=False,reason=str(exc),arm_native_counts=self.origin,
+                                released_output_counts=[min(positions),max(positions)],launch_interval_counts=list(launch_interval),
+                                minimum_travel_remaining_counts=min(min(positions)-self.run.lo,self.run.hi-max(positions)),
+                                required_travel_counts=required)
+                raise
         for sign in signs:
             duty=sign*level
             # Renew the same signed effort. Only a physical PWM change advances the
@@ -287,9 +581,21 @@ class Motion:
                 # A delayed acknowledgement consumes the pulse budget too.
                 until=min(sent+.028, time.monotonic()+remaining-.030)
                 while time.monotonic()<until:
-                    rows.append(self.sample(label,"",duty))
+                    row=self.sample(label,"",duty)
+                    if idle is not None:
+                        try:
+                            evidence['first_edge_delay_ms']=start_edge_delay(idle,row)
+                        except UnsettledStart as exc:
+                            evidence.update(qualified=False,reason=str(exc))
+                            raise
+                        idle=None
+                    rows.append(row)
+        if idle is not None:
+            evidence.update(qualified=False,reason='No driven sample followed the stationary motor window.')
+            raise UnsettledStart(evidence['reason'])
         return rows
 
 
 CSV_FIELDS=("stage","goal","requested_pwm","tick","motor_tick","rotor","output_tick","output_raw","motor_raw",
-            "pwm_tick","pwm_seq","applied_pwm","native")
+            "pwm_tick","pwm_seq","applied_pwm","native","host_read_start_ns","host_read_end_ns",
+            "motor_sample_count","output_sample_count")

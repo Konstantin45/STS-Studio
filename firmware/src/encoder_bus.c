@@ -258,13 +258,19 @@ int encoder_bus_tick(void)
         {
             uint16_t angle=(uint16_t)((high<<6) | (low>>2));
             int delta=(int)((angle-previous_motor+8192u)&16383u)-8192;
+            /* UART IDLE can read DS1/DS2 while this foreground task runs.
+             * Publish the phase, unwrapped position, count and completion tick together. */
+            uint32_t mask;
+            __asm volatile ("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
+            now=clock_now();
+            uint32_t interval=now-motor.latest;
+            uint32_t prior=motor.count;
             previous_motor=angle;
-            if (motor.count) {
-                total_motor+=(uint32_t)delta;
-                dual_motor_sample(now,delta,now-motor.latest);
-            } else total_motor=angle;
-            kinematics_sample(0,now,angle);
+            total_motor=prior ? total_motor+(uint32_t)delta : angle;
             successful(&motor,now);
+            __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+            if (prior) dual_motor_sample(now,delta,interval);
+            kinematics_sample(0,now,angle);
         }
         phase = IDLE;
         return 0;

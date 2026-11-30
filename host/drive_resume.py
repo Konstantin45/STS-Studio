@@ -112,9 +112,30 @@ def load(root,key,node,uid,profile,now=None):
     if receipt and receipt.get("version")!=1:
         raise ValueError("Unknown motor capture receipt.")
     center=experiment["center"]
-    room=min(center-experiment["low"],experiment["high"]-center)-2
-    longs=({v for v in levels if drive_range.extended_safe(measured,v,room)}
-           if receipt is None else set(receipt["long_levels"]))
+    low,high=experiment["low"],experiment["high"]
+    radius=center-low
+    if high-center!=radius or not 12<=radius<=100 or not 0<=low<high<=4095:
+        raise ValueError("Invalid original calibration window in motor recording.")
+    window=measured.get("capture_window")
+    if window is not None:
+        if not isinstance(window,dict):
+            raise ValueError("Invalid PWM capture window in motor recording.")
+        limit=window.get("available_radius_counts")
+        requested=window.get("requested_mode")
+        if (type(limit) is not int or not radius<=limit<=min(100,center,4095-center)
+                or requested not in ("standard","extended")):
+            raise ValueError("Invalid PWM capture limits in motor recording.")
+        expected_window=drive_range.capture_window(measured,center,radius,limit,requested)
+        if any(window.get(k)!=v for k,v in expected_window.items()):
+            raise ValueError("Recorded PWM capture limits disagree with the measured travel requirement.")
+        low,high=expected_window["low"],expected_window["high"]
+        longs=set(levels) if expected_window["mode"]=="extended" else set()
+        if receipt and set(receipt["long_levels"])!=longs:
+            raise ValueError("PWM capture limits disagree with the recorded plateau schedule.")
+    else:
+        room=min(center-low,high-center)-2
+        longs=({v for v in levels if drive_range.extended_safe(measured,v,room)}
+               if receipt is None else set(receipt["long_levels"]))
     if not longs<=set(levels):
         raise ValueError("A recorded long PWM level is outside the measured range.")
     path=file("samples.csv")
@@ -155,7 +176,15 @@ def load(root,key,node,uid,profile,now=None):
     repeats=[{},{}]
     for rep,level,block,label,signs,dwell in plan:
         attempts=waves[label]
-        rows=attempts[max(attempts)]
+        waveform=attempts[max(attempts)]
+        rows=waveform
+        first=next((i for i,r in enumerate(rows) if int(r['requested_pwm'])),len(rows))
+        if first:
+            if first==len(rows):
+                raise ValueError(f'Missing driven waveform after the resting interval in {label}.')
+            drive_range.start_evidence(rows[:first],drive_range.start_noise_limit(result['metrics']))
+            drive_range.start_edge_delay(rows[first-1],rows[first])
+            rows=rows[first:]
         actual=[int(r["requested_pwm"]) for r in rows]
         expected=[s*level for s,_ in itertools.groupby(signs)]
         first_seq=int(rows[0]["pwm_seq"])
@@ -169,11 +198,13 @@ def load(root,key,node,uid,profile,now=None):
                 any(int(row["applied_pwm"])!=-duty for row,duty in zip(rows,actual)) or
                 duration<(len(signs)*dwell-2*dwell)*.001 or duration>=1.8):
             raise ValueError(f"Incomplete or inconsistent independent excitation in {label}.")
-        if receipt and receipt["blocks"][label]!=fingerprint(rows):
+        if window is not None and any(not low<=int(r["native"])<=high for r in waveform):
+            raise ValueError("Motor samples fall outside the recorded PWM capture window.")
+        if receipt and receipt["blocks"][label]!=fingerprint(waveform):
             raise ValueError(f"Motor capture fingerprint differs for {label}.")
-        if block is None: repeats[rep][level]=rows
-        else: repeats[rep].setdefault(level,[]).append(rows)
-    return dict(repeats=repeats,levels=levels,longs=longs,measured=measured,experiment=experiment,
+        if block is None: repeats[rep][level]=waveform
+        else: repeats[rep].setdefault(level,[]).append(waveform)
+    return dict(repeats=repeats,levels=levels,longs=longs,measured=measured,experiment=experiment,capture_limits=(low,high),
                 mtime=mtime,last_tick=int(last["tick"]),last_seq=int(last["pwm_seq"]),receipt=bool(receipt),
                 zero=result["metrics"]["output_zero_counts"])
 

@@ -123,5 +123,53 @@
       "sts3215-f6p6.bin": "21df0828fc03dba947d5824352f40d2e216482e69ff8235f93673a0dbb8e2048",
       "sts3215-f6p6.enc": "ce862890fea7aade0620abed6b4f641178816d13213f6fded6e19f9bfddf1efc"
     }
+  },
+  {
+    "version": "0.3.2",
+    "max_profile_schema": 3,
+    "as5600_hyst1": true,
+    "compiler": "13.2.1",
+    "source_sha256": "094db31449614e710ff89626590290ac3c31b751fdb09f6cbff149bc0c76e882",
+    "build_id": "2d4a320c2256c15bc6928c08b90216fa",
+    "artifacts": {
+      "sts3215-f6p6.bin": "91a8848f78fd5c9fec074f8ea6fe28cd05b9b46399fca85978736be3c8a83f2d",
+      "sts3215-f6p6.enc": "2bc12df05d2f6c52e02cc6c9f6d0b3f31a6c4560288b667b2c74d84f0f705394"
+    }
+  },
+  {
+    "version": "0.3.3",
+    "max_profile_schema": 3,
+    "as5600_hyst1": true,
+    "compiler": "13.2.1",
+    "source_sha256": "141ec27b89f0fea47ddc51d218030f6c59fb8c2e825b815c6ae740ba388c2f27",
+    "build_id": "ead7cff6a4358df6a3994c6085600332",
+    "artifacts": {
+      "sts3215-f6p6.bin": "3d81b2be8b35d253101fe5e6b058278d388bd9794c468362d283e790aaaf14c7",
+      "sts3215-f6p6.enc": "18602f26d07649f04c003d77c559a4f7a4a914ac6abbabc26c646769bfdfe246"
+    }
+  },
+  {
+    "version": "0.3.4",
+    "max_profile_schema": 3,
+    "as5600_hyst1": true,
+    "compiler": "13.2.1",
+    "source_sha256": "63027d36f60f8f0c90435dec4a1a7cefabda3425635e5009d546adc919dfbd46",
+    "build_id": "9b1ee643a52a22ffa1be4281d36d67a4",
+    "artifacts": {
+      "sts3215-f6p6.bin": "7ffe6ed1d2e5f7381160ea9fdf4b0557de342bf3446bf10c3b3ce20b1cde2a73",
+      "sts3215-f6p6.enc": "20e8d000062f24dac8d92300e1ce459dff9942728c7abe17cb34ea6bcb0b2bab"
+    }
+  },
+  {
+    "version": "0.3.5",
+    "max_profile_schema": 3,
+    "as5600_hyst1": true,
+    "compiler": "13.2.1",
+    "source_sha256": "d323546195b5665b20bf7930ccbd827396777cd1b0ea8a296ea28775b2a4c514",
+    "build_id": "cab22bceb3c260b8e5d4934c8c343fee",
+    "artifacts": {
+      "sts3215-f6p6.bin": "ac29700a4dd12725603f36e5c9938cbcb8a1d55a168aa95b42faab7eabd91d72",
+      "sts3215-f6p6.enc": "068d9d45bdbdeb1a1b5e8b89d1ba3efb69915edb462880c95d0bc265f7ed44c6"
+    }
   }
 ]

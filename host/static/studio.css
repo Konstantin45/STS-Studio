@@ -349,7 +349,7 @@ dd {
 .device-btn {
   margin: 9px 6px 0 0;
 }
-#notification {
+#notification, #workspace-link {
   border-left: 3px solid #a05120;
   background: #f9eadd;
   padding: 10px 14px;

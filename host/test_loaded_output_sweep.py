@@ -43,7 +43,8 @@ class LoadedOutputSweepTests(unittest.TestCase):
         self.assertEqual(address, 0xA5)
         return bytes(self.status) + (bytes((self.extended_active,)) if length == 33 else b'')
 
-    def write(self, port, node, address, packet):
+    def write(self, port, node, address, packet, *, guard_readback):
+        self.assertTrue(guard_readback)
         self.assertEqual((node, address), (5, 0xA5))
         op = packet[0]
         self.commands.append(op)
@@ -100,7 +101,8 @@ class LoadedOutputSweepTests(unittest.TestCase):
         self.segment.origin = self.segment.raw_origin = 500
         self.segment.errors = dict(motor_errors=0, output_errors=0)
         rows = [dict(tick=t,motor_tick=t if spaced else 0,output_tick=t,
-                     rotor=1000 + rotor_delta * (i == 1),native=native + (jitter if i % 2 else 0)) for i,t in enumerate(times)]
+                     rotor=1000 + rotor_delta * (i == 1),native=native + (jitter if i % 2 else 0),
+                     applied_pwm=30) for i,t in enumerate(times)]
         packets = {0xA8: mp, 56: regs, 0xA1: raw}
         with patch.object(self.segment, 'read', side_effect=lambda a,n: bytes(packets[a])):
             return self.segment.settled(rows, 500)
@@ -127,6 +129,17 @@ class LoadedOutputSweepTests(unittest.TestCase):
         self.assertEqual(self.segment.endpoint["planned"], 500)
         self.assertFalse(self.endpoint(native=501, present=502, reference=-2, gap=1380))
         self.assertIn("motor error -4140", self.segment.settle_failure)
+
+    def test_bare_arrival_keeps_planner_tracking_feedback_and_guard_checks(self):
+        from bare_sweep import BareSweep
+        self.segment=BareSweep(self.segment.run,io.StringIO())
+        self.assertTrue(self.endpoint(rotor_delta=565))
+        self.assertFalse(self.segment.endpoint["accepted"])  # release has not happened
+        for kw in (dict(planned=499),dict(gap=0),dict(age=310000),dict(bias=16),dict(saturated=1)):
+            with self.subTest(kw=kw):
+                self.assertFalse(self.endpoint(**kw))
+        with self.assertRaisesRegex(ValueError,"outside the armed range"):
+            self.endpoint(native=399)
 
     def test_only_complete_healthy_stationary_endpoint_checks_can_request_different_gains(self):
         self.assertFalse(self.endpoint(saturated=1, rotor_delta=565, reference=2, gap=1201))

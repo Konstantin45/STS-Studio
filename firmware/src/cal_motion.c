@@ -8,6 +8,8 @@
 
 extern uint8_t servo_regs_arr[],pid_state_arr[],timer_ctrl_arr[];
 extern void pwm_apply_output(uint8_t *,int32_t,uint32_t,uint32_t);
+extern void position_pid(int32_t *);
+extern void pid_update_speed(uint8_t *);
 enum { IDLE, ARMED, MOVING, PULSING, FINISHED };
 enum { OFF, EXPLICIT, EXPIRED, STALE_SENSOR, TRAVEL, ALARM, CHANGED, LIMIT };
 enum { OK, INVALID, WRONG_UNIT, BUSY, WRONG_STATE, OUT_OF_RANGE, UNHEALTHY, SEQUENCE };
@@ -28,6 +30,8 @@ static void restore_irq(uint32_t mask){__asm volatile("msr primask,%0"::"r"(mask
 int motion_exclusive(void){return (state>=ARMED && state<=PULSING) || cleanup;}
 int motion_gate_off(void){return cleanup || state==ARMED;}
 int motion_bias_paused(void){return loaded_sweep && state==MOVING && servo_regs_arr[40]==1;}
+/* A5 commands explicit output counts/s. The native floor belongs to ordinary STS motion. */
+int32_t motion_position_rate_floor(int32_t configured){return state==MOVING ? 0 : configured;}
 
 /* GPIOA6 is the board gate. This path does not wait for foreground UART or I2C. */
 static void trip(uint8_t cause,uint32_t now)
@@ -44,6 +48,13 @@ void motion_deadline_irq(uint32_t now)
     else if(due(now,health_due))trip(STALE_SENSOR,now);
 }
 static int current(void){return (int)origin+(((int)raw_last-raw_origin+6144)%4096-2048);}
+/* Position-mode rate and acceleration are cached separately from the STS registers.
+ * These two native handlers only configure the planner; neither enables torque. */
+static void load_motion_rates(void)
+{
+    position_pid((int32_t *)pid_state_arr);
+    pid_update_speed(pid_state_arr);
+}
 static void restore(void)
 {
     if(!cleanup)return;
@@ -55,6 +66,8 @@ static void restore(void)
     if(position>=0 && position<=4095)set16(servo_regs_arr+42,(uint16_t)position);
     /* Suppress any pending goal/PWM update that would re-enable torque. */
     memset(pid_state_arr,0,4);
+    load_motion_rates();
+    servo_regs_arr[41]=saved[0]; /* Preserve the native register even when its effective acceleration was capped. */
     servo_regs_arr[40]=0;
     profile_end_trial();
     cleanup=0;
@@ -99,7 +112,7 @@ static int arm(const uint8_t *p,unsigned len,uint32_t now)
     uint32_t oldest;
     /* The qualified native coordinates and speed units use this board phase. */
     if(servo_regs_arr[65] || dual_faulted() || servo_regs_arr[18]!=0x0c || !servo_regs_arr[55] ||
-       pid_state_arr[0] || pid_state_arr[1] || pid_state_arr[2] ||
+       u32(pid_state_arr) ||
        !encoder_health(now,&raw_origin,&motor_errors,&output_errors,&oldest))return UNHEALTHY;
     if(p[0]==6 && !dual_prepare_loaded_sweep())return UNHEALTHY;
     memcpy(saved,servo_regs_arr+41,sizeof saved);
@@ -135,8 +148,9 @@ static int act(const uint8_t *p,unsigned len,uint32_t now)
     if(p[0]==2){
         servo_regs_arr[41]=5;set16(servo_regs_arr+46,rate);
         set16(servo_regs_arr+48,cap);set16(servo_regs_arr+42,origin+value);
-        pid_state_arr[0]=1;
         state=MOVING;
+        load_motion_rates();
+        pid_state_arr[0]=1;
     }else if(p[0]==3){
         if(state==ARMED)pulse_end=now+1800*MS;
         if(due(now+rate*MS,pulse_end+1)){trip(LIMIT,now);restore_irq(mask);return OUT_OF_RANGE;}

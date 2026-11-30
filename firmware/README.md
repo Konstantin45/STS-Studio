@@ -98,6 +98,12 @@ The 264-byte magnetic profile starts with eight u8 values in order: schema=1, co
 
 Profile result values are 0=OK, 1=bad command, 2=torque active/busy moving, 3=wrong unit, 4=stale token or generation, 5=another transaction, 6=bad chunk, 7=invalid profile and 8=flash failed. CRC detects accidental corruption and torn writes. It does not authenticate the sender.
 
+### Encoder and PWM timestamps
+
+Use the 70-byte DS2 read for calibration. Both encoders and PWM use the 6 MHz GD32 clock. Each angle carries the time when the controller finished reading it over I²C. The encoders share a bus and complete at different times. The snapshot time records when the controller assembled the reply. The PWM edge time and sequence identify the most recent change in applied duty observed by the timer interrupt.
+
+Firmware 0.3.2 publishes the MT6701 single-turn angle, unwrapped angle, sequence and time as one update. Read the low 14 bits of the unwrapped count to cross-check the single-turn phase in the same packet. An interrupted update in earlier firmware could mix samples. For the output map, align the motor trajectory to the AS5600 acquisition time. Sensor filtering and I²C transfer contribute delay between physical movement and either digital result. [Bench timing and replay](../docs/bench-verification.md#encoder-timing-in-032)
+
 ## Calibration motion
 
 The actuator accepts ordinary motion commands when outside a calibration session. The bounded v1 session uses the ordinary single-turn coordinate. Targets must stay inside the configured STS position limits and the requested window. Choose the window from the joint's actual available travel. Each new arm needs a new nonzero token and fresh, healthy readings from both encoders. The presently qualified coordinate/scale flags are 0x0C. Clocks for deadlines and samples belong to the servo.
@@ -112,6 +118,12 @@ The actuator accepts ordinary motion commands when outside a calibration session
 | 6 ARM loaded output sweep | Same payload and limits as ARM. Requires the MT6701 motor-position loop and healthy acquisitions. Allows MOVE, KEEP and STOP. Suspends the slow output-position bias for this lease. |
 
 Sequence numbers begin at 1 after ARM. A repeated or late request cannot extend an expired motion. Native unicast or broadcast torque-off WRITE remains available throughout calibration. Standard traffic from other controllers must be coordinated by the robot supervisor.
+
+From 0.3.3, each MOVE applies its requested speed and an acceleration setting of 5 to the native trajectory planner. The planner observes its native configured limits. At the end of the lease, the firmware restores the previous speed and acceleration registers and reloads their effective limits while torque is off. Earlier versions could advance the native reference at the speed of a previous STS command. The new behavior applies to both ordinary and loaded calibration leases.
+
+From 0.3.4, an initial low supply reading with torque released appears in the native voltage alarm while the supply rises. If undervoltage is the sole alarm in the supported coordinate configuration, the precision controller can start normally once the voltage enters the configured range. A drive request during undervoltage still trips the controller. After the first in-range reading, the normal fault latch applies even if the native protection has already released torque. This startup state resets on reboot.
+
+From 0.3.5, a guarded A5 MOVE accepts 1–80 output counts/s, including speeds below the ordinary STS minimum. The planner uses this rate until the lease ends. Register 67 reports its integer position reference on the output scale. Ordinary STS commands use the configured speed floor from registers 82 and 83.
 
 A 32-byte status read contains `SM 01`, result u8, token u32, last accepted sequence u16, state u8, last stop reason u8, current device tick u32, deadline u32, native origin u16, raw output origin u16, stop tick u32 and low/high limits u16. States are idle=0, armed=1, moving=2, pulsing=3 and finished=4. Stop reasons are clear=0, explicit=1, deadline=2, stale/failed encoder=3, travel=4, alarm=5, native state changed=6 and burst limit=7. Command results are 0=OK, 1=invalid, 2=wrong UID, 3=busy, 4=wrong state/token, 5=out of range, 6=unhealthy and 7=sequence mismatch.
 

@@ -4,7 +4,8 @@ import statistics
 import time
 
 import device
-from calibration_motion import Cancelled
+import measurement_profile
+from calibration_motion import Cancelled, Motion
 
 
 def difference(value, origin, modulus):
@@ -76,15 +77,77 @@ def endpoint(rows, key):
     if len(tail) < 3:
         raise ValueError("Endpoint has too few independent encoder acquisitions")
     values = list(tail.values())
-    return values[0] + statistics.median(difference(v, values[0], 2**32) for v in values)
+    modulus=4096 if key=="output_raw" else 2**32
+    return values[0] + statistics.median(difference(v, values[0], modulus) for v in values)
+
+
+class EncoderMotion(Motion):
+    """Encoder diagnostics compare sensor readings at the achieved stable pose."""
+
+    def settled(self, rows, goal):
+        last=rows[-1]
+        window=[row for row in rows if (last["tick"]-row["tick"])&device.MASK <= 1_200_000]
+        out=[row["native"] for row in window]
+        motor=[difference(row["rotor"],window[0]["rotor"],2**32) for row in window]
+        self.endpoint=dict(goal=goal,lease_native=last["native"],motor_ticks=last["rotor"],tick=last["tick"],
+                           bracket_ticks=0,output_span=max(out)-min(out),motor_span=max(motor)-min(motor),
+                           target_error_counts=last["native"]-goal,
+                           peak_abs_pwm=max(abs(row["applied_pwm"]) for row in window))
+        for axis in ("motor_tick","output_tick"):
+            times=[r[axis] for r in window]
+            gaps=[difference(b,a,2**32) for a,b in zip(times,times[1:])]
+            if (len(set(times))<5 or min(gaps,default=0)<0 or max(gaps,default=0)>300_000 or
+                    sum(gaps)<900_000):
+                self.settle_failure=f"Encoder check needs 150 ms of fresh {axis.split('_')[0]} readings at arrival."
+                return False
+        if self.endpoint["output_span"]>2 or self.endpoint["motor_span"]>1380:
+            self.settle_failure=(f"The shafts continued moving at the end of the encoder check "
+                                 f"({self.endpoint['output_span']} output counts, {self.endpoint['motor_span']} motor ticks).")
+            return False
+        payload=(getattr(self.run,"active",None) or {}).get("payload_hex","")
+        profile=bytes.fromhex(payload)
+        ceiling=min(self.run.cap,10*profile[5]) if profile and profile[1] else self.run.cap
+        if self.endpoint["peak_abs_pwm"]>=ceiling:
+            self.settle_failure="Drive reached the effort limit at the end of the encoder check."
+            return False
+        return True
+
+
+def incompatible_gear_ratio(moves):
+    """Use the board's existing tolerance and allow a count of uncertainty at each endpoint."""
+    ratios={m["direction"]:m["ratio"] for m in moves if m.get("direction") in (-1,1)
+            and isinstance(m.get("ratio"),(int,float)) and m["ratio"]>0}
+    expected=345
+    tolerance=.40*expected
+    if len(ratios)==2 and all(abs(ratio-expected)>tolerance for ratio in ratios.values()):
+        return (f"Measured ratios {ratios[1]:.1f}:1 and {ratios[-1]:.1f}:1 both fall outside the "
+                "345:1 board model's 40% reversal tolerance. Check gearing and encoder coupling "
+                "before motor identification.")
+    for move in moves:
+        travel=abs(move.get("output_counts",0))
+        motor=abs(move.get("motor_counts",0))/4
+        if (travel>=2 and move.get("ratio") and move["ratio"]>0 and
+                (motor<(travel-2)*(expected-tolerance) or motor>(travel+2)*(expected+tolerance))):
+            return (f"Measured {move['ratio']:.1f}:1 over {travel:g} output counts. The shaft travels "
+                    "are inconsistent with the 345:1 board model even with one output count of "
+                    "uncertainty at each end. Check gearing and encoder coupling.")
+    return None
+
+
+def measured_move(direction,previous,current):
+    # Raw AS5600 phases share a persistent frame across independent ARM origins.
+    if "output_raw" in previous[0] and "output_raw" in current[0]:
+        output=difference(endpoint(current,"output_raw"),endpoint(previous,"output_raw"),4096)
+    else:
+        output=endpoint(current,"native")-endpoint(previous,"native")
+    motor=difference(endpoint(current,"rotor"),endpoint(previous,"rotor"),2**32)
+    return dict(direction=direction,output_counts=output,motor_counts=motor,
+                ratio=motor/(4*output) if output else None)
 
 
 def assess_moves(report, endpoints):
-    for direction, previous, current in zip((1, -1), endpoints, endpoints[1:]):
-        output = endpoint(current, "native") - endpoint(previous, "native")
-        rotor = difference(endpoint(current, "rotor"), endpoint(previous, "rotor"), 2**32)
-        ratio = rotor/(4*output) if output else None
-        report["moves"].append(dict(direction=direction,output_counts=output,motor_counts=rotor,ratio=ratio))
+    report["moves"]=[measured_move(sign,previous,current)
+                     for sign,previous,current in zip((1,-1),endpoints,endpoints[1:])]
     for axis, name in (("motor","MT6701"), ("output","AS5600")):
         sensor = report["sensors"][axis]
         key = "motor_counts" if axis == "motor" else "output_counts"
@@ -98,7 +161,13 @@ def assess_moves(report, endpoints):
             sensor.update(reason="Fresh stationary samples and motion in both expected directions.")
     # These short reversals include gear clearance. Report both ratios and only
     # flag a large disagreement; this is not a tooth-count measurement.
-    if any(m["ratio"] is not None and abs(m["ratio"]-345) > .40*345 for m in report["moves"]):
+    reason=incompatible_gear_ratio(report["moves"])
+    if reason:
+        report["geometry_reason"]=reason
+        for sensor in report["sensors"].values():
+            if sensor["state"]!="fault":
+                sensor.update(state="inconclusive",reason=reason,action="Verify gearing and shaft coupling.")
+    elif any(m["ratio"] is not None and abs(m["ratio"]-345) > .40*345 for m in report["moves"]):
         for sensor in report["sensors"].values():
             if sensor["state"] == "ok":
                 sensor.update(state="warning", reason="Short-travel ratio differs from the 345:1 board model.",
@@ -109,17 +178,40 @@ def summarize(run, report):
     severity = ("fault","inconclusive","warning","ok")
     report["state"] = next(s for s in severity if any(r["state"] == s for r in report["sensors"].values()))
     report["reason"] = " · ".join(f"{s['name']}: {s['state']}" for s in report["sensors"].values())
+    if report.get("geometry_reason"):
+        report["reason"]=report["geometry_reason"]
+    elif report.get("motion_error"):
+        report["reason"]=report["motion_error"]
+    elif report["state"] in ("fault","inconclusive"):
+        report["reason"]=" · ".join(f"{s['name']}: {s['reason']}" for s in report["sensors"].values()
+                                    if s["state"] in ("fault","inconclusive"))
     publish(run, "encoder_health", report)
 
 
 def measure(run):
+    from bare_sweep import verify_released_rest
     report = dict(state="running", reason="Recording both shafts with torque released.", moves=[],
                   sensors={axis:dict(name=name,state="inconclusive",reason="Awaiting samples.",action="")
                            for axis,name in (("motor","MT6701"),("output","AS5600"))})
     publish(run, "encoder_health", report)
+    setup=getattr(run,"measurement_setup",None)
+    recovery=None
+    if setup and setup["payload"]!=setup["base"]:
+        measurement_profile.stage_released(run.arm(),setup)
+        recovery=run.metrics.get("post_flash_encoders",{})
+        if (run.tx is None or run.tx!=run.ready_profile_tx or recovery.get("tx")!=run.tx):
+            raise ValueError("Missing verified encoder recovery after staging the measurement profile.")
+        report["staged_tx"]=run.tx
     frames = rest_frames(run, "encoder-health-rest", .4)
     for axis in report["sensors"]:
-        report["sensors"][axis] = stationary(frames, axis)
+        sensor=report["sensors"][axis]=stationary(frames,axis)
+        key=axis+"_errors"
+        sensor["baseline_errors"]=frames[0][key]
+        if recovery and frames[0][key]!=recovery[key]:
+            sensor.update(state="fault",reason="Acquisition error counter changed after verified flash recovery.",
+                          action="Inspect the sensor connection before motion.")
+        if sensor["state"]=="warning":
+            sensor.update(state="inconclusive",reason="The released shaft did not establish a quiet reference.")
     summarize(run, report)
     if report["state"] in ("fault", "inconclusive"):
         raise ValueError("Cannot establish safe encoder acquisition. " + report["reason"])
@@ -130,17 +222,41 @@ def measure(run):
     endpoints = []
     partial = []
     goal = run.center
+    errors={axis+"_errors":frames[-1][axis+"_errors"] for axis in ("motor","output")}
+    report["positions"]=[]
     try:
-        with run.arm() as guard:
-            for i, (delta, label) in enumerate(((-amplitude,"low"),(amplitude,"high"),(-amplitude,"return"))):
-                run.progress("encoders",i+1,5,"Checking both encoders during bounded reversals")
-                goal=run.center+delta
-                partial=[]
-                endpoints.append(guard.move(goal,24,"encoder-health-"+label,partial.append))
-            guard.move(run.center,24,"encoder-health-center")
+        for i,(offset,label) in enumerate(((-amplitude,"low"),(amplitude,"high"),(-amplitude,"return"),(0,"center"))):
+            run.progress("encoders",i+1,5,"Checking both encoders during bounded reversals")
+            goal=run.center+offset
+            segment="encoder-health-"+label
+            partial=[]
+            if recovery and (run.tx!=report["staged_tx"] or run.ready_profile_tx!=run.tx):
+                raise ValueError("The recovered measurement profile changed during the encoder check.")
+            with EncoderMotion(run,run.stream) as guard:
+                guard.errors=errors
+                guard.move(goal,24,segment,partial.append,settling_extension_s=.4)
+            arrival=guard.endpoint
+            arrival["segment"]=segment
+            report["positions"].append(arrival)
+            stopped=verify_released_rest(guard,arrival,segment)
+            arrival.update(stopped_native=endpoint(stopped,"native"),stopped_motor=endpoint(stopped,"rotor"))
+            if label!="center":
+                endpoints.append(stopped)
+            if label=="high" or label=="return":
+                sign=1 if label=="high" else -1
+                move=measured_move(sign,endpoints[-2],stopped)
+                report["moves"].append(move)
+                if sign*move["output_counts"]<2 or sign*move["motor_counts"]<2*1380:
+                    raise ValueError(f"Insufficient signed reversal at {label}: {move['output_counts']:g} output "
+                                     f"counts, {move['motor_counts']:g} motor ticks.")
+                geometry=incompatible_gear_ratio(report["moves"])
+                if geometry:
+                    report["geometry_reason"]=geometry
+                    raise ValueError(geometry)
     except Cancelled:
         raise
     except (OSError,ValueError) as exc:
+        report["motion_error"]=str(exc)
         for axis,sensor in report["sensors"].items():
             key = "rotor" if axis=="motor" else "native"
             threshold = 2*1380 if axis=="motor" else 2
@@ -156,5 +272,5 @@ def measure(run):
         raise ValueError(f"Encoder motion check stopped: {exc}") from exc
     assess_moves(report, endpoints)
     summarize(run, report)
-    if report["state"] == "fault":
+    if report["state"] in ("fault","inconclusive"):
         raise ValueError("Motor identification stopped. " + report["reason"])

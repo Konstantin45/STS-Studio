@@ -14,20 +14,23 @@ from collections import deque
 import device
 import drive_range
 import profile_transactions as profiles
-from calibration_motion import CSV_FIELDS, Cancelled, Motion, PositionLeaseExpired, PulseExpired
+from calibration_motion import CSV_FIELDS, Cancelled, InsufficientPulseRoom, Motion, PositionLeaseExpired, PulseExpired
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability
 from calibration.controller import GAIN_NAMES, controller_gains
-from calibration.drive import pulse_evidence
+from calibration.drive import pulse_evidence, timing_evidence
 import joint_reference
 import overview
 import encoder_health
 import as5600_trial
+import measurement_profile
 from guided_calibration import Guide, planned_steps, validate_request, working_arc
 import wizard_evidence
+import calibration_step_control as step_control
+from guided_calibration import stage_failure
 
-COMMANDS=("calibrate","calibration_status","calibration_stop","calibrate_load_confirm",*joint_reference.COMMANDS)
+COMMANDS=("calibrate","calibration_status","calibration_stop","calibrate_load_confirm","calibrate_step",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns","fixed_output")
 
 class ReturnSampleGap(ValueError):
@@ -42,9 +45,11 @@ def status(session):
         result=run.view.copy()
         if run.guide:
             result.update(run.guide.snapshot())
-            result["steps"]=wizard_evidence.attach(result["steps"],run.metrics)
-            if result.get("waiting_operator"):
+            result["steps"]=wizard_evidence.attach(result["steps"],run.metrics,archived=result["state"]!="running",expand_legacy=False)
+            if result.get("waiting_operator") or result.get("waiting_step"):
                 result["remaining_s"]=None
+        else:
+            result.update(wizard_evidence.individual(run.stage,run.metrics,archived=result["state"]!="running"))
         if result["state"]=="running" and run.plot_points:
             result["live_plot"]=dict(run_id=run.id,stage=run.view["phase"],label=run.plot_label,
                 clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
@@ -83,6 +88,8 @@ def execute(session, command, args):
     if command=="calibration_stop":
         cancel(session)
         return status(session)
+    if command=="calibrate_step":
+        return step_control.confirm(session,args)
     if command=="calibrate_load_confirm":
         from loaded_output import confirm
         return confirm(session,args)
@@ -105,12 +112,10 @@ def execute(session, command, args):
         raise ValueError("Another device operation is active")
     dev=session.devices[node]
     guided=args.get("guided",False)
-    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","load_mass_g","pulley_radius_mm","release_supported"))):
+    if type(guided) is not bool or (not guided and any(k in args for k in ("ready","max_minutes","output_only","full_turn_output","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","load_mass_g","pulley_radius_mm","release_supported","step_mode","test_stage","start_stage"))):
         raise ValueError("A guided start requires the guided flag and explicit preparation confirmation")
     if guided:
         validate_request(args,dev.get("uid"))
-        if args.get("output_only") and not (dev.get("output_correction") and dev.get("as5600_diagnostics")):
-            raise ValueError("AS5600-only calibration requires output correction and sensor diagnostics.")
         if args.get("loaded_output") and not dev.get("loaded_output_sweep"):
             raise ValueError("This servo does not support a device-guarded motor-position output sweep.")
     if dev.get("timed")!=2 or (dev.get("caps",0)&18)!=18 or dev.get("board")!=1 or (dev.get("motor"),dev.get("output"))!=(1,2):
@@ -118,6 +123,8 @@ def execute(session, command, args):
     stage=args.get("stage","sequence")
     fixture=args.get("fixture","bare")
     radius=args.get("radius_counts",32)
+    if guided and args.get("test_stage")=="fixed_output":
+        stage,fixture,radius="fixed_output","fixed_output",2
     if ("low_duty_capture" in args and
             (stage not in ("drive","sequence") or args["low_duty_capture"] not in ("extended","standard"))):
         raise ValueError("Choose standard or extended low-duty recording for motor identification")
@@ -128,8 +135,10 @@ def execute(session, command, args):
             raise ValueError("A secured output requires the fixed-output pulse test and a two-count guard")
     elif not 12<=radius<=100:
         raise ValueError("Select a radius of 12–100 output counts")
-    if stage in ("sequence","rotor") and not dev["caps"] & 32:
-        raise ValueError("The selected stage requires temporary profile trials on this device")
+    if guided and args.get("test_stage"):
+        stage=args["test_stage"]
+    elif guided and args.get("start_stage") in ("output_map","returns","verify"):
+        stage=args["start_stage"]
     if guided and args.get("output_only"):
         stage="output_map"
         if args.get("loaded_output"):
@@ -139,6 +148,21 @@ def execute(session, command, args):
     if not dev.get("uid"):
         raise ValueError("This calibration needs a servo UID")
     run=Run(session,args,node,dev["uid"],stage,fixture,radius)
+    if dev.get("clock")!=device.TICK_HZ:
+        raise ValueError("Board 1 calibration requires its advertised 6 MHz device clock.")
+    steps=(set(run.guide.steps) if run.guide else
+           {"drive","rotor","returns"} if stage=="sequence" else {stage})
+    if steps.intersection({"encoders","output_filter","range","drive","controller","rotor","output_map"}) and not dev["caps"] & 32:
+        raise ValueError("The selected calibration stages require temporary profile trials. "
+                         "Returns and readback are available with the saved profile.")
+    if "output_map" in steps and (not dev.get("output_correction") or
+            (stage=="output_map" and not dev.get("as5600_diagnostics"))):
+        raise ValueError("The requested output map requires output correction support and, for an output-only run, "
+                         "AS5600 diagnostics. Start without full-turn output mapping for the remaining stages.")
+    if args.get("test_stage")=="output_filter" and not dev.get("as5600_diagnostics"):
+        raise ValueError("The selected firmware does not expose AS5600 diagnostics for a hysteresis test.")
+    if guided:
+        run.view["step_mode"]=args.get("step_mode","automatic")
     session.calibration_run=run
     cached[request]=run
     session.calibration_requests=cached
@@ -155,7 +179,7 @@ class Run:
         self.directory=base/"sts-studio"/"calibrations"/uid/f"id-{node}"/self.id
         self.stop=threading.Event()
         self.guide=Guide(args.get("max_minutes"),args.get("full_turn_output",False),
-                         args.get("output_only",False)) if args.get("guided") else None
+                         args.get("output_only",False),args.get("test_stage"),args.get("start_stage")) if args.get("guided") else None
         self.start_port=getattr(session,"serial",None)
         self.thread=threading.Thread(target=self.worker,daemon=True)
         self.view=dict(state="running",stage=stage,fixture=fixture,phase="preflight",step=0,total=1,progress=0.0,
@@ -216,13 +240,18 @@ class Run:
             if self.active["uid"]!=self.uid:
                 raise ValueError("The selected servo identity changed")
             _save(self.directory/"active-before.json",self.active)
+            checks = self.metrics["preflight_checks"] = {
+                "identity": f"Servo {self.node}, profile generation {self.active['generation']}."
+            }
             from rotor_trial_gains import record_identity
             record_identity(self)
             regs=device.read_registers(self.session.serial,self.node,0,71)
+            if self.guide:
+                step_control.record_basis(self,regs)
             self.sensor_polarity = -1 if regs[18]&128 else 1
             if regs[33] or regs[65] or regs[55]!=1 or regs[18]!=12:
                 raise ValueError("Expected native position mode, locked settings, compatible direction and no alarm")
-            if regs[40] and (not self.guide or regs[40]!=1):
+            if regs[40] and (not self.guide or regs[40]!=1 or self.stage in ("preflight","verify")):
                 raise ValueError("Release servo torque before starting this experiment")
             if self.guide and (regs[64] or regs[66]):
                 raise ValueError("Wait for the servo to stop and clear pending motion before calibration")
@@ -230,8 +259,11 @@ class Run:
             self.output_zero=overview.output_zero(word(31))
             self.metrics["output_zero_counts"]=self.output_zero
             position=word(56)
+            self.metrics["start_conditions"]=dict(fixture=self.fixture,position_counts=position,
+                supply_v=regs[62]/10,temperature_c=regs[63],torque_on=bool(regs[40]))
+            self.native_limits=(max(0,word(9)),min(4095,word(11)))
             self.center=self.args.get("center_counts",position)
-            if self.guide:
+            if self.guide and self.stage!="fixed_output" and "radius_counts" not in self.args:
                 self.center,self.radius=working_arc(position,word(9),word(11))
             if type(self.center) is not int or not 0<=self.center<=4095:
                 raise ValueError("Calibration center must be a native single-turn count")
@@ -253,34 +285,80 @@ class Run:
                 self.cap=min(self.cap,40)
                 if self.cap<10:
                     raise ValueError("The effort limit is below the first fixed-output pulse")
+                self.metrics["fixed_pwm_ceiling"]=self.cap
             if self.cap < 1:
                 raise ValueError("Current configured effort ceiling is insufficient for the selected experiment")
-            self.amplitude=min(23,self.radius-4)
+            self.amplitude=0 if self.stage=="fixed_output" else min(23,self.radius-4)
+            checks["range"] = f"Position mode, native limits {self.native_limits[0]}–{self.native_limits[1]} counts."
             if self.guide:
                 guard=device.read_registers(self.session.serial,self.node,0xa5,32)
                 if guard[:3]!=b"SM\1" or guard[10] not in (0,4):
                     raise ValueError("Another timed motion owns this servo. Wait for its release")
+                if "controller" in self.guide.steps and not bytes.fromhex(self.active["payload_hex"])[1]:
+                    from commissioning import require_dual_support
+                    require_dual_support(self)
                 self.check()
                 if regs[40]:
-                    # Ready authorizes releasing the confirmed bare, stationary axis.
+                    # Ready confirms that the selected fixture can support a release.
                     device.send_write(self.session.serial,self.node,40,b"\0")
                     if device.read_registers(self.session.serial,self.node,40,1)!=b"\0":
                         raise OSError("Could not verify release of the prepared servo")
+            checks["guard"] = "Torque released, settings locked, no active alarm."
         _save(self.directory/"experiment.json",dict(id=self.node,uid=self.uid,stage=self.stage,fixture=self.fixture,
               low=self.lo,center=self.center,high=self.hi,pwm_ceiling=self.cap,
               clock_hz=6000000,motor_cpr=16384,output_cpr=4096,gear_ratio=345))
 
-    def recenter(self):
+    def recenter(self,goal=None,*,launch_interval=None,force_move=False):
+        goal=self.center if goal is None else goal
         with self.arm() as guard:
-            if abs(guard.origin-self.center)>2:
-                guard.move(self.center,32,"recenter")
+            if launch_interval is not None:
+                if force_move or not launch_interval[0]<=guard.origin<=launch_interval[1]:
+                    guard.move(goal,32,"recenter",launch_interval=launch_interval)
+            elif abs(guard.origin-goal)>2:
+                guard.move(goal,32,"recenter")
 
     def drive_level(self, level, signs, label, step, dwell_ms=28):
+        plateau_ms=drive_range.longest_plateau(signs,dwell_ms)
+        domain=drive_range.launch_interval(self.metrics.get("drive_range"),level,self.center,self.lo,self.hi,plateau_ms)
+        if domain is None:
+            raise InsufficientPulseRoom(f"The selected PWM and travel have no qualified start for a {plateau_ms} ms plateau.")
+        preparation={"launch_interval":domain}
+        next_position=preparation
+        recenter_retried=False
         for attempt in (1, 2):
-            self.recenter()
             try:
-                with self.arm() as guard:
-                    return guard.excitation(level,signs,f"{label}-attempt-{attempt}",dwell_ms=dwell_ms)
+                self.recenter(**next_position)
+            except PositionLeaseExpired as exc:
+                # Only a position command has been issued. Revalidate the released
+                # servo and limits before a fresh ARM, without repeating a PWM block.
+                if recenter_retried:
+                    raise
+                recenter_retried=True
+                self.check_drive_release(self.lo,self.hi)
+                self.metrics.setdefault("drive_position_retries",[]).append(dict(series=label,reason=str(exc)))
+                self.recenter(**next_position)
+            try:
+                for centering in range(2):
+                    with self.arm() as guard:
+                        try:
+                            return guard.excitation(level,signs,f"{label}-attempt-{attempt}",dwell_ms=dwell_ms,**preparation)
+                        except InsufficientPulseRoom as exc:
+                            self.metrics.setdefault("off_center_pwm_starts",[]).append(
+                                dict(series=label,origin=guard.origin,reason=str(exc)))
+                            if centering:
+                                raise
+                            self.progress("drive",step,self.drive_total,f"{exc} Recentering before a fresh ARM.",retry=True)
+                            guard.move(self.center,32,"recenter",**preparation)
+            except drive_range.UnsettledStart as exc:
+                if attempt==2:
+                    raise
+                if isinstance(exc,drive_range.LaunchPositionMiss):
+                    next_position=dict(**preparation,force_move=True)
+                    self.metrics.setdefault("drive_launch_repositions",[]).append(
+                        dict(series=label,target=self.center,interval_counts=list(preparation["launch_interval"]),reason=str(exc)))
+                    self.progress("drive",step,self.drive_total,f"{exc} Moving to the center before the next attempt.",retry=True)
+                else:
+                    self.progress("drive",step,self.drive_total,f"{exc} Rechecking from a fresh released start.",retry=True)
             except PulseExpired:
                 # The guard has confirmed torque-off. Restart this level as a separate recording.
                 self.metrics.setdefault("expired_pulses",[]).append(dict(series=label,attempt=attempt))
@@ -289,6 +367,11 @@ class Run:
                 self.progress("drive",step,self.drive_total,f"Pulse deadline reached. Repeating PWM {level} with a fresh recording",retry=True)
 
     def drive(self):
+        prepared=self.perform("range",self.prepare_drive_range)
+        if prepared is not None:
+            self.perform("drive",lambda:self.record_drive_model(*prepared))
+
+    def prepare_drive_range(self):
         import drive_resume
         def range_report(data):
             _save(self.directory/"drive-range.json",data)
@@ -298,10 +381,11 @@ class Run:
             key=self.args["resume_drive_run"]
             src=drive_resume.load(self.directory.parent,key,self.node,self.uid,self.active)
             previous=src["experiment"]
-            if (self.radius!=(previous["high"]-previous["low"])//2 or abs(previous["center"]-self.center)>self.radius or
+            capture_low,capture_high=src["capture_limits"]
+            if (self.radius!=(previous["high"]-previous["low"])//2 or abs(previous["center"]-self.center)>(capture_high-capture_low)//2 or
                     self.cap!=previous["pwm_ceiling"] or self.output_zero!=src["zero"]):
                 raise ValueError("Current bare-shaft position, drive ceiling or native frame is incompatible with the motor recording.")
-            raw=self.check_drive_release(previous["low"],previous["high"])
+            raw=self.check_drive_release(capture_low,capture_high)
             clock=drive_resume.check_clock(src,raw,time.time())
             self.lo,self.center,self.hi=previous["low"],previous["center"],previous["high"]
             experiment_path=self.directory/"experiment.json"
@@ -316,41 +400,81 @@ class Run:
             drive_resume.save_waveforms(src,self.directory/"resumed-drive-samples.csv")
             self.metrics["resumed_drive"]=meta
             _save(self.directory/"resumed-drive.json",meta)
-            self.gui_stage("drive")
             levels,long_levels=src["levels"],src["longs"]
-            self.drive_total=len(list(drive_resume.schedule(levels,long_levels)))
-            self.final_drive_recenter()
-            self.fit_drive(src["repeats"],levels,long_levels,bool(long_levels))
-            return
+            return levels,long_levels,src
         try:
             levels=drive_range.measure(self,range_report)
         except drive_range.RangeRejected as exc:
             report=dict(status="rejected",qualified_for_control=False,reason=str(exc),
-                        recorded_levels=0,repeats=0,range_evidence="drive-range.json")
+                        recorded_levels=0,repeats=0,fit_attempted=False,range_evidence="drive-range.json")
             _save(self.directory/"motor-model.json",report)
             self.metrics["motor_model"]=report
             return
-        self.gui_stage("drive")
+        max_radius=self.radius
+        if self.guide and self.fixture=="bare" and "radius_counts" not in self.args:
+            lower,upper=self.native_limits
+            max_radius=min(100,self.center-lower,upper-self.center)
+        report=self.metrics["drive_range"]
+        window=drive_range.capture_window(report,self.center,self.radius,max_radius,self.args.get("low_duty_capture","extended"))
+        report["capture_window"]=window
+        range_report(report)
+        return levels,set(levels) if window["mode"]=="extended" else set(),None
+
+    def record_drive_model(self,levels,long_levels,src):
+        import drive_resume
+        self.drive_model=None
+        report=self.metrics.get("drive_range",{})
+        window=report.get("capture_window",{})
+        original=self.lo,self.hi
+        try:
+            if src is not None:
+                self.lo,self.hi=src["capture_limits"]
+                self.drive_total=len(list(drive_resume.schedule(levels,long_levels)))
+                repeats=src["repeats"]
+                self.metrics["drive_blocks"]=dict(planned=self.drive_total,completed=self.drive_total,
+                                                  source="Verified motor recording")
+            else:
+                self.lo,self.hi=window.get("low",self.lo),window.get("high",self.hi)
+                repeats=self.record_drive_blocks(levels,long_levels)
+            capture=self.lo,self.hi
+        finally:
+            self.lo,self.hi=original
+        # Both independent recordings are complete and the last lease is released.
+        # Preserve their fit even if the subsequent physical handoff cannot finish.
+        self.fit_drive(repeats,levels,long_levels)
+        self.progress('drive',self.drive_total,self.drive_total,'Motor model result saved. Checking released shaft position')
+        self.lo,self.hi=capture
+        try:
+            self.final_drive_recenter(original)
+        except (OSError,ValueError) as exc:
+            raise ValueError(f'Motor model result saved. Parking for the next stage failed: {exc}') from exc
+        finally:
+            self.lo,self.hi=original
+
+    def record_drive_blocks(self,levels,long_levels):
+        import drive_resume
         repeats=[{},{}]
-        extended=self.args.get("low_duty_capture","extended")=="extended"
-        # Centering accepts a two-count residual, which also consumes travel margin.
-        room=min(self.center-self.lo,self.hi-self.center)-2
-        long_levels={level for level in levels if extended and drive_range.extended_safe(self.metrics["drive_range"],level,room)}
         self.drive_total=2*sum(2 if level in long_levels else 1 for level in levels)
+        progress=self.metrics["drive_blocks"]=dict(planned=self.drive_total,completed=0)
         for step,(rep,level,block,label,signs,dwell) in enumerate(drive_resume.schedule(levels,long_levels)):
             suffix=f", block {block+1}/2" if block is not None else ""
             self.progress("drive",step,self.drive_total,f"Motor identification, repeat {rep+1}, PWM {level}{suffix}")
             if block is None:
-                repeats[rep][level]=self.drive_level(level,signs,label,step)
+                rows=self.drive_level(level,signs,label,step)
+                repeats[rep][level]=rows
             else:
-                repeats[rep].setdefault(level,[]).append(self.drive_level(level,signs,label,step,dwell))
+                rows=self.drive_level(level,signs,label,step,dwell)
+                repeats[rep].setdefault(level,[]).append(rows)
+            if rows:
+                progress["completed"]+=1
+                self.stream.flush()
+                _save(self.directory/"drive-block-progress.json",progress)
         receipt=drive_resume.marker(repeats,levels,long_levels)
         if receipt is not None:
             self.stream.flush()
             os.fsync(self.stream.fileno())
             _save(self.directory/"drive-capture-complete.json",receipt)
-        self.final_drive_recenter()
-        self.fit_drive(repeats,levels,long_levels,extended)
+        return repeats
 
     def check_drive_release(self,low,high):
         with self.session.lock:
@@ -359,8 +483,10 @@ class Run:
                 raise ValueError("Reconnect and select the original servo before recovering motor identification.")
             uid,_=profiles._identity(self.start_port,self.node)
             status=profiles._status(self.start_port,self.node)
+            setup=getattr(self,"measurement_setup",None)
+            staged=(setup and self.tx is not None and status.get("stage_tx")==self.tx and status["flags"]&11==3)
             if (uid.hex()!=self.uid or status["generation"]!=self.active["generation"] or
-                    status["crc32"]!=self.active["crc32"] or status["flags"]&11):
+                    status["crc32"]!=self.active["crc32"] or (status["flags"]&11 and not staged)):
                 raise ValueError("The servo identity, committed profile or profile transaction changed.")
             regs=device.read_registers(self.start_port,self.node,0,71)
             guard=device.read_registers(self.start_port,self.node,0xa5,32)
@@ -370,26 +496,60 @@ class Run:
                     not word(9)<=low<=word(56)<=high<=word(11) or min(120,word(16),word(48))!=self.cap or
                     overview.output_zero(word(31))!=self.output_zero):
                 raise ValueError("Servo release, guard, frame or native travel limits could not be confirmed.")
-            raw=device.read_registers(self.start_port,self.node,0xa1,70)
+            raw=device.read_calibration_snapshot(self.start_port,self.node)
             row,_=device.decode_snapshot(raw)
             if max((row[0]-t)&device.MASK for t in (row[1],row[3]))>=12_000:
                 raise ValueError("Encoder samples are stale after the motor acquisition.")
             return raw
 
-    def final_drive_recenter(self):
-        try:
-            self.recenter()
-        except OSError:
-            self.check_drive_release(self.lo,self.hi)
-            self.metrics["drive_recenter_retry"]=True
-            self.recenter()
+    def final_drive_recenter(self, normal_window):
+        # Use the observed excursion at the measured ceiling as clearance for
+        # handing off to the narrower normal window (at least one encoder code).
+        measured=self.metrics.get("drive_range",{})
+        ceiling=max(measured.get('levels',[]),default=None)
+        excursions=[p['start_excursion_counts'] for p in measured.get('probes',[]) if p['level']==ceiling
+                    and p['working'] and 'start_excursion_counts' in p]
+        reserve=max([1,*excursions])
+        interval=normal_window[0]+reserve,normal_window[1]-reserve
+        park=self.metrics["drive_park"]=dict(state="pending",normal_window=list(normal_window),
+            required_clearance_counts=reserve,accepted_interval_counts=list(interval),attempts=[])
+        if not interval[0]<=self.center<=interval[1]:
+            park.update(state="failed",reason="The next stage has insufficient parking clearance.")
+            raise ValueError(park["reason"])
+        reposition=False
+        for attempt in (1,2):
+            try:
+                self.recenter(launch_interval=interval,force_move=reposition)
+                rows=encoder_health.rest_frames(self,"pwm-park-rest",.25)
+                evidence=drive_range.park_evidence(rows,normal_window,reserve,drive_range.start_noise_limit(self.metrics))
+                self.check_drive_release(*interval)
+            except (OSError,ValueError) as exc:
+                park["attempts"].append(str(exc))
+                park.update(state="failed",reason=str(exc))
+                if attempt==2 or not isinstance(exc,(OSError,drive_range.UnsettledStart,PositionLeaseExpired)):
+                    raise
+                try:
+                    self.check_drive_release(self.lo,self.hi)
+                except (OSError,ValueError) as release_error:
+                    park.update(reason=str(release_error))
+                    raise
+                reposition=isinstance(exc,drive_range.LaunchPositionMiss)
+            else:
+                park.update(state="verified",reason="Both released shafts at rest inside the next stage's travel.",**evidence)
+                return
 
-    def fit_drive(self,repeats,levels,long_levels,extended):
+    def fit_drive(self,repeats,levels,long_levels):
         self.progress("drive",self.drive_total,self.drive_total,"Fitting and validating the time-stamped motor model")
         self.drive_periods=self.sample_periods()
-        acquisition=dict(mode="extended" if extended else "standard", motor_period_s=self.drive_periods[0],
-                         output_period_s=self.drive_periods[1], blocks=pulse_evidence(repeats),
+        timing = self.metrics["acquisition_timing"] = timing_evidence(repeats)
+        acquisition=dict(mode="extended" if long_levels else "standard", motor_period_s=self.drive_periods[0],
+                         output_period_s=self.drive_periods[1], blocks=pulse_evidence(repeats),timing=timing,
                          working_pwm=[min(levels),max(levels)],long_levels=sorted(long_levels),range_evidence="drive-range.json")
+        window=self.metrics.get("drive_range",{}).get("capture_window")
+        if window:
+            acquisition["capture_window"]=window
+        if "motor_start_conditions" in self.metrics:
+            acquisition["motor_start_conditions"]=self.metrics["motor_start_conditions"]
         if "resumed_drive" in self.metrics:
             acquisition["source_run"]=self.metrics["resumed_drive"]["source_run"]
         _save(self.directory/"motor-acquisition.json",acquisition)
@@ -397,7 +557,7 @@ class Run:
             result=motor_model(*repeats)
         except ValueError as exc:
             report=dict(status="rejected",qualified_for_control=False,reason=str(exc),invalid_poles=getattr(exc,"invalid_poles",[]),
-                        recorded_levels=len(levels), repeats=len(repeats),acquisition="motor-acquisition.json")
+                        recorded_levels=len(levels),repeats=len(repeats),fit_attempted=True,acquisition="motor-acquisition.json")
             _save(self.directory/"motor-model.json",report)
             self.metrics["motor_model"]=report
             with self.session.lock:
@@ -432,11 +592,19 @@ class Run:
                                 slope_factors=calibration_models.slope_factors(payload),
                                 velocity_slope_bound=calibration_models.velocity_slope_bound(payload))
 
-    def sweep(self, speed, reverse, label, amplitude=None):
+    def sweep(self, speed, reverse, label, amplitude=None, *, output_comparison=False, feedback_return=False,
+              measure_settled=False):
         a=self.amplitude if amplitude is None else amplitude
         a=-a if reverse else a
         legs=[]
-        with self.arm() as guard:
+        if feedback_return:
+            from feedback_return import FeedbackReturnMotion
+            motion=FeedbackReturnMotion(self,self.stream)
+            motion.compare_at_fixed_time=not measure_settled
+            motion.allow_feedback_settling=measure_settled
+        else:
+            motion=self.arm()
+        with motion as guard:
             expected=self.expected_profile
             if expected is not None:
                 status=guard.read(0xa0,40)
@@ -446,15 +614,24 @@ class Run:
                     precision=guard.read(0xa8,24)
                     if precision[:3]!=b"MP\1" or precision[4]!=expected[7]:
                         raise ValueError("Live controller features differ from the profile selected for this return.")
+            timing={"output_comparison_distance":abs(a)} if output_comparison or feedback_return else {}
             for i,delta in enumerate((a,0,-a,0)):
-                legs.append(guard.move(self.center+delta,speed,f"{label}-{i+1}"))
+                if feedback_return and i in (1,3):
+                    guard.approach_direction=(-1 if a>0 else 1) * (1 if i==1 else -1)
+                segment=f"{label}-{i+1}"
+                rows=guard.move(self.center+delta,speed,segment,**timing)
+                if feedback_return:
+                    observation=guard.return_observation
+                    self.metrics.setdefault("return_observations",{})[segment]=observation
+                    rows[-1]["return_observation"]=observation
+                legs.append(rows)
         return legs
 
     def sample_periods(self):
         """Servo acquisition times and counters span all samples between two host reads."""
         def read():
             with self.session.lock:
-                raw=device.read_registers(self.session.serial,self.node,0xa1,70)
+                raw=device.read_calibration_snapshot(self.session.serial,self.node)
             row,errors=device.decode_snapshot(raw)
             return (row[1],int.from_bytes(raw[12:16],"little"),
                     row[3],int.from_bytes(raw[28:32],"little"),errors)
@@ -475,19 +652,32 @@ class Run:
     def rotor_candidate(self, old):
         import numpy as np
         import rotor_acquisition
-        if not old[1] and old[7]:
-            self.metrics["profile_decision"]=(
-                "Active profile retained. Switching to dual feedback would activate stored precision features."
-            )
+        if not old[1]:
+            reason="Native control retained. Start calibration from Preflight to qualify Dual feedback before measuring the rotor map."
+            self.metrics["profile_decision"]=reason
+            self.metrics["rotor_prerequisite"]=reason
             return old
         passes=rotor_acquisition.acquire(self,old)
+        from calibration.analysis import ROTOR_PWM_TIMING,rotor_coverage
+        acquisition=self.metrics["rotor_acquisition"]
+        coverage=rotor_coverage(passes,acquisition["sweep_speeds"])
+        coverage.update(source="live",pwm_timing=ROTOR_PWM_TIMING,recording_prefix=acquisition.get("fit_recording_prefix","rotor"))
+        coverage.update(sample_selection=acquisition.get("sample_selection"),reference_build=acquisition.get("reference_build"))
+        coverage["pwm_samples"]=acquisition.get("pwm_samples",{}).get(coverage["recording_prefix"],{})
+        self.metrics["rotor_coverage"]=coverage
+        _save(self.directory/"rotor-coverage.json",coverage)
+        if not coverage["passed"]:
+            self.metrics["profile_decision"]="Active profile retained. " + coverage["reason"]
+            return old
         try:
             folds=[rotor_acquisition.held_out(passes[:i]+passes[i+1:],p,old) for i,p in enumerate(passes)]
         except ValueError as exc:
+            self.metrics["rotor_fit_error"]=str(exc)
             self.metrics["profile_decision"]=f"Active profile retained. Rotor fit unavailable: {exc}"
             return old
         _save(self.directory/"rotor-validation.json",folds)
-        self.metrics["rotor"]=dict(folds=[{k:v for k,v in f.items() if k!="knots"} for f in folds])
+        self.metrics["rotor"]=dict(pwm_timing=ROTOR_PWM_TIMING,sample_selection=acquisition.get("sample_selection"),
+                                  reference_build=acquisition.get("reference_build"),folds=[{k:v for k,v in f.items() if k!="knots"} for f in folds])
         if not all(f["direction_consistent"] for f in folds):
             self.metrics["profile_decision"]="Active profile retained. The bare-servo recordings did not confirm the direction of friction."
             return old
@@ -497,7 +687,6 @@ class Run:
         # Use three complete training passes for the deployed candidate. The
         # fourth pass independently evaluated these exact quantized knots.
         candidate=bytearray(old)
-        candidate[1]=1
         candidate[6]=100
         knots=np.asarray(folds[-1]["knots"],dtype=np.int8).reshape((128,2))
         candidate[8:264]=knots.tobytes()
@@ -521,13 +710,14 @@ class Run:
 
     def returns(self, label, reverse=False, *, endpoints_only=False):
         a=min(12,self.amplitude)
-        legs=self.sweep(32,reverse,label,a)
+        legs=self.sweep(32,reverse,label,a,feedback_return=True,measure_settled=endpoints_only)
         result={}
         active=bytes.fromhex(self.active["payload_hex"])
-        reference=self.staged_payload if label.startswith("compare-") else self.expected_profile or active
+        setup=getattr(self,"measurement_setup",None)
+        reference=setup["payload"] if setup else self.staged_payload if label.startswith("compare-") else self.expected_profile or active
         use_map=reference is not None and reference[0]>=3 and reference[7]&4
+        from calibration_models import corrected_native
         if use_map:
-            from calibration_models import corrected_native
             if label.startswith("compare-"):
                 self.metrics["return_reference"]="Common AS5600 table and native zero for both profiles. Encoder-based."
                 center=dict(output_raw=(self.center+self.output_zero)%4096,native=self.center)
@@ -536,12 +726,22 @@ class Run:
             rows=legs[n]
             start=rows[0]["tick"]
             elapsed=[((s["tick"]-start)&0xffffffff)/6e6 for s in rows]
-            native=[corrected_native(reference,s,self.output_zero) if use_map else s["native"] for s in rows]
+            output_start=rows[0]["output_tick"]
+            acquired=[((s["output_tick"]-output_start)&device.MASK)/device.TICK_HZ for s in rows]
+            native=[corrected_native(reference if use_map else None,s,self.output_zero) for s in rows]
             side=("below" if reverse else "above") if n==1 else ("above" if reverse else "below")
-            indices=[i for i,t in enumerate(elapsed) if elapsed[-1]-t<=.2]
+            intervals=[b-a for a,b in zip(acquired,acquired[1:])]
+            if any(dt<0 or (dt==0 and native[i]!=native[i+1]) for i,dt in enumerate(intervals)):
+                raise ReturnSampleGap("Output acquisition time reversed or the angle changed at the same time.")
+            indices=[i for i,t in enumerate(acquired) if acquired[-1]-t<=.2 and (i==0 or t>acquired[i-1])]
+            if not indices:
+                raise ReturnSampleGap("No distinct output acquisitions in the settled window.")
             endpoint=dict(final_counts=statistics.median(native[i] for i in indices),
-                          raw_final_counts=statistics.median(corrected_native(None,rows[i],self.output_zero)
-                              if use_map else rows[i]["native"] for i in indices))
+                          raw_final_counts=statistics.median(corrected_native(None,rows[i],self.output_zero) for i in indices))
+            stops=[leg[-1].get("return_observation") for leg in legs[n-1:n+1]]
+            if all(stops):
+                endpoint.update(settled=all(s["settled"] for s in stops),
+                                quiet_ms=min(s["quiet_ms"] for s in stops))
             if endpoints_only:
                 # The settled return metric uses only the final stationary window.
                 # Motion comparisons still require complete tracking and effort traces.
@@ -559,10 +759,15 @@ class Run:
                     raise ValueError("Return recording has a non-increasing device timestamp")
                 if dt>.03:
                     raise ReturnSampleGap(f"Return sample gap of {dt*1000:.1f} ms exceeds 30 ms")
-                area+=dt*(abs(native[i]-self.center)+abs(native[i-1]-self.center))/2
+                output_dt=intervals[i-1]
+                if output_dt>.03:
+                    raise ReturnSampleGap("Output acquisition gap exceeds 30 ms")
+                area+=output_dt*(abs(native[i]-self.center)+abs(native[i-1]-self.center))/2
                 energy+=dt*(rows[i]["applied_pwm"]**2+rows[i-1]["applied_pwm"]**2)/2
                 duration+=dt
-            result[side]=dict(endpoint,mean_abs_counts=area/duration,rms_pwm=math.sqrt(energy/duration),
+            if acquired[-1]<=0:
+                raise ReturnSampleGap("No advancing output clock during the return.")
+            result[side]=dict(endpoint,mean_abs_counts=area/acquired[-1],rms_pwm=math.sqrt(energy/duration),
                 peak_pwm=max(abs(s["applied_pwm"]) for s in rows))
         return result
 
@@ -577,19 +782,37 @@ class Run:
 
     def sensor_filter(self):
         if self.args.get("keep_sensor_settings"):
-            self.metrics["as5600"]=dict(state="skipped",reason="Current output sensor settings retained by request.")
+            if getattr(self.session,"devices",{}).get(self.node,{}).get("as5600_diagnostics"):
+                self.metrics["as5600"]=dict(state="verified",active_conf=self.sensor_conf(),
+                    reason="Current output sensor settings were read back and retained by request.")
+            else:
+                self.metrics["as5600"]=dict(state="skipped",reason="AS5600 diagnostics are unavailable. The sensor configuration was not verified.")
         else:
             as5600_trial.measure(self)
 
-    def output_only(self):
+    def check_output_sensor(self, phase):
+        conf=self.metrics.get("output_sensor_configuration",{})
+        if "before" in conf:
+            try:
+                conf[phase]=self.sensor_conf()
+                if conf[phase]!=conf["before"]:
+                    raise ValueError("AS5600 configuration changed during output mapping.")
+            except (OSError,ValueError) as error:
+                self.metrics["output_correction"].update(state="inconclusive",reason=str(error))
+                raise
+
+    def output_only(self, *, commissioning=False):
         from calibration_models import output_candidate
         if self.args.get("loaded_output"):
             from loaded_output import candidate as output_candidate
         original=bytes.fromhex(self.active["payload_hex"])
         if original[1]!=1:
             raise ValueError("AS5600 output correction requires an active Dual feedback profile.")
-        before=self.sensor_conf()
-        self.metrics["output_sensor_configuration"]=dict(before=before)
+        self.metrics.pop("profile_decision",None)
+        if self.stage=="output_map" or self.active.get("as5600_diagnostics"):
+            self.metrics["output_sensor_configuration"]=dict(before=self.sensor_conf())
+        else:
+            self.metrics["output_sensor_configuration"]=dict(state="unavailable",reason="AS5600 diagnostics are unavailable.")
         candidate=output_candidate(self,original)
         if candidate!=original:
             # Schema conversion fills new fields. Only the output bit and signed table may change.
@@ -598,15 +821,71 @@ class Run:
             expected[272:400]=candidate[272:400]
             if candidate!=expected:
                 raise ValueError("Output-only calibration changed another profile setting.")
-            self.compare_candidate(candidate)
+            if commissioning:
+                from commissioning import checkpoint
+                checkpoint(self,"output",candidate)
+            else:
+                self.compare_candidate(candidate)
         report=self.metrics["output_correction"]
         if self.candidate is None:
             reason=self.metrics.get("profile_decision",report["reason"])
             if report["state"]=="candidate":
                 report.update(state="retained",reason=reason)
             self.metrics["profile_decision"]=reason
-        if self.sensor_conf()!=before:
-            raise ValueError("AS5600 configuration changed during output mapping.")
+        if "after" not in self.metrics["output_sensor_configuration"]:
+            self.check_output_sensor("after_trial")
+
+    def complete_trial(self):
+        """Resolve a profile trial before an operator pause or a subsequent test."""
+        if self.candidate is None and self.tx is None and not as5600_trial.qualified(self):
+            return
+        self.finish(checkpoint=True)
+        self.active=self.session.profile
+        with self.session.lock:
+            if self.tx is not None:
+                profiles.discard_candidate(self.session.serial,self.node,self.tx,self.uid)
+                self.tx=None
+        self.staged_payload=self.expected_profile=self.candidate=None
+
+    def guided_measurements(self):
+        from commissioning import qualify_controller,qualify_rotor,qualify_output
+        step_control.require_prerequisites(self)
+        steps = self.guide.steps
+        if "encoders" in steps:
+            self.perform("encoders",lambda:encoder_health.measure(self))
+        if "output_filter" in steps:
+            self.perform("output_filter",self.measure_filter)
+        if "drive" in steps:
+            self.drive()
+            model = self.metrics.get("motor_model", {})
+            if not model.get("qualified_for_control"):
+                raise drive_range.RangeRejected(model.get("reason","A qualified motor model is required to continue."))
+        elif "range" in steps:
+            self.perform("range",self.prepare_drive_range)
+        if "controller" in steps:
+            self.perform("controller",lambda:qualify_controller(self))
+        if "rotor" in steps:
+            self.perform("rotor",lambda:qualify_rotor(self))
+        if "output_map" in steps:
+            self.perform("output_map", self.measure_output if self.stage=="output_map" else lambda:qualify_output(self))
+        if "fixed_output" in steps:
+            from fixed_output import measure
+            self.perform("fixed_output",lambda:measure(self))
+        if "returns" in steps:
+            self.perform("returns",self.return_report)
+
+    def measure_filter(self):
+        self.measure_upstream("output_filter",self.sensor_filter)
+        self.complete_trial()
+
+    def measure_upstream(self,key,operation):
+        original=bytes.fromhex(self.active["payload_hex"])
+        with measurement_profile.using(self,measurement_profile.upstream(original),key):
+            return operation()
+
+    def measure_output(self):
+        self.output_only()
+        self.complete_trial()
 
     def recorded_returns(self, label, reverse, preview, *, endpoints_only=False):
         for attempt in range(1,4):
@@ -644,6 +923,7 @@ class Run:
                               angle_deg=value["final_counts"]*360/4096,source="feedback") for side,value in result.items())
         target=self.args.get("return_gap_target_deg")
         result=repeatability(pairs) if target is None else repeatability(pairs,target)
+        result["worst_target_error_deg"]=max(abs((p["angle_deg"]-p["goal_deg"]+180)%360-180) for p in pairs)
         if target is not None:
             result["feedback_goal_met"]=result["worst_gap_deg"]<=target
         self.metrics["returns"]=result
@@ -666,26 +946,35 @@ class Run:
         self.check()
         _save(self.directory/"candidate.json",dict(uid=self.uid,base_generation=self.active["generation"],
                                                    payload_hex=candidate.hex()))
-        with self.session.lock:
-            self.tx=profiles.stage_candidate(*args,self.uid,self.active["generation"],candidate)
-            self.staged_payload=candidate
-        self.metrics["candidate_crc_test"]="staged for physical comparison"
         stage=getattr(self,"comparison_stage","")
+        isolated=stage=="controller"
+        if not isolated:
+            with self.session.lock:
+                self.tx=profiles.stage_candidate(*args,self.uid,self.active["generation"],candidate)
+                self.staged_payload=candidate
+            self.metrics["candidate_crc_test"]="staged for physical comparison"
         if self.stage=="output_map" or stage=="output":
             from output_returns import compare_positions
             if compare_positions(self):
                 self.candidate=candidate
             return
-        runs=self.matched_returns(stage)
+        runs=measurement_profile.compare_controllers(self,candidate) if isolated else self.matched_returns(stage)
         _save(self.directory/"matched-comparison.json",runs)
         self.metrics["comparison"]=runs
+        from output_returns import feedback_goal,settling_evidence
+        settling=settling_evidence(runs)
+        self.metrics.setdefault('comparison_settling',{})[stage or self.stage]=settling
+        if settling['reason']:
+            self.metrics['profile_decision']='Active profile retained. '+settling['reason']
+            return
         target=getattr(self,"args",{}).get("return_gap_target_deg")
         if target is not None:
-            from output_returns import feedback_goal
-            gaps=feedback_goal(runs,target)
+            gaps=feedback_goal(runs,target,settling)
             self.metrics.setdefault("feedback_goal_trials",{})[stage]=gaps
             if not gaps["qualified"]:
-                self.metrics["profile_decision"]=f"Retained the active profile. Proposed return gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° without improving on the active gap."
+                baseline=('no improvement over the active gap' if gaps['baseline_settled'] else
+                          'active gap unconfirmed because the baseline was still settling')
+                self.metrics["profile_decision"]=f"Active profile retained. Proposed gap {gaps['candidate_deg']:.4f}° exceeded the requested {target:g}° ({baseline})."
                 return
         for i in (0,1):
             for side in ("above","below"):
@@ -696,14 +985,19 @@ class Run:
                 if new["rms_pwm"]>old["rms_pwm"]:
                     differences.append("required drive increased")
                 if abs(new["final_counts"]-self.center)>abs(old["final_counts"]-self.center):
-                    differences.append("settled position error increased")
+                    differences.append("final-window position error increased")
                 if differences:
                     reason=", ".join(differences)
                     self.metrics["profile_decision"]=f"Active profile retained. On return from {side}, {reason}."
                     return
+        if isolated:
+            with self.session.lock:
+                self.check()
+                self.tx=profiles.stage_candidate(*args,self.uid,self.active["generation"],candidate)
+                self.staged_payload=candidate
         self.candidate=candidate
 
-    def finish(self):
+    def finish(self, *, checkpoint=False):
         self.check()
         with self.session.lock:
             self.check()
@@ -731,13 +1025,14 @@ class Run:
                                                            payload_hex=self.candidate.hex()))
             if self.candidate is not None:
                 self.check()
+                self.check_output_sensor("before_commit")
                 saved=profiles.commit_candidate(port,self.node,self.tx,self.uid,self.active["generation"],self.candidate)
                 self.tx=None
                 self.metrics["profile_decision"]=f"Committed and verified generation {saved['generation']}"
             tuning=self.metrics.get("controller_tuning",{})
             if tuning.get("state")=="proposed":
                 stored=dict(zip(GAIN_NAMES,bytes.fromhex(saved["payload_hex"])[2:5]))
-                if stored==tuning["candidate_gains"]:
+                if matched_candidate is not None and matched_candidate.hex()==saved["payload_hex"] and stored==tuning["candidate_gains"]:
                     tuning.update(state="verified",reason="Matched returns passed and the saved gains were verified.",
                                   stored_gains=stored,generation=saved["generation"])
                 else:
@@ -760,13 +1055,11 @@ class Run:
                               active_conf=readback["conf"],generation=saved["generation"])
                 as5600_trial.publish(self,"as5600",report)
             self.session.profile=saved
-            self.metrics["device_readback"]=dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"],
-                                                map_percent=bytes.fromhex(saved["payload_hex"])[6])
-            if self.stage=="output_map":
-                conf=self.metrics["output_sensor_configuration"]
-                conf["after"]=self.sensor_conf()
-                if conf["after"]!=conf["before"]:
-                    raise ValueError("Final AS5600 configuration differs from the preflight readback.")
+            receipt = dict(torque=torque,lock=lock,alarm=alarm,generation=saved["generation"],
+                           map_percent=bytes.fromhex(saved["payload_hex"])[6])
+            self.check_output_sensor("after")
+            self.metrics["checkpoint_readback" if checkpoint else "device_readback"]=dict(
+                receipt,purpose="checkpoint" if checkpoint else "final")
         _save(self.directory/"active-after.json",saved)
 
     def gui_stage(self,key):
@@ -785,21 +1078,40 @@ class Run:
         if self.directory.is_dir():
             _save(self.directory/"wizard-progress.json",dict(self.guide.snapshot(),state="snapshot",
                   id=self.node,uid=self.uid,run_id=self.id,stage=self.stage,metrics=self.metrics,
+                  step_mode=self.args.get("step_mode","automatic"),stage_attempts=self.view.get("stage_attempts",{}),
                   message="Last saved stage boundary. Final servo state requires a fresh readback."))
 
     def perform(self,key,operation):
+        if key in ("encoders","range","drive"):
+            acquire=operation
+            operation=lambda:self.measure_upstream(key,acquire)
+        if self.guide and "drive" in self.guide.steps and key in ("controller","rotor","output_map"):
+            blocked=stage_failure("drive",self.metrics)
+            if blocked:
+                raise drive_range.RangeRejected("Motor model validation stopped this stage. "+blocked)
         if self.guide is None:
-            operation()
-            return
+            with self.session.lock:
+                self.view.update(phase=key,step=0,total=1,progress=0,
+                                 message="Verifying the stored profile and torque" if key=="verify" else "Starting "+key)
+            return operation()
+        def finish():
+            failure=stage_failure(key,self.metrics)
+            with self.session.lock:
+                if failure:
+                    self.guide.steps[key].update(state="rejected",detail=failure,fraction=1.)
+                else:
+                    self.guide.end_step(key,self.metrics)
+            return failure
+        if self.args.get("step_mode")=="manual":
+            return step_control.perform(self,key,operation,finish)
         self.gui_stage(key)
         self.check()
-        operation()
-        if key=="rotor" and self.candidate is not None and self.metrics["motor_model"]["status"]=="rejected":
-            self.candidate=None
-            self.metrics["profile_decision"]="Active profile retained because the motor model was rejected."
-        with self.session.lock:
-            self.guide.end_step(self.guide.plan[self.guide.index],self.metrics)
+        result=operation()
+        failure=finish()
         self.save_wizard_progress()
+        if failure:
+            raise drive_range.RangeRejected(failure)
+        return result
 
     def interrupted_readback(self):
         """Only read the original servo. Acquisition or flash can fail after a device has acted."""
@@ -811,7 +1123,7 @@ class Run:
             raise ValueError("Servo identity changed before final readback")
         self.metrics["device_readback"]=dict(torque=device.read_registers(port,self.node,40,1)[0],
             lock=device.read_registers(port,self.node,55,1)[0],alarm=device.read_registers(port,self.node,65,1)[0],
-            generation=saved["generation"],map_percent=bytes.fromhex(saved["payload_hex"])[6])
+            generation=saved["generation"],map_percent=bytes.fromhex(saved["payload_hex"])[6],purpose="after_interruption")
         self.session.profile=saved
         _save(self.directory/"active-after.json",saved)
         if hasattr(self,"active") and all(saved[k]==self.active[k] for k in ("uid","generation","payload_hex")):
@@ -829,24 +1141,22 @@ class Run:
             with (self.directory/"samples.csv").open("x",newline="",encoding="utf8") as stream:
                 self.stream=stream
                 csv.writer(stream).writerow(CSV_FIELDS)
-                if self.stage=="output_map":
-                    self.perform("output_map",self.output_only)
-                elif self.guide:
-                    self.perform("encoders",lambda: encoder_health.measure(self))
-                    self.perform("output_filter",self.sensor_filter)
-                if self.stage=="fixed_output":
-                    from fixed_output import measure
-                    measure(self)
-                if self.stage in ("sequence","drive"):
-                    self.perform("range" if self.guide else "drive",self.drive)
-                    if self.stage=="sequence" and not self.metrics["motor_model"].get("qualified_for_control"):
-                        raise drive_range.RangeRejected(self.metrics["motor_model"].get("reason","Required motor model qualification failed."))
-                if self.stage in ("sequence","rotor"):
-                    self.perform("controller" if self.guide else "rotor",self.rotor)
-                if self.stage in ("sequence","returns"):
-                    if "center_counts" in self.args:
-                        self.recenter()
-                    self.perform("returns",self.return_report)
+                if self.guide:
+                    self.guided_measurements()
+                else:
+                    if self.stage=="fixed_output":
+                        from fixed_output import measure
+                        measure(self)
+                    if self.stage in ("sequence","drive"):
+                        self.drive()
+                        if self.stage=="sequence" and not self.metrics["motor_model"].get("qualified_for_control"):
+                            raise drive_range.RangeRejected(self.metrics["motor_model"].get("reason","Required motor model qualification failed."))
+                    if self.stage in ("sequence","rotor"):
+                        self.perform("rotor",self.rotor)
+                    if self.stage in ("sequence","returns"):
+                        if "center_counts" in self.args:
+                            self.recenter()
+                        self.perform("returns",self.return_report)
                 self.perform("verify",self.finish)
                 final_readback_complete=True
             message=self.metrics.get("profile_decision","Measurements saved")
@@ -858,12 +1168,13 @@ class Run:
                 else:
                     message="Motor model rejected. "+model["reason"]+" "+message
         except drive_range.RangeRejected as exc:
-            state,message="rejected","Motor identification stopped the calibration sequence. "+str(exc)
+            state,message="rejected",str(exc)
         except Cancelled as exc:
             state,message="stopped",str(exc)
         except Exception as exc:
             state,message="failed",str(exc)
         finally:
+            self.view["final_phase"]=self.view["phase"]
             if self.fixture=="constant_torque" and state!="completed" and not self.metrics.get("loaded_output",{}).get("load_removed"):
                 message+=" Support the fixture; verify torque release before removing the load. Reconfirm both loads on a new run."
             if self.tx is not None:
@@ -885,7 +1196,7 @@ class Run:
                 if self.guide:
                     self.guide.close(state,message)
                     self.view.update(self.guide.snapshot())
-                    self.view["steps"]=wizard_evidence.attach(self.view["steps"],self.metrics)
+                    self.view["steps"]=wizard_evidence.attach(self.view["steps"],self.metrics,archived=True,expand_legacy=False)
                 self.view.update(state=state,message=message,phase="finished",metrics=self.metrics)
                 if state=="completed" or (state=="rejected" and not self.guide):
                     self.view["progress"]=1.

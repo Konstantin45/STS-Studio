@@ -145,6 +145,9 @@ def _read(port, node):
 
 def _write(port, node, opcode, tx, tail=b""):
     payload = struct.pack("<BI", opcode, tx) + tail
+    phase={1:"begin",2:"chunk",3:"verify",4:"commit",5:"discard",6:"rollback",7:"preview"}.get(opcode,str(opcode))
+    if opcode==2:
+        phase+=f" at offset {int.from_bytes(tail[:2],'little')}"
     try:
         send_write(port, node, 0xA4, payload)
     except OSError:
@@ -157,8 +160,12 @@ def _write(port, node, opcode, tx, tail=b""):
     while True:
         try:
             status = _status(port, node)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             if time.monotonic() >= end:
+                if isinstance(exc,ValueError):
+                    raise ValueError(f"A4 {phase}, transaction {tx}: {exc}") from exc
+                if isinstance(exc,TimeoutError):
+                    raise TimeoutError(f"A4 {phase}, transaction {tx}: {exc}") from exc
                 raise
         else:
             if opcode == 4 and status["active_tx"] == tx:
@@ -167,10 +174,11 @@ def _write(port, node, opcode, tx, tail=b""):
             current_chunk = opcode != 2 or status["offset"] == int.from_bytes(tail[:2], "little")+len(tail)-2
             if status["last_tx"] == tx and status["op"] == opcode and (current_chunk or status["result"]):
                 if status["result"]:
-                    raise ValueError(f"Servo rejected profile operation {opcode} (code {status['result']}).")
+                    raise ValueError(f"Servo rejected profile operation {opcode} (A4 {phase}, transaction {tx}, "
+                                     f"code {status['result']}).")
                 return status
             if time.monotonic() >= end:
-                raise TimeoutError("Servo did not confirm profile operation. Read the active profile.")
+                raise TimeoutError(f"Servo did not confirm A4 {phase}, transaction {tx}, in its A3 status.")
         time.sleep(.01)
 
 

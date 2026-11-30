@@ -10,6 +10,8 @@ import zlib
 import numpy as np
 
 import device
+import measurement_profile
+import overview
 import profile_transactions as profiles
 from calibration.analysis import _paired, output_map
 from calibration_models import _waypoints
@@ -121,12 +123,28 @@ def _collect(run,sign,writer,file,raw_profile):
                     with run.session.lock:
                         run.check()
                         preview=profiles.preview_candidate(run.session.serial,run.node,run.tx)
-                        if preview["crc32"]!=zlib.crc32(raw_profile):
+                        if preview!=dict(crc32=zlib.crc32(raw_profile),generation=run.active["generation"]):
                             raise ValueError("The verified output-map bypass changed.")
                 with LoadedOutputSweep(run,run.stream) as guard:
-                    precision=guard.read(0xa8,24)
-                    if precision[:4]!=b"MP\1\0" or precision[4]!=raw_profile[7]:
-                        raise ValueError("The loaded motor-position profile changed before movement.")
+                    # ARM binds this lease to the UID. The active checksum and
+                    # generation do not include volatile Dual feedback settings.
+                    measurement_profile._verify_live(guard.read,raw_profile,run.active["generation"])
+                    native=guard.read(16,17)
+                    runtime=guard.read(48,2)
+                    if len(native)!=17 or len(runtime)!=2:
+                        raise ValueError("Incomplete loaded-sweep drive limits or output zero.")
+                    limits=dict(native_max_pwm=int.from_bytes(native[:2],"little"),
+                                native_current_limit=int.from_bytes(native[12:14],"little"),
+                                released_pwm_limit=int.from_bytes(runtime,"little"),lease_pwm_limit=run.cap,
+                                profile_pwm_limit=10*raw_profile[5])
+                    report=run.metrics["loaded_output"]
+                    if (report.setdefault("protection_limits",limits)!=limits or
+                            min(120,limits["native_max_pwm"],limits["released_pwm_limit"])!=run.cap or
+                            overview.output_zero(int.from_bytes(native[15:17],"little"))!=run.output_zero):
+                        raise ValueError("The loaded-sweep drive limits or native output zero changed before movement.")
+                    report["verified_leases"]=report.get("verified_leases",0)+1
+                    if previous_errors is not None:
+                        guard.errors=previous_errors
                     rows=guard.move(goal,80,f"loaded-output-{sign:+d}-{index}-{goal}",settling_extension_s=2)
                     if previous_errors is not None and previous_errors!=guard.errors:
                         raise ValueError("Encoder errors changed across loaded sweep segments.")

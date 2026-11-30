@@ -1,15 +1,18 @@
 """Timed DS2 and AS5600 commissioning, including failure and restoration paths."""
 import io
+import struct
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_workflow import Servo, workflow, Trace
 import as5600_trial as trial
 import encoder_health as health
+import measurement_profile
 
 
 class DiagnosticServo(Servo):
@@ -22,6 +25,7 @@ class DiagnosticServo(Servo):
         self.on_begin = None
         self.boundary = 1000
         self.parity = 0
+        self.arrival_offset = 0
 
     def read(self,port,node,addr,length):
         if addr!=0xAB:
@@ -36,9 +40,12 @@ class DiagnosticServo(Servo):
         conf=self.base_conf | (4 if self.trial else 0)
         return trial.PACKET.pack(b"AS",1,9|2*self.trial,now,now-20,now-12,now-5,raw,raw,conf,self.status,111,2010,0,0)
 
-    def write(self,port,node,addr,data):
+    def write(self,port,node,addr,data,*,guard_readback=False):
         if addr!=0xAB:
-            return super().write(port,node,addr,data)
+            result=super().write(port,node,addr,data,guard_readback=guard_readback)
+            if addr==0xa5 and data[0]==2:
+                self.goal+=self.arrival_offset
+            return result
         assert data[1:]==bytes.fromhex(self.uid) and len(data)==13
         self.writes.append(data[0])
         self.trial=bool(data[0])
@@ -62,12 +69,49 @@ class EncoderTests(unittest.TestCase):
                           ("calibration_motion.time",self.board)):
             self.enterContext(patch(name,mock))
 
+    def test_matched_gear_ratio_in_both_directions_is_required_before_motor_identification(self):
+        from guided_calibration import stage_failure
+        # Exact unwrapped motor counts at two well-resolved 16-code reversals.
+        for up,down,expected in ((345,345,'ok'),(483,483,'ok'),(207,207,'ok'),(200,345,'warning'),
+                                 (180,190,'inconclusive'),(580,590,'inconclusive'),
+                                 (180,580,'inconclusive'),(100,345,'inconclusive')):
+            with self.subTest(up=up,down=down):
+                def pose(native,rotor):
+                    return [dict(native=native,rotor=rotor,motor_tick=i*30000,output_tick=i*30000) for i in range(5)]
+                sensors={k:dict(name=k,state='ok') for k in ('motor','output')}
+                report=dict(sensors=sensors,moves=[])
+                health.assess_moves(report,[pose(1000,0),pose(1016,16*4*up),pose(1000,16*4*(up-down))])
+                health.summarize(self.run,report)
+                self.assertEqual(report['state'],expected)
+                # An old archived 'warning' cannot turn an incompatible geometry into a qualified prefix.
+                legacy=dict(report,state='warning')
+                error=stage_failure('encoders',{'encoder_health':legacy})
+                if expected=='inconclusive':
+                    self.assertIn('345:1',error)
+                    self.assertIn(f'{up:.1f}:1',error)
+                else:
+                    self.assertIsNone(error)
+
     def test_unhealthy_field_blocks_first_motor_command(self):
         self.board.status=0x10
         with self.assertRaisesRegex(ValueError,"field check failed"):
             health.measure(self.run)
         self.assertEqual(self.board.log,[])
         self.assertEqual(self.run.metrics["encoder_health"]["sensors"]["output"]["state"],"fault")
+
+    def test_moving_released_shaft_blocks_before_the_first_arm(self):
+        def drifting(port,node,addr,length):
+            data=self.board.read(port,node,addr,length)
+            if addr!=0xa1:
+                return data
+            raw=bytearray(data)
+            rotor=round(self.board.seconds*900)
+            struct.pack_into("<iH",raw,44,rotor,rotor%16384)
+            return bytes(raw)
+        with patch("device.read_registers",drifting),self.assertRaisesRegex(ValueError,"acquisition"):
+            health.measure(self.run)
+        self.assertEqual(self.board.log,[])
+        self.assertIn("quiet reference",self.run.metrics["encoder_health"]["sensors"]["motor"]["reason"])
 
     def test_full_old_and_trial_modes_use_repeatable_windows_and_restore(self):
         health.measure(self.run)
@@ -79,6 +123,126 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual((self.board.trial,self.board.torque,report["active_conf"]),(False,0,self.board.base_conf))
         self.assertNotIn("as5600_live",self.run.view)
         self.assertIn("as5600-trial-2-negative",(self.run.directory/"as5600-samples.csv").read_text())
+
+    def test_stable_three_count_offset_passes_using_two_measured_reversals(self):
+        self.board.arrival_offset=3
+        health.measure(self.run)
+        report=self.run.metrics["encoder_health"]
+        self.assertEqual(report["state"],"ok")
+        self.assertEqual([p["target_error_counts"] for p in report["positions"]],[3]*4)
+        self.assertEqual(self.board.log.count(5),4)
+        for pose in report["positions"]:
+            self.assertGreaterEqual(pose["released_stop"]["window_ms"],150)
+            self.assertEqual(pose["stopped_native"],pose["goal"]+3)
+        self.assertEqual([p["output_counts"] for p in report["moves"]],[16,-16])
+
+    def check_staged_counters(self,inject=None):
+        # Real recovery waits for fresh DS2/A0 samples after one simulated flash error.
+        # A5, the four measured arrivals, and all torque releases use the real host path.
+        base=bytes((1,1,6,12,5,12,100,0))+bytes(256)
+        self.run.active=dict(generation=7,payload_hex=base.hex())
+        payload=measurement_profile.upstream(base)
+        tx=2105597868
+        motor_errors=0
+        status=dict(flags=3,stage_tx=tx,generation=7,crc32=zlib.crc32(base))
+        def flash(*_):
+            nonlocal motor_errors
+            self.assertEqual(self.board.torque,0)
+            motor_errors+=1
+            return tx
+        def read(port,node,addr,length):
+            if addr==56 and length==8:
+                return bytes((232,3,0,0,0,0,120,29))
+            if addr==0xa0 and length==32:
+                return b"DF\1"+bytes(7)+bytes([16])+bytes(21)
+            data=self.board.read(port,node,addr,length)
+            if addr==0xa1:
+                late=(inject=="before rest" and "post_flash_encoders" in self.run.metrics
+                      or inject=="second leg" and self.board.log.count(1)>=2)
+                raw=bytearray(data)
+                struct.pack_into("<I",raw,16,motor_errors+int(late))
+                return bytes(raw)
+            return data
+        self.enterContext(patch("device.read_registers",read))
+        self.enterContext(patch.object(measurement_profile,"_released"))
+        self.enterContext(patch.object(measurement_profile,"_verify_live"))
+        self.enterContext(patch("profile_transactions._identity",return_value=(bytes.fromhex(self.run.uid),{})))
+        self.enterContext(patch("profile_transactions._status",return_value=status))
+        self.enterContext(patch("profile_transactions.preview_candidate",
+                                return_value=dict(generation=7,crc32=zlib.crc32(payload))))
+        stage=self.enterContext(patch("profile_transactions.stage_candidate",side_effect=flash))
+        discard=self.enterContext(patch("profile_transactions.discard_candidate"))
+        with measurement_profile.using(self.run,payload,"encoders"):
+            if inject:
+                with self.assertRaisesRegex(ValueError,"acquisition|Encoder acquisition"):
+                    health.measure(self.run)
+            else:
+                health.measure(self.run)
+        stage.assert_called_once()
+        discard.assert_called_once_with(self.board,3,tx,self.run.uid)
+        self.assertEqual(self.board.torque,0)
+        recovery=self.run.metrics["post_flash_encoders"]
+        self.assertEqual((recovery["tx"],recovery["motor_errors"],recovery["output_errors"]),(tx,1,0))
+        return self.run.metrics["encoder_health"]
+
+    def test_stationary_reference_begins_after_single_verified_flash_recovery(self):
+        report=self.check_staged_counters()
+        self.assertEqual((report["state"],report["sensors"]["motor"]["baseline_errors"]),("ok",1))
+        self.assertEqual(self.board.log.count(2),4)
+
+    def test_error_after_flash_recovery_blocks_before_first_motion(self):
+        report=self.check_staged_counters("before rest")
+        self.assertEqual(report["sensors"]["motor"]["state"],"fault")
+        self.assertEqual(self.board.log,[])
+
+    def test_error_between_released_legs_blocks_before_next_motion(self):
+        self.check_staged_counters("second leg")
+        self.assertEqual(self.board.log.count(2),1)
+
+    def test_motion_requires_stationary_fresh_positions_without_saturation(self):
+        guard=health.EncoderMotion(self.run,self.run.stream)
+        base=[dict(tick=i*60_000,motor_tick=i*60_000,output_tick=i*60_000,native=1003,
+                   rotor=13000+i,applied_pwm=20) for i in range(21)]
+        self.assertTrue(guard.settled(base,1000))
+        for field,value in (("motor_tick",lambda i:0),("rotor",lambda i:13000+100*i),
+                            ("native",lambda i:1000+i//3),("applied_pwm",lambda i:120)):
+            with self.subTest(field=field):
+                rows=[dict(row,**{field:value(i)}) for i,row in enumerate(base)]
+                self.assertFalse(guard.settled(rows,1000))
+
+    def test_stuck_motor_signal_and_coast_after_stop_abort_the_encoder_check(self):
+        for case in ("stuck","coast"):
+            with self.subTest(case=case):
+                self.board.goal=self.board.position=1000
+                self.board.state=self.board.torque=0
+                self.board.log.clear()
+                def broken(port,node,addr,length):
+                    data=self.board.read(port,node,addr,length)
+                    if addr==0xa1 and (case=="stuck" or self.board.state==4):
+                        raw=bytearray(data)
+                        rotor=0 if case=="stuck" else round(self.board.position*1380)+3000
+                        struct.pack_into("<iH",raw,44,rotor,rotor%16384)
+                        return bytes(raw)
+                    return data
+                with patch("device.read_registers",broken),self.assertRaisesRegex(ValueError,"signed reversal|coasted"):
+                    health.measure(self.run)
+                self.assertEqual(self.board.torque,0)
+                self.assertLess(self.board.log.count(2),4)
+
+    def test_already_active_hysteresis_confirms_setting_without_a_comparison(self):
+        self.board.base_conf|=4
+        trial.measure(self.run)
+        report=self.run.metrics["as5600"]
+        self.assertEqual((report["state"],report["runs"],self.board.writes,self.board.log),("verified",[],[],[]))
+
+    def test_hysteresis_compares_both_settings_at_the_achieved_noisy_pose(self):
+        self.board.arrival_offset=3
+        self.board.boundary=1002
+        trial.measure(self.run)
+        report=self.run.metrics["as5600"]
+        self.assertEqual((report["target_count"],len(report["runs"]),report["state"]),(999,12,"retained"))
+        self.assertTrue(all(row["usable"] for row in report["runs"]))
+        self.assertEqual((self.board.torque,self.board.trial),(0,False))
 
     def test_stop_during_ambiguous_begin_restores_configuration(self):
         self.board.on_begin=self.run.stop.set

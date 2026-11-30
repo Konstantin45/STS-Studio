@@ -7,23 +7,23 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "host"))
 from commissioning import calibrated_sequence
-from output_returns import compare_positions, feedback_goal, local_regression
+from output_returns import compare_positions, feedback_goal, local_regression, settling_evidence
 
 
 def samples(error, effort=35):
-    return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort)
+    return {side:dict(final_counts=100+error, mean_abs_counts=abs(error), rms_pwm=effort,settled=True,quiet_ms=180.)
             for side in ("below","above")}
 
 
 class OrderedCommissioningTests(unittest.TestCase):
     def test_feedback_goal_compares_worst_return_gap_across_seam(self):
         def pair(a,b):
-            return {"above":{"final_counts":a},"below":{"final_counts":b}}
+            return {"above":{"final_counts":a,"settled":True,"quiet_ms":180},"below":{"final_counts":b,"settled":True,"quiet_ms":180}}
         runs={"active":[pair(4095,1),pair(100,100)],"candidate":[pair(4095,0),pair(100,101)]}
         result=feedback_goal(runs,.05)
         self.assertTrue(result["qualified"])
         self.assertEqual(result["candidate_deg"],360/4096)
-        runs["candidate"]=[pair(4094,1)]
+        runs["candidate"]=[pair(4094,1),pair(4094,1)]
         self.assertFalse(feedback_goal(runs,.05)["qualified"])
         self.assertTrue(feedback_goal(runs,.3)["qualified"])
 
@@ -31,16 +31,64 @@ class OrderedCommissioningTests(unittest.TestCase):
         runs=dict(active=[samples(0),samples(.5)], candidate=[samples(1),samples(1)])
         self.assertFalse(local_regression(runs,100))
         runs["candidate"]=[samples(2),samples(3)]
-        self.assertIn("settled error",local_regression(runs,100))
+        self.assertIn("final-window position error",local_regression(runs,100))
         runs["candidate"]=[samples(0,39),samples(0,38)]
         self.assertIn("RMS drive",local_regression(runs,100))
+
+    def test_a_short_quiet_window_can_never_win_the_output_map_or_settled_gap_trial(self):
+        runs=dict(active=[samples(4),samples(4)],candidate=[samples(0),samples(0)])
+        for pair in runs['active']:
+            pair['below']['final_counts']=100
+        for pair in runs['candidate']:
+            pair['below']['final_counts']=101
+        # Measured symptoms of 219e5d26: on target, only 136.4 ms of quiet on one leg.
+        runs['candidate'][0]['below'].update(settled=False,quiet_ms=136.4)
+        self.assertIn('136.4 ms quiet',local_regression(runs,100))
+        self.assertFalse(feedback_goal(runs,.1)['qualified'])
+        runs['candidate'][0]['below'].update(settled=True,quiet_ms=150.)
+        self.assertFalse(local_regression(runs,100))
+        self.assertTrue(feedback_goal(runs,.05)['qualified'])
+        runs['active'][0]['above'].update(settled=False,quiet_ms=136.4)
+        self.assertFalse(feedback_goal(runs,.05)['qualified'])
+        self.assertTrue(feedback_goal(runs,.1)['qualified'])
+        self.assertEqual(settling_evidence(runs)['active']['settled'],3)
+        del runs['candidate'][0]['above']['settled']
+        self.assertIn('evidence unavailable',local_regression(runs,100))
+
+    def test_controller_fixed_time_decision_keeps_complete_unsettled_attempt_and_only_stages_a_winner(self):
+        import json
+        import threading
+        from calibration_workflow import Run
+        base=bytes([2,1,6,24,5,12,100,1])+bytes(264)
+        candidate=base[:2]+bytes([8])+base[3:]
+        for case in ('candidate_unsettled','baseline_unsettled','legacy','equal','improved'):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as folder:
+                r=Run(SimpleNamespace(serial=None,lock=threading.RLock(),closed=threading.Event()),{},1,'a'*24,'sequence','bare',32)
+                r.directory,r.center,r.comparison_stage=Path(folder),100,'controller'
+                r.active=dict(payload_hex=base.hex(),generation=5)
+                runs=dict(active=[samples(3),samples(3)],candidate=[samples(3 if case=='equal' else 0) for _ in range(2)])
+                if case=='candidate_unsettled':runs['candidate'][0]['below'].update(settled=False,quiet_ms=136.4)
+                if case=='baseline_unsettled':runs['active'][0]['above'].update(settled=False,quiet_ms=136.4)
+                if case=='legacy':del runs['active'][0]['above']['settled']
+                with patch('measurement_profile.compare_controllers',return_value=runs),patch('profile_transactions.stage_candidate',return_value=4) as stage:
+                    r.compare_candidate(candidate)
+                wins=case in ('baseline_unsettled','improved')
+                self.assertEqual(r.candidate is not None,wins)
+                self.assertEqual(stage.called,wins)
+                self.assertEqual(json.loads((r.directory/'matched-comparison.json').read_text()),runs)
+                proof=r.metrics['comparison_settling']['controller']
+                if case=='candidate_unsettled':
+                    self.assertEqual(proof['candidate']['settled'],3)
+                    self.assertIn('136.4 ms quiet',r.metrics['profile_decision'])
+                if case=='baseline_unsettled':self.assertEqual(proof['active']['settled'],3)
+                if case=='equal':self.assertIn('tracking error did not improve',r.metrics['profile_decision'])
 
     def test_completed_and_interrupted_map_checks_preserve_the_original_window(self):
         with tempfile.TemporaryDirectory() as folder:
             run=SimpleNamespace(guide=True, fixture="bare", args=dict(full_turn_output=True),
                 directory=Path(folder), metrics=dict(output_correction={}), center=1200, lo=1168, hi=1232, radius=32)
             def matched(*args):
-                pair={side:dict(final_counts=run.center,mean_abs_counts=3,rms_pwm=25) for side in ("above","below")}
+                pair={side:dict(final_counts=run.center,mean_abs_counts=3,rms_pwm=25,settled=True,quiet_ms=180.) for side in ("above","below")}
                 return dict(active=[pair,pair],candidate=[pair,pair])
             run.matched_returns=matched
             with patch("output_returns.visit") as visit:
@@ -63,6 +111,7 @@ class OrderedCommissioningTests(unittest.TestCase):
                     drive_model={},tune_candidate=Mock(return_value=dict(state="proposed",reason="candidate",
                         worst_discrete_pole=.99,baseline_worst_discrete_pole=.98 if stable_baseline else 1.01,
                         candidate_gains=gains)),rotor_candidate=Mock(return_value=target if qualified else old))
+                run.perform=lambda key,operation:operation()
                 def decide(r,name,payload):
                     self.assertEqual((name,payload),("controller",target))
                     if qualified:
@@ -83,3 +132,37 @@ class OrderedCommissioningTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError,"before rotor"):
                             calibrated_sequence(run)
                         run.rotor_candidate.assert_not_called()
+
+    def test_factory_native_earns_dual_only_after_model_and_physical_comparison(self):
+        native=bytes((1,0,6,12,5,12))+bytes(258)
+        for outcome in ("pass","no_gain","unstable","wrong_ratio","no_support"):
+            with self.subTest(outcome=outcome),tempfile.TemporaryDirectory() as folder:
+                active=dict(payload_hex=native.hex(),max_profile_schema=3,precision_mask=int(outcome!="no_support"))
+                moves=[dict(direction=1,ratio=345),dict(direction=-1,ratio=40 if outcome=="wrong_ratio" else 345)]
+                run=SimpleNamespace(args={},active=active,fixture="bare",directory=Path(folder),
+                    metrics=dict(encoder_health=dict(moves=moves)),drive_model={},rotor_candidate=Mock(),
+                    tune_candidate=Mock(return_value=dict(state="retained",reason="Seed gains selected.",
+                        worst_discrete_pole=1.01 if outcome=="unstable" else .99,baseline_worst_discrete_pole=.99)))
+                run.perform=lambda key,operation:operation()
+                def compare(_,name,trial):
+                    self.assertEqual(name,"controller")
+                    self.assertEqual(run.active["payload_hex"],native.hex())
+                    self.assertEqual(trial[:8],bytes((2,1,6,12,5,12,0,1)))
+                    if outcome=="pass":
+                        run.active["payload_hex"]=trial.hex()
+                        run.rotor_candidate.return_value=trial
+                        return True
+                    run.metrics["commissioning"]={"controller":{"reason":"Tracking error increased."}}
+                    return False
+                with patch("commissioning.checkpoint",side_effect=compare) as checkpoint,patch(
+                        "calibration_models.drive_candidate",side_effect=lambda _,model,payload:payload):
+                    if outcome=="pass":
+                        calibrated_sequence(run)
+                        run.rotor_candidate.assert_called_once_with(bytes.fromhex(active["payload_hex"]))
+                        self.assertEqual(run.metrics["controller_tuning"]["baseline_mode"],"Native")
+                    else:
+                        with self.assertRaises(ValueError):
+                            calibrated_sequence(run)
+                        run.rotor_candidate.assert_not_called()
+                        self.assertEqual(active["payload_hex"],native.hex())
+                    self.assertEqual(checkpoint.call_count,int(outcome in ("pass","no_gain")))
