@@ -224,7 +224,7 @@ class DriveLaunchTests(unittest.TestCase):
                 drive_range.prepare_launch(run,pref,"edge",initial=initial,required_bounds=(4044,4055))
             self.assertEqual(drive.call_args.args[1:4],(60,-1,25))
 
-    def transit_from_4076(self,trace,*,upper=4095,history=True):
+    def transit_from_4076(self,trace,*,upper=4095,history=True,policy="released_native_v2"):
         """The actual d365 start, approved local arc and two signed preparation levels."""
         def rest(pos,motor):
             row=dict(native=pos,output_raw=(pos+85)%4096,rotor=motor,pwm_seq=1,pwm_tick=100)
@@ -241,7 +241,7 @@ class DriveLaunchTests(unittest.TestCase):
                                    signed_motor_travel=mt,signed_output_travel=output,released_excursion_counts=6))
         self.transit_run=run=SimpleNamespace(lo=4005,hi=upper,cap=60,metrics=dict(pwm_preparation=trials,
             drive_range=dict(probes=probes,threshold_window=dict(low=4005),levels=list(range(45,61)),
-                             capture_window=dict(origin_policy="released_native_v2"))))
+                             capture_window=dict(origin_policy=policy))))
         current=rest(4076,7637)
         self.transit_commands=[]
         def pulse(run,level,sign,width,label,*,before):
@@ -301,6 +301,27 @@ class DriveLaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(drive_range.RangeRejected,r"retained -13 ticks.*4043 to 4057"):
             self.transit_from_4076(iter(recoil+[(45,1200,1400,1)]+recoil),history=False)
         self.assertEqual(self.transit_commands,[-60,-60,45,-60,-60])
+
+    def test_local_model_recovery_keeps_the_same_limits_budget_and_phase_proof(self):
+        recoil=[(-60,856,-16,0),(-60,985,-13,0)]
+        for policy in ("released_pose_v1","released_native_v2"):
+            with self.subTest(policy=policy):
+                # Recorded first two recoils; later responses are simulated,
+                # exactly as in the original d365 recovery regression.
+                trace=recoil+[(-60,900,0,0),(45,1200,1400,1)]+[(-60,4200,5520,4)]*5
+                result=self.transit_from_4076(iter(trace),policy=policy)
+                self.assertEqual(result[2],4057)
+                self.assertEqual((self.transit_run.lo,self.transit_run.hi),(4005,4095))
+                self.assertEqual(self.transit_commands,[-60,-60,-60,45]+[-60]*5)
+                with self.assertRaisesRegex(drive_range.RangeRejected,"Only 3 counts"):
+                    self.transit_from_4076(iter(recoil),policy=policy,upper=4079,history=False)
+                self.assertEqual(self.transit_commands,[-60,-60])
+                with self.assertRaisesRegex(drive_range.RangeRejected,"separation"):
+                    self.transit_from_4076(iter(recoil+[(45,400,-2,0)]),policy=policy,history=False)
+                with patch.object(drive_range.time,"monotonic",side_effect=[100,100,113]), \
+                        self.assertRaisesRegex(drive_range.RangeRejected,"12 s pulse-launch deadline"):
+                    self.transit_from_4076(iter([]),policy=policy)
+                self.assertEqual(self.transit_commands,[])
 
     def test_two_ineffective_released_phase_pulses_end_one_candidate_before_a_third(self):
         # Observed MT sequence of the first two preparatory pulses in 4967696.

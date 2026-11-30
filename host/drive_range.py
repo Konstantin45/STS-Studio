@@ -452,10 +452,11 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
     preferred_direction=0
     stationary_approaches=0
     free_phase=bool(run.metrics["drive_range"].get("threshold_window"))
-    # During motor identification the sweep requires its full clearance. A
-    # positioning pulse may briefly move outward only on the cleared bare turn.
+    # During motor identification the sweep requires its full clearance.
+    # Both released-frame policies retain the approved local pulse bounds.
     recover_transit=(free_phase and previous is None and required_bounds is not None and
-                     run.metrics["drive_range"].get("capture_window",{}).get("origin_policy")=="released_native_v2")
+                     run.metrics["drive_range"].get("capture_window",{}).get("origin_policy")
+                     in ("released_pose_v1","released_native_v2"))
     range_transit=(direct_native_frame(run) and run.measurement_setup["label"]=="range")
     encoder_form=None
     encoder_form_used=False
