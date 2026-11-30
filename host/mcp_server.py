@@ -4,6 +4,7 @@ import json
 import sys
 from urllib.error import HTTPError
 from studio import call_session
+from guided_calibration import SEQUENCE, TEST_PLANS
 
 INTEGER = {"type": "integer"}
 STRING = {"type": "string"}
@@ -91,13 +92,14 @@ SPECS = {
             "resume_drive_run": {"type":"string","pattern":"^[0-9a-f]{32}$","description":"Reuse a complete direct-PWM recording from an interrupted recent full wizard on this bare servo. Requires keep_sensor_settings and preparation confirmation."},
             "output_only": {"type":"boolean","description":"Run only the AS5600 output correction in the guided wizard. Requires full_turn_output and ready."},
             "loaded_output": {"type":"boolean","description":"Optional output-only sweep with a constant tangential torque fixture. Each load direction and its removal require separate operator confirmation."},
+            "loaded_backlash": {"type":"boolean","description":"Run the Backlash test with the constant-radius pulley and a measured load. Confirm each physical load change in Studio."},
             "load_mass_g": {"type":"number","exclusiveMinimum":0},
             "pulley_radius_mm": {"type":"number","exclusiveMinimum":0},
             "release_supported": {"type":"boolean","description":"The fixture supports the load during every torque-off interval."},
             "keep_sensor_settings": {"type":"boolean","description":"Check both encoders and keep the existing AS5600 settings during guided calibration."},
             "full_turn_output": {"type":"boolean","description":"Measure output correction across the full single-turn range on a bare servo with confirmed clearance."},
-            "test_stage": {"type":"string","enum":["preflight","encoders","output_filter","range","drive","controller","rotor","returns","fixed_output","verify"],"description":"Run a single test. For fixed_output secure the shaft in both directions. For mounted returns provide fixture, radius_counts and supported_load."},
-            "start_stage": {"type":"string","enum":["preflight","encoders","output_filter","range","drive","controller","rotor","output_map","returns","verify"],"description":"Begin the sequence at this stage and continue in order. Studio includes its required measurements and checks the stored profile. Confirm full_turn_output to begin at Output map."},
+            "test_stage": {"type":"string","enum":list(TEST_PLANS),"description":"Run a single test. For fixed_output secure the shaft in both directions. For mounted returns provide fixture, radius_counts and supported_load."},
+            "start_stage": {"type":"string","enum":list(SEQUENCE),"description":"Begin the sequence at this stage and continue in order. Studio includes its required measurements and checks the stored profile. Confirm full_turn_output to begin at Output map."},
             "low_duty_capture": {"type":"string","enum":["standard","extended"],"description":"Advanced motor identification. Extended records longer constant low-duty plateaus."},
             "ready": {"type":"boolean","description":"The operator has confirmed the guided preparation for this physical servo."},
             "max_minutes": {"type":"integer","minimum":1,"maximum":60,
