@@ -482,10 +482,33 @@ class SelectedStageTests(unittest.TestCase):
             with self.assertRaisesRegex(flow.step_control.RangeRejected,"did not pass"):
                 flow.step_control.require_prerequisites(run())
 
-    def test_sensor_filter_rechecks_both_encoders_before_launching_the_suffix(self):
+    def test_sensor_filter_continues_without_repeating_qualified_encoders(self):
+        source=self.complete_baseline()
         end=self.finish_run(self.launch(start_stage="output_filter"))
         self.assertEqual(end["state"],"completed",end["message"])
-        self.assertEqual(self.calls,["preflight","encoders","output_filter","range","drive","controller","rotor","returns","verify"])
+        self.assertEqual(self.calls,["preflight","output_filter","range","drive","controller","rotor","returns","verify"])
+        previous=end["metrics"]["prerequisite_steps"]
+        self.assertEqual([s["id"] for s in previous],["encoders"])
+        self.assertEqual(previous[0]["source_run"],source.name)
+        self.assertTrue(previous[0]["tasks"])
+
+    def test_model_continues_without_remeasuring_the_qualified_range(self):
+        source=self.complete_baseline()
+        end=self.finish_run(self.launch(start_stage="drive"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","drive","controller","rotor","returns","verify"])
+        previous={s["id"]:s for s in end["metrics"]["prerequisite_steps"]}
+        self.assertEqual(set(previous),{"encoders","output_filter","range"})
+        self.assertTrue(all(s["source_run"]==source.name for s in previous.values()))
+        self.assertTrue(previous["range"]["facts"])
+
+    def test_continuation_cannot_import_an_incompatible_prefix_as_passed(self):
+        self.complete_baseline()
+        self.basis["build"]="replacement-build"
+        end=self.finish_run(self.launch(start_stage="drive"))
+        self.assertEqual(end["state"],"rejected")
+        self.assertEqual(self.calls,["preflight","interrupted_readback"])
+        self.assertNotIn("prerequisite_steps",end["metrics"])
 
     def test_supported_mounted_returns_run_only_returns_and_readback(self):
         self.complete_baseline()

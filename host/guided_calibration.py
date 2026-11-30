@@ -325,9 +325,10 @@ def planned_steps(full_turn_output=False,output_only=False,test_stage=None,start
         order=("preflight","output_map","verify")
     else:
         sequence=[key for key in sequence if key!="output_map" or full_turn_output]
-        # Include the measurements the selected stage consumes in this physical run.
+        # Continue from the chosen stage. Its earlier measurements must pass
+        # require_prerequisites instead of silently running them again.
         first=start_stage or "preflight"
-        required={"output_filter":"encoders","drive":"range"}.get(first,first)
+        required=first
         if first=="controller" and resume_motor:
             # Replay the named motor acquisition without adding unrelated earlier measurements.
             sequence=["range","drive",*sequence[sequence.index(first):]]

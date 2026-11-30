@@ -419,6 +419,8 @@ def require_prerequisites(run):
                     raise ValueError("No measured reversals from both encoders are available.")
             run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=[standalone_input],
                 stage_sources={standalone_input:folder.name},output_sensor_configuration=sensor)
+            from calibration_history import record_prerequisite_steps
+            record_prerequisite_steps(run)
             return
         except read_error as exc:
             reject(f"{STAGES[standalone_input][0]} prerequisite: {exc}")
@@ -547,8 +549,14 @@ def require_prerequisites(run):
         if sensor_parent:
             run.metrics["prerequisite_source"]["stage_sources"]={k:(sensor_parent if k in ("encoders","output_filter")
                                                                   else folder.name) for k in required}
+        if start=="drive" and "range" not in run.guide.steps:
+            run.metrics["drive_range"]=local_evidence.measured_range(folder,result,run.cap)
+        if start=="output_filter" and "encoders" not in run.guide.steps:
+            run.metrics["encoder_health"]=copy.deepcopy(metrics["encoder_health"])
         if "encoders" in required and not bytes.fromhex(run.active["payload_hex"])[1]:
             run.metrics["prerequisite_source"]["encoder_moves"]=metrics.get("encoder_health",{}).get("moves",[])
+        from calibration_history import record_prerequisite_steps
+        record_prerequisite_steps(run)
         return
     if resume:
         reject("The motor recording lacks matching firmware, sensor settings or verified profile.")

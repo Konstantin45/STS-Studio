@@ -834,7 +834,8 @@ def read_run(root, record, level=None, segment=None):
                           series("Output encoder", x, [int(r["native"]) for r in rows])))
     report = dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record,
                   history_context=calibration_history.archived_context(directory, result),
-                  prerequisite_source=calibration_history.reuse_record(metrics))
+                  prerequisite_source=calibration_history.reuse_record(metrics),
+                  prerequisite_steps=calibration_history.reused_steps(metrics))
     if metrics.get("rotor_turn_diagnostic"):
         report["rotor_turn_diagnostic"]=metrics["rotor_turn_diagnostic"]
     if result.get("guided"):

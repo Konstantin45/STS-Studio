@@ -57,6 +57,8 @@ const CalibrationGuide = (() => {
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
   function visualStatus(step) {
+    if (step.state==='prior' && step.previousResult)
+      return ['?','Previous '+visualStatus(step.previousResult)[1].toLowerCase(),'amber'];
     if (step.warnings?.some(w=>w?.kind!=='recovered_sampling') && ['completed','verified','retained'].includes(step.state))
       return ['!',step.state==='retained'?'Kept with warning':'Passed with warning','amber'];
     return statuses[step.retry && step.state==='running'?'retry':step.state] || ['·',step.state || 'Waiting','gray'];
@@ -480,7 +482,9 @@ const CalibrationGuide = (() => {
     const inSession=!preview && !reviewing && uid && uid===launchDevice?.uid;
     const recorded=new Map((raw.steps || []).filter(s=>s.id).map(s=>[s.id,evidencedStep(s)]));
     const oldCompare=recorded.get('compare');
-    let currentId=raw.current_stage;
+    const continuing=raw.start_stage && raw.start_stage!=='preflight';
+    const checking=Boolean(active && continuing && raw.current_stage==='preflight');
+    let currentId=checking?raw.start_stage:raw.current_stage;
     if (oldCompare) {
       const owner=comparisonOwner(raw) || 'rotor';
       const parent=recorded.get(owner) || {id:owner,state:oldCompare.state};
@@ -516,6 +520,12 @@ const CalibrationGuide = (() => {
         }
       }
     }
+    const source=raw.prerequisite_source || raw.metrics?.prerequisite_source;
+    for (const step of raw.prerequisite_steps || raw.metrics?.prerequisite_steps || []) {
+      const origin=source?.stage_sources?.[step.id] || source?.run_id;
+      if (!recorded.has(step.id) && source?.stages?.includes(step.id) && step.reused===true && step.source_run===origin)
+        recorded.set(step.id,evidencedStep(step));
+    }
     const sequence=raw.sequence || (!archived && sequenceForUnit && sequenceForUnit.uid===uid ? sequenceForUnit.order : null);
     const order=new Map((sequence || []).map((id,i)=>[id,i]));
     const ordered=groups.flatMap(([,ids])=>railStages.filter(([id])=>ids.includes(id)).sort((a,b)=>
@@ -530,11 +540,18 @@ const CalibrationGuide = (() => {
         else row.detail='Outside the selected sequence.';
       }
       if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
+      if (checking && id==='preflight') Object.assign(row,{state:'outside',detail:'Checking the connection and saved prerequisites before continuing.'});
+      if (checking && id===raw.start_stage) Object.assign(row,{state:'running',fraction:0,detail:'Checking the connection and saved prerequisites.'});
       const past=preview && resetView ? null : history[id];
       if (past && past.run!==key && ['outside','pending','not_run','skipped'].includes(row.state)) {
         row.previousResult=past;
-        row.historyBadge=historyBadge(row,raw.history_context || (!archived?liveContext:{}),raw.prerequisite_source);
+        row.historyBadge=historyBadge(row,raw.history_context || (!archived?liveContext:{}),source);
+        if (continuing && row.state==='outside' && row.historyBadge.tone!=='changed') {
+          Object.assign(row,{state:'prior',tasks:past.tasks,facts:past.facts,plots:past.plots,detail:past.detail});
+        }
       }
+      if (row.reused) row.historyBadge={label:'Reused',tone:'reused',
+        note:'This run verified the saved prerequisite from '+row.source_run.slice(0,8)+'.'};
       return row;
     });
     const item={...raw,steps};
@@ -580,7 +597,7 @@ const CalibrationGuide = (() => {
       if (lastActive && lastActive!==currentStep.id) transitionFrom=lastActive;
       lastActive=currentStep.id;
       const previous=steps.find(s=>s.id===transitionFrom);
-      const now=waitingOperator?'waiting for load':waitingStep?'waiting for operator':'running';
+      const now=checking?'checking prerequisites':waitingOperator?'waiting for load':waitingStep?'waiting for operator':'running';
       noticeText=(previous?phaseName(previous)+' → ':'')+currentStep.short+' '+now;
     } else if (!preview && !failed && !['failed','rejected','stopped'].includes(runState)) {
       const outcome=runState==='completed'?'complete':(runState==='snapshot'?'partially recorded':runState);
@@ -617,7 +634,7 @@ const CalibrationGuide = (() => {
       (['running','partial'].includes(s.state) && fraction(s.fraction)!==null?' · '+Math.round(s.fraction*100)+'%':''));
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
     const past=s.previousResult;
-    text('wizard-previous',past?(s.state==='pending'?'Queued in this run. ':s.state==='not_run'?'Not reached in this run. ':preview?'':'Outside this run. ')+
+    text('wizard-previous',s.reused?'Verified prerequisite from run '+s.source_run.slice(0,8)+'. Original measurements are shown below.':past?(s.state==='pending'?'Queued in this run. ':s.state==='not_run'?'Not reached in this run. ':preview?'':'Outside this run. ')+
       'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+' · '+past.run.slice(0,8)+' · '+s.historyBadge.note+
       (past.detail?' '+past.detail:''):'');
     const measurements=drawOperations(s,item,active);
@@ -993,7 +1010,8 @@ const CalibrationGuide = (() => {
     el('guided-time').hidden=!guided || ![cal.elapsed_s,cal.remaining_s,cal.max_minutes].some(Number.isFinite);
     if (guided) {
       const steps = cal.steps || [];
-      text('guided-phase', cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
+      text('guided-phase', cal.start_stage && cal.start_stage!=='preflight' && cal.current_stage==='preflight' ?
+        'Checking prerequisites for '+(tracker.item.steps.find(s=>s.id===cal.start_stage)?.short || cal.start_stage) : cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
         steps.find(s => s.state === 'running')?.label || 'Calibration in progress');
       const timing = [];
       if (Number.isFinite(cal.elapsed_s)) timing.push(duration(cal.elapsed_s) + ' elapsed');
@@ -1102,14 +1120,19 @@ const CalibrationGuide = (() => {
     if (s) describeStage(s,eligible,mounted,loaded,unavailable,resume);
     const sameUnit=launchIdentity && (!tracker?.item.archive?.uid || tracker.item.archive.uid===device.uid);
     const incompatibleFixture=el('guided-fixture').value==='mounted' || el('guided-use-load').checked;
-    el('guided-open').disabled=!available || !sameUnit || submitting || Boolean(tracker?.active) || incompatibleFixture;
-    text('wizard-start-note',incompatibleFixture?'Full calibration requires a free shaft. Remove the fixture, then clear the pulley setting or select Free shaft in Returns.':
-      'Start calibration runs the full sequence on a free shaft. Remove the lever or load and keep the full travel clear.');
+    const sequenceStage=stage && stage!=='fixed_output';
+    const afterOutput=['backlash','returns','verify'].includes(stage);
+    el('guided-open').disabled=!available || !sameUnit || submitting || Boolean(tracker?.active) || incompatibleFixture || !sequenceStage;
+    text('wizard-start-note',!sequenceStage?'Fixed output is a separate fixture test. Use Run this test only.':
+      incompatibleFixture?'Continuing calibration requires a free shaft. Remove the fixture, then clear the pulley setting or select Free shaft in Returns.':
+      stage==='preflight'?'Start calibration runs the full sequence on a free shaft. Remove the lever or load and keep the full travel clear.':
+      'Start calibration continues from '+(s?.short || stage)+' through Readback. Earlier measurements are checked and kept. Keep the shaft free.');
+    el('guided-open').title=stage==='preflight'?'Run the full calibration sequence':'Continue from '+(s?.short || stage)+' through Readback';
     el('wizard-reset').disabled=!launchUid || submitting || Boolean(tracker?.active);
     el('wizard-start-note').hidden=Boolean(tracker?.active) || !available;
     el('guided-sequence-options').hidden=!available || !sameUnit || Boolean(tracker?.active);
     el('guided-filter-label').hidden=!device?.as5600_diagnostics;
-    el('guided-full-turn-label').hidden=!outputMap;
+    el('guided-full-turn-label').hidden=!outputMap || afterOutput;
     if (tracker?.active) return;
     const single=el('wizard-rerun');
     single.hidden=!eligible || Boolean(unavailable);
@@ -1121,31 +1144,35 @@ const CalibrationGuide = (() => {
     el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
     el('guided-resume-label').hidden=!resume || !available;
     el('guided-test-gap-label').hidden=!returns;
-    single.title=stage==='compare'?'Run the rotor test and compare matched returns':'Run this test';
+    textNode(single,'Run this test only');
+    single.title='Run only '+(s?.short || stage)+' and final readback';
   }
 
   async function launch(single) {
     const device=state?.devices.find(d=>d.id===state.selected);
-    const selected=single?tracker?.stage:'preflight';
+    const selected=tracker?.stage;
     const stage=selected==='compare'?'rotor':selected;
     const button=el(single?'wizard-rerun':'guided-open');
     if ((single && !launchContext) || submitting || tracker.active || button.disabled || button.hidden ||
         !canTest(stage) || identity(state,device)!==launchIdentity || (tracker.item.archive?.uid && tracker.item.archive.uid!==device.uid)) return;
     const args={id:device.id,uid:device.uid,guided:true,ready:true};
-    const loaded=['output_map','backlash'].includes(stage) && device.loaded_output_sweep && el('guided-use-load').checked;
+    const loaded=single && ['output_map','backlash'].includes(stage) && device.loaded_output_sweep && el('guided-use-load').checked;
     const onlyMap=single && stage==='output_map';
     if (onlyMap) args.output_only=args.full_turn_output=true;
     else if (single) args.test_stage=stage;
+    else if (stage!=='preflight') args.start_stage=stage;
     if (!single && !el('guided-full-turn-label').hidden && el('guided-full-turn').checked)
       args.full_turn_output=true;
     const invalid=message=>{ el(single?'guided-options':'guided-sequence-options').open=true; showError(message); };
+    if (!single && stage==='output_map' && !args.full_turn_output)
+      return invalid('Confirm full-turn clearance to continue from Output map.');
     if (loaded) {
       const mass=Number(el('guided-load-mass').value), radius=Number(el('guided-load-radius').value);
       if (!Number.isFinite(mass) || !Number.isFinite(radius) || mass<=0 || radius<=0)
         return invalid('Enter the hanging mass in grams and the pulley radius in millimetres.');
       Object.assign(args,{[stage==='backlash'?'loaded_backlash':'loaded_output']:true,load_mass_g:mass,pulley_radius_mm:radius,release_supported:true});
     }
-    if (stage==='returns') {
+    if (single && stage==='returns') {
       const degrees=Number(el('guided-arc').value), counts=Math.round(degrees*4096/360);
       if (!Number.isFinite(degrees) || counts<12 || counts>100 || !el('guided-arc').reportValidity())
         return invalid('Choose a travel guard between 1.055° and 8.789°.');

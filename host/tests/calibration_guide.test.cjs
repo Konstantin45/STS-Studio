@@ -562,7 +562,7 @@ test('mounted returns and clamped pulses validate their fixture inline on the ba
   assert.match(el('wizard-explanation').textContent,/requires temporary profile trials/i);
 });
 
-test('full-turn permission belongs to the global action independent of the selected card',async()=>{
+test('a continuation after Output map excludes full-turn mapping even when previously enabled',async()=>{
   const {render,el,device,selectStage,start,complete,calls}=fixture();
   Object.assign(device,{output_correction:true,as5600_diagnostics:true});render();
   assert.equal(el('guided-full-turn').checked,false);
@@ -570,27 +570,29 @@ test('full-turn permission belongs to the global action independent of the selec
   el('guided-full-turn').checked=true;el('guided-full-turn').onchange();
   selectStage('Readback');
   const launched=start();
-  assert.equal(calls[0].args.full_turn_output,true);
-  assert.equal(calls[0].args.start_stage,undefined);
+  assert.equal(calls[0].args.full_turn_output,undefined);
+  assert.equal(calls[0].args.start_stage,'verify');
   assert.equal(calls[0].args.test_stage,undefined);
   assert.doesNotMatch(page,/Run test ·|id="wizard-launch-plan"|<h1>Calibration<\/h1>/);
   complete();await launched;
 });
 
-test('global start begins the full sequence while the card runs only its selected test', async()=>{
+test('main Start continues from the selected stage while the explicitly local button runs only that test', async()=>{
   const {el,selectStage,start,runTest,complete,calls}=fixture();
   assert.match(el('wizard-explanation').textContent,/stationary.*remove the lever/i);
   assert.doesNotMatch(page,/id="guided-(?:dialog|ready|step-mode)"|Step by step/);
   selectStage('Rotor map');assert.equal(calls.length,0);
   let running=start();
-  assert.equal(calls[0].args.start_stage,undefined);assert.equal(calls[0].args.test_stage,undefined);
+  assert.equal(calls[0].args.start_stage,'rotor');assert.equal(calls[0].args.test_stage,undefined);
+  assert.equal(el('wizard-rerun').textContent,'Run this test only');
+  assert.match(el('wizard-start-note').textContent,/from Rotor map through Readback.*checked and kept/);
   assert.equal(calls[0].args.step_mode,undefined);complete();await running;
   running=runTest();
   assert.equal(calls[1].args.test_stage,'rotor');assert.equal(calls[1].args.start_stage,undefined);
   complete();await running;
 });
 
-test('global Start always begins at Preflight when inspecting a prior archive',async()=>{
+test('main Start uses the selected archived stage for a new verified continuation',async()=>{
   for (const id of ['rotor','verify']) {
     const {el,guide,start,complete,calls}=fixture();
     const record={run_id:'historic',uid:'physical-unit',outcome:'completed',stage:id==='rotor'?'rotor':'sequence'};
@@ -599,7 +601,7 @@ test('global Start always begins at Preflight when inspecting a prior archive',a
         {id:'verify',short:'Readback',label:'Verify stored profile',state:'verified'}]};
     guide.renderResult(archive,{},'physical-unit');
     assert.equal(guide.inspectedStage(),id);
-    const run=start();assert.equal(calls[0].args.start_stage,undefined);assert.equal(calls[0].args.test_stage,undefined);complete();await run;
+    const run=start();assert.equal(calls[0].args.start_stage,id);assert.equal(calls[0].args.test_stage,undefined);complete();await run;
     const rows=el('wizard-tasks').children;
     assert.ok(rows.every(row=>!row['aria-label']));
     assert.ok(rows.every(row=>row.children[1].className==='operation-title' && row.children[2].className==='operation-status'));
@@ -827,14 +829,16 @@ test('full-turn correction is optional when starting before the output map',asyn
   const running=start();assert.equal(calls[0].args.full_turn_output,true);complete();await running;
 });
 
-test('an output-map test cannot change the scope or travel consent of global Start',async()=>{
+test('continuing from Output map needs its own full-turn consent and retains the selected suffix',async()=>{
   const {device,el,render,selectStage,runTest,start,calls,complete}=fixture();
   Object.assign(device,{output_correction:true,as5600_diagnostics:true,loaded_output_sweep:true});render();
   selectStage('Output map');assert.equal(el('guided-use-load').checked,false);
   let running=runTest();assert.equal(calls[0].args.output_only,true);
   assert.equal(calls[0].args.full_turn_output,true);assert.equal(calls[0].args.loaded_output,undefined);complete();await running;
-  running=start();assert.equal(calls[1].args.start_stage,undefined);
-  assert.equal(calls[1].args.full_turn_output,undefined);assert.equal(calls[1].args.output_only,undefined);complete();await running;
+  await start();assert.equal(calls.length,1);assert.match(el('guided-error').textContent,/Confirm full-turn clearance/);
+  el('guided-full-turn').checked=true;
+  running=start();assert.equal(calls[1].args.start_stage,'output_map');
+  assert.equal(calls[1].args.full_turn_output,true);assert.equal(calls[1].args.output_only,undefined);complete();await running;
 });
 
 test('results distinguish a proposed set of gains from verified settings on the servo', () => {
@@ -1007,4 +1011,64 @@ test('a saved single-test run keeps earlier receipts and does not borrow from it
   assert.match(stageButton('Rotor map').children[3].textContent,/prior failed/i);
   assert.match(el('wizard-previous').textContent,/original/);
   assert.doesNotMatch(el('wizard-previous').textContent,/later/);
+});
+
+
+test('continuation keeps focus at the selected stage during internal preflight and displays verified prior details',()=>{
+  const {guide,device,render,selectStage,stageButton,el}=fixture();
+  const uid=device.uid,source='a'.repeat(32),ctx={build:'042',sensors:[1,1,2,2,6000000]};
+  guide.loadHistory(uid,[{uid,run_id:source,completed_at:'2026-11-30T10:00:00Z',history_context:ctx,
+    stage_results:{encoders:{state:'completed',detail:'Both sensors measured.'}}}]);
+  const base={guided:true,uid,run_id:'continue',start_stage:'rotor',history_context:ctx,
+    sequence:['preflight','encoders','output_filter','range','drive','rotor','controller','returns','verify'],
+    steps:[{id:'preflight',state:'running'},{id:'rotor',state:'pending'},{id:'controller',state:'pending'},{id:'verify',state:'pending'}]};
+  render({...base,current_stage:'preflight'},true);
+  assert.equal(guide.inspectedStage(),'rotor');
+  assert.equal(stageButton('Rotor map')['aria-current'],'step');
+  assert.equal(stageButton('Preflight')['aria-current'],'false');
+  assert.match(el('wizard-transition').textContent,/Rotor map checking prerequisites/);
+  assert.match(stageButton('Encoders').children[2].textContent,/Previous complete/);
+  assert.notEqual(stageButton('Encoders').dataset.tone,'green');
+  const earlier={id:'encoders',state:'completed',detail:'Both sensors measured.',reused:true,source_run:source,
+    tasks:encoderChecks,facts:[['AS5600','Rest span 1 count']],plots:[{title:'Motor encoder travel'}]};
+  const live={...base,current_stage:'rotor',prerequisite_source:{run_id:source,stages:['encoders']},prerequisite_steps:[earlier],
+    steps:[{id:'preflight',state:'completed',tasks:preflightChecks},{id:'rotor',state:'running'},{id:'verify',state:'pending'}]};
+  render(live,true);selectStage('Encoders');
+  assert.equal(stageButton('Encoders').dataset.tone,'green');
+  assert.equal(stageButton('Encoders').children[2].textContent,'Complete');
+  assert.equal(stageButton('Encoders').children[3].textContent,'Reused');
+  assert.ok(el('wizard-tasks').children.every(row=>row.children[2].textContent==='Verified'));
+  assert.match(el('wizard-facts').children.map(n=>n.textContent).join('|'),/AS5600\|Rest span 1 count/);
+  assert.match(el('wizard-previous').textContent,/Verified prerequisite from run aaaaaaaa/);
+  assert.equal(guide.stagePlots([],true)[0].title,'Motor encoder travel');
+  // The same self-contained receipt survives refresh and archive display without a history cache.
+  const fresh=fixture();
+  fresh.guide.renderResult({...live,state:'failed',archive:{run_id:'continue',uid,outcome:'failed'}},{},uid);
+  fresh.selectStage('Encoders');
+  assert.equal(fresh.stageButton('Encoders').dataset.tone,'green');
+  assert.match(fresh.el('wizard-facts').children.map(n=>n.textContent).join('|'),/Rest span 1 count/);
+});
+
+test('incompatible history and incomplete or unattributed receipts never become current passes',()=>{
+  const {guide,device,render,stageButton}=fixture();const uid=device.uid,source='a'.repeat(32);
+  guide.loadHistory(uid,[{uid,run_id:source,completed_at:'2026-11-30T10:00:00Z',history_context:{build:'041'},
+    stage_results:{encoders:{state:'completed',tasks:encoderChecks}}}]);
+  const cal={guided:true,uid,run_id:'continue',start_stage:'rotor',current_stage:'preflight',history_context:{build:'042'},
+    steps:[{id:'preflight',state:'running'},{id:'rotor',state:'pending'}]};
+  render(cal,true);
+  assert.equal(stageButton('Encoders').children[3].textContent,'Recheck');
+  assert.notEqual(stageButton('Encoders').dataset.tone,'green');
+  for (const row of [{id:'encoders',state:'completed',tasks:encoderChecks,source_run:'wrong',reused:true},
+    {id:'encoders',state:'completed',source_run:source,reused:true}]) {
+    render({...cal,current_stage:'rotor',prerequisite_source:{run_id:source,stages:['encoders']},prerequisite_steps:[row]},true);
+    assert.notEqual(stageButton('Encoders').dataset.tone,'green');
+  }
+});
+
+test('Fixed output remains local and a full restart requires selecting Preflight',async()=>{
+  const {el,selectStage,start,runTest,calls,complete}=fixture();
+  selectStage('Fixed output');await start();assert.equal(calls.length,0);assert.equal(el('guided-open').disabled,true);
+  let running=runTest();assert.equal(calls[0].args.test_stage,'fixed_output');complete();await running;
+  selectStage('Preflight');running=start();assert.equal(calls[1].args.start_stage,undefined);
+  assert.equal(calls[1].args.test_stage,undefined);complete();await running;
 });
