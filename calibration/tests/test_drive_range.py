@@ -431,6 +431,20 @@ class DriveRangeTests(unittest.TestCase):
         run.fit_drive.assert_called_once_with([["first"],["second"]],[45],{45})
         self.assertEqual((run.lo,run.hi),(968,1032))
 
+    def test_individual_model_test_verifies_release_without_parking_for_another_test(self):
+        run=Mock(stage="drive",lo=968,hi=1032,
+                 metrics={"drive_range":{"capture_window":{"low":963,"high":1037}}})
+        run.record_drive_blocks.return_value=[["first"],["second"]]
+        workflow.Run.record_drive_model(run,[45],{45},None)
+        run.fit_drive.assert_called_once_with([["first"],["second"]],[45],{45})
+        run.check_drive_release.assert_called_once_with(963,1037)
+        run.final_drive_recenter.assert_not_called()
+        self.assertEqual(run.metrics["drive_park"]["state"],"not_required")
+        self.assertEqual((run.lo,run.hi),(968,1032))
+        run.check_drive_release.side_effect=ValueError("Alarm during readback")
+        with self.assertRaisesRegex(ValueError,"Alarm during readback"):
+            workflow.Run.record_drive_model(run,[45],{45},None)
+
     def test_high_measured_level_uses_short_device_leases_and_remaining_native_travel(self):
         motor=Mock(seq=0,token=7,origin=32)
         info=dict(state="qualified",levels=list(range(45,61)),

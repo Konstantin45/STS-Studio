@@ -537,6 +537,13 @@ class Run:
         # Preserve their fit even if the subsequent physical handoff cannot finish.
         self.fit_drive(repeats,levels,long_levels)
         self.progress('drive',self.drive_total,self.drive_total,'Motor model result saved. Checking released shaft position')
+        if self.stage=="drive":
+            # An individual model test finishes here. Its achieved released
+            # position does not have to prepare a controller test that was not requested.
+            self.check_drive_release(*capture)
+            self.metrics["drive_park"]=dict(state="not_required",
+                reason="The individual motor test ends with the shaft released in its measured capture range.")
+            return
         self.lo,self.hi=capture
         resume_window=original
         initial_center=self.center
