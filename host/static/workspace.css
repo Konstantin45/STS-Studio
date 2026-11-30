@@ -151,11 +151,13 @@ main { padding: 18px clamp(14px,2vw,32px) 18px; }
   #wizard-tasks li { column-gap:7px; }
   #wizard-facts { grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:4px 10px; }
 }
-.wizard-launch { display:flex; align-items:center; justify-content:space-between; gap:10px 20px; flex-wrap:wrap; padding:8px 12px; background:#f0f5f2; border-radius:6px; }
+.wizard-launch { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:8px; padding:8px 12px; background:#f0f5f2; border-radius:6px; }
 .wizard-launch:has(#wizard-explanation:empty):not(:has(button:not([hidden]))) { display:none; }
-#wizard-explanation { flex:1 1 42ch; max-width:85ch; margin:0; color:#334c43; font-size:14px; line-height:1.5; }
+#wizard-description summary { cursor:pointer; font-size:14px; font-weight:600; line-height:34px; }
+#wizard-description:has(#wizard-explanation:empty) { visibility:hidden; }
+#wizard-explanation { max-width:85ch; margin:0; color:#334c43; font-size:14px; line-height:1.5; }
 .wizard-launch-actions { display:flex; flex-wrap:wrap; gap:6px; }
-.wizard-launch-actions:has(button:not([hidden])) { align-self:center; }
+.wizard-launch-actions:has(button:not([hidden])) { align-self:start; }
 .wizard-launch-actions button { min-height:34px; padding:5px 12px; }
 .wizard-launch-actions:not(:has(button:not([hidden]))) { display:none; }
 #guided-error { margin:2px 0; color:#922e1f; font-size:14px; }

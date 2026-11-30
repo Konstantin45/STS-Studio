@@ -136,7 +136,9 @@ test('measured settings are visible in the selected card and clear when inspecti
 
 test('encoder help is one visible paragraph, including when opening an older recording', () => {
   const {el,guide,selectStage,calls}=fixture();
-  assert.match(page,/<p id="wizard-explanation"><\/p>/);
+  assert.match(page,/<div class="wizard-launch">\s*<details id="wizard-description"><summary>Test description<\/summary>\s*<p id="wizard-explanation"><\/p>\s*<\/details>\s*<div class="wizard-launch-actions">\s*<button[^>]*id="wizard-rerun"/);
+  assert.match(page,/<div class="wizard-toolbar"[^>]*>[\s\S]*?id="stop-run"[^>]*>[^<]*<\/button>\s*<span id="guided-time"/);
+  assert.equal((page.match(/id="guided-time"/g)||[]).length,1);
   selectStage('Encoders');
   const paragraph=el('wizard-explanation');
   const expected=paragraph.textContent;
@@ -876,6 +878,7 @@ test('run shows estimated time and stop; partial results keep the recorded failu
   const {el,guide,render} = fixture();
   render({guided:true,elapsed_s:61,remaining_s:125,steps:[{label:'Motor response',state:'running'}]},true);
   assert.equal(el('guided-phase').textContent,'Motor response');
+  assert.equal(el('guided-time').hidden,false);
   assert.equal(el('guided-time').textContent,'1:01 elapsed · ~2:05 left');
   assert.equal(el('stop-run').hidden,false);
   const rejected = {guided:true,uid:'physical-unit',run_id:'run-2',state:'completed',

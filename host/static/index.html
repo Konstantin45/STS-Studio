@@ -200,6 +200,7 @@
               <button type="button" id="wizard-reset" class="outline" title="Clear the wizard view. Saved runs and the servo profile are kept." disabled>Reset calibration</button>
               <button type="button" class="primary" id="guided-open" aria-describedby="wizard-start-note" disabled>Start calibration</button>
               <button type="button" class="outline" id="stop-run" hidden>Stop calibration</button>
+              <span id="guided-time" hidden></span>
               <p id="wizard-transition" role="status" aria-atomic="true" hidden></p>
             </div>
             <p id="wizard-start-note">Start calibration runs the full sequence on a free shaft. Remove the lever or load and keep the full travel clear.</p>
@@ -224,7 +225,9 @@
               <div class="wizard-heading"><h2 id="wizard-inspected"></h2>
                 <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button></div>
               <div class="wizard-launch">
-                <p id="wizard-explanation"></p>
+                <details id="wizard-description"><summary>Test description</summary>
+                  <p id="wizard-explanation"></p>
+                </details>
                 <div class="wizard-launch-actions">
                   <button type="button" id="wizard-rerun" class="outline" aria-describedby="wizard-explanation" hidden>Run test</button>
                 </div>
@@ -269,7 +272,7 @@
           <div class="card form-card" id="run-controls">
             <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>
             <div id="guided-live" hidden>
-              <div class="guided-run-head"><strong id="guided-phase"></strong><span id="guided-time"></span></div>
+              <div class="guided-run-head"><strong id="guided-phase"></strong></div>
               <p id="guided-live-models" hidden></p>
               <div id="guided-live-encoders" class="encoder-checks" aria-label="Encoder checks" hidden></div>
             </div>

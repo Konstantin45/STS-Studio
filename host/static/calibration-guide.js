@@ -987,6 +987,7 @@ const CalibrationGuide = (() => {
     }
     if (request?.uncertain && !active && !submitting)
       showError('No new run is visible. You can retry the same start request.');
+    el('guided-time').hidden=!guided || ![cal.elapsed_s,cal.remaining_s,cal.max_minutes].some(Number.isFinite);
     if (guided) {
       const steps = cal.steps || [];
       text('guided-phase', cal.phase === 'output_map' ? cal.message || 'Measuring output encoder correction' :
