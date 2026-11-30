@@ -1,5 +1,13 @@
 # Studio releases
 
+## 0.1.6 — 2026-11-30
+
+- Collect a new complete released observation window after a transient sensor pause, including Output map preparation. Preserve rejection of clock resets, changing error counters, or unexpected drive activity.
+- Qualify bounded positive controller gains when the unconstrained equal-pole solution requires a negative gain.
+- Show completed physical qualification of unchanged gains, and mark unused rotor capture fallbacks as skipped.
+- Compare Observer and Feedforward over several model-derived speeds and travel distances. Check feature activity separately on each measured return and show every workload in the result table.
+- Clarify that Backlash requires a freely rotating output with calibrated opposing loads; it remains separate from automatic unloaded calibration.
+
 ## 0.1.5 — 2026-11-30
 
 - Preserve completed calibration steps within the same chain, including local tests and subsequent verified profile updates.
