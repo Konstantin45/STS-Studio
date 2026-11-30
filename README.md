@@ -40,6 +40,8 @@ On an assembled mechanism, assign unique IDs first, define a safe travel range f
 
 ## Engineering references
 
+Studio's application version is `STUDIO_VERSION` in `host/studio.py`. Increment it before deploying an application update; use a patch increment for fixes. The header and MCP report this version without a Git hash. Servo and bridge firmware keep their own version numbers.
+
 - [Control architecture and calibration decisions](docs/control-and-calibration.md)
 - [Bus protocol and storage design](docs/device-protocol.md)
 - [Complete firmware sources](firmware/src/) and [native STS command dispatch](firmware/src/uart_protocol.c)

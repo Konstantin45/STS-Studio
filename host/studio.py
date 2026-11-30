@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import secrets
-import subprocess
 import threading
 import time
 import uuid
@@ -21,21 +20,8 @@ import overview
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
-STUDIO_VERSION = "0.1.0"
-
-
-def studio_build_label():
-    if (HOST.parent / ".git").exists():
-        try:
-            git = subprocess.run(["git", "-C", str(HOST.parent), "rev-parse", "--short=8", "HEAD"],
-                                 capture_output=True, text=True, check=True, timeout=1)
-            return f"{STUDIO_VERSION} · {git.stdout.strip()}"
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return STUDIO_VERSION
-
-
-STUDIO_BUILD = studio_build_label()
+STUDIO_VERSION = "0.1.1"
+STUDIO_BUILD = STUDIO_VERSION
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
 
