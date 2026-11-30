@@ -1,7 +1,7 @@
 import unittest
 
 from calibration.analysis import ROTOR_PLANNER_SELECTION
-from rotor_window_report import annotate, summarize
+from rotor_window_report import annotate, summarize, table
 from wizard_evidence import attach
 
 
@@ -19,6 +19,36 @@ def acquisition():
 
 
 class RotorWindowReportTests(unittest.TestCase):
+    def test_count_only_recorded_legs_of_the_planned_supplement(self):
+        capture=acquisition()
+        capture["coverage_supplement_enabled"]=True
+        extra=dict(fold=2,speed=8,label="rotor-2-supplement",state="planned",
+                   decreasing_before=[0]*16,increasing_before=[3]*16)
+        capture["supplemental_sweeps"]=[extra]
+        refs=capture["reference"]
+        for leg in (1,2):
+            refs[f"rotor-2-supplement-{leg}"]=dict(state="captured",speed=8,command_windows=[[0,24_000_000]],
+                                                 turns=[dict(accepted=True),dict(accepted=True)])
+        refs["rotor-3-supplement-1"]=dict(refs["rotor-2-supplement-1"],speed=10)
+        report=summarize(capture,"rotor")
+        self.assertEqual((report["legs"],report["expected_legs"],report["supplemental_legs"]),(34,36,2))
+        self.assertEqual((report["turns"],report["qualified"]),(4,4))
+        self.assertIn("including 2 additional moves",table(report)["rows"][1][0][1])
+        for leg in (3,4):
+            refs[f"rotor-2-supplement-{leg}"]=dict(refs["rotor-2-supplement-1"])
+        coverage=dict(passed=False,reason="Some phases lack samples.",recording_prefix="rotor",
+                      folds=[dict(fold=1,speed=6,holdout=dict(decreasing=[0]*16,increasing=[3]*16))])
+        annotate(coverage,capture)
+        self.assertEqual(coverage["reason"],"Some phases lack samples.")
+        extra.update(state="captured",decreasing_after=[3]*16,increasing_after=[4]*16)
+        annotate(coverage,capture,dict(recording_prefix="rotor",turns=[
+            dict(leg="rotor-2-1",speed_counts_s=8),dict(leg="rotor-2-supplement-1",speed_counts_s=8)]))
+        report=coverage["planner_timing"]
+        self.assertEqual((report["legs"],report["qualified"],report["moving_legs"],report["diagnostic_legs"]),(36,8,1,32))
+        self.assertIn("1 of 32 base moves",table(report)["note"])
+        self.assertIn("pass 1 at 6 counts/s (decreasing)",coverage["reason"])
+        self.assertEqual(coverage["phase_coverage_reason"],"Some phases lack samples.")
+
     def test_missing_observation_windows_are_distinct_from_mechanical_failure(self):
         capture=acquisition()
         coverage=dict(passed=False,reason="Sparse phase bins.",recording_prefix="rotor",source="live")
