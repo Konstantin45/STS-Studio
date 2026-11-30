@@ -31,7 +31,7 @@ With torque released, selecting an operating mode or position loop applies it im
 
 The **⋯** menu on the shaft chart contains file actions. **Import CSV** opens a local file containing the columns in `demo/return-trace.csv`. The import accepts 50,000 rows and 6 MiB per file. Disconnect to switch from live acquisition to a recording. **Open demo** restores the bundled capture.
 
-In **Devices → Control table**, choose **Read registers** to inspect the selected servo’s 87-byte native table. Scroll through the named fields under fixed column headers. Editing a setting requires released torque and a matching last-read value. Studio reads the setting back after writing it.
+In **Devices → Control table**, Studio reads the selected servo’s 87-byte native table when the connected device is opened or selected. **Read registers** refreshes it on demand. Scroll through the named fields under fixed column headers. Editing a setting requires released torque and a matching last-read value. Studio reads the setting back after writing it.
 
 ### Guided calibration
 
