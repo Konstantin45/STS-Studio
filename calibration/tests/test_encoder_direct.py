@@ -136,7 +136,7 @@ class DirectCheck(unittest.TestCase):
             direct.powered_response(zero,dict(early,output_tick=on+5),1,40,evidence,sensors,1)
 
     def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None,adjacent=None,low=968,coast_ticks=0,
-                      trace=None):
+                      trace=None,first_arm=None,start_fault=None):
         now=2_000_000
         pwm_tick=1
         seq=0
@@ -152,7 +152,8 @@ class DirectCheck(unittest.TestCase):
             toggle=int(adjacent is not None and (t//30_000)%adjacent==0)
             measured=position+toggle
             return dict(tick=t,motor_tick=t-2,output_tick=t-5,rotor=rotor,motor_raw=rotor%16384,native=measured+frame_offset,
-                        output_raw=(measured+output_zero)%4096,pwm_tick=pwm_tick,pwm_seq=seq,applied_pwm=pwm,**baseline)
+                        output_raw=(measured+output_zero)%4096,pwm_tick=pwm_tick,pwm_seq=seq,applied_pwm=pwm,
+                        motor_sample_count=t//3000,output_sample_count=t//6000,**baseline)
         rest=[row(now-2_100_000+i*30000) for i in range(71)]
         if adjacent:
             self.assertEqual({r["output_raw"] for r in rest},{4095,0})
@@ -174,7 +175,25 @@ class DirectCheck(unittest.TestCase):
             # the same one-count boundary. The new lease gets its own frame.
             if adjacent:
                 frame_offset=-frame_offset
-            zero=row(now);g.origin=position+int(frame_offset>0);before(g,zero)
+            now+=30000
+            zero=row(now)
+            g.origin=position+int(frame_offset>0)
+            g.raw_origin=(g.origin-frame_offset+output_zero)%4096
+            if first_arm is not None and len(report["pulses"])==1:
+                # Offsets from the quiet angle: raw at ARM, R56 at ARM, raw at ZERO.
+                arm_raw,arm_native,zero_raw=first_arm
+                g.raw_origin=(position+arm_raw+output_zero)%4096
+                g.origin=position+arm_native
+                frame_offset=arm_native-arm_raw
+                zero.update(native=position+zero_raw+frame_offset,output_raw=(position+zero_raw+output_zero)%4096)
+            if start_fault and len(report["pulses"])==1:
+                if start_fault=="pwm":zero["pwm_seq"]+=2
+                if start_fault=="motor":zero["rotor"]+=10
+                if start_fault=="counter":zero["output_sample_count"]-=6
+                if start_fault=="errors":
+                    zero["motor_errors"]+=1
+                    g.errors=dict(baseline,motor_errors=zero["motor_errors"])
+            before(g,zero)
             initial_position,initial_rotor=position,rotor
             seq+=1;pwm_tick=now+6000;deadline=now+width*6000
             if trace is not None:
@@ -242,6 +261,33 @@ class DirectCheck(unittest.TestCase):
             direct.checked_output(limits,dict(native=0,output_raw=127))
         with self.assertRaisesRegex(ValueError,"travel"):
             direct.checked_output(limits,dict(native=16,output_raw=145))
+
+    def test_pre_pwm_raw_step_and_one_code_native_bias_are_independent(self):
+        # Encoder runs d880/d365 recorded R56 one below the ARM raw angle in
+        # the persistent frame. An independent one-code AS step before ZERO
+        # can make the earlier R56 and the current AS angle differ by two.
+        report=self.run_synthetic(first_arm=(0,-1,1))
+        self.assertEqual([move["ratio"] for move in report["moves"]],[345,345])
+        evidence=report["pulses"][0]["start_frame"]
+        self.assertEqual((evidence["arm_native"],evidence["arm_canonical"],
+                          evidence["zero_native"],evidence["zero_canonical"]),(999,1000,1000,1001))
+        self.assertEqual(evidence["state"],"verified")
+        for offsets,lower in (((0,-1,2),968),((2,1,1),968),((0,-2,0),968),((0,-1,1),992)):
+            with self.subTest(offsets=offsets,lower=lower),self.assertRaises(ValueError):
+                self.run_synthetic(first_arm=offsets,low=lower)
+            pulse=self.last_report["pulses"][0]
+            self.assertNotIn("applied_pwm",pulse)
+            self.assertEqual(pulse["start_frame"]["state"],"rejected")
+
+    def test_start_receipt_rejects_a_valid_output_frame_if_other_evidence_changed(self):
+        for fault in ("pwm","motor","counter","errors"):
+            with self.subTest(fault=fault),self.assertRaises(ValueError) as failure:
+                self.run_synthetic(first_arm=(0,-1,1),start_fault=fault)
+            pulse=self.last_report["pulses"][0]
+            proof=pulse["start_frame"]
+            self.assertEqual((proof["state"],proof["reason"]),("rejected",str(failure.exception)))
+            self.assertLess(proof["released"]["tick"],proof["zero"]["tick"])
+            self.assertNotIn("applied_pwm",pulse)
 
     def test_opposite_motor_stuck_output_and_total_excess_do_not_pass(self):
         with self.assertRaisesRegex(ValueError,"opposite"):self.run_synthetic(motor_sign=-1)

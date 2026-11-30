@@ -263,25 +263,45 @@ def qualify(run,report,rest):
             rest=released_start(run,rest,motor_noise,budget,report["baseline_errors"],detail,
                                 f"{label}-pulse-{index+1}")
             base=rest[-1]
+            quiet_raw=[r["output_raw"] for r in rest if 0<=drive_range.delta(base["tick"],r["tick"])<=600_000]
             zero_sample=None
             def before(guard,zero):
                 nonlocal zero_sample
-                check_time()
-                position=checked_output(run,zero,budget)
-                if detail.get("released_start_retry"):
-                    if not 0<=drive_range.delta(zero["tick"],base["tick"])<=device.TICK_HZ or any(
-                            drive_range.delta(zero[k],base[k])<0 for k in ("motor_tick","output_tick","motor_sample_count","output_sample_count")):
-                        raise ValueError("Acquisition epoch changed between released-start recovery and the final ARM.")
-                if (zero["applied_pwm"] or (zero["pwm_seq"],zero["pwm_tick"])!=(base["pwm_seq"],base["pwm_tick"]) or
-                    abs(drive_range.delta(zero["rotor"],base["rotor"]))>motor_noise or
-                    abs(encoder_health.difference(zero["output_raw"],base["output_raw"],4096))>1 or
-                    abs(guard.origin-position)>1 or min(guard.origin-run.lo,run.hi-guard.origin)<budget):
-                    raise ValueError("The released shaft or travel reserve changed before the encoder pulse.")
-                if guard.errors!=report["baseline_errors"]:
-                    raise ValueError("Encoder errors increased before the pulse.")
-                rotor_pose=motor_position(zero)
-                if min(rotor_pose-run.lo,run.hi-rotor_pose)<budget:
-                    raise ValueError("Motor travel since the first released pose leaves insufficient pulse reserve.")
+                fields=("tick","motor_tick","output_tick","motor_sample_count","output_sample_count","rotor","output_raw",
+                        "native","pwm_tick","pwm_seq","applied_pwm","motor_errors","output_errors")
+                proof=detail["start_frame"]=dict(state="checking",required_reserve_counts=budget,
+                    released={k:base.get(k) for k in fields},zero={k:zero.get(k) for k in fields})
+                try:
+                    check_time()
+                    if any(type(sample[k]) is not int for sample in (proof["released"],proof["zero"]) for k in fields):
+                        raise ValueError("Missing timed encoder, counter or PWM data at the released-to-armed start.")
+                    origins=drive_range.direct_start_origins(run,guard,quiet_raw,zero,proof)
+                    reserve=min(min(origins)-run.lo,run.hi-max(origins))
+                    proof["remaining_counts"]=reserve
+                    if reserve<budget:
+                        raise ValueError(f"Encoder pulse needs {budget} counts of reserve from all ARM readings "
+                                         f"{origins} inside {run.lo} to {run.hi}.")
+                    if not 0<=drive_range.delta(zero["tick"],base["tick"])<=device.TICK_HZ:
+                        raise ValueError("Released encoder start expired or the device clock restarted before ARM.")
+                    for axis,position in (("motor","rotor"),("output","output_raw")):
+                        clock,count=axis+"_tick",axis+"_sample_count"
+                        elapsed=drive_range.delta(zero[clock],base[clock])
+                        advance=drive_range.delta(zero[count],base[count])
+                        if (elapsed<0 or advance<0 or (elapsed==0)!=(advance==0)
+                                or (elapsed==0 and base[position]!=zero[position])):
+                            raise ValueError(f"Inconsistent {axis} clock or count between released pose and armed zero.")
+                    if (zero["applied_pwm"] or (zero["pwm_seq"],zero["pwm_tick"])!=(base["pwm_seq"],base["pwm_tick"]) or
+                            abs(drive_range.delta(zero["rotor"],base["rotor"]))>motor_noise):
+                        raise ValueError("The drive or released motor position changed before the encoder pulse.")
+                    if guard.errors!=report["baseline_errors"]:
+                        raise ValueError("Encoder errors increased before the pulse.")
+                    rotor_pose=motor_position(zero)
+                    if min(rotor_pose-run.lo,run.hi-rotor_pose)<budget:
+                        raise ValueError("Motor travel since the first released pose leaves insufficient pulse reserve.")
+                except (ValueError,OSError) as exc:
+                    proof.update(state="rejected",reason=str(exc))
+                    raise
+                proof["state"]="verified"
                 detail.update(start_native=zero["native"],start_motor_output_counts=rotor_pose)
                 zero_sample=zero
 
