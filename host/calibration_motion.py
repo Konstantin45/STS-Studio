@@ -29,7 +29,10 @@ def direct_native_frame(run):
     if stage not in ("range","drive"):
         return False
     geometry=run.metrics.get("drive_range",{}).get("threshold_window" if stage=="range" else "capture_window",{})
-    return geometry.get("origin_policy")=="released_native_v2"
+    # Local captures also release and reacquire ARM between preparation pulses.
+    # Their independent native/raw anchors can differ by one AS code; compare
+    # the shafts in the saved zero frame without relaxing either travel bound.
+    return geometry.get("origin_policy") in ("released_pose_v1","released_native_v2")
 
 
 class PulseExpired(ValueError):
