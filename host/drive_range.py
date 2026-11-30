@@ -10,13 +10,20 @@ import device
 import encoder_health
 from guided_calibration import record_recovery
 from calibration_motion import PulseExpired, direct_native_frame
+from calibration_attempts import AcquisitionIncomplete
 
 
 class RangeRejected(ValueError):
     """The direct drive could not demonstrate a usable range."""
 
 
-class PhaseUnavailable(RangeRejected):
+class PreparationIncomplete(RangeRejected, AcquisitionIncomplete):
+    """No measurement result exists because its released launch could not be prepared."""
+
+    phase = "preparation"
+
+
+class PhaseUnavailable(PreparationIncomplete):
     """The independently released rotor phase could not be established for this PWM level."""
 
 
@@ -465,7 +472,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
     shift_from=[]
     def check_deadline():
         if (recover_transit or range_transit) and time.monotonic()>=launch_deadline:
-            raise RangeRejected(f"Direct preparation reached its 12 s pulse-launch deadline at {rest['native']}. "
+            raise PreparationIncomplete(f"Direct preparation reached its 12 s pulse-launch deadline at {rest['native']}. "
                                 f"The required clearance interval is {allowed[0]} to {allowed[1]}.")
     def observed_start(rest):
         positions=[*rest["released_output_counts"],rest["native"]]
@@ -491,7 +498,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
             raise PhaseUnavailable(f"The released positions are {separation} motor counts apart; "
                                    f"the independent phase requires {ROTOR_PHASE_SECTOR+noise+previous['noise_counts']:.0f}.")
         if index==12:
-            raise RangeRejected(f"Direct preparation stopped after 12 pulses at {rest['native']}; "
+            raise PreparationIncomplete(f"Direct preparation stopped after 12 pulses at {rest['native']}; "
                                 f"the required launch interval {allowed[0]} to {allowed[1]} or independent rotor phase was not reached.")
         check_deadline()
         pos=rest["native"]
@@ -549,7 +556,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         if not choices and phase_only:
             raise PhaseUnavailable("No measured direct pulse in this direction can establish the independent rotor phase.")
         if not choices:
-            raise RangeRejected(f"No measured direct pulse in direction {direction:+d} has demonstrated both "
+            raise PreparationIncomplete(f"No measured direct pulse in direction {direction:+d} has demonstrated both "
                                 f"motor and output travel for preparation from {pos} into {low} to {high}.")
         strongest=max(p["level"] for p in choices)
         # A phase change needs only a fraction of a motor turn. For a larger transit,
@@ -595,7 +602,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
         limiting=min(range(2),key=lambda side:rooms[side]-margins[side])
         room=rooms[limiting]
         if room<margins[limiting]:
-            raise RangeRejected(f"Only {room} counts of approved travel from {pos} for preparation; "
+            raise PreparationIncomplete(f"Only {room} counts of approved travel from {pos} for preparation; "
                                 f"the measured direct pulse needs {margins[0]:g} below and {margins[1]:g} above.")
         target_distance=max(1,abs((low+high)/2-pos))
         width=max(20,min(PULSE_MS,math.ceil(PULSE_MS*min(1.,target_distance/max(1,excursion)))))
@@ -631,7 +638,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                 reason=f"New ARM origin {guard.origin} has only {available} counts for direct preparation (needs {reserve})."
                 if direct_native_frame(run):
                     run.metrics["last_pwm_start_check"].update(state="rejected",reason=reason)
-                raise RangeRejected(reason)
+                raise PreparationIncomplete(reason)
         pulse_label=f"{label}-direct-{index+1}"
         guard,zero,samples,status=released_pulse(run,level,direction,width,pulse_label,before=before)
         if not any(r["applied_pwm"]==direction*level for r in samples):
@@ -665,14 +672,14 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
             separated=min(phase_separation(rest["motor_phase"],ref) for ref in shift_from)
             trial["released_phase_separation_counts"]=separated
             if response["signed_motor_travel"]<=margin or separated<=margin:
-                raise RangeRejected(f"The phase-change pulse ended at {rest['native']} with {separated} motor counts "
+                raise PreparationIncomplete(f"The phase-change pulse ended at {rest['native']} with {separated} motor counts "
                                     f"of separation (more than {margin} needed); required clearance {allowed[0]} to {allowed[1]}.")
             shift_from=[]
             stationary_approaches=0
             continue
         if free_phase and not phase_only and not in_launch(observed_start(rest),allowed,previous,noise):
             if encoder_form and response["signed_output_travel"]<=0 and response["signed_motor_travel"]<MOTOR_COUNTS_PER_OUTPUT_COUNT:
-                raise RangeRejected(f"The measured encoder preparation at {level/10:g}% for {width} ms ended at {rest['native']}. "
+                raise PreparationIncomplete(f"The measured encoder preparation at {level/10:g}% for {width} ms ended at {rest['native']}. "
                                     f"Retained {response['signed_motor_travel']} signed motor ticks and "
                                     f"{response['signed_output_travel']} output counts; required interval {low} to {high}.")
             encoder_form=None
@@ -709,7 +716,7 @@ def prepare_launch(run,bounds,label,*,previous=None,initial=None,phase_level=Non
                         shift_used=True
                         shift_from=[t[k] for t in stalled for k in ("start_motor_raw","end_motor_raw")]
                         continue
-                raise RangeRejected(f"Direct preparation ended at {rest['native']}; the last {level/10:g}% pulse "
+                raise PreparationIncomplete(f"Direct preparation ended at {rest['native']}; the last {level/10:g}% pulse "
                                     f"moved the motor {response['powered_motor_peak_ticks']} ticks under drive, retained "
                                     f"{response['signed_motor_travel']} ticks and {response['signed_output_travel']} output counts. "
                                     f"The required clearance interval is {allowed[0]} to {allowed[1]}.")
@@ -1034,6 +1041,9 @@ def measure(run,save):
         return levels[::-1]
     except RangeRejected as error:
         report.update(state="rejected",reason=str(error))
+        if isinstance(error,AcquisitionIncomplete):
+            report["acquisition_outcome"]=error.receipt("range",level=report["current_pwm"],
+                physical_sign=report["physical_sign"],repeat=report["repeat"])
         raise
     finally:
         save(report)

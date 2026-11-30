@@ -1,6 +1,7 @@
 ﻿"""Small, read-only provenance fields for displaying earlier calibration results."""
 import json
 import zlib
+import calibration_attempts as attempts
 
 
 def context(metrics, uid, profile=None):
@@ -86,7 +87,12 @@ def record_prerequisite_steps(run):
             if metrics.get("prerequisite_rejection") or _unmeasured_filter_archive_failure(run,path.parent,result,sensor):
                 continue
             local = result.get("local_stage") or result.get("test_stage")
+            incomplete={key:value for key,value in attempts.incomplete_stages(run,path.parent,result,sensor).items()
+                        if key not in seen}
+            if incomplete:
+                attempts.remember(run,incomplete)
             measured = [step for step in result.get("steps", []) if step.get("id") not in seen
+                        and step.get("id") not in incomplete
                         and (not local or step.get("id")==local)
                         and step.get("state") not in (None,"pending","not_run","skipped")]
             seen.update(step["id"] for step in measured)
@@ -99,6 +105,8 @@ def record_prerequisite_steps(run):
             for step in measured:
                 if step.get("state") not in ("completed","verified","retained") or stage_failure(step["id"],metrics):
                     continue
+                if step["id"] in ("range","drive"):
+                    attempts.check_range(run,metrics["drive_range"]["working_pwm"])
                 row = attach([step],metrics,archived=True,expand_legacy=False)[0]
                 row.update(source_run=path.parent.name,reused=True,verified_history=True,
                            history_context=archived_context(path.parent,result))

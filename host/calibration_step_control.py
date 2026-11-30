@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 
 import device
+import calibration_attempts as attempts
 import local_stage_evidence as local_evidence
 import profile_transactions as profiles
 from calibration.controller import GAIN_NAMES
@@ -184,6 +185,9 @@ def _corroborate(run,folder,result,rows,confirmed,sensor):
             raise ValueError(f"{STAGES[key][0]} did not pass when measured again and supersedes its earlier result.")
     local_evidence.verify_setup(folder,result,run.node,run.active,run.metrics.get("commissioning_basis"),sensor,
                                 chain_stages=[row["id"] for row in checks])
+    if any(row["id"] in ("range","drive") for row in checks):
+        current_range=confirmed.get("range",(folder,metrics))[1]["drive_range"]
+        attempts.check_range(run,current_range["working_pwm"])
     for row in checks:
         confirmed[row["id"]]=(folder,metrics)
 
@@ -227,6 +231,11 @@ def _saved_model(run,folders,sensor):
                 not result.get("guided") or metrics.get("prerequisite_rejection")):
             continue
         measured=_measured(result,{"range","drive"})
+        incomplete={key:value for key,value in attempts.incomplete_stages(run,folder,result,sensor).items()
+                    if key not in confirmation}
+        if incomplete:
+            attempts.remember(run,incomplete)
+            measured=[row for row in measured if row["id"] not in incomplete]
         if not measured:
             continue
         _corroborate(run,folder,result,measured,confirmation,sensor)
@@ -365,6 +374,11 @@ def _latest_input(run,folders,key,sensor):
                 or not result.get("guided") or result.get("metrics",{}).get("prerequisite_rejection")):
             continue
         rows=_measured(result,{key})
+        incomplete={stage:value for stage,value in attempts.incomplete_stages(run,folder,result,sensor).items()
+                    if stage==key}
+        if incomplete:
+            attempts.remember(run,incomplete)
+            rows=[row for row in rows if row["id"] not in incomplete]
         if not rows:
             continue
         _corroborate(run,folder,result,rows,{},sensor)
@@ -508,13 +522,18 @@ def require_prerequisites(run):
             continue
         sequence=result.get("steps",[])
         measured=_measured(result,watched)
+        incomplete={key:value for key,value in attempts.incomplete_stages(run,folder,result,sensor).items()
+                    if key in watched and key not in confirmed}
+        if incomplete:
+            attempts.remember(run,incomplete)
+            measured=[row for row in measured if row["id"] not in incomplete]
         resumed_prefix=(start=="rotor" and result["metrics"].get("resumed_drive")
                         and "encoders" not in {s["id"] for s in sequence})
         partial=bool(result.get("start_stage") and set(required)-{s["id"] for s in sequence} and not resumed_prefix)
         sensor_source=(imported and result.get("test_stage")=="output_filter" and
                        required==["encoders","output_filter"])
         if ((result.get("test_stage") or result.get("stage")!="sequence") and not sensor_source
-                or partial or (resume and folder.name!=resume)):
+                or partial or incomplete or (resume and folder.name!=resume)):
             if not measured:
                 continue
             try:
@@ -581,10 +600,18 @@ def require_prerequisites(run):
         # Use one comparable commissioning run. A diagnostic or an old green result
         # cannot override an unsuccessful prerequisite in a newer matching run.
         for key in required:
+            if key in confirmed:
+                continue  # The newer independently accepted receipt supplies this input.
             row=rows.get(key,{})
             if (row.get("state") not in ("completed","verified","retained") or stage_failure(key,metrics)
                     or (key=="controller" and not _controller_proven(run,folder,metrics))):
                 reject(f"{STAGES[key][0]} did not pass in the most recent matching commissioning run.")
+        if any(key in required for key in ("range","drive")):
+            try:
+                current_range=confirmed.get("range",(folder,metrics))[1]["drive_range"]
+                attempts.check_range(run,current_range["working_pwm"])
+            except read_error as exc:
+                reject(str(exc))
         if ordered!=required:
             reject("Earlier stages were not verified in commissioning order.")
         # New calculations consume independently accepted newer measurements;
