@@ -1,5 +1,10 @@
 # Studio releases
 
+## 0.1.2 — 2026-11-30
+
+- Start a new motor model with the latest accepted PWM range, without requiring it to match an older calibration.
+- Load the control table when opening Devices or selecting a connected servo, while preserving unsaved edits.
+
 ## 0.1.1 — 2026-11-30
 
 - Keep a local calibration on its selected test and preserve compatible earlier results; preparation and finalization are internal operations.
