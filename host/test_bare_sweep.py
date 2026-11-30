@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import device
 from bare_sweep import BareSweep
 from loaded_output_sweep import LoadedOutputSweep
+from acquisition_recovery import AcquisitionInterrupted
 
 
 class BareSweepTests(unittest.TestCase):
@@ -22,6 +23,26 @@ class BareSweepTests(unittest.TestCase):
         self.guard.token,self.guard.seq=41,13
         self.guard.endpoint=dict(goal=1675,tick=device.MASK-20_000,bracket_ticks=10_000,
                                  lease_native=1673,motor_ticks=185511,arrived=True,accepted=False)
+
+    def test_sensor_fault_in_post_stop_rest_keeps_only_the_existing_owned_release(self):
+        for fault in (None,"foreign","sequence","missing"):
+            with self.subTest(fault=fault):
+                guard=self.guard
+                error=AcquisitionInterrupted("one sensor error in released rest",kind="counter_changed",
+                    before={"motor_errors":0,"output_errors":0},after={"motor_errors":1,"output_errors":0},context={})
+                receipt=struct.pack("<3sBIHBBIIHHIHH",b"SM\1",0,guard.token+int(fault=="foreign"),
+                    guard.seq+int(fault=="sequence"),4,1,11000,0,1672,1750,10000,1620,1684)
+                def released():
+                    guard.release_receipt=None if fault=="missing" else receipt
+                with patch.object(guard,"release",side_effect=released) as release,patch.object(
+                        guard,"_released_rest",side_effect=error):
+                    with self.assertRaises(AcquisitionInterrupted) as caught:
+                        guard.__exit__(None,None,None)
+                self.assertIs(caught.exception,error)
+                release.assert_called_once()  # No second STOP while handling the rest failure.
+                self.assertEqual(error.release_proof,receipt if fault is None else None)
+                self.assertFalse(guard.endpoint["accepted"])
+                self.assertIn("sensor error",guard.endpoint["error"])
 
     def test_powered_arrival_preserves_local_motion_direction_and_saturation_limits(self):
         def arrival(travel,out,pwm,handler):

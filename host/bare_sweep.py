@@ -195,6 +195,15 @@ class BareSweep(LoadedOutputSweep):
                 self._released_rest()
                 self.endpoint.update(accepted=True,reason="Planner arrival and torque-off stop verified.")
         except Exception as error:
+            from acquisition_recovery import AcquisitionInterrupted
+            receipt=self.release_receipt
+            # The normal Motion exit already released this lease. A sensor
+            # fault in the following rest window still discards the whole leg;
+            # carry its existing STOP into the separate recovery barrier.
+            if (isinstance(error,AcquisitionInterrupted) and error.release_proof is None
+                    and receipt and len(receipt)==32 and receipt[:4]==b"SM\1\0" and receipt[10]==4
+                    and struct.unpack_from("<IH",receipt,4)==(self.token,self.seq)):
+                error.release_proof=receipt
             if self.endpoint is not None:
                 self.endpoint.update(accepted=False,error=str(error))
             raise
