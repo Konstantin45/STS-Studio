@@ -4,6 +4,7 @@ import json
 import tempfile
 import threading
 import time
+import zlib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,7 +16,8 @@ from guided_calibration import validate_request
 
 
 UID = "0123456789abcd0123456789"
-PROFILE = dict(uid=UID, generation=14, crc32=123, payload_hex=(bytes((1,1,6,24,5,12,100,0))+bytes(256)).hex())
+_PAYLOAD=bytes((1,1,6,24,5,12,100,0))+bytes(256)
+PROFILE = dict(uid=UID, generation=14, crc32=zlib.crc32(_PAYLOAD), payload_hex=_PAYLOAD.hex())
 
 
 class SelectedStageTests(unittest.TestCase):
@@ -74,7 +76,8 @@ class SelectedStageTests(unittest.TestCase):
 
     def encoders(self,run):
         self.calls.append("encoders")
-        run.metrics["encoder_health"]=dict(state="ok",reason="Signed reversals qualified.")
+        run.metrics["encoder_health"]=dict(state="ok",reason="Signed reversals qualified.",
+            sensors={"output":{"conf":self.sensor_conf}})
 
     def measure_filter(self,run):
         self.calls.append("output_filter")
@@ -221,13 +224,28 @@ class SelectedStageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"original sensor"):
                 flow.step_control.require_prerequisites(run)
 
-    def test_controller_acquires_dependencies_then_runs_suffix_with_enabled_output(self):
+    def test_controller_reuses_latest_identification_then_runs_suffix_with_enabled_output(self):
         self.complete_baseline()
-        end=self.finish_run(self.launch(start_stage="controller",full_turn_output=True))
+        separate=self.launch(test_stage="drive",request_id="measure-motor")
+        self.assertEqual(self.finish_run(separate)["state"],"completed")
+        self.calls.clear()
+        model=dict(qualified_for_control=True)
+        with patch.object(flow.step_control,"_refit_model",return_value=(model,(.0005,.001))) as replay:
+            end=self.finish_run(self.launch(start_stage="controller",full_turn_output=True))
+        self.assertEqual(replay.call_args.args[1],separate.directory.resolve())
         self.assertEqual(end["state"],"completed",end["message"])
-        self.assertEqual(self.calls,["preflight","range","drive","controller","rotor","output_map","returns","verify"])
-        self.assertEqual([s["id"] for s in end["steps"]],["preflight","range","drive","controller","observer",
+        self.assertEqual(self.calls,["preflight","controller","rotor","output_map","returns","verify"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["model_run_id"],separate.id)
+        self.assertEqual([s["id"] for s in end["steps"]],["preflight","controller","observer",
                          "trajectory_feedforward","rotor","output_map","backlash","returns","verify"])
+
+    def test_standalone_gains_uses_saved_fit_without_silent_motor_pulses(self):
+        origin=self.complete_baseline()
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True),(.0005,.001))):
+            end=self.finish_run(self.launch(test_stage="controller"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","controller","verify"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["model_run_id"],origin.name)
 
     def test_sensor_filter_rechecks_both_encoders_before_launching_the_suffix(self):
         end=self.finish_run(self.launch(start_stage="output_filter"))
@@ -244,12 +262,14 @@ class SelectedStageTests(unittest.TestCase):
     def test_insufficient_range_stops_before_controller_or_profile_write(self):
         self.complete_baseline()
         self.bad_range=True
+        self.finish_run(self.launch(test_stage="range",request_id="failed-range"))
+        self.calls.clear()
         with patch.object(flow.profiles,"commit_candidate") as commit:
             end=self.finish_run(self.launch(start_stage="controller"))
             commit.assert_not_called()
         self.assertEqual(end["state"],"rejected",end["message"])
-        self.assertEqual(self.calls,["preflight","range","interrupted_readback"])
-        self.assertIn("interval",end["message"])
+        self.assertEqual(self.calls,["preflight","interrupted_readback"])
+        self.assertIn("measured again",end["message"])
         self.assertEqual(end["metrics"]["device_readback"]["generation"],14)
 
     def test_rejected_rotor_stops_before_output_mapping_and_returns(self):
@@ -274,14 +294,66 @@ class SelectedStageTests(unittest.TestCase):
         self.assertIn("Start calibration from Preflight",end["message"])
         self.assertEqual(next(s["state"] for s in end["steps"] if s["id"]=="rotor"),"rejected")
 
-    def test_new_upstream_measurement_invalidates_older_commissioning(self):
-        self.complete_baseline()
-        self.finish_run(self.launch(test_stage="encoders",request_id="remeasure"))
+    def test_successful_independent_encoder_check_preserves_exact_qualified_chain(self):
+        parent=self.complete_baseline()
+        independent=self.launch(test_stage="encoders",request_id="remeasure")
+        self.finish_run(independent)
         self.calls.clear()
         end=self.finish_run(self.launch(start_stage="rotor",request_id="old-foundation"))
-        self.assertEqual(end["state"],"rejected")
-        self.assertIn("measured again",end["message"])
-        self.assertEqual(self.calls,["preflight","interrupted_readback"])
+        self.assertEqual(end["state"],"completed",end["message"])
+        source=end["metrics"]["prerequisite_source"]
+        self.assertEqual(source["run_id"],parent.name)
+        self.assertEqual(source["confirming_runs"],{"encoders":independent.directory.name})
+        self.assertEqual(self.calls,["preflight","rotor","returns","verify"])
+
+    def test_newer_bad_encoder_result_or_changed_settings_block_older_green(self):
+        self.complete_baseline()
+        independent=self.launch(test_stage="encoders",request_id="remeasure")
+        self.finish_run(independent)
+        folder=independent.directory
+        original=json.loads((folder/"result.json").read_bytes())
+        saved=json.loads((folder/"active-after.json").read_bytes())
+        for case in ("failed","sensor","generation","release","native","firmware","readback"):
+            with self.subTest(case=case):
+                recorded=json.loads(json.dumps(original))
+                after=dict(saved)
+                if case=="failed": next(s for s in recorded["steps"] if s["id"]=="encoders")["state"]="failed"
+                if case=="sensor": recorded["metrics"]["encoder_health"]["sensors"]["output"]["conf"]+=1
+                if case=="generation": after["generation"]+=1
+                if case=="release": recorded["metrics"]["device_readback"]["torque"]=1
+                if case=="native": recorded["metrics"]["commissioning_basis"]["native_settings"]="modified"
+                if case=="firmware": recorded["metrics"]["commissioning_basis"]["build"]="another-build"
+                flow._save(folder/"result.json",recorded)
+                flow._save(folder/"active-after.json",after)
+                if case=="readback": (folder/"active-after.json").unlink()
+                self.calls.clear()
+                end=self.finish_run(self.launch(start_stage="rotor",request_id=case))
+                self.assertEqual(end["state"],"rejected",end["message"])
+                self.assertEqual(self.calls,["preflight","interrupted_readback"])
+
+    def test_later_failure_does_not_block_an_earlier_stage_and_a_newer_good_sensor_check_wins(self):
+        origin=self.complete_baseline()
+        self.bad_coverage=True
+        self.finish_run(self.launch(test_stage="rotor",request_id="rotor-fail"))
+        self.bad_coverage=False
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True),(.0005,.001))):
+            self.calls.clear()
+            end=self.finish_run(self.launch(test_stage="controller",request_id="independent-gains"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(self.calls,["preflight","controller","verify"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["model_run_id"],origin.name)
+        failed=self.launch(test_stage="encoders",request_id="failed-sensor")
+        self.finish_run(failed)
+        data=json.loads((failed.directory/"result.json").read_bytes())
+        next(s for s in data["steps"] if s["id"]=="encoders")["state"]="failed"
+        flow._save(failed.directory/"result.json",data)
+        passed=self.launch(test_stage="encoders",request_id="confirmed-sensors")
+        self.finish_run(passed)
+        self.calls.clear()
+        with patch.object(flow.step_control,"_refit_model",return_value=(dict(qualified_for_control=True),(.0005,.001))):
+            end=self.finish_run(self.launch(test_stage="controller",request_id="try-gains"))
+        self.assertEqual(end["state"],"completed",end["message"])
+        self.assertEqual(end["metrics"]["prerequisite_source"]["confirming_runs"]["encoders"],passed.id)
 
     def test_archived_model_poles_without_physical_controller_evidence_do_not_unlock_rotor(self):
         folder=self.complete_baseline()

@@ -89,6 +89,33 @@ class ResumeTests(unittest.TestCase):
         validate_request(base,self.uid)
         with self.assertRaisesRegex(ValueError,"original sensor"): validate_request(dict(base,keep_sensor_settings=False),self.uid)
 
+    def test_standalone_model_is_reusable_only_with_verified_raw_blocks_and_final_release(self):
+        waves=self.load()
+        self.write("drive-capture-complete",resume.marker(waves["repeats"],self.levels,set()))
+        result=json.loads((self.dir/"result.json").read_bytes())
+        experiment=json.loads((self.dir/"experiment.json").read_bytes())
+        experiment["stage"]="drive"
+        self.write("experiment",experiment)
+        result.update(state="completed",stage="drive",test_stage="drive",
+            steps=[dict(id=k,state="completed") for k in ("preflight","range","drive","verify")])
+        metrics=result["metrics"]
+        metrics.update(drive_park={"state":"not_required"},motor_model={"qualified_for_control":True})
+        metrics["device_readback"]["purpose"]="final"
+        self.write("result",result)
+        def model():
+            return resume.load(self.root,self.key,1,self.uid,self.profile,qualified_model=True)
+        self.assertTrue(model()["receipt"])
+        with self.assertRaises(ValueError): self.load()
+        for state in ("failed","checkpoint"):
+            metrics["device_readback"]["purpose"]=state
+            self.write("result",result)
+            with self.assertRaisesRegex(ValueError,"verified"): model()
+        metrics["device_readback"]["purpose"]="final"
+        self.write("result",result)
+        self.waves[21]["rotor"]+=1
+        self.samples(self.waves)
+        with self.assertRaisesRegex(ValueError,"fingerprint"): model()
+
     def test_legacy_starts_unknown_but_new_capture_keeps_and_rechecks_the_stationary_interval(self):
         legacy=self.load()
         self.assertNotEqual(int(legacy['repeats'][0][self.levels[0]][0]['requested_pwm']),0)

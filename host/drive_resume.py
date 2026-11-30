@@ -105,7 +105,7 @@ def offer_recording(directory,result):
              near_final_block and not interrupted_controller_capture(result)))
 
 
-def load(root,key,node,uid,profile,now=None):
+def load(root,key,node,uid,profile,now=None,*,qualified_model=False):
     if not isinstance(key,str) or not RUN_ID.fullmatch(key):
         raise ValueError("Invalid motor recording run ID.")
     root=root.resolve(strict=True)
@@ -120,12 +120,15 @@ def load(root,key,node,uid,profile,now=None):
     def read(name):
         return json.loads(file(name).read_text(encoding="utf8"))
     result,experiment=read("result.json"),read("experiment.json")
-    if (result.get("run_id")!=key or result.get("state")!="failed" or not result.get("guided") or
-            any(r.get("id")!=node or r.get("uid")!=uid or r.get("fixture")!="bare" or r.get("stage")!="sequence"
+    stages=("drive","controller","sequence") if qualified_model else ("sequence",)
+    states=("completed","rejected","failed","stopped") if qualified_model else ("failed",)
+    if (result.get("run_id")!=key or result.get("state") not in states or not result.get("guided") or
+            experiment.get("stage")!=result.get("stage") or
+            any(r.get("id")!=node or r.get("uid")!=uid or r.get("fixture")!="bare" or r.get("stage") not in stages
                 for r in (result,experiment)) or any(experiment.get(k)!=v for k,v in GEOMETRY.items())):
-        raise ValueError("Motor recording requires a failed full wizard on this bare servo and encoder geometry.")
+        raise ValueError("Motor recording has an incompatible run, bare fixture or encoder geometry.")
     readback=result["metrics"].get("device_readback",{})
-    if (not interrupted_motor_stage(result) or
+    if ((not qualified_model and not interrupted_motor_stage(result)) or
             [readback.get(k) for k in ("torque","lock","alarm","generation")]!=[0,1,0,profile["generation"]]):
         raise ValueError("The source must confirm healthy encoders, an interrupted motor stage and a released unchanged servo.")
     for name in ("active-before.json","active-after.json"):
@@ -138,7 +141,16 @@ def load(root,key,node,uid,profile,now=None):
             or measured["working_pwm"]!=[min(levels),max(levels)] or not 0<min(levels)<max(levels)<=min(60,experiment["pwm_ceiling"])):
         raise ValueError("The recorded PWM working range is incomplete.")
     receipt=read("drive-capture-complete.json") if file("drive-capture-complete.json").is_file() else None
-    controller=interrupted_controller_capture(result)
+    if qualified_model:
+        steps={s["id"]:s["state"] for s in result.get("steps",[])}
+        park=result["metrics"].get("drive_park",{}).get("state")
+        released_solo=(park=="not_required" and result.get("test_stage")=="drive" and result["state"]=="completed"
+                       and steps.get("verify")=="completed" and readback.get("purpose")=="final")
+        if (not receipt or steps.get("drive")!="completed" or steps.get("range")!="completed" or
+                result["metrics"].get("motor_model",{}).get("qualified_for_control") is not True or
+                (park!="verified" and not released_solo)):
+            raise ValueError("The motor identification, capture receipts and released parking must all be verified.")
+    controller=not qualified_model and interrupted_controller_capture(result)
     if controller and (not receipt or file("controller-comparison.json").exists()):
         raise ValueError("An interrupted controller trial requires a complete motor receipt and an uncommitted comparison.")
     if receipt and receipt.get("version")!=1:
@@ -206,7 +218,9 @@ def load(root,key,node,uid,profile,now=None):
     path=file("samples.csv")
     mtime=path.stat().st_mtime
     age=(time.time() if now is None else now)-mtime
-    if not -2<=age<=MAX_AGE_S:
+    # A finished numerical model is independently recomputed from its archived
+    # samples. Only resuming an interrupted physical session needs boot continuity.
+    if not qualified_model and not -2<=age<=MAX_AGE_S:
         raise ValueError("The motor recording exceeds the one-hour resume window.")
     waves={}
     order=[]

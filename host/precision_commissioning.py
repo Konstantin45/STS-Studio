@@ -104,7 +104,8 @@ def _drive_proposal(run,key):
     record=run.metrics.get('precision_identification',{})
     source=run.id
     if not record:
-        source=run.metrics.get('prerequisite_source',{}).get('run_id','')
+        basis=run.metrics.get('prerequisite_source',{})
+        source=basis.get('model_run_id',basis.get('run_id',''))
         if RUN_ID.fullmatch(source):
             folder=(run.directory.parent/source).resolve()
             if folder.parent==run.directory.parent.resolve():

@@ -48,8 +48,9 @@ def _read_record(folder,name):
     return json.loads(file.read_bytes())
 
 
-def _source(run,folder):
-    result=_read_record(folder,"result.json")
+def _source(run,folder,result=None):
+    if result is None:
+        result=_read_record(folder,"result.json")
     if (result.get("run_id")!=folder.name or result.get("id")!=run.node or result.get("uid")!=run.uid or
             result.get("guided") is not True or result.get("fixture")!="bare" or
             result.get("state") not in ("completed","rejected","failed","stopped")):
@@ -74,7 +75,8 @@ def _source(run,folder):
         schema=max(then[0],now[0])
         same_final=(_load_condition(profiles.convert(then,schema))==_load_condition(profiles.convert(now,schema))
                     and zlib.crc32(then)==after['crc32'])
-    verified=(same_final and [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,after.get("generation")])
+    verified=(same_final and readback.get("purpose") in (None,"final","after_interruption")
+              and [readback.get(k) for k in ("torque","lock","alarm","generation")]==[0,1,0,after.get("generation")])
     if any(before.get(k)!=run.active[k] for k in fields) and not (verified and _profile_chain(folder,metrics,before,after)):
         return None
     return result,verified
@@ -118,6 +120,106 @@ def _profile_chain(folder,metrics,before,after):
 def _controller_center(folder):
     experiment=_read_record(folder,"experiment.json")
     return experiment.get("post_drive_window",experiment)["center"]
+
+
+def _measured(result,watched):
+    return [s for s in result.get("steps",[]) if isinstance(s,dict) and s.get("id") in watched
+            and s.get("state") not in (None,"pending","not_run","skipped")]
+
+
+def _diagnostic_conf(metrics):
+    return metrics.get("as5600",{}).get("active_conf",
+        metrics.get("encoder_health",{}).get("sensors",{}).get("output",{}).get("conf",
+        metrics.get("selected_stage_sensor_conf")))
+
+
+def _corroborate(run,folder,result,rows,confirmed,sensor):
+    """Verify a newer independent check without importing its samples, model or gains."""
+    metrics=result.get("metrics",{})
+    checks=[s for s in rows if s["id"] not in confirmed]
+    if not checks:
+        return
+    for row in checks:
+        key=row["id"]
+        if (row.get("state") not in ("verified","completed","retained") or stage_failure(key,metrics)
+                or (key=="controller" and not _controller_proven(run,folder,metrics))):
+            raise ValueError(f"{STAGES[key][0]} did not pass when measured again and supersedes its earlier result.")
+    source=_source(run,folder,result)
+    fields=("uid","generation","payload_hex","crc32")
+    profiles_read=(_read_record(folder,n) for n in ("active-before.json","active-after.json"))
+    if (not source or not source[1] or any(any(p.get(k)!=run.active[k] for k in fields) for p in profiles_read)
+            or zlib.crc32(bytes.fromhex(run.active["payload_hex"]))!=run.active["crc32"]):
+        raise ValueError("The repeated test did not verify the same setup and exact saved profile after release.")
+    conf=_diagnostic_conf(metrics)
+    if type(conf) is not int or conf!=sensor:
+        raise ValueError("The repeated test does not verify the current output sensor settings.")
+    for row in checks:
+        confirmed[row["id"]]=(folder,metrics)
+
+
+def _match_confirmations(folder,metrics,confirmed):
+    """A positive retest can corroborate the original chain, never substitute a new fit."""
+    if "range" in confirmed:
+        newer=confirmed["range"][1]["drive_range"]
+        if newer["working_pwm"]!=metrics.get("drive_range",{}).get("working_pwm"):
+            raise ValueError("The working PWM interval changed in the repeated range test.")
+    if "drive" in confirmed:
+        before=_read_record(folder,"motor-model.json")
+        later=_read_record(confirmed["drive"][0],"motor-model.json")
+        inputs=("continuous_a","continuous_b","emf","friction","curve","qualified_pwm")
+        if any(before[key]!=later[key] for key in inputs):
+            raise ValueError("The repeated motor model has different coefficients or operating limits; its controller needs qualification.")
+
+
+def _refit_model(run,folder):
+    import drive_resume
+    import drive_range
+    import numpy as np
+    from calibration import motor_model
+    saved=_read_record(folder,"motor-model.json")
+    acquisition=_read_record(folder,"motor-acquisition.json")
+    wave=drive_resume.load(folder.parent,folder.name,run.node,run.uid,run.active,qualified_model=True)
+    if (wave["zero"]!=run.output_zero or wave["experiment"]["pwm_ceiling"]!=run.cap or
+            acquisition["working_pwm"]!=wave["measured"]["working_pwm"] or
+            acquisition["long_levels"]!=sorted(wave["longs"]) or
+            acquisition.get("capture_window")!=wave["measured"].get("capture_window")):
+        raise ValueError("The saved motor experiment uses different drive limits, acquisition geometry or output zero.")
+    periods=[acquisition["motor_period_s"],acquisition["output_period_s"]]
+    model=motor_model(*wave["repeats"])
+    for rates in (periods,run.sample_periods()):
+        reason=drive_range.model_rejection(model,wave["levels"],rates)
+        if reason:
+            raise ValueError(reason)
+    if (saved.get("qualified_for_control") is not True or saved.get("status")!="fitted" or
+            any(not np.allclose(saved[k],model[k],rtol=1e-7,atol=1e-10)
+                for k in ("continuous_a","continuous_b","emf","friction","curve","qualified_pwm"))):
+        raise ValueError("The archived fit disagrees with the independent replay of its recorded PWM blocks.")
+    model.update(status="fitted",qualified_for_control=True)
+    return model,tuple(periods)
+
+
+def _saved_model(run,folders,sensor):
+    """Locate the latest measured range and plant on this bare servo. Never cross a later failure."""
+    confirmation={}
+    for folder in folders:
+        if folder.resolve().parent!=run.directory.parent.resolve() or folder==run.directory:
+            continue
+        result=_read_record(folder,"result.json")
+        metrics=result.get("metrics",{})
+        if (result.get("uid")!=run.uid or result.get("id")!=run.node or result.get("fixture")!="bare" or
+                not result.get("guided") or metrics.get("prerequisite_rejection")):
+            continue
+        measured=_measured(result,{"range","drive"})
+        if not measured:
+            continue
+        _corroborate(run,folder,result,measured,confirmation,sensor)
+        if "drive" in {s["id"] for s in measured}:
+            newer_range=confirmation["range"][1]["drive_range"]["working_pwm"]
+            if newer_range!=metrics["drive_range"]["working_pwm"]:
+                raise ValueError("The newer measured PWM range differs from the model. Run Motor model again.")
+            model,periods=_refit_model(run,folder)
+            return folder,model,periods
+    raise ValueError("No completed, independently validated motor model is available. Run Motor model with the shaft free.")
 
 
 def _controller_proven(run,folder,metrics):
@@ -164,7 +266,7 @@ def _controller_proven(run,folder,metrics):
         return False
 
 
-def _resumed_rotor_prefix(run,child,result,candidates,required):
+def _resumed_rotor_prefix(run,child,result,candidates,required,confirmed,sensor):
     """Recover the two sensor steps from the exact parent of a resumed controller experiment."""
     import drive_resume
     inherited=["encoders","output_filter"]
@@ -184,14 +286,12 @@ def _resumed_rotor_prefix(run,child,result,candidates,required):
     parent=child.parent/key
     if parent.resolve()!=parent or parent not in candidates or candidates.index(parent)<=candidates.index(child):
         raise ValueError("The parent recording must precede the resumed controller run.")
-    for middle in candidates[:candidates.index(parent)]:
-        if middle in (child,run.directory):
-            continue
+    for middle in candidates[candidates.index(child)+1:candidates.index(parent)]:
         recorded=_read_record(middle,"result.json")
         if (recorded.get("uid")==run.uid and recorded.get("id")==run.node and
-                not recorded.get("metrics",{}).get("prerequisite_rejection") and
-                any(s["id"] in required and s["state"] not in ("pending","not_run","skipped") for s in recorded.get("steps",[]))):
-            raise ValueError("A newer measurement supersedes the linked parent or controller prerequisites.")
+                not recorded.get("metrics",{}).get("prerequisite_rejection")):
+            rows=_measured(recorded,set(inherited+["range","drive"]))
+            _corroborate(run,middle,recorded,rows,confirmed,sensor)
     source=_source(run,parent)
     if not source or not source[1] or not drive_resume.interrupted_controller_capture(source[0]):
         raise ValueError("The original commissioning run no longer verifies its direct drive capture and profile.")
@@ -231,14 +331,27 @@ def _resumed_rotor_prefix(run,child,result,candidates,required):
 
 
 def require_prerequisites(run):
-    """Standalone diagnostics never stand in for the prefix of an automatic commissioning run."""
-    start=run.args.get("start_stage") or (run.args.get("test_stage") if run.args.get("test_stage") in PRECISION_STAGES else None)
+    """Keep related model evidence together across independently repeated tests."""
+    single=run.args.get("test_stage")
+    order=getattr(run.guide,"sequence",SEQUENCE)
+    start=run.args.get("start_stage") or (single if single in PRECISION_STAGES or single=="controller" else None)
     resume=run.args.get("resume_drive_run")
     required=[]
     if start:
-        required=[key for key in SEQUENCE[:SEQUENCE.index(start)] if key not in run.guide.steps
+        required=[key for key in order[:order.index(start)] if key not in run.guide.steps
                   and (key not in PRECISION_STAGES or run.active.get(key))
-                  and (key!="output_map" or run.args.get("full_turn_output"))]
+                  and (key!="output_map" or run.args.get("full_turn_output"))
+                  and not (single=="controller" and key=="rotor")]
+    sensor=None
+    if ((start or single) and "encoders" not in run.guide.steps and run.metrics.get("commissioning_basis")
+            and (set(run.guide.steps)-{"preflight","verify","fixed_output"})):
+        # Previously only the full sequence archived CONF. An independent
+        # diagnostic can now identify the sensor setup it measured as well.
+        try:
+            sensor=run.sensor_conf()
+            run.metrics["selected_stage_sensor_conf"]=sensor
+        except (OSError,ValueError):
+            pass  # Missing evidence cannot confirm an older prerequisite.
     if not required and not resume:
         return
     def reject(message):
@@ -248,28 +361,59 @@ def require_prerequisites(run):
     root=run.directory.parent.resolve()
     candidates=sorted((path.parent for path in root.glob("*/result.json") if RUN_ID.fullmatch(path.parent.name)),
                       key=lambda p:((p/"result.json").stat().st_mtime_ns,p.name),reverse=True)
-    watched=set(required) | ({"encoders","output_filter","range","drive"} if resume else set())
     read_error=(KeyError,TypeError,ValueError,OSError)
-    sensor=None
+    imported=None
+    original_required=required
+    if (not resume and "drive" not in run.guide.steps and
+            (start=="controller" or (start=="rotor" and getattr(run,"rotor_first",False)))):
+        try:
+            if sensor is None:
+                sensor=run.sensor_conf()
+            imported=_saved_model(run,candidates,sensor)
+        except read_error as exc:
+            reject(f"Motor model prerequisite: {exc}")
+        required=[k for k in required if k not in ("range","drive")]
+    watched=set(required) | ({"encoders","output_filter","range","drive"} if resume else set())
+    confirmed={}
     for folder in candidates:
         if folder==run.directory or folder.resolve().parent!=root:
             continue
         try:
-            source=_source(run,folder.resolve())
+            result=_read_record(folder,"result.json")
         except read_error:
             continue
-        if source is None:
+        if (result.get("uid")!=run.uid or result.get("id")!=run.node or
+                result.get("fixture")!="bare" or not result.get("guided")):
             continue
-        result,verified=source
-        if result["metrics"].get("prerequisite_rejection"):
+        if result.get("metrics",{}).get("prerequisite_rejection"):
             continue  # This run was stopped before its first measurement.
         sequence=result.get("steps",[])
-        measured=[s["id"] for s in sequence if isinstance(s,dict) and s.get("id") in watched and
-                  s.get("state") not in ("pending","not_run","skipped")]
-        if result.get("test_stage") or result.get("stage")!="sequence" or (resume and folder.name!=resume):
-            if measured:
-                reject(f"{STAGES[measured[0]][0]} was measured again after the commissioning record. Its dependent stages need a new run.")
+        measured=_measured(result,watched)
+        resumed_prefix=(start=="rotor" and result["metrics"].get("resumed_drive")
+                        and "encoders" not in {s["id"] for s in sequence})
+        partial=bool(result.get("start_stage") and set(required)-{s["id"] for s in sequence} and not resumed_prefix)
+        sensor_source=(imported and result.get("test_stage")=="output_filter" and
+                       required==["encoders","output_filter"])
+        if ((result.get("test_stage") or result.get("stage")!="sequence") and not sensor_source
+                or partial or (resume and folder.name!=resume)):
+            if not measured:
+                continue
+            try:
+                if sensor is None:
+                    sensor=run.sensor_conf()
+                _corroborate(run,folder,result,measured,confirmed,sensor)
+            except read_error as exc:
+                reject(str(exc))
             continue
+        try:
+            source=_source(run,folder,result)
+        except read_error:
+            source=None
+        if source is None:
+            if measured:
+                reject("The latest measurement could not verify the firmware, sensor setup and saved profile.")
+            continue
+        _,verified=source
         if resume and not interrupted_motor_stage(result):
             reject("This motor recording is not a recoverable acquisition from a full calibration.")
         metrics=result["metrics"]
@@ -278,9 +422,11 @@ def require_prerequisites(run):
                 reject("The latest commissioning attempt did not verify its saved profile after interruption.")
             continue
         sensor_parent=None
-        if start=="rotor" and metrics.get("resumed_drive") and "encoders" not in {s["id"] for s in sequence}:
+        if resumed_prefix:
             try:
-                sequence,metrics,sensor_parent=_resumed_rotor_prefix(run,folder,result,candidates,required)
+                if sensor is None:
+                    sensor=run.sensor_conf()
+                sequence,metrics,sensor_parent=_resumed_rotor_prefix(run,folder,result,candidates,required,confirmed,sensor)
             except read_error as exc:
                 reject(f"The linked commissioning evidence could not be verified. {exc}")
         conf=metrics.get("as5600",{}).get("active_conf")
@@ -305,7 +451,17 @@ def require_prerequisites(run):
                 reject(f"{STAGES[key][0]} did not pass in the most recent matching commissioning run.")
         if ordered!=required:
             reject("Earlier stages were not verified in commissioning order.")
-        run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=required,output_sensor_configuration=conf)
+        try:
+            _match_confirmations(folder,metrics,confirmed)
+        except read_error as exc:
+            reject(str(exc))
+        run.metrics["prerequisite_source"]=dict(run_id=folder.name,stages=original_required,output_sensor_configuration=conf)
+        if imported:
+            source,run.drive_model,run.drive_periods=imported
+            run.metrics["prerequisite_source"].update(model_run_id=source.name,
+                stage_sources={k:source.name if k in ("range","drive") else folder.name for k in original_required})
+        if confirmed:
+            run.metrics["prerequisite_source"]["confirming_runs"]={k:v[0].name for k,v in confirmed.items()}
         if sensor_parent:
             run.metrics["prerequisite_source"]["stage_sources"]={k:(sensor_parent if k in ("encoders","output_filter")
                                                                   else folder.name) for k in required}
