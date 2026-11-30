@@ -18,7 +18,7 @@ import device
 import drive_range
 import calibration_history
 import profile_transactions as profiles
-from calibration_motion import CSV_FIELDS, Cancelled, InsufficientPulseRoom, Motion, PositionLeaseExpired, PulseExpired
+from calibration_motion import CSV_FIELDS, Cancelled, InsufficientPulseRoom, Motion, PositionLeaseExpired, PulseExpired, ReturnSampleGap
 
 from calibration import MotorFitRejected, motor_model, repeatability
 from calibration.controller import GAIN_NAMES, controller_gains
@@ -36,10 +36,6 @@ from guided_calibration import completion_message, record_recovery, stage_failur
 COMMANDS=("calibrate","calibration_status","calibration_stop","calibrate_load_confirm","calibrate_step",*joint_reference.COMMANDS)
 STAGES=("sequence","drive","rotor","returns","fixed_output")
 TRACKING_STAGES=("controller","rotor",*PRECISION_STAGES)
-
-class ReturnSampleGap(ValueError):
-    """A gap in the acquired waveform prevents scoring this return pair."""
-
 
 def _add_guided_evidence(view,metrics,*,archived):
     """Keep the wizard status and the physical outcome available if a chart cannot be built."""

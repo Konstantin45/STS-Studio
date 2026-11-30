@@ -3,12 +3,13 @@ import math
 import statistics
 
 import device
+from calibration_motion import ReturnSampleGap
 
 
 def resolved_effort_gap(previous, row, limit):
-    """A 30–50 ms interval whose entire PWM history is known and below half the cap."""
+    """A 30–90 ms interval whose entire PWM history is known and below half the cap."""
     span = (row["tick"] - previous["tick"]) & device.MASK
-    if not device.TICK_HZ * 30 // 1000 < span <= device.TICK_HZ // 20:
+    if not device.TICK_HZ * 30 // 1000 < span <= device.TICK_HZ * 90 // 1000:
         return False
     before, after = previous["applied_pwm"], row["applied_pwm"]
     if 2 * max(abs(before), abs(after)) >= limit:
@@ -26,22 +27,35 @@ def terminal_effort(rows, limit, goal, *, angles=None):
         raise ValueError("No controller effort window or effective PWM ceiling.")
     end = rows[-1]["tick"]
     tail = [r for r in rows if ((end-r["tick"]) & device.MASK) <= device.TICK_HZ//5]
-    ticks = [r["tick"] for r in tail]
-    gaps = [(b-a) & device.MASK for a,b in zip(ticks,ticks[1:])]
-    if not gaps or sum(gaps) < .17*device.TICK_HZ or min(gaps) <= 0 or max(gaps) > .03*device.TICK_HZ:
-        raise ValueError("Controller endpoints require both 100 ms windows, with gaps of at most 30 ms.")
-    for prev,row in zip(tail,tail[1:]):
+    # A device sample just before the window can bracket its left boundary.
+    # Never count that earlier sample towards the observed PWM/reversal totals.
+    evidence = tail
+    span = (end-tail[0]["tick"]) & device.MASK
+    if span < .17*device.TICK_HZ and len(tail)<len(rows):
+        evidence = [rows[len(rows)-len(tail)-1], *tail]
+    if any(abs(r["applied_pwm"])>limit for r in evidence):
+        raise ValueError("The applied PWM exceeded its verified ceiling.")
+    missing = []
+    resolved = []
+    for prev,row in zip(evidence,evidence[1:]):
+        gap = (row["tick"]-prev["tick"]) & device.MASK
         changes = (row["pwm_seq"]-prev["pwm_seq"]) & device.MASK
-        if (changes >= 1<<31 or
+        if (not 0<gap<1<<31 or changes >= 1<<31 or
                 (not changes and (row["applied_pwm"], row["pwm_tick"]) != (prev["applied_pwm"], prev["pwm_tick"])) or
-                (changes and ((row["pwm_tick"]-prev["tick"]) & device.MASK) > ((row["tick"]-prev["tick"]) & device.MASK))):
+                (changes and ((row["pwm_tick"]-prev["tick"]) & device.MASK) > gap)):
             raise ValueError("The applied PWM change and its device timestamp do not agree.")
+        if gap > .03*device.TICK_HZ:
+            (resolved if resolved_effort_gap(prev,row,limit) else missing).append(gap)
+    if missing:
+        raise ReturnSampleGap(f"The controller effort history is unresolved across {max(missing)/6000:.1f} ms.")
+    if span<.17*device.TICK_HZ and evidence is tail:
+        raise ReturnSampleGap("Controller endpoints require two observed 100 ms effort windows.")
     windows = []
     for first in (True,False):
         window = [r for r in tail if (((end-r["tick"]) & device.MASK) >= device.TICK_HZ//10) == first]
         pwm = [r["applied_pwm"] for r in window]
-        if len(pwm)<3 or any(abs(u)>limit for u in pwm):
-            raise ValueError("Too few effort samples or the applied PWM exceeded its verified ceiling.")
+        if len(pwm)<3:
+            raise ReturnSampleGap("Each 100 ms endpoint window needs at least three measured PWM samples.")
         # Ignore small zero crossings; require a full high-effort cycle in each half.
         signs = [u>0 for u in pwm if 2*abs(u)>=limit]
         reversals = sum(a!=b for a,b in zip(signs,signs[1:]))
@@ -52,7 +66,8 @@ def terminal_effort(rows, limit, goal, *, angles=None):
         all(w["minimum"]>0 for w in windows) or all(w["maximum"]<0 for w in windows))
     positions = angles[-len(tail):] if angles is not None else [r["native"] for r in tail]
     limited = pinned and max(positions)-min(positions)<=1 and abs(statistics.median(positions)-goal)>2
-    return dict(state="hunting" if hunting else "limited" if limited else "clear",limit_pwm=limit,windows=windows)
+    return dict(state="hunting" if hunting else "limited" if limited else "clear",limit_pwm=limit,windows=windows,
+                resolved_intervals=len(resolved),max_resolved_gap_ms=max(resolved,default=0)/6000)
 
 
 def assess(pairs, *, expected_pairs=2):

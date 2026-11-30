@@ -43,6 +43,10 @@ class PositionLeaseExpired(ValueError):
     """The device's own position lease expired; another run must use a fresh ARM."""
 
 
+class ReturnSampleGap(ValueError):
+    """A gap in the acquired waveform prevents scoring this return pair."""
+
+
 class EndpointNotSettled(ValueError):
     def __init__(self, message, observation=None):
         super().__init__(message)
@@ -519,6 +523,8 @@ class Motion:
         elif not endpoint_verified and not self.settled(rows,goal):
             if getattr(self,"endpoint",None) is not None:
                 self.run.metrics["last_failed_endpoint"]=dict(self.endpoint,segment=label)
+            if getattr(self,"endpoint_sample_gap",False):
+                raise ReturnSampleGap(self.settle_failure)
             raise EndpointNotSettled(getattr(self, "settle_failure", "Output failed to settle within two counts"),
                                      getattr(self, "endpoint", None))
         return rows

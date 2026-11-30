@@ -147,7 +147,7 @@ class FixedRestTests(unittest.TestCase):
                     b.saved_stop()
                 b.drift=520  # 10,400 MT ticks in 80 ms with no AS displacement beyond its quantization.
                 with patch("encoder_health.rest_frames",side_effect=b.frames),\
-                     patch("fixed_output_rest.time.monotonic",side_effect=(0,.1,.4,.7,1.01)),\
+                     patch("fixed_output_rest.time.monotonic",side_effect=(0,.1,.4,.7,1.01,2.,3.01)),\
                      self.assertRaisesRegex(ValueError,"did not settle.*Motor rest"):
                     fixed_output.pulse(b.run,"clamped",10,b.pose)
                 self.assertEqual((b.arm_count,b.commands),(0,[]))
@@ -190,7 +190,7 @@ class FixedRestTests(unittest.TestCase):
                 return rows
             b.moving=int(not stuck_axis)
             with patch("encoder_health.rest_frames",side_effect=capture),\
-                 patch("fixed_output_rest.time.monotonic",side_effect=(0,.1,.5,1.01)),\
+                 patch("fixed_output_rest.time.monotonic",side_effect=(0,.1,.5,1.01,2.,3.01)),\
                  self.assertRaisesRegex(ValueError,"sample|epoch|reported motion"):
                 b.pose.wait("final-release")
             self.assertEqual(b.commands,[])

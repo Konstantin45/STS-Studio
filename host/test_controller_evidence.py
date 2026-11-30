@@ -31,7 +31,7 @@ def health(state):
 
 
 class ControllerEvidenceTests(unittest.TestCase):
-    def test_resolved_30_to_50_ms_device_intervals(self):
+    def test_resolved_low_effort_and_released_device_intervals(self):
         from released_condition import resolved_rest_gap
         first=dict(tick=0xffff0000,applied_pwm=0,pwm_seq=0xffffffff,pwm_tick=500_000,
                    motor_tick=0xfffefff0,output_tick=0xfffeffe0,motor_sample_count=0xfffffff0,
@@ -41,14 +41,40 @@ class ControllerEvidenceTests(unittest.TestCase):
                  output_tick=(first["output_tick"]+span)&0xffffffff,motor_sample_count=45,output_sample_count=20)
         self.assertTrue(resolved_effort_gap(first,nxt,120))
         self.assertTrue(resolved_rest_gap(first,nxt))
+        def after(ms):
+            return dict(nxt,**{k:(first[k]+ms*6000)&0xffffffff for k in ("tick","motor_tick","output_tick")})
+        self.assertTrue(resolved_effort_gap(first,after(90),120))
+        self.assertFalse(resolved_effort_gap(first,after(91),120))
+        self.assertTrue(resolved_rest_gap(first,after(45)))
+        self.assertFalse(resolved_rest_gap(first,after(46)))
         changed=dict(nxt,pwm_seq=0,applied_pwm=-7,pwm_tick=nxt["tick"])
         self.assertTrue(resolved_effort_gap(first,changed,120))
         for override in (dict(pwm_seq=1),dict(applied_pwm=0),dict(pwm_tick=first["tick"]),
-                         dict(applied_pwm=60),dict(tick=(first["tick"]+300001)&0xffffffff)):
+                         dict(applied_pwm=60),dict(tick=(first["tick"]+540001)&0xffffffff)):
             self.assertFalse(resolved_effort_gap(first,dict(changed,**override),120))
         for override in (dict(motor_errors=3),dict(output_sample_count=first["output_sample_count"]),
                          dict(pwm_seq=1),dict(applied_pwm=-1),dict(motor_tick=first["motor_tick"])):
             self.assertFalse(resolved_rest_gap(first,dict(nxt,**override)))
+
+    def test_actual_c22_timed_edge_and_missing_observations_across_return_windows(self):
+        from calibration_motion import ReturnSampleGap
+        # Exact device snapshots from c22b8753... rotor-4-4-reposition.
+        left=dict(tick=3628954842,pwm_seq=639294,pwm_tick=3628805317,applied_pwm=19,native=2096)
+        right=dict(tick=3629135756,pwm_seq=639295,pwm_tick=3629021317,applied_pwm=18,native=2096)
+        self.assertTrue(resolved_effort_gap(left,right,120))
+        rows=[dict(left,tick=left["tick"]+i*24000) for i in range(-25,1)]
+        rows.extend(dict(right,tick=right["tick"]+i*24000) for i in range(22))
+        rec=terminal_effort(rows,120,2096)
+        self.assertEqual(rec["state"],"clear")
+        self.assertEqual(rec["resolved_intervals"],1)
+        for change in (dict(pwm_seq=639296),dict(applied_pwm=60)):
+            trial=rows[:26]+[dict(r,**change) for r in rows[26:]]
+            with self.assertRaises(ReturnSampleGap):
+                terminal_effort(trial,120,2096)
+        for change in (dict(pwm_tick=left["tick"]-1),dict(applied_pwm=121)):
+            with self.assertRaises(ValueError) as caught:
+                terminal_effort(rows[:26]+[dict(r,**change) for r in rows[26:]],120,2096)
+            self.assertNotIsInstance(caught.exception,ReturnSampleGap)
 
     def test_bench_aac736_separates_baseline_hunting_from_candidate_settling(self):
         from calibration_workflow import matched_rejection

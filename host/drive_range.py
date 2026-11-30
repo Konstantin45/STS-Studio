@@ -42,6 +42,10 @@ class LaunchPositionMiss(UnsettledStart):
     """A new released measurement by itself cannot fix a launch outside the experiment."""
 
 
+class SparseRegisterRead(UnsettledStart):
+    """Both encoder observations were valid but too far apart to bracket the register."""
+
+
 def start_noise_limit(metrics):
     measured=metrics.get('encoder_health',{}).get('sensors',{}).get('motor',{}).get('stationary_span_counts')
     if measured is None:
@@ -51,11 +55,13 @@ def start_noise_limit(metrics):
 
 
 def start_evidence(rows,limit):
+    from released_condition import resolved_rest_gap
     if len(rows)<5 or any(int(r['applied_pwm']) for r in rows):
         raise UnsettledStart('No stationary zero-effort motor window before identification.')
     initial=rows[0]
     times=[]
     positions=[]
+    previous=initial
     for r in rows:
         if (int(r['pwm_seq']),int(r['pwm_tick']))!=(int(initial['pwm_seq']),int(initial['pwm_tick'])):
             raise UnsettledStart('The PWM edge changed during the released starting window.')
@@ -65,8 +71,9 @@ def start_evidence(rows,limit):
             raise UnsettledStart('Inconsistent or stale motor acquisition before identification.')
         if times and t==times[-1] and position==positions[-1]:
             continue
-        if times and not 0<t-times[-1]<=90_000:
+        if times and (t<=times[-1] or t-times[-1]>90_000 and not resolved_rest_gap(previous,r)):
             raise UnsettledStart('Motor acquisition clock did not advance continuously before identification.')
+        previous=r
         times.append(t)
         positions.append(position)
     span=max(positions)-min(positions)
@@ -265,9 +272,8 @@ def confirm_quiet_frame(run,label,last,noise,*,expected_errors=None):
     proof=dict(segment=label,released_tick=last["tick"],register_native=native,canonical=positions,raw=[r["output_raw"] for r in (left,right)],
                before_tick=left["tick"],after_tick=right["tick"],elapsed_ticks=dt)
     run.metrics["last_released_frame_check"]=proof
-    if (not 0<dt<=180_000 or not 0<delta(left["tick"],last["tick"])<=600_000
-            or any(not 0<delta(right[k],left[k])<=180_000 or not 0<delta(left[k],last[k])<=600_000
-                   for k in ("motor_tick","output_tick"))
+    clocks=("tick","motor_tick","output_tick")
+    if (any(delta(left[k],last[k])<=0 or delta(right[k],left[k])<=0 for k in clocks)
             or any(not 0<=delta(r["tick"],r[k])<=60_000 for r in (left,right) for k in ("motor_tick","output_tick"))
             or any((r["pwm_seq"],r["pwm_tick"])!=(last["pwm_seq"],last["pwm_tick"]) for r in (left,right))
             or any(abs(delta(r["rotor"],last["rotor"]))>noise for r in (left,right))
@@ -277,6 +283,12 @@ def confirm_quiet_frame(run,label,last,noise,*,expected_errors=None):
     if max(abs(native-p) for p in positions[1:])>1 or not run.lo<=native<=run.hi:
         raise RangeRejected(f"Released native position {native} disagrees with the fresh bracket {positions[1:]}, "
                             f"travel [{run.lo}, {run.hi}].")
+    from released_condition import resolved_rest_gap
+    if (any(delta(left[k],last[k])>600_000 for k in clocks)
+            or max(delta(right[k],left[k]) for k in clocks)>180_000 and not resolved_rest_gap(left,right)):
+        raise SparseRegisterRead(f"Fresh readings did not bracket the native register closely enough "
+                                 f"({dt/6000:.1f} ms across the read, "
+                                 f"{delta(left['tick'],last['tick'])/6000:.1f} ms since released observation).")
     proof["verified"]=True
     return proof
 
@@ -284,8 +296,9 @@ def confirm_quiet_frame(run,label,last,noise,*,expected_errors=None):
 def measured_rest(run,label):
     first_problem=None
     previous=None
-    for attempt in (1,2):
-        rows=encoder_health.rest_frames(run,label if attempt==1 else label+"-recheck",.16)
+    for attempt in range(1,7):
+        suffix="" if attempt==1 else "-recheck" if attempt==2 else f"-recheck-{attempt-1}"
+        rows=encoder_health.rest_frames(run,label+suffix,.16)
         for row in rows:
             check_errors(run,row)
         if not rows:
@@ -318,7 +331,7 @@ def measured_rest(run,label):
                     f"{label}: a new released window passed both shaft checks in {rest['stationary_ms']:.1f} ms.")
             return rows,rest,noise
         except UnsettledStart as exc:
-            if attempt==2:
+            if attempt==6:
                 raise
             first_problem=str(exc)
             previous=rows[-1]
@@ -989,10 +1002,12 @@ def released_position(rows):
     """Observe the two extremes of a quiet, fresh output-encoder window."""
     if not rows:
         raise UnsettledStart("The released output encoder has no observations.")
+    from released_condition import resolved_rest_gap
     positions=[r["native"] for r in rows]
     ticks=[delta(r["output_tick"],rows[0]["output_tick"]) for r in rows]
     if (any(not 0<=delta(r["tick"],r["output_tick"])<=60_000 for r in rows)
-            or any(not 0<=b-a<=90_000 for a,b in zip(ticks,ticks[1:]))
+            or any(b<a or b-a>90_000 and not resolved_rest_gap(prev,row)
+                   for a,b,prev,row in zip(ticks,ticks[1:],rows,rows[1:]))
             or any(a==b and p!=q for a,b,p,q in zip(ticks,ticks[1:],positions,positions[1:]))
             or len(set(ticks))<5 or ticks[-1]<270_000):
         raise UnsettledStart("The released output encoder did not supply continuous fresh launch-position observations.")

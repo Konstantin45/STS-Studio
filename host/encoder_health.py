@@ -27,7 +27,7 @@ def rest_frames(run, label, seconds, observe=None):
     regs = reader.read(0, 71)
     reader.origin = int.from_bytes(regs[56:58], "little")
     frames = []
-    deadline = time.monotonic() + seconds + 1.0
+    deadline = time.monotonic() + seconds + 3.0
     while time.monotonic() < deadline:
         raw = reader.read(0xA1, 70)
         values, errors = device.decode_snapshot(raw)

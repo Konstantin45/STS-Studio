@@ -404,6 +404,32 @@ class EncoderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"predate"):
             center.stationary_window(r,"bad",{},1,arrival=arrival)
 
+    def test_slow_register_read_waits_for_a_whole_new_quiet_window(self):
+        import calibration_center as center
+        import drive_range
+        r=self.center_board(2048)
+        r.lo,r.hi=2016,2080
+        detail={}
+        check=drive_range.confirm_quiet_frame
+        calls=[]
+        def readback(*args,**kwargs):
+            calls.append(args[2]["tick"])
+            if len(calls)==1:
+                raise drive_range.SparseRegisterRead("DS2 bracket took 58 ms")
+            return check(*args,**kwargs)
+        with patch.object(drive_range,"confirm_quiet_frame",side_effect=readback):
+            center.stationary_window(r,"slow",detail,1)
+        first,second=detail["rest_windows"]
+        self.assertEqual(first["readback_gap"],"DS2 bracket took 58 ms")
+        self.assertGreater(second["start_tick"],first["end_tick"])
+        self.assertGreaterEqual(second["motor_ms"],400)
+        self.assertTrue(second["verified"])
+        self.assertEqual(self.board.log,[])
+        with patch.object(drive_range,"confirm_quiet_frame",side_effect=drive_range.RangeRejected("encoder errors")) as operation:
+            with self.assertRaisesRegex(drive_range.RangeRejected,"encoder errors"):
+                center.stationary_window(r,"fault",{},1)
+        self.assertEqual(operation.call_count,1)
+
     def test_first_arm_rejects_old_sensor_frames_reordered_guard_and_wrong_travel(self):
         import calibration_center as center
         from unittest.mock import Mock

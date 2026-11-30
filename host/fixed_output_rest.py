@@ -66,7 +66,7 @@ class FixedPose:
     def wait(self, label):
         log = dict(segment=label,state="waiting",motor_limit_ticks=self.motor_limit)
         self.report.setdefault("released_starts",[]).append(log)
-        until = time.monotonic()+1.
+        until = time.monotonic()+3.
         prior = self.last
         try:
             while time.monotonic() < until:

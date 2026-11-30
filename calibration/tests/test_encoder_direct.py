@@ -42,12 +42,19 @@ class DirectCheck(unittest.TestCase):
         first,fresh,errors=self.sparse_start()
         run=SimpleNamespace(lo=1697,hi=1761,metrics={},output_zero=86)
         detail={}
+        with patch.object(direct.encoder_health,"rest_frames") as passive:
+            self.assertIs(direct.released_start(run,first,1,8,errors,detail,"encoder-check"),first)
+            passive.assert_not_called()
+        self.assertEqual(run.metrics,{})
+        # Remove enough observations from the real trace to cross the coverage
+        # limit. Only this case requires a new physical recording.
+        first=first[:11]+first[-1:]
         with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive:
             self.assertIs(direct.released_start(run,first,1,8,errors,detail,"encoder-check"),fresh)
             passive.assert_called_once_with(run,"encoder-check-start-recheck",.16)
         proof=detail["released_start_retry"]
-        self.assertEqual((proof["first_samples"],proof["state"]),(18,"verified"))
-        self.assertAlmostEqual(proof["motor_gap_ms"],96001/6000)
+        self.assertEqual((proof["first_samples"],proof["state"]),(len(first),"verified"))
+        self.assertGreater(proof["motor_gap_ms"],45)
         self.assertEqual(len(run.metrics["measurement_retries"]["encoders"]),1)
         with patch.object(direct.encoder_health,"rest_frames") as passive:
             self.assertIs(direct.released_start(run,fresh,1,8,errors,{},"encoder-check"),fresh)
@@ -69,6 +76,7 @@ class DirectCheck(unittest.TestCase):
                                ("fresh",dict(output_errors=5))):
             with self.subTest(period=period,changes=changes):
                 first,fresh,errors=self.sparse_start()
+                first=first[:11]+first[-1:]
                 (first if period=="first" else fresh)[-1].update(changes)
                 run=SimpleNamespace(lo=1697,hi=1761,metrics={},output_zero=86)
                 with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive,self.assertRaises(ValueError):
@@ -76,7 +84,8 @@ class DirectCheck(unittest.TestCase):
                 self.assertEqual(passive.call_count,int(period=="fresh"))
                 self.assertNotIn("measurement_retries",run.metrics)
         first,fresh,errors=self.sparse_start()
-        fresh=fresh[:-4]+fresh[-1:]
+        first=first[:11]+first[-1:]
+        fresh=fresh[:-11]+fresh[-1:]
         detail={}
         with patch.object(direct.encoder_health,"rest_frames",return_value=fresh) as passive,self.assertRaises(ValueError):
             direct.released_start(run,first,1,8,errors,detail,"check")

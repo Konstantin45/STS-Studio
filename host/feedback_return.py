@@ -41,11 +41,14 @@ class FeedbackReturnMotion(Motion):
         last = tail[-1]
         if within:
             self.endpoint = None
+        self.endpoint_sample_gap=False
         for axis in ("motor_tick", "output_tick"):
             times = [r[axis] for r in tail]
             gaps = [delta(b, a) for a, b in zip(times, times[1:])]
-            if (len(set(times)) < 3 or delta(times[-1], times[0]) < 900_000
-                    or min(gaps) < 0 or max(gaps) > 180_000):
+            if any(gap<0 for gap in gaps):
+                raise ValueError(f"The {axis} acquisition clock reversed during the return.")
+            if len(set(times)) < 3 or delta(times[-1], times[0]) < 900_000 or max(gaps, default=0) > 180_000:
+                self.endpoint_sample_gap=True
                 self.settle_failure = "The return endpoint needs 150 ms of fresh readings from both shafts."
                 return False
         start_angle = corrected_native(None, rows[0], self.run.output_zero)

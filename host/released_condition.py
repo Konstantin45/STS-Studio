@@ -7,20 +7,23 @@ import encoder_positioning as entry
 def resolved_rest_gap(previous, row):
     """Check a transport interval during an already released observation of both shafts."""
     delta=drive_range.delta
-    if not 0 < delta(row["tick"],previous["tick"]) <= 300_000:
+    keys=("tick","pwm_seq","pwm_tick","applied_pwm","motor_tick","output_tick",
+          "motor_sample_count","output_sample_count","motor_errors","output_errors")
+    if any(r.get(k) is None or r[k]=="" for r in (previous,row) for k in keys):
         return False
-    if previous["applied_pwm"] or row["applied_pwm"] or any(
-            previous[k]!=row[k] for k in ("pwm_seq","pwm_tick")):
+    if not 0 < delta(int(row["tick"]),int(previous["tick"])) <= 270_000:
+        return False
+    if int(previous["applied_pwm"]) or int(row["applied_pwm"]) or any(
+            int(previous[k])!=int(row[k]) for k in ("pwm_seq","pwm_tick")):
         return False
     for axis in ("motor","output"):
         stamp=axis+"_tick"
         counter=axis+"_sample_count"
         errors=axis+"_errors"
-        if (counter not in previous or counter not in row or errors not in previous or errors not in row
-                or previous[errors]!=row[errors]
-                or not 0<delta(row[stamp],previous[stamp])<=300_000
-                or delta(row[counter],previous[counter])<=0
-                or any(not 0<=delta(r["tick"],r[stamp])<=60_000 for r in (previous,row))):
+        if (int(previous[errors])!=int(row[errors])
+                or not 0<delta(int(row[stamp]),int(previous[stamp]))<=270_000
+                or delta(int(row[counter]),int(previous[counter]))<=0
+                or any(not 0<=delta(int(r["tick"]),int(r[stamp]))<=60_000 for r in (previous,row))):
             return False
     return True
 
@@ -28,7 +31,7 @@ def resolved_rest_gap(previous, row):
 def stationary_window(run,label,detail,noise,previous=None,*,arrival=None):
     # Long coast may need more than one observation; no commands are sent while waiting.
     observations=detail.setdefault("rest_windows",[])
-    for attempt in range(1,4):
+    for attempt in range(1,10):
         rows=encoder_health.rest_frames(run,f"{label}-rest-{attempt}",.42)
         if not rows:
             raise ValueError("No released device samples before calibration.")
@@ -58,11 +61,17 @@ def stationary_window(run,label,detail,noise,previous=None,*,arrival=None):
             ticks=[r[axis+"_tick"] for r in rows]
             ev[axis+"_ms"]=drive_range.delta(ticks[-1],ticks[0])/6000
             ev[axis+"_max_gap_ms"]=max((drive_range.delta(b,a)/6000 for a,b in zip(ticks,ticks[1:])),default=0)
-        if (any(checks[axis]["state"]!="ok" or ev[axis+"_ms"]<400 or ev[axis+"_max_gap_ms"]>30 for axis in checks)
+        unobserved=any(max(drive_range.delta(b[k],a[k]) for k in ("tick","motor_tick","output_tick"))>180_000
+                       and not resolved_rest_gap(a,b) for a,b in zip(rows,rows[1:]))
+        if (any(checks[axis]["state"]!="ok" or ev[axis+"_ms"]<400 for axis in checks) or unobserved
                 or ev["motor_span"]>noise or ev["output_span"]>1 or state[24] or state[26]):
             continue
         expected={k:rows[-1][k] for k in ("motor_errors","output_errors")}
-        bracket=drive_range.confirm_quiet_frame(run,label,rows[-1],noise,expected_errors=expected)
+        try:
+            bracket=drive_range.confirm_quiet_frame(run,label,rows[-1],noise,expected_errors=expected)
+        except drive_range.SparseRegisterRead as exc:
+            ev["readback_gap"]=str(exc)
+            continue
         ev.update(verified=True,register_native=bracket["register_native"],raw_output=rows[-1]["output_raw"],
                   rotor=rows[-1]["rotor"],motor_tick=rows[-1]["motor_tick"],output_tick=rows[-1]["output_tick"],
                   errors=expected,pwm_seq=rows[-1]["pwm_seq"],pwm_tick=rows[-1]["pwm_tick"])
