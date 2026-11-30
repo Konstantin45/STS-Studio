@@ -213,6 +213,7 @@
                 <label>Hanging mass (g)<input id="guided-load-mass" type="number" min="0" step="any"></label>
                 <label>Pulley radius (mm)<input id="guided-load-radius" type="number" min="0" step="any"></label>
               </fieldset>
+              <p id="guided-load-note" hidden>Use a constant-radius pulley with a hanging mass. A rigid lever with a hanging mass changes torque with angle. Backlash also requires Output map recordings at two known load magnitudes, each applied in both directions.</p>
               <label id="guided-resume-label" hidden><span><input id="guided-resume-drive" type="checkbox" /> Use the motor recording from the selected interrupted run</span></label>
                 <label id="guided-test-gap-label" hidden>Maximum encoder return gap (°)<input id="guided-test-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
                 <label>Stop test after (minutes)<input id="guided-test-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
@@ -408,40 +409,41 @@
             <button type="button" id="wizard-inspect-stop" class="outline">Show test</button>
           </section>
           <section id="wizard-detail" hidden>
-            <div id="wizard-stage-evidence">
-              <div class="wizard-heading"><h2 id="wizard-inspected"></h2>
-                <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button></div>
-              <div class="wizard-launch">
-                <details id="wizard-description"><summary>Description and checks</summary>
+            <div class="wizard-stage-row">
+              <details id="wizard-stage-details">
+                <summary class="wizard-stage-summary"><h2 id="wizard-inspected"></h2></summary>
+                <div id="wizard-stage-evidence">
                   <p id="wizard-explanation"></p>
                   <ol id="wizard-tasks" aria-label="Operations in the selected stage"></ol>
-                </details>
-                <div class="wizard-launch-actions">
-                  <button type="button" id="wizard-rerun" class="outline" aria-label="Run this test only" aria-describedby="wizard-explanation" hidden>Run</button>
+                  <p id="wizard-stage-result" hidden></p>
+                  <p id="wizard-previous"></p>
+                  <section id="wizard-warnings" class="wizard-warnings" aria-labelledby="wizard-warning-title" hidden>
+                    <h3 id="wizard-warning-title">Warnings</h3><ul id="wizard-warning-list"></ul>
+                  </section>
+                  <section id="wizard-trials" aria-labelledby="wizard-trial-title" hidden>
+                    <h3 id="wizard-trial-title"></h3><p id="wizard-trial-note"></p>
+                    <table aria-labelledby="wizard-trial-title" aria-describedby="wizard-trial-note">
+                      <thead id="wizard-trial-head"></thead><tbody id="wizard-trial-body"></tbody>
+                    </table>
+                  </section>
+                  <p id="wizard-now" role="status" hidden></p>
+                  <div class="wizard-disclosures">
+                    <details id="wizard-measurements"><summary>Measurement details</summary><dl id="wizard-facts"></dl></details>
+                  </div>
                 </div>
+              </details>
+              <div class="wizard-stage-actions">
+                <button type="button" id="wizard-rerun" class="outline" aria-label="Run this test only" aria-describedby="wizard-explanation wizard-run-reason" hidden>Run</button>
+                <button type="button" id="wizard-setup" class="outline" hidden>Setup</button>
+                <button type="button" class="outline" id="wizard-follow" hidden>Follow active step</button>
               </div>
-              <p id="guided-error" role="alert" hidden></p>
-              <p id="wizard-stage-result" hidden></p>
-              <p id="wizard-previous"></p>
-              <section id="wizard-warnings" class="wizard-warnings" aria-labelledby="wizard-warning-title" hidden>
-                <h3 id="wizard-warning-title">Warnings</h3><ul id="wizard-warning-list"></ul>
-              </section>
-              <section id="wizard-trials" aria-labelledby="wizard-trial-title" hidden>
-                <h3 id="wizard-trial-title"></h3><p id="wizard-trial-note"></p>
-                <table aria-labelledby="wizard-trial-title" aria-describedby="wizard-trial-note">
-                  <thead id="wizard-trial-head"></thead><tbody id="wizard-trial-body"></tbody>
-                </table>
-              </section>
-              <p id="wizard-now" role="status" hidden></p>
             </div>
+            <p id="wizard-run-reason" hidden></p>
+            <p id="guided-error" role="alert" hidden></p>
             <div id="wizard-step-action" hidden><strong id="wizard-step-message"></strong>
               <button type="button" id="wizard-continue" class="primary">Continue</button></div>
             <div id="wizard-operator" hidden><strong id="wizard-operator-instruction"></strong>
               <button type="button" id="wizard-confirm" class="primary">Confirm setup</button></div>
-            <div class="wizard-disclosures">
-              <details id="wizard-measurements"><summary>Measurement details</summary><dl id="wizard-facts"></dl></details>
-
-            </div>
           </section>
           <div class="card form-card" id="run-controls">
             <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>

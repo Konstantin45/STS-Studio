@@ -11,6 +11,7 @@ const CalibrationGuide = (() => {
   const manualStages=new Set(['backlash','fixed_output']);
   const completedStates=new Set(['completed','verified','retained','warning']);
   const stageHistory=new Map(), archivesByUnit=new Map();
+  const stageDisclosures=new Map();
   let liveContext={}, sequenceForUnit=null, railOrder='';
   const groups=[
     ['Sensors',['preflight','encoders','output_filter']],
@@ -143,7 +144,7 @@ const CalibrationGuide = (() => {
         setup+=' A continuation from a saved motor recording keeps its recorded working area.';
     }
     if (current && waitingOperator && ['output_map','backlash'].includes(s.id)) setup='';
-    if (unavailable) setup=unavailable;
+    if (unavailable) setup=[setup,unavailable].filter(Boolean).join(' ');
     const description=descriptions[s.id] || s.description || [s.what,s.how].filter(Boolean).join(' ') || s.benefit || '';
     text('wizard-explanation',[description,setup].filter(Boolean).join(' '));
   }
@@ -703,15 +704,16 @@ const CalibrationGuide = (() => {
     const state=visualStatus(s)[1];
     renderStageReport(s);
     text('wizard-inspected',s.label+' · '+state);
-    const description=el('wizard-description');
-    const descriptionKey=key+':'+s.id;
-    if (description.dataset.stage!==descriptionKey) {
-      description.open=false;
-      description.dataset.stage=descriptionKey;
+    const disclosure=el('wizard-stage-details');
+    const disclosureKey=uid+':'+key+':'+s.id;
+    if (disclosure.dataset.stage!==disclosureKey) {
+      if (disclosure.dataset.stage) stageDisclosures.set(disclosure.dataset.stage,Boolean(disclosure.open));
+      disclosure.open=stageDisclosures.get(disclosureKey) || false;
+      disclosure.dataset.stage=disclosureKey;
     }
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
-    // Keep the recorded decision visible when optional checks are collapsed.
-    // The interruption panel already presents the failed stage's full reason.
+    // The unified stage body includes its recorded decision. The interruption
+    // panel still presents the failed stage's full reason outside this disclosure.
     const decision=!preview && outcomes.has(s.state) && s.id!==failed?.id ? actual : '';
     text('wizard-stage-result',decision || '');
     el('wizard-stage-result').hidden=!decision;
@@ -753,8 +755,8 @@ const CalibrationGuide = (() => {
     }
     el('wizard-follow').hidden=inspected===null || !active;
     const runTest=el('wizard-rerun');
-    runTest.hidden=active ? !stepAction : !canTest(s.id) || !s.id;
-    runTest.disabled=submitting || (active && (!waitingStep?.can_repeat || submittedStep===waitingStep?.token));
+    runTest.hidden=!s.id;
+    runTest.disabled=submitting || (active && (!stepAction || !waitingStep?.can_repeat || submittedStep===waitingStep?.token));
     tracker.stage=s.id; tracker.current=currentStep.id;
     updateLaunchControls();
   }
@@ -1200,9 +1202,13 @@ const CalibrationGuide = (() => {
       else if (!(device.caps & 32) && !basicTests.includes(stage)) unavailable='This test requires temporary profile trials in the servo firmware.';
       else if (stage==='output_map' && !outputMap) unavailable='An individual output map requires output correction and AS5600 diagnostics in the servo firmware.';
       else if (stage==='output_filter' && !device.as5600_diagnostics) unavailable='AS5600 hysteresis diagnostics are unavailable on this servo.';
-      else if (stage==='backlash' && !loaded) unavailable='Requires calibrated opposing loads at two magnitudes, with the output free to rotate.';
+      else if (stage==='backlash' && !device.loaded_output_sweep) unavailable='This servo firmware does not support the calibrated-load Backlash test.';
+      else if (stage==='backlash' && !loaded) unavailable='Backlash requires a constant-torque pulley and calibrated opposing-load recordings at two masses. Open Setup to configure the load.';
       else if (precisionTests.includes(stage) && !device[stage]) unavailable='This servo firmware does not advertise this correction. Other supported stages remain available.';
     }
+    if (!unavailable && loaded && !tracker.active &&
+        !['guided-load-mass','guided-load-radius'].every(id=>Number.isFinite(Number(el(id).value)) && Number(el(id).value)>0))
+      unavailable='Enter the hanging mass in grams and the pulley radius in millimetres in Setup.';
     if (s) describeStage(s,eligible,mounted,loaded,unavailable,resume);
     const sameUnit=launchIdentity && (!tracker?.item.archive?.uid || tracker.item.archive.uid===device.uid);
     const incompatibleFixture=el('guided-fixture').value==='mounted' || el('guided-use-load').checked;
@@ -1223,19 +1229,30 @@ const CalibrationGuide = (() => {
     el('guided-sequence-options').hidden=!available || !sameUnit || Boolean(tracker?.active);
     el('guided-filter-label').hidden=!device?.as5600_diagnostics;
     el('guided-full-turn-label').hidden=!outputMap || afterOutput;
-    if (tracker?.active) return;
+    el('wizard-setup').hidden=!stage || Boolean(tracker?.active);
+    if (tracker?.active) {
+      text('wizard-run-reason','');
+      el('wizard-run-reason').hidden=true;
+      el('wizard-rerun').title='Wait for the current test to finish, or use Stop calibration.';
+      return;
+    }
     const single=el('wizard-rerun');
-    single.hidden=!eligible || Boolean(unavailable);
-    single.disabled=single.hidden || submitting || Boolean(blocked);
+    single.hidden=!stage;
+    single.disabled=!eligible || Boolean(unavailable) || submitting || Boolean(blocked);
+    const reason=unavailable || (blocked?'Complete '+(tracker.item.steps.find(step=>step.id===blocked)?.short || blocked)+' first.':
+      !eligible?'Connect and select a supported servo to run this test.':'');
+    text('wizard-run-reason',reason);
+    el('wizard-run-reason').hidden=!reason;
+    single.title=reason || 'Run only '+(s?.short || stage);
     if (!eligible) return;
     const returns=stage==='returns';
     el('guided-load-label').hidden=!loadStage || !device.loaded_output_sweep;
     el('guided-load-fields').hidden=!loaded;
+    el('guided-load-note').hidden=!loadStage;
     el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
     el('guided-resume-label').hidden=!resume || !available;
     el('guided-test-gap-label').hidden=!returns;
     textNode(single,'Run');
-    single.title=blocked?'Complete '+(tracker.item.steps.find(step=>step.id===blocked)?.short || blocked)+' first.':'Run only '+(s?.short || stage);
   }
 
   async function launch(single) {
@@ -1350,10 +1367,17 @@ const CalibrationGuide = (() => {
     };
     el('wizard-follow').onclick=()=>{inspected=null; repaint();};
     el('wizard-rerun').onclick=()=>tracker?.active ? advance('repeat') : launch(true);
+    el('wizard-setup').onclick=()=>{
+      if (tracker?.active) return;
+      el('cal-setup-view').open=true;
+      el('wizard-stage-details').open=true;
+      el('guided-options').scrollIntoView?.({block:'nearest'});
+    };
     el('guided-open').onclick=()=>launch(false);
     el('wizard-reset').onclick=resetWizard;
     for (const id of ['guided-fixture','guided-use-load','guided-resume-drive','guided-full-turn'])
       el(id).onchange=()=>{ if (id==='guided-full-turn') fullTurnPreference=el(id).checked; showError(''); updateLaunchControls(); };
+    for (const id of ['guided-load-mass','guided-load-radius']) el(id).oninput=updateLaunchControls;
   }
 
   document.addEventListener('DOMContentLoaded', init);

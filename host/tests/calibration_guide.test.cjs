@@ -65,6 +65,34 @@ test('Backlash explains calibrated opposing loads and does not offer a bare-shaf
   assert.doesNotMatch(description,/Start with the shaft free|Requires clamped/);
 });
 
+test('manual Backlash keeps Run visible and opens the required load setup without starting hardware',async()=>{
+  const {device,render,selectStage,el,calls,runTest}=fixture();
+  Object.assign(device,{backlash:true,loaded_output_sweep:true,as5600_diagnostics:true,output_correction:true});
+  render({run_id:'bare-map',uid:device.uid,guided:true,state:'completed',current_stage:'output_map',
+    steps:[{id:'output_map',state:'completed',tasks:verifiedChecks('travel','returns','decision')}]});
+  selectStage('Backlash');
+  assert.equal(el('wizard-rerun').hidden,false);
+  assert.equal(el('wizard-rerun').disabled,true);
+  assert.equal(el('wizard-run-reason').hidden,false);
+  assert.match(el('wizard-run-reason').textContent,/constant-torque pulley.*recordings at two masses/);
+  assert.equal(el('wizard-setup').hidden,false);
+  el('wizard-setup').onclick();
+  assert.equal(el('cal-setup-view').open,true);
+  assert.equal(el('guided-options').hidden,false);
+  assert.equal(el('guided-load-label').hidden,false);
+  assert.equal(el('guided-load-note').hidden,false);
+  await runTest();assert.equal(calls.length,0);
+  el('guided-use-load').checked=true;el('guided-use-load').onchange();
+  assert.equal(el('guided-load-fields').hidden,false);
+  assert.equal(el('wizard-rerun').disabled,true);
+  assert.match(el('wizard-run-reason').textContent,/mass.*radius/);
+  el('guided-load-mass').value='100';el('guided-load-radius').value='20';el('guided-load-radius').oninput();
+  assert.equal(el('wizard-rerun').disabled,false);
+  assert.equal(calls.length,0); // The backend still validates the actual loaded recordings on explicit Run.
+  selectStage('Fixed output');
+  assert.equal(el('wizard-rerun').hidden,false);
+});
+
 test('actual 41ad rotor checkpoint stays Complete after later output-map failure and readback changes',()=>{
   const snapshot=JSON.parse(readFileSync(path.join(__dirname,'../testdata/rotor_41ad_checkpoint.json'),'utf8'));
   // Exercise the real backend projection and then the UI's required-check gate.
@@ -346,21 +374,28 @@ function fixture(storage=new Map()) {
     complete:()=>complete(),fail:message=>fail(new Error(message))};
 }
 
-test('stage disclosure stays open across polling and closes on another stage while decisions stay visible',()=>{
+test('whole stage starts collapsed and remembers each stage choice across polling and navigation',()=>{
   const {render,selectStage,el}=fixture();
   const cal={run_id:'compact',uid:'physical-unit',guided:true,state:'completed',current_stage:'rotor',steps:[
     {id:'range',state:'retained',detail:'The existing range was retained after the recorded checks.'},
     {id:'rotor',state:'retained',detail:'The original map was retained because the candidate did not improve both directions.'}]};
   render(cal);selectStage('Rotor map');
-  assert.equal(el('wizard-description').open,false);
+  assert.equal(el('wizard-stage-details').open,false);
   assert.equal(el('wizard-stage-result').hidden,false);
   assert.match(el('wizard-stage-result').textContent,/did not improve both directions/);
-  el('wizard-description').open=true;
+  el('wizard-stage-details').open=true;
   render(cal);
-  assert.equal(el('wizard-description').open,true);
+  assert.equal(el('wizard-stage-details').open,true);
   selectStage('PWM range');
-  assert.equal(el('wizard-description').open,false);
+  assert.equal(el('wizard-stage-details').open,false);
   assert.match(el('wizard-stage-result').textContent,/existing range was retained/);
+  selectStage('Rotor map');
+  assert.equal(el('wizard-stage-details').open,true);
+  el('wizard-stage-details').open=false;
+  selectStage('PWM range');selectStage('Rotor map');
+  assert.equal(el('wizard-stage-details').open,false);
+  render({...cal,run_id:'new-run'});
+  assert.equal(el('wizard-stage-details').open,false);
 });
 
 test('only the executing stage tile shows its measured percentage, without inventing preparation progress',()=>{
@@ -432,11 +467,27 @@ test('measured settings are visible in the selected card and clear when inspecti
   assert.equal(el('wizard-trials').hidden,true);
 });
 
-test('description and checks share one closed disclosure with Run outside, including older recordings', () => {
+test('the entire stage body shares one disclosure with Run and graphs outside, including older recordings', () => {
   const {el,guide,selectStage,calls}=fixture();
-  const launch=page.slice(page.indexOf('<div class="wizard-launch">'),page.indexOf('<p id="guided-error"'));
-  assert.match(launch,/<details id="wizard-description"><summary>Description and checks<\/summary>\s*<p id="wizard-explanation"><\/p>\s*<ol id="wizard-tasks"[^>]*><\/ol>\s*<\/details>\s*<div class="wizard-launch-actions">\s*<button[^>]*id="wizard-rerun"/);
-  assert.match(launch,/aria-label="Run this test only"/);
+  const parents=new Map(),stack=[],voids=new Set(['input','br','hr','img','meta','link']);
+  for(const match of page.matchAll(/<(\/?)([a-z][a-z\d]*)\b([^>]*)>/gi)){
+    const [,close,tag,attributes]=match;
+    if(close){
+      const index=stack.findLastIndex(n=>n.tag===tag);
+      if(index>=0)stack.length=index;
+    } else {
+      const id=attributes.match(/\bid="([^"]+)"/)?.[1];
+      if(id)parents.set(id,stack.map(n=>n.id).filter(Boolean));
+      if(!voids.has(tag) && !attributes.endsWith('/'))stack.push({tag,id});
+    }
+  }
+  assert.match(page,/<details id="wizard-stage-details">\s*<summary[^>]*><h2 id="wizard-inspected"><\/h2><\/summary>/);
+  for(const id of ['wizard-explanation','wizard-tasks','wizard-stage-result','wizard-trials','wizard-warning-list','wizard-measurements','wizard-facts'])
+    assert.ok(parents.get(id).includes('wizard-stage-details'),id+' belongs to the unified stage body');
+  for(const id of ['wizard-rerun','wizard-setup','wizard-run-reason','wizard-follow','stop-run','guided-error','wizard-operator','wizard-step-action','wizard-interruption','analysis-plots','live-plots'])
+    assert.ok(!parents.get(id).includes('wizard-stage-details'),id+' stays available outside the collapsed body');
+  assert.doesNotMatch(page,/id="wizard-description"|Description and checks/);
+  assert.match(page,/<button[^>]*id="wizard-rerun"[^>]*aria-label="Run this test only"/);
   assert.match(page,/<div class="wizard-toolbar"[^>]*>[\s\S]*?id="stop-run"[^>]*>[^<]*<\/button>\s*<span id="guided-time"/);
   assert.equal((page.match(/id="guided-time"/g)||[]).length,1);
   selectStage('Encoders');
@@ -788,6 +839,9 @@ test('an existing manual API session can finish its token-bound boundary',async(
   await el('wizard-continue').onclick();
   selectStage('Readback');
   assert.equal(el('wizard-step-action').hidden,true);
+  assert.equal(el('wizard-rerun').hidden,false);
+  assert.equal(el('wizard-rerun').disabled,true);
+  assert.equal(el('wizard-setup').hidden,true);
   await runTest();assert.equal(calls.length,0);
   el('wizard-follow').onclick();
   const run=runTest();await runTest();assert.equal(calls.length,1);
@@ -846,8 +900,8 @@ test('mounted returns and clamped pulses validate their fixture inline on the ba
   assert.deepEqual(calls[1].args,{id:1,uid:device.uid,guided:true,ready:true,request_id:'request-2',test_stage:'returns',
     fixture:'mounted',supported_load:true,radius_counts:32,chain_id:'a'.repeat(32)});
   complete();await mounted;
-  selectStage('Gains');assert.equal(el('wizard-rerun').hidden,true);
-  selectStage('PWM range');assert.equal(el('wizard-rerun').hidden,true);
+  selectStage('Gains');assert.equal(el('wizard-rerun').hidden,false);assert.equal(el('wizard-rerun').disabled,true);
+  selectStage('PWM range');assert.equal(el('wizard-rerun').hidden,false);assert.equal(el('wizard-rerun').disabled,true);
   assert.match(el('wizard-explanation').textContent,/requires temporary profile trials/i);
 });
 
@@ -930,6 +984,7 @@ test('the output map offers measured preload and requires a supported fixture', 
   el('guided-load-mass').value='200';el('guided-load-radius').value='0';
   await runTest();assert.equal(calls.length,0);
   el('guided-load-radius').value='15';
+  el('guided-load-radius').oninput();
   const started=runTest();
   assert.equal(calls[0].args.loaded_output,true);assert.equal(calls[0].args.load_mass_g,200);
   assert.equal(calls[0].args.center_bare_shaft,undefined);
@@ -951,6 +1006,7 @@ test('a supported backlash test starts its calibrated pulley comparison directly
   assert.equal(el('guided-open').hidden,false);assert.equal(el('guided-open').disabled,true);
   assert.match(el('wizard-explanation').textContent,/apply, reverse and remove/i);
   el('guided-load-mass').value='100';el('guided-load-radius').value='20';
+  el('guided-load-radius').oninput();
   const started=runTest();
   assert.equal(calls.length,1);
   assert.equal(calls[0].args.loaded_backlash,true);
