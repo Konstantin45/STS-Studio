@@ -1,0 +1,117 @@
+# Firmware 0.4.8: residual holding motion
+
+The input-frame and mapped-bin fixes pass their compiled tests, but **physical
+holding is not yet qualified**. Three subsequent hands-off recordings retain
+slow movement or a relaxation cycle. No gain or algorithm change follows from
+this report alone; the next discriminator is a matched normal/paused-outer-bias
+measurement using the existing guarded loaded-sweep mode.
+
+## Recorded conditions and observations
+
+The root operator installed 0.4.8, build
+`6fec18577d921ce8fa3a13448d01e398`, preserving profile19,
+CRC2493010924, gains6/12/5, rotor map100%, output map enabled and PWM cap120.
+Observer, model feedforward, backlash and drive compensation remained off.
+Encoder counters stayed unchanged; the operator released torque after each run.
+
+Evidence is in the main checkout's `build/holding-check-20261201-*` directories:
+
+| Recording | Goal | Device-time duration | Whole-record MT span | Last4s MT span | Bias range |
+|---|---:|---:|---:|---:|---:|
+| `014749` | 2527 | 9.946s | 2883 ticks | 2853 ticks | -0.9375..0.5 counts |
+| `014817` | 2528 | 10.004s | 662 ticks | 215 ticks | 0..0.0625 counts |
+| `015149` | 2527 | 9.956s | 2832 ticks | 415 ticks | -0.8125..0.25 counts |
+
+The second run is predominantly monotonic motion, not the same repeated cycle
+as the first. The third has one large excursion followed by continuing slow
+drift. Motor travel divided by the nominal345:1 transmission is not an external
+output-angle accuracy measurement. Controller, overview and cached DS readings
+were separate reads; the new DF control fields have no acquisition timestamp.
+
+## Arithmetic now checked against physical telemetry
+
+All77 DF samples in `015149/samples.json` exactly satisfy the implemented native
+command equation:
+
+```
+candidate = map_pwm
+          - trunc((target_q4 - velocity_q4) * 12 / 128)
+          - trunc(integral_q8 / 256)
+```
+
+There is no observed sign, scaling or overflow mismatch in this equation.
+On63 intervals with small observed velocity, sparse-sample integration gives
+`delta(I) / (5 * integral(target-velocity, dt))` a median1.001. The10th–90th
+percentile is0.859..1.193, consistent with sparse, untimestamped host sampling;
+this is a dynamics cross-check, not exact acquisition-time integration.
+
+At host-relative3.546s, target7.875 counts/s, velocity0.4375, integral21.5586 PWM
+and map contribution-9 produce native command-41. At4.093s the target has
+reversed to-2.25, velocity is zero, but integral21.7695 remains: command is still
+-19. Thus the velocity PI retains its previous effort after a reference
+reversal. The sign difference between native command and measured timer PWM is
+the documented native/polarity convention, not an inferred wiring fault.
+
+## Why freezing outer bias is insufficient
+
+For goal2527 the exact mapped AS cells are:
+
+| Physical raw | Corrected cell, zero85 | Current outside-cell bias error |
+|---:|---|---:|
+| 2611 | [2525.10546875,2526.09765625] | +1.375 counts |
+| 2612 | [2526.09765625,2527.08984375] | zero, target inside |
+| 2613 | [2527.08984375,2528.08203125] | -0.625 counts |
+
+The gate works: in `014749`, bias stays+0.5 through the sampled inside-cell
+interval at3.313–3.672s. Nevertheless the inner motor-position error remains
+1.6875 down to0.8125 counts, requesting10.125 down to4.875 counts/s at position
+gain6. A stopped outer bias does not mean zero inner target or zero stored PI.
+
+The recordings show very little motor movement while PWM builds toward about
+42, followed by rapid motion. No cap saturation occurred in the65 first-run
+controller samples; measured PWM was-42..44 against cap120. Conditional
+anti-windup at the electrical ceiling therefore does not intervene. This is
+consistent with stiction and coupled position/velocity integration; it does
+not establish a new arithmetic defect or prove that changing a gain fixes it.
+
+There is also a discontinuity in the current quantization policy. For raw2613,
+goal2527 is only0.08984375 below the mapped cell, yet the outside branch uses
+the center error-0.625. The cell gate alone does not provide a continuous
+measurement innovation or update the estimate with sub-code motor progress.
+
+## Actual upstream comparison and calibration limit
+
+Pinned ServoProject `7a80c914be54e71f6d608ed3854188e269883d7c`,
+`ArduinoSketch/src/Control/DCServo.cpp:346–375`, first updates a complementary
+output estimate from output-encoder low-frequency information and main-encoder
+increments. It **also integrates an outer offset**:
+`outputPosOffset -= backlashControlGain * (posRef - rawOutputPos)`.
+`ComplementaryFilter.cpp` uses the fractional estimate, while
+`DCServo.cpp:410–430` ties its filter coefficient and outer gain to the backlash
+control rate. The difference is not simply an extra integral in STS-Studio.
+
+The archived30101 gain comparison retained6/12/5 after an inconclusive repeated
+comparison. Its measured identification domain was50..60 PWM. The sampled
+pole calculation models four linear plant/filter/PI states; it does not prove
+stiction behavior or include this quantized outer-bias policy. Earlier short
+return/200ms effort observations do not qualify ten-second holding. The new
+extended-hold check is separate evidence and must not inherit an old pass.
+
+## Next bounded discriminator and candidate scope
+
+Compare the same saved profile, goal, gains, cap, map strength and released
+initialization under ordinary holding and the existing loaded-sweep lease
+that pauses only outer bias. Retain both complete recordings and verify the
+lease's native/raw origin, profile CRC, device clocks and release. A ten-second
+observation must fit the existing twelve-second lease including arrival.
+This is a root-operated measurement, not authorization for a helper to move
+hardware.
+
+If the cycle largely disappears with outer bias paused, first investigate a
+motor-increment-driven output estimate and an interval-consistent innovation,
+with reversible offset correction and sustained-load tests. If slow motion or
+cycling remains with fixed outer bias, investigate the inner PI/stiction and
+braking dynamics before adding another outer rule. A distance-to-cell residual
+can remove the boundary jump but by itself does not discharge stored PI or
+prove settling. Neither resetting the integral, widening a deadband nor
+raising gains is justified by the current records.
