@@ -1,5 +1,12 @@
 # Studio releases
 
+## 0.1.4 — 2026-11-30
+
+- Support firmware 0.4.3, which serializes calibration commands, lease expiry, and profile restoration to prevent false motion stops.
+- Allow bounded low-effort sampling jitter during rotor supervision while preserving device-time acquisition and sustained-effort limits.
+- Recover incomplete preparation consistently in local and full calibration, preserving accepted measurements when no replacement was measured.
+- Restore shared device-control rendering and show verified unchanged sensor settings correctly.
+
 ## 0.1.3 — 2026-11-30
 
 - Use measured forward and recoil travel when preparing a direct-PWM test; prefer an inward pulse near an acquisition boundary.
