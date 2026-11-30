@@ -130,6 +130,10 @@ const StudioLayout = (() => {
 
   function plot(container,plots) {
     const live=container.id==='live-plots';
+    if (CalibrationGuide.inspectedStage() && !byId('calibration').hidden) {
+      byId(live?'live-tools':'analysis-choice-label').hidden=true;
+      return plots;
+    }
     const pick=byId(live?'live-plot-choice':'analysis-plot-choice');
     const titles=JSON.stringify(plots.map(p=>p.title));
     if(pick.dataset.structure!==titles) {

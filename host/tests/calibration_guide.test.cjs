@@ -45,7 +45,7 @@ function fixture() {
   const start = () => el('guided-open').onclick();
   const runTest = () => el('wizard-rerun').onclick();
   const stageButton = label => {
-    const item = el('wizard-rail').children.find(li => li.children[0].children[1].textContent === label);
+    const item = el('wizard-rail').children.flatMap(group=>group.children[1].children).find(li => li.children[0].children[1].textContent === label);
     assert.ok(item, 'Missing stage ' + label);
     return item.children[0];
   };
@@ -146,8 +146,9 @@ test('stage buttons survive full runs, focused tests, and archived snapshots',()
   const rail=el('wizard-rail');
   const original=names.map(stageButton);
   function checkRail() {
-    assert.deepEqual(rail.children.map(item=>item.children[0].children[1].textContent),names);
-    for (const [index,button] of original.entries()) assert.equal(rail.children[index].children[0],button);
+    const tests=rail.children.flatMap(group=>group.children[1].children);
+    assert.deepEqual(tests.map(item=>item.children[0].children[1].textContent),names);
+    for (const [index,button] of original.entries()) assert.equal(tests[index].children[0],button);
   }
   checkRail();
   const pre={id:'preflight',short:'PREFLIGHT',label:'Check limits',state:'completed',tasks:preflightChecks};
@@ -451,7 +452,7 @@ test('stand-alone rotor shows trial progress, actual readback, and contextual st
   assert.equal(first[2].textContent,'Stopped');
   assert.equal(first[3].textContent,'4 of 8 passes verified.');
   assert.equal(el('wizard-tasks').children[3].children[2].textContent,'Not run');
-  assert.equal(el('wizard-rail').children.some(s=>s.children[0].title.startsWith('Compare matched')),false);
+  assert.equal(el('wizard-rail').children.flatMap(g=>g.children[1].children).some(s=>s.children[0].title.startsWith('Compare matched')),false);
   selectStage('Gains');assert.match(el('wizard-actual').textContent,/Outside the selected/);
   assert.equal(calls.length,0);
 });
@@ -785,4 +786,44 @@ test('register report shows measured magnet flags, verified configuration and pa
   assert.equal(rest.children[2].textContent,'0.20 / 0.10');
   assert.equal(reverse.children[1].textContent,'—');
   assert.equal(reverse.children[2].textContent,'5.1 / 10.0 · partial');
+});
+
+test('groups preserve order, earlier receipts and prerequisite attribution when a single test runs',()=>{
+  const {guide,device,el,render,stageButton,selectStage}=fixture();
+  const uid=device.uid, ctx={build:'v2',gains:'old',pwm_ceiling:12,working_pwm:[45,60]};
+  const stages={drive:{state:'verified'},controller:{state:'verified'},rotor:{state:'failed',detail:'Missing phase samples.'}};
+  const receipt={uid,run_id:'first-run',completed_at:'2026-11-29T10:00:00Z',stage_results:stages,history_context:ctx};
+  guide.loadHistory(uid,[receipt]);
+  const newRun={run_id:'new-run',uid,guided:true,current_stage:'preflight',test_stage:'preflight',
+    test_plans:{controller:['preflight','controller','verify']},history_context:ctx,
+    sequence:['preflight','encoders','output_filter','range','drive','rotor','controller','observer','trajectory_feedforward','verify'],
+    steps:[{id:'preflight',state:'running'},{id:'verify',state:'pending'}]};
+  render(newRun,true);
+  assert.equal(el('wizard-rail').children.map(item=>item.children[0].textContent).join('|'),'Sensors|Motor model|Control|Output shaft|Validation');
+  assert.equal(el('wizard-rail').children[2].children[1].children[0].children[0],stageButton('Rotor map'));
+  const previous=label=>stageButton(label).children[3];
+  assert.match(previous('Rotor map').textContent,/prior failed/i);
+  assert.match(previous('Gains').textContent,/prior verified/i);
+  assert.equal(stageButton('Gains').dataset.tone,'gray');
+  render({...newRun,run_id:'other-run',test_stage:'controller',history_context:{...ctx,gains:'new'},
+    prerequisite_source:{stages:['drive'],run_id:'earlier-chain',confirming_runs:{drive:'first-run'}}},true);
+  assert.equal(previous('Gains').textContent,'Recheck');
+  assert.match(previous('Motor model').textContent,/reused/i);
+  selectStage('Gains');assert.match(el('wizard-previous').textContent,/controller gains/);
+  render({...newRun,state:'completed',steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]},false);
+  selectStage('Gains');assert.equal(el('wizard-launch-plan').textContent,'Run test · Preflight → Gains → Readback');
+});
+
+test('a saved single-test run keeps earlier receipts and does not borrow from its future',()=>{
+  const {guide,device,stageButton,selectStage,el}=fixture();
+  const uid=device.uid;
+  const rec=(id,h,state)=>({uid,run_id:id,completed_at:'2026-11-30T'+h+':00:00Z',stage_results:state});
+  const first=rec('original','08',{rotor:{state:'failed'}}),middle=rec('middle','09',{preflight:{state:'verified'}}),
+    later=rec('later','10',{rotor:{state:'verified'}});
+  guide.loadHistory(uid,[later,middle,first]); guide.inspectArchive('middle');
+  guide.renderResult({guided:true,archive:{...middle,outcome:'completed'},steps:[{id:'preflight',state:'completed',tasks:preflightChecks}]},{},uid);
+  selectStage('Rotor map');
+  assert.match(stageButton('Rotor map').children[3].textContent,/prior failed/i);
+  assert.match(el('wizard-previous').textContent,/original/);
+  assert.doesNotMatch(el('wizard-previous').textContent,/later/);
 });

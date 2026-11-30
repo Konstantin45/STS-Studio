@@ -5,7 +5,34 @@ const CalibrationGuide = (() => {
   let launchDevice=null, launchIdentity=null, request=null;
   let tracker=null, inspected=null, railNodes=[], redrawScope=null;
   let observedRun=null, transitionFrom=null, lastActive=null, selectedArchive=null, latestArchive=null;
-  const stageHistory=new Map();
+  const stageHistory=new Map(), archivesByUnit=new Map();
+  let testPlans={}, liveContext={}, sequenceForUnit=null, railOrder='';
+  const groups=[
+    ['Sensors',['preflight','encoders','output_filter']],
+    ['Motor model',['range','drive']],
+    ['Control',['controller','observer','trajectory_feedforward','rotor']],
+    ['Output shaft',['output_map','backlash','fixed_output']],
+    ['Validation',['returns','verify']]
+  ];
+  const contextFields={preflight:['mode'],encoders:['sensor_conf'],output_filter:['sensor_conf'],range:['pwm_ceiling'],
+    drive:['pwm_ceiling','working_pwm'],controller:['mode','gains','pwm_ceiling','working_pwm'],
+    rotor:['mode','gains','pwm_ceiling','working_pwm'],observer:['gains','working_pwm'],
+    trajectory_feedforward:['gains','working_pwm'],output_map:['mode','gains','rotor'],
+    backlash:['profile'],fixed_output:['pwm_ceiling'],returns:['profile'],verify:['profile']};
+  const fieldNames={build:'firmware build',sensors:'sensor configuration',native_settings:'servo settings',
+    mode:'operating mode',gains:'controller gains',rotor:'rotor correction',pwm_ceiling:'drive limit',
+    working_pwm:'measured drive range',sensor_conf:'output sensor setting',profile:'stored profile'};
+  function historyBadge(row,now,source) {
+    const prior=row.previousResult, old=prior.context || {};
+    const fields=['build','sensors','native_settings',...(contextFields[row.id] || [])];
+    const changed=fields.filter(key=>old[key]!==undefined && now[key]!==undefined &&
+      JSON.stringify(old[key])!==JSON.stringify(now[key]));
+    const reused=source?.stages?.includes(row.id) && [source.stage_sources?.[row.id] || source.run_id,source.confirming_runs?.[row.id]].includes(prior.run);
+    if (changed.length) return {label:['failed','rejected'].includes(prior.state)?'Prior failure · recheck':'Recheck',tone:'changed',note:'Changed since that test: '+changed.map(k=>fieldNames[k]).join(', ')+'.'};
+    const [mark,label]=visualStatus(prior);
+    return {label:mark+' '+(reused?'Reused':('Prior '+label.toLowerCase())),tone:reused?'reused':['rejected','failed'].includes(prior.state)?'failed':'prior',
+      note:reused?'This run verified and reused that prerequisite.':'Earlier measurement on this servo.'};
+  }
   const outcomes=new Set(['completed','verified','retained','warning','inconclusive','failed','rejected','stopped']);
   let waitingOperator=null, confirmingToken=null, waitingStep=null, submittedStep=null;
   let awaitingArchive=null;
@@ -332,7 +359,7 @@ const CalibrationGuide = (() => {
       if (failed && current===id && (id!=='verify' || !finalReadback)) Object.assign(row,{state:outcome,detail:message});
       return row;
     });
-    return {steps:rows,individual:true,state:outcome,uid:record?.uid || cal.uid,fixture:cal.fixture,phase,total:cal.total,current_stage:current,
+    return {history_context:cal.history_context,prerequisite_source:cal.prerequisite_source,sequence:cal.sequence,steps:rows,individual:true,state:outcome,uid:record?.uid || cal.uid,fixture:cal.fixture,phase,total:cal.total,current_stage:current,
       comparisonOwner:owner,stage_progress:live?cal.progress:null,
       message:cal.message,archive:record,device_readback:readback};
   }
@@ -344,7 +371,7 @@ const CalibrationGuide = (() => {
     }
     return stageHistory.get(uid);
   }
-  function remember(uid,run,rows,time,archived=false) {
+  function remember(uid,run,rows,time,archived=false,context={}) {
     if (!uid || !run || !Number.isFinite(time)) return;
     const history=historyFor(uid);
     let changed=false;
@@ -353,8 +380,8 @@ const CalibrationGuide = (() => {
       const old=history[row.id],detail=row.detail || '';
       const warnings=row.warnings || [];
       if (old && (old.time>time && !(archived && old.run===run) || old.run===run && old.state===row.state &&
-          old.detail===detail && JSON.stringify(old.warnings || [])===JSON.stringify(warnings))) continue;
-      history[row.id]={run,time,state:row.state,detail,...(warnings.length?{warnings}:{})};
+          old.detail===detail && (!archived || JSON.stringify(old.context || {})===JSON.stringify(context)) && JSON.stringify(old.warnings || [])===JSON.stringify(warnings))) continue;
+      history[row.id]={run,time,state:row.state,detail,context,...(warnings.length?{warnings}:{})};
       changed=true;
     }
     if (changed) {
@@ -363,11 +390,12 @@ const CalibrationGuide = (() => {
   }
   function loadHistory(uid,runs) {
     if (!uid || uid!==launchDevice?.uid) return;
+    archivesByUnit.set(uid,runs.filter(rec=>rec.uid===uid));
     latestArchive=runs.find(run=>run.uid===uid)?.run_id || null;
     for (const run of [...runs].reverse()) {
       if (run.uid!==uid || !run.stage_results) continue;
       const rows=Object.entries(run.stage_results).map(([id,row])=>({...row,id}));
-      remember(uid,run.run_id,rows,Date.parse(run.completed_at),true);
+      remember(uid,run.run_id,rows,Date.parse(run.completed_at),true,run.history_context);
     }
     if (tracker) repaint();
   }
@@ -434,16 +462,32 @@ const CalibrationGuide = (() => {
         observedRun={id:key,uid,rows:new Map()};
       for (const [id,row] of recorded) {
         const prior=observedRun.rows.get(id);
-        if (prior && outcomes.has(prior.state) && ['pending','outside','not_run'].includes(row.state)) continue;
+        if (prior && outcomes.has(prior.state) && ['pending','outside','not_run','skipped'].includes(row.state)) continue;
         observedRun.rows.set(id,row);
       }
       for (const [id,row] of observedRun.rows) recorded.set(id,row);
-      remember(uid,key,[...recorded.values()],Date.now());
+      remember(uid,key,[...recorded.values()],Date.now(),false,raw.history_context);
     } else if (archived) {
-      remember(uid,key,[...recorded.values()],Date.parse(raw.archive.completed_at),true);
+      remember(uid,key,[...recorded.values()],Date.parse(raw.archive.completed_at),true,raw.history_context);
     }
-    const history=uid && !reviewing ? historyFor(uid) : {};
-    const steps=railStages.map(([id,short,label])=>{
+    let history=uid ? historyFor(uid) : {};
+    if (reviewing) {
+      history={};
+      const cutoff=Date.parse(raw.archive.completed_at);
+      for (const rec of archivesByUnit.get(uid) || []) {
+        const time=Date.parse(rec.completed_at);
+        if (!(time<cutoff) || rec.run_id===key) continue;
+        for (const [id,result] of Object.entries(rec.stage_results || {})) {
+          if (!history[id] || history[id].time<time)
+            history[id]={...result,run:rec.run_id,time,context:rec.history_context};
+        }
+      }
+    }
+    const sequence=raw.sequence || (!archived && sequenceForUnit && sequenceForUnit.uid===uid ? sequenceForUnit.order : null);
+    const order=new Map((sequence || []).map((id,i)=>[id,i]));
+    const ordered=groups.flatMap(([,ids])=>railStages.filter(([id])=>ids.includes(id)).sort((a,b)=>
+      (order.get(a[0])??99)-(order.get(b[0])??99)));
+    const steps=ordered.map(([id,short,label])=>{
       const data=recorded.get(id);
       const row={...catalogue[id],label,state:preview?'pending':'outside',...data,id,short};
       if (row.state==='outside') {
@@ -454,7 +498,10 @@ const CalibrationGuide = (() => {
       }
       if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
       const past=history[id];
-      if (past && past.run!==key && ['outside','pending','not_run'].includes(row.state)) row.previousResult=past;
+      if (past && past.run!==key && ['outside','pending','not_run','skipped'].includes(row.state)) {
+        row.previousResult=past;
+        row.historyBadge=historyBadge(row,raw.history_context || (!archived?liveContext:{}),raw.prerequisite_source);
+      }
       return row;
     });
     const item={...raw,steps};
@@ -462,18 +509,34 @@ const CalibrationGuide = (() => {
     if (!railNodes.length) {
       railNodes=railStages.map(([id,short])=>{
         const li=document.createElement('li'),button=document.createElement('button');
-        const icon=document.createElement('span'),label=document.createElement('small'),status=document.createElement('small');
+        const icon=document.createElement('span'),label=document.createElement('small'),status=document.createElement('small'),prior=document.createElement('small');
         button.type='button'; icon.className='wizard-dot'; icon.setAttribute('aria-hidden','true');
-        label.textContent=short;status.className='wizard-state-label';button.append(icon,label,status); li.append(button);
+        label.textContent=short;status.className='wizard-state-label';prior.className='wizard-prior-label';button.append(icon,label,status,prior); li.append(button);
         button.onclick=()=>{ inspected=id; repaint(); };
-        return {li,button,icon,label,status};
+        return {id,li,button,icon,label,status,prior};
       });
-      el('wizard-rail').replaceChildren(...railNodes.map(row=>row.li));
+    }
+    const signature=steps.map(s=>s.id).join('/');
+    if (signature!==railOrder) {
+      railOrder=signature;
+      el('wizard-rail').replaceChildren(...groups.map(([title,ids])=>{
+        const group=document.createElement('li'),heading=document.createElement('h3'),list=document.createElement('ol');
+        group.className='wizard-group';heading.textContent=title;list.setAttribute('aria-label',title+' tests');
+        list.append(...steps.filter(s=>ids.includes(s.id)).map(s=>railNodes.find(r=>r.id===s.id).li));
+        group.append(heading,list);return group;
+      }));
     }
     tracker={raw,item,key,uid,active,preview};
     const failed=steps.find(s=>['failed','rejected','stopped'].includes(s.state));
     const currentStep=(!active && failed) || steps.find(s=>s.id===currentId) || steps.find(s=>s.state==='running') ||
       steps.filter(s=>!['pending','outside','not_run','skipped'].includes(s.state)).at(-1) || steps[0];
+    if (active && currentStep.id!==lastActive && inspected===null) {
+      const rail=el('wizard-rail'), button=railNodes.find(r=>r.id===currentStep.id)?.button;
+      if (rail.scrollWidth>rail.clientWidth && button) {
+        const left=button.getBoundingClientRect().left-rail.getBoundingClientRect().left;
+        if (left<0 || left+button.offsetWidth>rail.clientWidth) rail.scrollLeft+=left;
+      }
+    }
     const current=steps.indexOf(currentStep);
     const focused=inspected===null?current:steps.findIndex(s=>s.id===inspected);
     const runState=raw.archive?.outcome || raw.state;
@@ -500,11 +563,13 @@ const CalibrationGuide = (() => {
     showInterruption(failureState || Boolean(failed),active,preview,failed || currentStep,failureMessage);
     const fraction = (n)=>Number.isFinite(n)?Math.max(0,Math.min(1,n)):null;
     steps.forEach((s,i)=>{
-      const {button,icon,label,status:caption}=railNodes[i];
+      const {button,icon,label,status:caption,prior}=railNodes.find(r=>r.id===s.id);
       const [mark,status,tone]=visualStatus(s);
       textNode(icon,mark);
       textNode(caption,status);
-      button.dataset.tone=tone; button.title=s.label+' · '+caption.textContent;
+      textNode(prior,s.historyBadge?.label || '');prior.hidden=!s.historyBadge;
+      prior.dataset.tone=s.historyBadge?.tone || '';
+      button.dataset.tone=tone; button.title=[s.label,status,s.historyBadge?.label].filter(Boolean).join(' · ');
       button.setAttribute('aria-label', 'Step '+(i+1)+' of '+steps.length+' · '+button.title);
       button.setAttribute('aria-pressed',String(focused===i));
       button.setAttribute('aria-current',active && i===current?'step':'false');
@@ -520,8 +585,8 @@ const CalibrationGuide = (() => {
     const actual=active && focused===current && item.message!==s.label ? item.message : s.detail;
     const past=s.previousResult;
     text('wizard-previous',past?(s.state==='pending'?'Queued in this run. ':s.state==='not_run'?'Not reached in this run. ':preview?'':'Outside this run. ')+
-      'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+
-      (past.detail?' · '+past.detail:''):'');
+      'Previous run · '+visualStatus(past)[1]+' · '+new Date(past.time).toLocaleString()+' · '+past.run.slice(0,8)+' · '+s.historyBadge.note+
+      (past.detail?' '+past.detail:''):'');
     const measurements=drawOperations(s,item,active);
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
@@ -825,6 +890,12 @@ const CalibrationGuide = (() => {
     el('guided-open').disabled = !available || submitting;
     el('guided-open').hidden = active;
     el('stop-run').hidden = !active;
+    if (device?.uid!==launchDevice?.uid) { liveContext={}; sequenceForUnit=null; }
+    if (cal.test_plans) testPlans=cal.test_plans;
+    if (device?.uid && (!cal.uid || cal.uid===device.uid)) {
+      if (cal.sequence) sequenceForUnit={uid:device.uid,order:cal.sequence};
+      if (cal.history_context) liveContext=cal.history_context;
+    }
     launchDevice=device;
     launchIdentity=current;
     const guided = Boolean(active && cal.guided);
@@ -965,6 +1036,10 @@ const CalibrationGuide = (() => {
       else if (precisionTests.includes(stage) && !device[stage]) unavailable='This servo firmware does not advertise this correction. Other supported stages remain available.';
     }
     if (s) describeStage(s,eligible,mounted,loaded,unavailable);
+    const plan=el('wizard-launch-plan');
+    plan.hidden=!eligible || tracker.active || !testPlans[stage]?.length || Boolean(unavailable);
+    if (!plan.hidden) text('wizard-launch-plan','Run test · '+testPlans[stage].map(id=>
+      railStages.find(s=>s[0]===id)?.[1] || id).join(' → '));
     if (tracker?.active) return;
     const single=el('wizard-rerun'),sequence=el('guided-open');
     single.hidden=!eligible || Boolean(unavailable);

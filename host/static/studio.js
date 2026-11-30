@@ -439,7 +439,7 @@ function render() {
 async function updateHistory(device, cal, active) {
   const finished = cal.run_id && ['completed', 'rejected', 'failed', 'stopped'].includes(cal.state);
   const latest = finished ? cal.run_id : '';
-  const scope = [device?.id, device?.uid, active ? 'live' : latest].join(':');
+  const scope = [device?.id, device?.uid, active ? 'live-'+(cal.run_id || '') : latest].join(':');
   if (scope === archiveScope) return;
   archiveScope = scope;
   try {

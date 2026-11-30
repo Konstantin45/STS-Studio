@@ -6,6 +6,7 @@ import re
 import struct
 import zlib
 import wizard_evidence
+import calibration_history
 from collections import defaultdict
 from datetime import datetime, timezone
 from itertools import groupby
@@ -123,6 +124,7 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
                     stages = {}
                 if stages:
                     record["stage_results"] = stages
+                    record["history_context"] = calibration_history.archived_context(path.parent, result)
             records.append(record)
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -830,7 +832,9 @@ def read_run(root, record, level=None, segment=None):
         x = [_signed_delta(int(r["tick"]), t0)/experiment["clock_hz"] for r in rows]
         plots.append(plot("Recorded output · "+label, "device time (s)", "native counts",
                           series("Output encoder", x, [int(r["native"]) for r in rows])))
-    report = dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record)
+    report = dict(summary=summary, plots=plots, pwm_levels=levels, segments=segments, segment=segment, archive=record,
+                  history_context=calibration_history.archived_context(directory, result),
+                  prerequisite_source=calibration_history.reuse_record(metrics))
     if metrics.get("rotor_turn_diagnostic"):
         report["rotor_turn_diagnostic"]=metrics["rotor_turn_diagnostic"]
     if result.get("guided"):

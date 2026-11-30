@@ -14,6 +14,7 @@ from collections import deque
 
 import device
 import drive_range
+import calibration_history
 import profile_transactions as profiles
 from calibration_motion import CSV_FIELDS, Cancelled, InsufficientPulseRoom, Motion, PositionLeaseExpired, PulseExpired
 
@@ -26,7 +27,7 @@ import overview
 import encoder_health
 import as5600_trial
 import measurement_profile
-from guided_calibration import Guide, PRECISION_STAGES, planned_steps, validate_request, working_arc
+from guided_calibration import Guide, TEST_PLANS, PRECISION_STAGES, planned_steps, validate_request, working_arc
 import wizard_evidence
 import calibration_step_control as step_control
 from guided_calibration import record_recovery, stage_failure
@@ -51,10 +52,14 @@ def _add_guided_evidence(view,metrics,*,archived):
 
 def status(session):
     run=getattr(session,"calibration_run",None)
+    test_plans = {stage: list(planned_steps(test_stage=stage)) for stage in TEST_PLANS}
+    test_plans["output_map"] = ["preflight", "output_map", "verify"]
     if run is None:
-        return {"state":"idle","wizard_plan":list(planned_steps(True).values())}
+        return {"state":"idle","wizard_plan":list(planned_steps(True).values()),"test_plans":test_plans}
     with session.lock:
         result=run.view.copy()
+        result.update(test_plans=test_plans, prerequisite_source=calibration_history.reuse_record(run.metrics),
+                      history_context=calibration_history.context(run.metrics, result.get("uid"), getattr(run, "active", None)))
         if run.guide:
             result.update(run.guide.snapshot())
             _add_guided_evidence(result,run.metrics,archived=result["state"]!="running")
