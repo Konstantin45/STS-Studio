@@ -135,7 +135,8 @@ class DirectCheck(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"opposite"):
             direct.powered_response(zero,dict(early,output_tick=on+5),1,40,evidence,sensors,1)
 
-    def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None,adjacent=None,low=968,coast_ticks=0):
+    def run_synthetic(self,motor_sign=1,output_scale=1,drift=0,spring=None,adjacent=None,low=968,coast_ticks=0,
+                      trace=None):
         now=2_000_000
         pwm_tick=1
         seq=0
@@ -176,12 +177,24 @@ class DirectCheck(unittest.TestCase):
             zero=row(now);g.origin=position+int(frame_offset>0);before(g,zero)
             initial_position,initial_rotor=position,rotor
             seq+=1;pwm_tick=now+6000;deadline=now+width*6000
-            steps=2 if duty==40 else 4
+            if trace is not None:
+                signed_duty,expected_width,mt,as_counts,stopped_mt,stopped_as=next(trace)
+                self.assertEqual((sign*duty,width),(signed_duty,expected_width))
+                steps=2
+            else:
+                steps=2 if duty==40 else 4
             out=[]
             for i in range(steps):
-                now+=30000;rotor+=sign*1380*motor_sign;position+=sign*output_scale
+                now+=30000
+                if trace is None:
+                    rotor+=sign*1380*motor_sign;position+=sign*output_scale
+                else:
+                    rotor=initial_rotor+round(mt*(i+1)/steps)
+                    position=initial_position+round(as_counts*(i+1)/steps)
                 out.append(row(now,sign*duty));observe(g,out[-1])
             seq+=1;pwm_tick=deadline+100;now=deadline+12000
+            if trace is not None:
+                rotor=initial_rotor+stopped_mt;position=initial_position+stopped_as
             if spring=="both" or (spring=="first_side" and sign>0 and initial_position>=1000):
                 position,rotor=initial_position,initial_rotor
             if coast_ticks:
@@ -264,3 +277,46 @@ class DirectCheck(unittest.TestCase):
         self.assertFalse(self.last_report["moves"])
         self.assertTrue(all(s["state"]=="ok" for s in self.last_report["sensors"].values()))
         self.assertEqual(len(self.last_report["pulses"]),8)
+
+    def test_69a1_keeps_advancing_leg_and_checks_both_new_endpoints(self):
+        # Measured in 69a10c10 through the fourth negative pulse. The following
+        # responses are simulated: the original run changed direction at -5.
+        measured=[(-40,50,-789,0,-165,0),(-50,40,-1325,-1,-2776,-2),
+                  (-60,33,-1846,-1,-2564,-2),(-60,33,-1157,-1,-1363,-1)]
+        continued=[(-60,33,-1157,-1,-1363,-1),(-60,33,-1157,-1,-1363,-1),
+                   (40,50,3000,2,4140,3),(40,50,3000,2,4140,3)]
+        report=self.run_synthetic(low=967,trace=iter(measured+continued))
+        fourth=report["pulses"][3]
+        self.assertEqual((fourth["signed_leg_motor_counts"],fourth["signed_leg_output_counts"]),(-6868,-5))
+        self.assertNotIn("reversed_start",report)
+        self.assertEqual([(m["direction"],m["motor_counts"],m["output_counts"]) for m in report["moves"]],
+                         [(-1,-9594,-7),(1,8280,6)])
+        self.assertEqual([a["pulses"] for a in report["direction_attempts"]],[6,2])
+        # A deadline while the guard is acquiring the zero prevents the command.
+        with patch.object(direct,"monotonic",side_effect=[0,0,13]),self.assertRaisesRegex(ValueError,"12 s time budget"):
+            self.run_synthetic(low=967,trace=iter([]))
+        self.assertNotIn("applied_pwm",self.last_report["pulses"][0])
+
+    def test_late_springback_preserves_attempt_but_cannot_buy_unbounded_repeats(self):
+        # Sufficient signed travel on a single shaft or two noisy readings that
+        # return to the same released pose cannot extend a leg past the pilots.
+        pulses=[dict(direction=-1,signed_leg_motor_counts=m,signed_leg_output_counts=o)
+                for m,o in [(-4000,-3),(-4100,-3),(-5400,-4),(-5460,-3)]]
+        self.assertFalse(direct.progressing(pulses))
+        pulses[-1].update(signed_leg_motor_counts=-4100,signed_leg_output_counts=-4)
+        self.assertFalse(direct.progressing(pulses))
+        with self.assertRaisesRegex(ValueError,r"motor ticks.*output .*Used 8 of 16"):
+            self.run_synthetic(spring="both")
+        self.assertEqual([a["state"] for a in self.last_report["direction_attempts"]],["insufficient_travel"]*2)
+
+    def test_slow_progress_shares_one_finite_budget_across_both_directions(self):
+        pulses=[]
+        for sign,count in ((-1,12),(1,4)):
+            for i in range(count):
+                duty,width=((40,50),(50,40),(60,33))[min(i,2)]
+                step=sign*(i%2)
+                pulses.append((sign*duty,width,step*1380,step,step*1380,step))
+        with self.assertRaisesRegex(ValueError,r"Used 16 of 16"):
+            self.run_synthetic(low=967,trace=iter(pulses))
+        self.assertEqual(len(self.last_report["moves"]),1)
+        self.assertEqual([a["pulses"] for a in self.last_report["direction_attempts"]],[12,4])

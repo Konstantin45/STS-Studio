@@ -1,10 +1,19 @@
 """Check the bare board-1 encoder pair using released poses and timed direct PWM."""
 import struct
+from time import monotonic
 
 import device
 import drive_range
 import encoder_health
 from bare_sweep import verify_released_rest
+
+LEG_COUNTS=6
+PROBES_PER_LEG=4
+# Allow the two low-duty pilots per direction and up to one pulse for each
+# required output count. Both directions share this budget; a stalled leg
+# cannot use it up with repeated pulses into the same phase.
+MAX_PULSES=2*(2+LEG_COUNTS)
+SEARCH_SECONDS=12
 
 
 def supported(run):
@@ -168,7 +177,8 @@ def next_pulse(ceiling,previous,budget):
     sign=previous["direction"]
     ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
     reached=min(sign*previous["released_pulse_motor_ticks"]/ticks,sign*previous["released_pulse_output_counts"])
-    remaining=max(6-sign*previous["signed_leg_motor_counts"]/ticks,6-sign*previous["signed_leg_output_counts"])
+    remaining=max(LEG_COUNTS-sign*previous["signed_leg_motor_counts"]/ticks,
+                  LEG_COUNTS-sign*previous["signed_leg_output_counts"])
     peak=previous["peak_excursion_counts"]
     duty=abs(previous["requested_physical_pwm"])
     reason="Repeat the measured setting from a fresh released start."
@@ -186,6 +196,19 @@ def next_pulse(ceiling,previous,budget):
     return duty,width,reason
 
 
+def progressing(pulses):
+    """Use two released intervals to resolve a slow signed step on both shafts."""
+    if len(pulses)<3:
+        return False
+    old,current=pulses[-3],pulses[-1]
+    sign=current["direction"]
+    for field,quantum in (("signed_leg_motor_counts",drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT),
+                          ("signed_leg_output_counts",1)):
+        if min(sign*current[field],sign*(current[field]-old[field]))<quantum:
+            return False
+    return True
+
+
 def qualify(run,report,rest):
     from drive_range import released_pulse
     ticks=drive_range.MOTOR_COUNTS_PER_OUTPUT_COUNT
@@ -200,7 +223,9 @@ def qualify(run,report,rest):
     sign=1 if run.hi-initial_position>=initial_position-run.lo else -1
     directions=(sign,-sign)
     report.update(method="timed_direct_pwm",max_pulse_ms=drive_range.PULSE_MS,pwm_ceiling=level,
-                  excursion_limit_counts=budget,positions=[],pulses=[],moves=[])
+                  excursion_limit_counts=budget,max_pulses=MAX_PULSES,pulse_launch_deadline_s=SEARCH_SECONDS,
+                  positions=[],pulses=[],moves=[],direction_attempts=[])
+    deadline=monotonic()+SEARCH_SECONDS
     endpoints=[rest]
     while len(report["moves"])<2:
         leg=len(report["moves"])
@@ -211,8 +236,25 @@ def qualify(run,report,rest):
         launch=endpoints[-1]
         powered={"motor":0,"output":0}
         previous=None
-        for index in range(min(4,8-len(report["pulses"]))):
+        start=len(report["pulses"])
+        attempt=dict(direction=sign,pulses=0,motor_ticks=0,output_counts=0,state="measuring")
+        report["direction_attempts"].append(attempt)
+        def check_time():
+            if monotonic()>=deadline:
+                attempt["state"]="timed_out"
+                raise ValueError(f"Encoder search reached its {SEARCH_SECONDS} s time budget for starting pulses. Last released travel "
+                                 f"in direction {sign:+d}: {attempt['motor_ticks']:+g} motor ticks, "
+                                 f"{attempt['output_counts']:+g} output counts.")
+        # Continue a slow leg after the pilots only while its released positions
+        # establish net signed progress. Both legs share the finite search budget.
+        qualified=False
+        for index in range(MAX_PULSES-start):
+            if index>=PROBES_PER_LEG and not progressing(report["pulses"][start:]):
+                break
             duty,width,reason=next_pulse(level,previous,budget)
+            if index>=PROBES_PER_LEG:
+                reason="Continue the same direction after measured progress on both released shafts. "+reason
+            check_time()
             detail=dict(direction=sign,requested_physical_pwm=sign*duty,width_ms=width,selection_reason=reason,
                         leg=leg+1,attempt=index+1,peak_excursion_counts=0)
             report["pulses"].append(detail)
@@ -224,6 +266,7 @@ def qualify(run,report,rest):
             zero_sample=None
             def before(guard,zero):
                 nonlocal zero_sample
+                check_time()
                 position=checked_output(run,zero,budget)
                 if detail.get("released_start_retry"):
                     if not 0<=drive_range.delta(zero["tick"],base["tick"])<=device.TICK_HZ or any(
@@ -268,6 +311,7 @@ def qualify(run,report,rest):
             rest=verify_released_rest(guard,detail,segment,pulse_status=status,coast_limit=budget,
                                       initial=coast,observe=observe)
             final=encoder_health.measured_move(sign,launch,rest)
+            attempt.update(pulses=index+1,motor_ticks=final["motor_counts"],output_counts=final["output_counts"])
             detail.update(stopped_native=encoder_health.endpoint(rest,"native"),stopped_motor=encoder_health.endpoint(rest,"rotor"),
                           signed_leg_motor_counts=final["motor_counts"],signed_leg_output_counts=final["output_counts"])
             detail["released_pulse_motor_ticks"]=drive_range.delta(rest[-1]["rotor"],zero["rotor"])
@@ -280,21 +324,28 @@ def qualify(run,report,rest):
                     powered[axis]+=sign*response["max_counts" if sign>0 else "min_counts"]
             # Even a one-count error at each AS5600 endpoint is under the
             # board's 40% short-reversal allowance over a six-count leg.
-            if sign*final["motor_counts"]>=6*ticks and sign*final["output_counts"]>=6:
+            if sign*final["motor_counts"]>=LEG_COUNTS*ticks and sign*final["output_counts"]>=LEG_COUNTS:
                 if powered["motor"]<=max(8,4*motor_noise) or powered["output"]<2:
                     raise ValueError("The released endpoints moved, but both encoder directions could not be confirmed during applied PWM.")
+                qualified=True
+                attempt["state"]="verified"
                 break
             if sign*final["motor_counts"]>budget*ticks and sign*final["output_counts"]<2:
                 raise ValueError("Motor travelled through the expected output range while the output encoder stayed unresolved.")
-        else:
-            # A starting phase can spring back after each release. Change the order
-            # once, still within the original eight-pulse total, and use two fresh legs.
-            if leg==0 and not report.get("reversed_start"):
+        if not qualified:
+            attempt["state"]="insufficient_travel"
+            if (leg==0 and not report.get("reversed_start") and len(report["pulses"])<MAX_PULSES
+                    and not progressing(report["pulses"][start:])):
+                # Try the other phase once after repeated release without progress.
                 report["reversed_start"]=True
                 endpoints=[rest]
                 directions=(-sign,sign)
                 continue
-            raise ValueError("The bounded direct pulses did not produce enough retained travel on both shafts in both directions.")
+            raise ValueError(f"The bounded direct pulses did not produce enough retained travel in direction {sign:+d}. "
+                             f"After {attempt['pulses']} pulses: {attempt['motor_ticks']:+g} motor ticks "
+                             f"({attempt['motor_ticks']/ticks:+.2f} output counts), output {attempt['output_counts']:+g} counts. "
+                             f"Both shafts need {LEG_COUNTS} counts in the commanded direction. "
+                             f"Used {len(report['pulses'])} of {MAX_PULSES} allowed pulses.")
         endpoints.append(rest)
         report["positions"].append(detail.copy())
         report["moves"].append(final)
