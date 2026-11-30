@@ -64,13 +64,17 @@ const CalibrationGuide = (() => {
     const warnings=(step.warnings || []).filter(w=>w?.reason);
     const pane=el('wizard-warnings'),list=el('wizard-warning-list'),warningKey=JSON.stringify(warnings);
     pane.hidden=!warnings.length;
+    const recovered=warnings.filter(w=>w.recovery).length;
+    const finished=['completed','verified','retained'].includes(step.state);
+    text('wizard-warning-title',recovered && recovered===warnings.length ?
+      (finished?(recovered===1?'Automatic retry succeeded':'Automatic retries succeeded'):'Earlier successful retries'):'Warnings');
     if (list.dataset.key!==warningKey) {
       list.dataset.key=warningKey;
       list.replaceChildren(...warnings.map(w=>{
-        const li=document.createElement('li'),why=document.createElement('strong');
-        why.textContent=w.reason;li.append(why);
+        const li=document.createElement('li'),outcome=document.createElement('strong');
+        outcome.textContent=w.recovery || w.reason;li.append(outcome);
         if (w.recovery) {
-          const recovery=document.createElement('span');recovery.textContent=w.recovery;li.append(recovery);
+          const issue=document.createElement('span');issue.textContent='Earlier issue · '+w.reason;li.append(issue);
         }
         return li;
       }));
@@ -410,9 +414,12 @@ const CalibrationGuide = (() => {
     panel.hidden=!stopped || active || preview;
     if (panel.hidden) return;
     const raw=tracker.raw;
-    const result=raw.archive?.outcome || raw.state || step.state;
-    text('wizard-stop-title',step.short+' · '+(statuses[result]?.[1] || 'Calibration stopped'));
-    const model=raw.metrics?.motor_model || raw.motor_model;
+    const outcome=raw.archive?.outcome || raw.state;
+    const interrupted=['failed','rejected','stopped'].includes(outcome);
+    const result=interrupted?outcome:step.state;
+    text('wizard-stop-title',(interrupted?'Calibration stopped at ':'')+step.short+
+      (result==='stopped'?'':' · '+(statuses[result]?.[1] || 'Stopped')));
+    const model=step.id==='drive' && (raw.metrics?.motor_model || raw.motor_model);
     const bands=(model?.validation_bands || []).filter(b=>b.improves_baseline===false && Number.isFinite(b.relative_rmse));
     const figures=bands.map(b=>'At '+b.pwm.map(level=>(level/10).toFixed(1)).join('–')+'% PWM, prediction error was '+
       b.relative_rmse.toFixed(3)+' × baseline error (must be below 1).');
@@ -424,8 +431,8 @@ const CalibrationGuide = (() => {
       }
     }
     const message=reason || (result==='stopped'?'The run was stopped.':'This recording contains no failure detail.');
-    const baseline=/held.out velocity|directional baseline/i.test(message);
-    text('wizard-stop-reason',[baseline?'The motor model must predict speed better than the reference in every drive band.':message,...figures].join(' '));
+    const baseline=step.id==='drive' && /held.out velocity|directional baseline/i.test(message);
+    text('wizard-stop-reason',[...(baseline?['The motor model must predict speed better than the reference in every drive band.']:[]),message,...figures].join(' '));
     let recovery='Inspect the recorded checks for this stage before running it again.';
     if (result==='stopped') recovery='Select the stage and use Run test when the fixture is ready.';
     else if (baseline)
@@ -533,7 +540,8 @@ const CalibrationGuide = (() => {
       }));
     }
     tracker={raw,item,key,uid,active,preview};
-    const failed=steps.find(s=>['failed','rejected','stopped'].includes(s.state));
+    const failures=steps.filter(s=>['failed','rejected','stopped'].includes(s.state));
+    const failed=failures.find(s=>s.id===raw.final_phase) || failures.find(s=>s.id===currentId) || failures[0];
     const currentStep=(!active && failed) || steps.find(s=>s.id===currentId) || steps.find(s=>s.state==='running') ||
       steps.filter(s=>!['pending','outside','not_run','skipped'].includes(s.state)).at(-1) || steps[0];
     if (active && currentStep.id!==lastActive && inspected===null) {
@@ -564,8 +572,9 @@ const CalibrationGuide = (() => {
     text('wizard-transition',noticeText);
     el('wizard-transition').dataset.tone=active?'active':failed?'red':'idle';
     const failureState=['failed','rejected','stopped'].includes(runState);
+    const runReason=failureState && (raw.summary?.decision || raw.message);
     const failureMessage=(!active && !preview && (failureState || failed)) ?
-      (failed?.detail || raw.summary?.decision || raw.message || '') : '';
+      (runReason || failed?.detail || '') : '';
     showInterruption(failureState || Boolean(failed),active,preview,failed || currentStep,failureMessage);
     const fraction = (n)=>Number.isFinite(n)?Math.max(0,Math.min(1,n)):null;
     steps.forEach((s,i)=>{

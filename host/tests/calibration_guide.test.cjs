@@ -88,8 +88,9 @@ test('successful recovery remains visible while a later rejection keeps the red 
   assert.match(circle.children[2].textContent,/passed with warning/i);
   assert.match(el('wizard-inspected').textContent,/passed with warning/i);
   const list=el('wizard-warning-list').children;
-  assert.equal(list[0].children[0].textContent,warnings[0].reason);
-  assert.equal(list[0].children[1].textContent,warnings[0].recovery);
+  assert.equal(el('wizard-warning-title').textContent,'Automatic retry succeeded');
+  assert.equal(list[0].children[0].textContent,warnings[0].recovery);
+  assert.equal(list[0].children[1].textContent,'Earlier issue · '+warnings[0].reason);
   for (const state of ['failed','rejected']) {
     render({...cal,steps:[{...pre,state,retry:true},enc]},true);
     assert.equal(circle.dataset.tone,'red');
@@ -109,6 +110,7 @@ test('a stored map can pass with a quantified drive effort warning',()=>{
   assert.equal(stageButton('Output map').dataset.tone,'amber');
   assert.match(el('wizard-inspected').textContent,/passed with warning/i);
   assert.equal(el('wizard-warnings').hidden,false);
+  assert.equal(el('wizard-warning-title').textContent,'Warnings');
   const row=el('wizard-warning-list').children[0];
   assert.equal(row.children[0].textContent,warning.reason);
   assert.equal(row.children.length,1);
@@ -425,6 +427,45 @@ test('a rejected motor model exposes the failing PWM band and recovery even when
   assert.equal(calls.length,0);
   render({...run,run_id:'new-model'},true);
   assert.equal(el('wizard-interruption').hidden,true);
+});
+
+test('the c40 motor retries are separate from the rotor stop in current and archived results',()=>{
+  const reason='Motor acquisition clock did not advance continuously before identification.';
+  const stop='Encoder acquisition changed without a verified profile transaction before the measurement.';
+  const recoveries=['pwm-prepare-origin-drive-1-52-block-2: a new released window passed both shaft checks in 79.5 ms.',
+    'drive-1-52-block-2-attempt-2 completed from a verified released start.'];
+  for(const archived of [false,true]){
+    const {el,render,guide,selectStage}=fixture();
+    const run={guided:true,uid:'physical-unit',run_id:'c40',state:'failed',current_stage:'rotor',final_phase:'rotor',
+      message:stop,steps:[{id:'drive',state:'completed',detail:'Model beat the baseline at 16 of 16 PWM levels.',
+        warnings:recoveries.map(recovery=>({reason,recovery})),tasks:verifiedChecks('record','fit','holdout')},
+        {id:'rotor',state:'failed',detail:stop},{id:'controller',state:'not_run'}]};
+    if(archived) guide.renderResult({...run,archive:{uid:run.uid,run_id:run.run_id,outcome:'failed'}},{},run.uid);
+    else render(run);
+    selectStage('Motor model');
+    assert.equal(el('wizard-warning-title').textContent,'Automatic retries succeeded');
+    assert.deepEqual(el('wizard-warning-list').children.map(li=>li.children[0].textContent),recoveries);
+    assert.ok(el('wizard-warning-list').children.every(li=>li.children[1].textContent.includes(reason)));
+    assert.equal(el('wizard-interruption').hidden,false);
+    assert.equal(el('wizard-stop-title').textContent,'Calibration stopped at Rotor map · Failed');
+    assert.equal(el('wizard-stop-reason').textContent,stop);
+    assert.equal(el('wizard-inspect-stop').hidden,false);
+    el('wizard-inspect-stop').onclick();
+    assert.equal(guide.inspectedStage(),'rotor');
+    assert.equal(el('wizard-warnings').hidden,true);
+  }
+});
+
+test('an earlier rejected stage cannot add its diagnostics to the terminal stage',()=>{
+  const {el,render}=fixture();
+  const reason='The rotor profile transaction could not be verified.';
+  render({guided:true,uid:'physical-unit',run_id:'terminal',state:'failed',current_stage:'verify',final_phase:'rotor',
+    steps:[{id:'drive',state:'rejected',detail:'Held-out velocity prediction failed.'},
+      {id:'rotor',state:'failed',detail:reason,warnings:[{reason:'Frame unavailable.'}]},{id:'verify',state:'not_run'}],
+    metrics:{motor_model:{validation_bands:[{pwm:[45,48],relative_rmse:1.274,improves_baseline:false}]}}});
+  assert.equal(el('wizard-stop-title').textContent,'Calibration stopped at Rotor map · Failed');
+  assert.equal(el('wizard-stop-reason').textContent,reason);
+  assert.equal(el('wizard-warning-title').textContent,'Warnings');
 });
 
 test('running a historical test uses the displayed stage and physical UID in one click', async () => {
