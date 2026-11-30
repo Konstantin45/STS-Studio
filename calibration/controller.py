@@ -85,6 +85,21 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
     if not math.isfinite(emf_fraction) or emf_fraction>=1:
         return retain("Motor speed exceeds the positive PWM slope of the identified EMF model.")
 
+    alpha = 1 - (7/8)**(dt/motor_period_s)
+    def worst_pole(gains):
+        return max(_worst_pole(float(decay),float(slope)*bt,dt,alpha,gains,factor,dv)
+                   for decay,slope in zip((damping[:-1]+damping[1:])/2,slopes)
+                   for factor in set((f_min,f_max))
+                   for dv in set((-velocity_slope_bound,velocity_slope_bound))
+                   for bt in set((1-emf_fraction,1+emf_fraction)))
+    # An unavailable pole-placement proposal does not invalidate the installed
+    # loop. Qualify it independently before trying to construct new gains; rotor
+    # acquisition can retain it only when this measured model proves stability.
+    baseline_pole = worst_pole(original)
+    report.update(baseline_worst_discrete_pole=baseline_pole,
+                  motor_period_s=motor_period_s, output_period_s=output_period_s,
+                  qualified_speed_counts_s=speed_limit)
+
     # Match two equal discrete speed poles for the integral-update-first PI.
     # Separate position by a factor of six and keep speed below the estimator bandwidth.
     time_constant = -motor_period_s / math.log(7/8)
@@ -96,22 +111,20 @@ def controller_gains(model, payload, *, motor_period_s, output_period_s, slope_f
     pole = math.exp(-omega*dt)
     raw = (omega/6, 8*(ad-pole**2)/bd, (-math.expm1(-omega*dt))**2/(bd*dt))
     if min(raw) <= 0 or not all(math.isfinite(v) for v in raw):
-        return retain("The desired speed poles require coefficients outside the positive-gain controller.")
+        if math.isfinite(baseline_pole) and 0 < baseline_pole < 1:
+            # The selected controller is now the installed one. Downstream gain
+            # qualification still requires its normal matched physical returns.
+            report.update(worst_discrete_pole=baseline_pole, selected_gains="installed")
+            return retain("The desired repeated speed poles require nonpositive gains. "
+                          "Installed gains remain stable across the measured PWM interval.")
+        return retain("The desired speed poles require coefficients outside the positive-gain controller, "
+                      "and installed gains do not qualify as stable in the measured PWM interval.")
     # Retain effort caps. Limit upward changes to one bounded step from the installed profile.
     candidate = tuple(max(1, min(limit, old + max(1,old//2), round(value)))
                       for value,old,limit in zip(raw,original,(64,64,120)))
-    alpha = 1 - (7/8)**(dt/motor_period_s)
-    def worst_pole(gains):
-        return max(_worst_pole(float(decay),float(slope)*bt,dt,alpha,gains,factor,dv)
-                   for decay,slope in zip((damping[:-1]+damping[1:])/2,slopes)
-                   for factor in set((f_min,f_max))
-                   for dv in set((-velocity_slope_bound,velocity_slope_bound))
-                   for bt in set((1-emf_fraction,1+emf_fraction)))
     worst = worst_pole(candidate)
     report.update(requested_speed_pole_rad_s=omega, worst_discrete_pole=worst,
-                  baseline_worst_discrete_pole=worst if candidate==original else worst_pole(original),
-                  motor_period_s=motor_period_s, output_period_s=output_period_s,
-                  qualified_speed_counts_s=speed_limit)
+                  baseline_worst_discrete_pole=baseline_pole)
     if not math.isfinite(worst) or worst >= 1:
         return retain("The quantized closed loop is unstable in the measured duty range.")
     # Prepare one alternative before physical comparisons: partially restore the

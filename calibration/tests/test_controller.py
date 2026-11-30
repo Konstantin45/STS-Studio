@@ -19,6 +19,29 @@ def gains(model, *, payload=bytes([2,1,6,24,5,12,100,1]), periods=(.0005,.001), 
 
 
 class ControllerTests(unittest.TestCase):
+    def test_fast_natural_decay_can_retain_proven_stable_installed_gains(self):
+        # With the velocity-filter bandwidth cap, two equal desired poles may
+        # require negative P even though the existing positive PI is stable.
+        # This is the rotor-preparation failure in the 2026-11-30 bench run.
+        model=dict(measured_motor(),continuous_a=133.8661398056836,continuous_b=242.0785405155)
+        result=gains(model,payload=bytes([4,1,9,1,7,12,100,129]))
+        self.assertEqual(result["state"],"retained")
+        self.assertIsNone(result["candidate_gains"])
+        self.assertIn("Installed gains remain stable",result["reason"])
+        self.assertLess(result["baseline_worst_discrete_pole"],1)
+        self.assertGreater(result["baseline_worst_discrete_pole"],0)
+        self.assertEqual(result["worst_discrete_pole"],result["baseline_worst_discrete_pole"])
+        self.assertEqual(result["selected_gains"],"installed")
+        # Retention must never imply that every original controller is safe.
+        unstable=gains(dict(model,continuous_b=10000.),payload=bytes([4,1,64,64,120,12,100,129]))
+        self.assertGreater(unstable["baseline_worst_discrete_pole"],1)
+        self.assertIn("do not qualify",unstable["reason"])
+        self.assertNotIn("worst_discrete_pole",unstable)
+        # An invalid independent model still cannot qualify any fallback.
+        model["validation"][0]["model_rmse"]=100.
+        rejected=gains(model)
+        self.assertNotIn("baseline_worst_discrete_pole",rejected)
+
     def test_raw_sensor_cadence_quantization_and_emf_bound(self):
         m=measured_motor()
         result=gains(m)
