@@ -19,14 +19,11 @@ const CalibrationGuide = (() => {
     ['Output shaft',['output_map','backlash','fixed_output']],
     ['Validation',['returns','verify']]
   ];
-  const contextFields={preflight:['mode'],encoders:['sensor_conf'],output_filter:['sensor_conf'],range:['pwm_ceiling'],
-    drive:['pwm_ceiling','working_pwm'],controller:['mode','gains','pwm_ceiling','working_pwm'],
-    rotor:['mode','gains','pwm_ceiling','working_pwm'],observer:['gains','working_pwm'],
-    trajectory_feedforward:['gains','working_pwm'],output_map:['mode','gains','rotor'],
-    backlash:['profile'],fixed_output:['pwm_ceiling'],returns:['profile'],verify:['profile']};
-  function compatibleContext(id,old={},now={}) {
-    const fields=['build','sensors','native_settings',...(contextFields[id] || [])];
-    return !fields.some(key=>old[key]!==undefined && now[key]!==undefined &&
+  function sameMeasurementDevice(old={},now={}) {
+    // These rows describe tests already performed in this chain. Later stages
+    // deliberately change gains, filtering and maps; applicability of an input
+    // to a new measurement is checked by the service, not inferred from its badge.
+    return !['build','sensors'].some(key=>old[key]!==undefined && now[key]!==undefined &&
       JSON.stringify(old[key])!==JSON.stringify(now[key]));
   }
   const outcomes=new Set(['completed','verified','retained','warning','inconclusive','failed','rejected','stopped']);
@@ -405,8 +402,9 @@ const CalibrationGuide = (() => {
   }
   function loadHistory(uid,runs) {
     if (!uid || uid!==launchDevice?.uid) return;
-    archivesByUnit.set(uid,runs.filter(rec=>rec.uid===uid));
-    latestArchive=runs.find(run=>run.uid===uid)?.run_id || null;
+    archivesByUnit.set(uid,runs.filter(rec=>rec.uid===uid).sort((a,b)=>
+      (Date.parse(b.completed_at)||0)-(Date.parse(a.completed_at)||0)));
+    latestArchive=archivesByUnit.get(uid)[0]?.run_id || null;
     for (const run of [...runs].reverse()) {
       if (run.uid!==uid || !run.stage_results) continue;
       const rows=Object.entries(run.stage_results).map(([id,row])=>({...row,id}));
@@ -425,6 +423,17 @@ const CalibrationGuide = (() => {
   function sameChainRun(run) {
     return chain && (run===chain.id || chain.runs.includes(run) ||
       (archivesByUnit.get(chain.uid) || []).some(record=>record.run_id===run && record.chain_id===chain.id));
+  }
+  function mergeChainStep(row,run,context,live=false) {
+    const prior=chain.rows[row.id], records=archivesByUnit.get(chain.uid) || [];
+    const incoming=records.findIndex(rec=>rec.run_id===run);
+    const previous=records.findIndex(rec=>rec.run_id===prior?.chainRun);
+    if (live || !prior || !prior.chainRun || prior.chainRun===run ||
+        incoming>=0 && (previous<0 || incoming<previous)) {
+      chain.rows[row.id]={...row,context,chainRun:run};
+    }
+    if (!chain.planned.includes(row.id)) chain.planned.push(row.id);
+    return chain.rows[row.id];
   }
   function chainOrder() {
     if (!chain) return [];
@@ -555,7 +564,7 @@ const CalibrationGuide = (() => {
     const inChain=Boolean(currentChainView && chain && chainId===chain.id);
     if (inChain) {
       // Archives can arrive after the first status snapshot following a restart.
-      // Fill missing stages newest first; a current observation always wins.
+      // Refresh cached stages from the newest measured attempt in this chain.
       for (const rec of archivesByUnit.get(uid) || []) {
         if (rec.chain_id!==chainId && rec.run_id!==chainId) continue;
         if (!chain.runs.includes(rec.run_id)) chain.runs.push(rec.run_id);
@@ -565,10 +574,8 @@ const CalibrationGuide = (() => {
           :(rec.chain_steps || []).map(s=>s.id).filter(id=>!manualStages.has(id));
         for (const step of rec.chain_steps || []) {
           const row=evidencedStep(step),id=row.id;
-          if (!manualStages.has(id)) {
-            if (!chain.rows[id]) chain.rows[id]={...row,context:rec.history_context};
-            if (!chain.planned.includes(id)) chain.planned.push(id);
-          }
+          if (!manualStages.has(id) && !['pending','not_run','outside','skipped'].includes(row.state))
+            mergeChainStep(row,rec.run_id,rec.history_context);
         }
       }
       if (!chain.runs.includes(key)) chain.runs.push(key);
@@ -577,8 +584,7 @@ const CalibrationGuide = (() => {
       if (continuing && !localStage) recorded.delete('preflight');
       for (const [id,row] of recorded) {
         if (!manualStages.has(id)) {
-          chain.rows[id]={...row,context:raw.history_context || liveContext};
-          if (!chain.planned.includes(id)) chain.planned.push(id);
+          recorded.set(id,mergeChainStep(row,key,raw.history_context || liveContext,!archived));
         }
       }
     }
@@ -587,17 +593,16 @@ const CalibrationGuide = (() => {
       const origin=source?.stage_sources?.[step.id] || source?.run_id;
       const historical=step.verified_history===true && source?.history_sources?.[step.id]===step.source_run;
       if (!manualStages.has(step.id) && sameChainRun(step.source_run) && !recorded.has(step.id) && step.reused===true && (historical || source?.stages?.includes(step.id) && step.source_run===origin)) {
-        if (!historical || compatibleContext(step.id,step.history_context,raw.history_context || (!archived?liveContext:{}))) {
-          const row=evidencedStep(step);recorded.set(step.id,row);
-          chain.rows[step.id]={...row,context:raw.history_context || liveContext};
-          if (!chain.planned.includes(step.id)) chain.planned.push(step.id);
+        if (!historical || sameMeasurementDevice(step.history_context,raw.history_context || (!archived?liveContext:{}))) {
+          const row=evidencedStep(step);
+          recorded.set(step.id,mergeChainStep(row,step.source_run,step.history_context || raw.history_context || liveContext));
         }
       }
     }
     if (inChain) {
       for (const [id,row] of Object.entries(chain.rows)) {
         if (recorded.has(id) || manualStages.has(id)) continue;
-        const compatible=compatibleContext(id,row.context,raw.history_context || liveContext);
+        const compatible=sameMeasurementDevice(row.context,raw.history_context || liveContext);
         if (compatible) recorded.set(id,row);
         else delete chain.rows[id];
       }

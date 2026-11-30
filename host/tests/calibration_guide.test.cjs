@@ -110,7 +110,7 @@ test('a restarted local chain waits for prefix evidence and hydrates only its ow
   assert.equal(stageButton('Rotor map').children[2].textContent,'Not run');
   render({uid:'physical-unit',guided:true,chain_id:root,run_id:'changed',test_stage:'drive',current_stage:'drive',
     history_context:{...ctx,sensor_conf:8},steps:[{id:'drive',state:'running'}]},true);
-  assert.notEqual(stageButton('Encoders').dataset.tone,'green');
+  assert.equal(stageButton('Encoders').dataset.tone,'green');
 });
 
 test('rotor capture names the actual acquisition gains and never guesses stored gains',()=>{
@@ -122,6 +122,80 @@ test('rotor capture names the actual acquisition gains and never guesses stored 
     render({uid:'physical-unit',guided:true,run_id:'rotor',test_stage:'rotor',current_stage:'rotor',phase:'rotor',total:8,
       metrics:{rotor_acquisition:{gain_source,acquisition_gains:[11,1,10]}},steps:[{id:'rotor',state:'running'}]},true);
     assert.equal(el('wizard-tasks').children[0].children[1].textContent,expected);
+  }
+});
+
+test('same-chain sensor controller and rotor commits preserve earlier measured outcomes and plots',()=>{
+  const {render,stageButton,selectStage,guide,el}=fixture();
+  const root='8'.repeat(32),uid='physical-unit';
+  const context={build:'043',sensors:[1,1,2,2,6000000],native_settings:'initial',sensor_conf:4,
+    gains:[9,1,7],rotor:0,working_pwm:[45,60],profile:13};
+  const measured=(id,keys)=>({id,state:'completed',tasks:verifiedChecks(...keys),
+    facts:[[id,'Original measured result']],plots:[{title:id+' measured plot'}]});
+  const original=[measured('preflight',['identity','range','guard']),measured('encoders',['motor','output','moves']),
+    measured('output_filter',['baseline','decision']),measured('range',['positive','negative','interval']),
+    measured('drive',['record','fit','holdout'])];
+  render({uid,guided:true,chain_id:root,run_id:root,stage:'sequence',history_context:{...context},
+    current_stage:'rotor',state:'failed',steps:[...original,{id:'rotor',state:'failed'}]},false);
+  const updates=[
+    ['output_filter',{sensor_conf:8,native_settings:'filter committed',profile:14},['baseline','decision']],
+    ['rotor',{gains:[11,1,10],rotor:100,profile:15},['coverage','compare','stored']],
+    ['controller',{gains:[10,2,9],working_pwm:[46,61],native_settings:'gains committed',profile:16},['candidate','compare','stored']]];
+  const names=['Preflight','Encoders','Hysteresis','PWM range','Motor model'];
+  for (const [id,change,keys] of updates) {
+    Object.assign(context,change);
+    render({uid,guided:true,chain_id:root,run_id:'local-'+id,stage:id,test_stage:id,
+      history_context:{...context},current_stage:id,state:'completed',steps:[measured(id,keys)]},false);
+    for (const name of names) assert.equal(stageButton(name).children[2].textContent,'Complete',name+' after '+id);
+    selectStage('Encoders');
+    assert.match(el('wizard-facts').children.map(n=>n.textContent).join('|'),/Original measured result/);
+    assert.equal(guide.stagePlots([],true)[0].title,'encoders measured plot');
+  }
+  assert.equal(stageButton('Rotor map').children[2].textContent,'Complete');
+  render({uid,guided:true,chain_id:root,run_id:'firmware-change',test_stage:'range',current_stage:'range',
+    history_context:{...context,build:'044'},steps:[{id:'range',state:'running'}]},true);
+  assert.notEqual(stageButton('Encoders').dataset.tone,'green');
+  assert.notEqual(stageButton('Rotor map').dataset.tone,'green');
+});
+
+test('restart replaces stale cached outcomes with the newest same-chain measured attempt',()=>{
+  for (const legacyCache of [false,true]) {
+    const storage=new Map(),root='7'.repeat(32),uid='physical-unit',ctx={build:'043',sensors:[1,1,2,2,6000000]};
+    const first=fixture(storage);
+    first.render({uid,guided:true,chain_id:root,run_id:root,stage:'sequence',history_context:ctx,
+      state:'failed',current_stage:'encoders',steps:[{id:'preflight',state:'completed',tasks:preflightChecks},
+        {id:'encoders',state:'failed',facts:[['Outcome','Stale failure']]}]},false);
+    if (legacyCache) {
+      const saved=JSON.parse(storage.get('sts-calibration-chain:'+uid));
+      for (const row of Object.values(saved.rows)) delete row.chainRun;
+      storage.set('sts-calibration-chain:'+uid,JSON.stringify(saved));
+    }
+    const fresh=fixture(storage);
+    const live={uid,guided:true,chain_id:root,run_id:'local-drive',test_stage:'drive',current_stage:'drive',
+      history_context:ctx,steps:[{id:'drive',state:'running'}]};
+    fresh.render(live,true);
+    const old={uid,run_id:root,stage:'sequence',completed_at:'2026-11-30T09:00:00Z',history_context:ctx,
+      chain_steps:[{id:'encoders',state:'failed',facts:[['Outcome','Stale failure']]}]};
+    const newest={uid,run_id:'new-encoder-test',chain_id:root,completed_at:'2026-11-30T10:00:00Z',history_context:ctx,
+      chain_steps:[{id:'encoders',state:'completed',tasks:encoderChecks,facts:[['Outcome','Newest measured pass']],
+        plots:[{title:'Latest encoder plot'}]}]};
+    fresh.guide.loadHistory(uid,[old,newest]); // Deliberately not sorted.
+    fresh.selectStage('Encoders');
+    assert.equal(fresh.stageButton('Encoders').children[2].textContent,'Complete');
+    assert.match(fresh.el('wizard-facts').children.map(n=>n.textContent).join('|'),/Newest measured pass/);
+    assert.equal(fresh.guide.stagePlots([],true)[0].title,'Latest encoder plot');
+    const failed={...newest,run_id:'latest-encoder-test',completed_at:'2026-11-30T11:00:00Z',
+      chain_steps:[{id:'encoders',state:'failed',facts:[['Outcome','Newest measured rejection']]}]};
+    fresh.guide.loadHistory(uid,[old,newest,failed]);
+    fresh.render({...live,prerequisite_source:{stages:['encoders'],run_id:newest.run_id},
+      prerequisite_steps:[{...newest.chain_steps[0],reused:true,source_run:newest.run_id}]},true);
+    fresh.selectStage('Encoders');
+    assert.equal(fresh.stageButton('Encoders').children[2].textContent,'Rejected');
+    assert.match(fresh.el('wizard-facts').children.map(n=>n.textContent).join('|'),/Newest measured rejection/);
+    fresh.render({...live,run_id:'live-encoder-test',test_stage:'encoders',current_stage:'encoders',
+      steps:[{id:'encoders',state:'running'}]},true);
+    fresh.guide.loadHistory(uid,[failed,newest,old]);
+    assert.equal(fresh.stageButton('Encoders').dataset.tone,'active');
   }
 });
 
