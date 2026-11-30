@@ -23,6 +23,38 @@ def samples(error, effort=35):
 
 
 class OrderedCommissioningTests(unittest.TestCase):
+    def test_moving_target_controller_compares_even_when_model_selects_the_same_gains(self):
+        from commissioning import qualify_controller
+        import measurement_profile
+        from calibration.controller import GAIN_NAMES
+        base=bytes((2,1,6,24,5,12,100,1))+bytes(256)+bytes((4,2,0,0,0,0,0,0))
+        for accepted in (False,True):
+            with self.subTest(accepted=accepted),tempfile.TemporaryDirectory() as temp:
+                run=SimpleNamespace(args={},node=1,uid="board-id",id="live",fixture="bare",drive_model={},
+                    directory=Path(temp),active=dict(payload_hex=base.hex(),max_profile_schema=4,
+                                                      precision_mask=255,planner_velocity=True),
+                    metrics=dict(rotor_firmware_identity=dict(id=1,uid="board-id",run_id="live",build_id="verified-041",
+                                                               board=1,motor=1,output=2,timed=2,clock=6_000_000)),
+                    tune_candidate=Mock(return_value=dict(state="retained",reason="Installed gains.",
+                                        worst_discrete_pole=.99,baseline_worst_discrete_pole=.99)))
+                def checkpoint(unit,name,candidate):
+                    self.assertEqual(name,"controller")
+                    self.assertEqual(candidate[2:7],base[2:7])
+                    self.assertEqual(candidate[7],129)
+                    self.assertEqual(unit.metrics["controller_tuning"]["candidate_gains"],dict(zip(GAIN_NAMES,base[2:5])))
+                    if accepted:
+                        unit.active["payload_hex"]=candidate.hex()
+                    else:
+                        unit.metrics.update(controller_health={s:dict(state="clear") for s in ("active","candidate")},
+                                            commissioning=dict(controller=dict(reason="No physical improvement.")))
+                    return accepted
+                with patch.object(measurement_profile,"PLANNER_VELOCITY_BUILDS",{"verified-041"}), \
+                        patch("calibration_models.drive_candidate",return_value=base), \
+                        patch("commissioning.checkpoint",side_effect=checkpoint) as compare:
+                    qualify_controller(run)
+                compare.assert_called_once()
+                self.assertEqual(bool(bytes.fromhex(run.active["payload_hex"])[7]&128),accepted)
+
     def test_feedback_goal_compares_worst_return_gap_across_seam(self):
         def pair(a,b):
             return {"above":{"final_counts":a,"settled":True,"quiet_ms":180},"below":{"final_counts":b,"settled":True,"quiet_ms":180}}

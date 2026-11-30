@@ -32,6 +32,10 @@ def checkpoint(run, name, candidate):
                     accepted=accepted, reason=run.metrics.get("profile_decision", ""),
                     base=original["payload_hex"], proposed=candidate.hex(), stored=saved["payload_hex"],
                     comparisons=run.metrics.get("comparison", {}))
+    planner=run.metrics.get("controller_planner_velocity")
+    if name=="controller" and planner:
+        planner.update(stored=bool(bytes.fromhex(saved["payload_hex"])[7]&128),generation=saved["generation"])
+        evidence["planner_velocity"]=dict(planner)
     _save(run.directory / (name + "-comparison.json"), evidence)
     run.metrics.setdefault("commissioning", {})[name] = {
         k: evidence[k] for k in ("base_generation", "generation", "accepted", "reason")}
@@ -99,14 +103,25 @@ def qualify_controller(run):
             raise RangeRejected("The first motor-position trial needs both encoder reversals to confirm the 345:1 gearing. Start calibration from Preflight with the bare shaft free.")
         starting=measurement_profile.first_dual_profile(original)
     drive = calibration_models.drive_candidate(run, run.drive_model, starting)
+    planner_trial=bool(not first_dual and starting[7]&1 and not starting[7]&128
+                      and measurement_profile.supports_planner_velocity(run))
+    if planner_trial:
+        drive=profiles.with_planner_velocity(drive)
     measured_drive=run.metrics.get("drive_compensation",{}).get("state")=="candidate"
-    tuning = run.tune_candidate(measurement_profile.upstream(drive,controller=True,identified_drive=measured_drive))
+    planner_comparison=bool(drive[7]&128)
+    tuning = run.tune_candidate(drive if planner_comparison else
+                                measurement_profile.upstream(drive,controller=True,identified_drive=measured_drive))
     if measured_drive and not tuning.get("worst_discrete_pole", math.inf) < 1:
         run.metrics["drive_compensation"].update(state="retained",
             reason="The drive correction failed closed-loop model qualification.")
-        drive = starting
+        drive = profiles.with_planner_velocity(starting) if planner_trial else starting
         measured_drive=False
-        tuning = run.tune_candidate(measurement_profile.upstream(starting,controller=True))
+        tuning = run.tune_candidate(drive if planner_comparison else measurement_profile.upstream(drive,controller=True))
+    if planner_trial:
+        tuning.update(baseline_planner_velocity=False,trial_planner_velocity=True)
+        if tuning["state"]!="proposed" and 0<tuning.get("worst_discrete_pole",math.inf)<1:
+            tuning.update(state="proposed",candidate_gains=dict(zip(GAIN_NAMES,drive[2:5])),
+                          reason="The model selected the installed gains. Compare moving-target velocity on matched returns.")
     if first_dual:
         tuning.update(baseline_mode="Native",trial_mode="Dual feedback with motor position")
         if tuning["state"]!="proposed" and tuning.get("worst_discrete_pole",math.inf)<1:
@@ -151,7 +166,8 @@ def qualify_controller(run):
         if initial["state"]=="clear":
             if first_dual:
                 raise RangeRejected("Native control was retained. Rotor calibration needs verified motor position control. "+reason)
-            baseline=run.tune_candidate(measurement_profile.upstream(original,controller=True)) if measured_drive else tuning
+            baseline=run.tune_candidate(original if planner_comparison else
+                                        measurement_profile.upstream(original,controller=True)) if measured_drive else tuning
             pole=baseline.get("baseline_worst_discrete_pole",math.inf)
             if not pole<1:
                 raise RangeRejected(stop+reason)

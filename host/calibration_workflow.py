@@ -325,15 +325,15 @@ class Run:
             }
             from rotor_trial_gains import record_identity
             record_identity(self)
+            import rotor_acquisition
+            self.rotor_first=rotor_acquisition.supports_prior_measurement(self)
+            if self.guide and self.rotor_first:
+                self.guide.use_rotor_first()
             regs=device.read_registers(self.session.serial,self.node,0,71)
             if self.guide or self.stage=="sequence":
                 step_control.record_basis(self,regs)
             self.sensor_polarity = -1 if regs[18]&128 else 1
             if regs[33] or regs[65] or regs[55]!=1 or regs[18]!=12:
-            import rotor_acquisition
-            self.rotor_first=rotor_acquisition.supports_prior_measurement(self)
-            if self.guide and self.rotor_first:
-                self.guide.use_rotor_first()
                 raise ValueError("Expected native position mode, locked settings, compatible direction and no alarm")
             if regs[40] and (not self.guide or regs[40]!=1 or self.stage in ("preflight","verify")):
                 raise ValueError("Release servo torque before starting this experiment")
@@ -1073,14 +1073,14 @@ class Run:
                 raise drive_range.RangeRejected(model.get("reason","A qualified motor model is required to continue."))
         elif "range" in steps:
             self.perform("range",self.prepare_drive_range)
+        rotor_first=getattr(self,"rotor_first",False) and "rotor" in steps
+        if rotor_first:
+            self.perform("rotor",lambda:qualify_rotor(self))
         if "controller" in steps:
             self.perform("controller",lambda:qualify_controller(self))
         from precision_commissioning import qualify as qualify_precision
         for key in PRECISION_STAGES[:2]:
             if key in steps:
-        rotor_first=getattr(self,"rotor_first",False) and "rotor" in steps
-        if rotor_first:
-            self.perform("rotor",lambda:qualify_rotor(self))
                 self.perform(key,lambda:qualify_precision(self,key))
         if "rotor" in steps and not rotor_first:
             self.perform("rotor",lambda:qualify_rotor(self))

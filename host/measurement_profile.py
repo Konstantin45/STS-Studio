@@ -6,6 +6,18 @@ import zlib
 
 import device
 import profile_transactions as profiles
+from calibration.analysis import PLANNER_VELOCITY_BUILDS
+
+
+def supports_planner_velocity(run):
+    """Bind the new moving-target controller to this run's verified GD32 executable and A2 capabilities."""
+    if not (run.active.get("planner_velocity") and run.active.get("max_profile_schema",0)>=4
+            and run.active.get("precision_mask",0)&128):
+        return False
+    identity=run.metrics.get("rotor_firmware_identity",{})
+    return bool(identity.get("build_id") in PLANNER_VELOCITY_BUILDS and identity.get("id")==run.node
+                and identity.get("uid")==run.uid and identity.get("run_id")==run.id
+                and [identity.get(k) for k in ("board","motor","output","timed","clock")]==[1,1,2,2,device.TICK_HZ])
 
 
 def upstream(payload, *, controller=False, identified_drive=False):
@@ -13,7 +25,7 @@ def upstream(payload, *, controller=False, identified_drive=False):
     result[6]=0
     # Preserve the motor-position loop. Test an identified drive transform only
     # when comparing controllers. Both measurements exclude directional FF.
-    result[7]&=9 if controller and identified_drive else 1
+    result[7]&=1 | (128 if controller else 0) | (8 if controller and identified_drive else 0)
     if not controller and result[1]:
         # Previously qualified on this board and encoder pair (6 P, 24 P, 5 I).
         # Preserve the selected loop, motor position feedback and effort ceiling.
@@ -201,11 +213,18 @@ def compare_controllers(run,candidate):
     starting=first_dual_profile(base) if first_dual else base
     allowed=bytearray(profiles.convert(starting,candidate[0]))
     allowed[2:5]=candidate[2:5]
+    planner_comparison=bool((base[7]|candidate[7])&128)
+    if planner_comparison and not supports_planner_velocity(run):
+        raise ValueError("Moving-target velocity requires a verified build and feature readback.")
+    if (candidate[7]^starting[7])&128:
+        if first_dual or not candidate[7]&128 or not starting[1] or not starting[7]&1 or candidate[0]!=4:
+            raise ValueError("Moving-target velocity requires a verified build, feature readback and the saved motor-position loop.")
+        allowed[7]|=128
     if candidate[0]>=3 and candidate[7]&8:
         allowed[7]|=8
         allowed[400:423]=candidate[400:423]
     if candidate!=allowed:
-        raise ValueError('Controller trials can change only the gains and the identified drive transform.')
+        raise ValueError('Controller trials can change only the gains, planner velocity and the identified drive transform.')
     measured_drive=run.metrics.get('drive_compensation',{}).get('state')=='candidate'
     if not measured_drive and (candidate[7]&8)!=(starting[7]&8):
         raise ValueError('A new drive correction requires a qualified motor model from this run.')
@@ -213,6 +232,9 @@ def compare_controllers(run,candidate):
         raise ValueError('The unverified drive coefficients changed before the controller comparison.')
     results={'active':[],'candidate':[]}
     common_rotor=bool(getattr(run,"rotor_first",False) and not first_dual)
+    if planner_comparison:
+        run.metrics["controller_planner_velocity"]=dict(active=bool(base[7]&128),candidate=bool(candidate[7]&128),
+            build_id=run.metrics["rotor_firmware_identity"]["build_id"],comparison="Full saved and proposed profiles")
     if common_rotor:
         rotor_event=run.metrics.get("commissioning",{}).get("rotor",{})
         run.metrics["controller_rotor_map"]=dict(percent=base[6],crc32=zlib.crc32(base[8:264]),
@@ -227,9 +249,10 @@ def compare_controllers(run,candidate):
         if first_dual:
             run.cap=min(previous_cap,candidate[5]*10)
         for name,group in groupby(order,key=lambda entry:entry[1]):
-            payload=upstream(candidate if name=='candidate' else base,controller=True,
-                             identified_drive=name=='candidate' and measured_drive)
-            if common_rotor:
+            payload=candidate if name=='candidate' else base
+            if not planner_comparison:
+                payload=upstream(payload,controller=True,identified_drive=name=='candidate' and measured_drive)
+            if common_rotor and not planner_comparison:
                 # Compare the two controllers with the same rotor map that will operate after commit.
                 payload=payload[:6]+base[6:7]+payload[7:]
             with using(run,payload,'controller-'+name):

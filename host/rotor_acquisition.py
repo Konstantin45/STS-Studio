@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import numpy as np
 
 import device
+import measurement_profile
 import profile_transactions as profiles
 from calibration.analysis import ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SCHEDULE, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_map, rotor_pass, rotor_selected_windows
 from calibration_motion import EndpointNotSettled, POSITION_KEEPALIVE_S
@@ -291,6 +292,8 @@ def _legs(run, speed, reverse, label, capture_profile, *, expected_errors=None, 
     with _archive_partial(run,leg,reference), BareSweep(run, run.stream) as guard:
         with run.session.lock:
             _settings(_port(run), run.node, capture_profile)
+        if capture_profile[7]&128:
+            run.metrics["rotor_acquisition"]["planner_velocity_readback"]=True
         # Motion samples DS2 before the first MOVE. Catch counter changes between
         # leases even if the new lease started after the bus had already recovered.
         if expected_errors is not None:
@@ -549,6 +552,9 @@ def _acquire(run, old):
         if not use_planner or not supports_prior_measurement(run):
             raise ValueError("The motor-only rotor measurement no longer matches the verified servo and planner.")
         record["motor_only_qualification"]=True
+        if measurement_profile.supports_planner_velocity(run):
+            capture=bytearray(profiles.with_planner_velocity(capture))
+            record.update(capture_flags=capture[7],planner_velocity_enabled=True)
         measurement_gains(run,capture,record)
     conf = run.sensor_conf()
     record.update(as5600_conf=conf, attempts=[])

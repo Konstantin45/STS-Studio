@@ -1,7 +1,8 @@
 """Rebuild coverage only from the complete capture selected for this rotor fit."""
 import zlib
 
-from calibration.analysis import ROTOR_PWM_TIMING, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_coverage, rotor_pass, rotor_selected_windows
+from calibration.analysis import PLANNER_VELOCITY_BUILDS, ROTOR_PWM_TIMING, ROTOR_PLANNER_BUILDS, ROTOR_PLANNER_SELECTION, ROTOR_SPEED_SELECTION, rotor_coverage, rotor_pass, rotor_selected_windows
+import profile_transactions as profiles
 
 
 def verified_series(result, experiment, active, parts):
@@ -31,10 +32,20 @@ def verified_series(result, experiment, active, parts):
     captured[2:5] = bytes(attempts[0]["gains"])
     captured[6] = 0
     if acquisition.get("sample_selection"):
-        if (acquisition.get("capture_flags")!=1 or acquisition.get("lease_opcode")!=6
-                or attempts[0].get("capture_flags")!=1 or attempts[0].get("rotor_percent")!=0):
+        planner=acquisition.get("planner_velocity_enabled") is True
+        if planner and (acquisition.get("planner_velocity_readback") is not True or
+                acquisition.get("sample_selection")!=ROTOR_PLANNER_SELECTION or
+                acquisition.get("reference_build") not in PLANNER_VELOCITY_BUILDS or
+                not active.get("planner_velocity") or active.get("max_profile_schema",0)<4 or
+                not active.get("precision_mask",0)&128):
+            raise ValueError("The saved servo identity and support do not qualify the planner-velocity capture.")
+        flags=129 if planner else 1
+        if (acquisition.get("capture_flags")!=flags or acquisition.get("lease_opcode")!=6
+                or attempts[0].get("capture_flags")!=flags or attempts[0].get("rotor_percent")!=0):
             raise ValueError("The rotor recording did not isolate the motor-position controller.")
         captured[7]=1
+        if planner:
+            captured=profiles.with_planner_velocity(captured)
     if (active["generation"] != acquisition["incumbent_generation"] or zlib.crc32(old) != acquisition["incumbent_crc32"]
             or zlib.crc32(captured) != attempts[0]["capture_crc32"]
             or zlib.crc32(captured) != acquisition["capture_crc32"]):

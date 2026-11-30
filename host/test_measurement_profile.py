@@ -4,7 +4,7 @@ import threading
 import unittest
 import zlib
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 import calibration_motion as motion
 import measurement_profile as measurement
@@ -278,6 +278,35 @@ class MeasurementConditions(unittest.TestCase):
         self.assertEqual(run.metrics["controller_rotor_map"]["source"],"Current saved profile")
         self.assertEqual(self.live,self.base)
         self.commit.assert_not_called()
+
+    def test_planner_velocity_only_trial_binds_device_and_samples_real_abba_settings(self):
+        run=self.run
+        run.id="test-run"
+        run.rotor_first=True
+        run.active.update(planner_velocity=True,max_profile_schema=4,precision_mask=255)
+        identity=dict(id=run.node,uid=run.uid,run_id=run.id,build_id="verified-041",board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        run.metrics["rotor_firmware_identity"]=identity
+        run.progress=Mock()
+        phases=[]
+        def capture(*_):
+            with self.lease():
+                phases.append(self.live)
+        run.recorded_returns=capture
+        with patch.object(measurement,"PLANNER_VELOCITY_BUILDS",{"verified-041"}):
+            candidate=measurement.profiles.with_planner_velocity(self.base)
+            for key,value in (("build_id","other"),("uid","foreign"),("run_id","old")):
+                with patch.dict(identity,{key:value}), self.assertRaisesRegex(ValueError,"verified build"):
+                    measurement.compare_controllers(run,candidate)
+            with patch.dict(run.active,precision_mask=127), self.assertRaisesRegex(ValueError,"feature readback"):
+                measurement.compare_controllers(run,candidate)
+            self.assertFalse(phases)
+            measurement.compare_controllers(run,candidate)
+            self.assertEqual(phases,[self.base,candidate,candidate,self.base])
+            self.assertEqual([p[7] for p in phases],[13,141,141,13])
+            self.assertEqual(self.live,self.base)
+            self.assertEqual(measurement.upstream(candidate)[7],1)
+            self.assertEqual(measurement.upstream(candidate,controller=True)[7],129)
+            self.assertEqual(measurement.upstream(candidate,controller=True,identified_drive=True)[7],137)
 
     def test_only_the_newly_identified_transform_can_act_on_the_candidate(self):
         self.run.metrics['drive_compensation']=dict(state='candidate')

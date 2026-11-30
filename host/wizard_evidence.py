@@ -167,6 +167,11 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
     common_map=metrics.get("controller_rotor_map",{})
     if measured(common_map.get("percent")):
         add("controller","Rotor map on both settings",f"{common_map['percent']}% · {common_map['source']}")
+    planner=metrics.get("controller_planner_velocity",{})
+    if planner:
+        add("controller","Planner velocity in the speed target"," · ".join(
+            f"{label} {'on' if planner[field] else 'off'}" for field,label in
+            (("active","A"),("candidate","B"),("stored","Saved")) if field in planner))
     for field,label in (("baseline_gains","Active P / speed P / I"),("candidate_gains","Candidate P / speed P / I"),
                         ("stored_gains","Stored P / speed P / I")):
         if tuning.get(field): add("controller","Initial Dual P / speed P / I" if first_dual and field=="baseline_gains" else label," / ".join(str(tuning[field].get(k,"—")) for k in ("position_gain","velocity_kp","velocity_ki")))
@@ -214,6 +219,9 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             add("rotor","Measurement controller",acquisition["gain_source"])
         if acquisition.get("acquisition_gains"):
             add("rotor","Temporary position P / speed P / I"," / ".join(str(v) for v in acquisition["acquisition_gains"]))
+        if acquisition.get("planner_velocity_enabled"):
+            label="Measurement controller readback" if acquisition.get("planner_velocity_readback") else "Requested measurement controller"
+            add("rotor",label,"Planner velocity plus motor-position correction")
         if "outer_bias_suspended" in acquisition:
             add("rotor","Slow output correction","Paused during capture" if acquisition["outer_bias_suspended"] else "Normal position control")
         if "capture_map_percent" in acquisition: add("rotor","Rotor map during capture",f"{acquisition['capture_map_percent']}%")

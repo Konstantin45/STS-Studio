@@ -89,12 +89,41 @@ class RotorAcquisitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"coverage"):
             watch.observe(dict(rows[-1],tick=rows[-1]["tick"]+200000))
 
+    def test_motor_only_capture_previews_new_velocity_reference_for_qualified_build_and_restores_schema2(self):
+        self.setup_run()
+        run=self.run
+        run.id="qualified-rotor"
+        run.rotor_first=True
+        run.args={"test_stage":"rotor"}
+        run.active.update(max_profile_schema=4,precision_mask=255,planner_velocity=True)
+        run.metrics["rotor_firmware_identity"]=dict(id=3,uid=run.uid,run_id=run.id,build_id="verified-041",
+                                                     board=1,motor=1,output=2,timed=2,clock=6_000_000)
+        run.drive_model=dict(status="fitted",qualified_for_control=True,qualified_pwm=[45,60])
+        run.sample_periods=Mock(return_value=(.0005,.001))
+        run.tune_candidate=Mock(return_value=dict(state="retained",baseline_worst_discrete_pole=.99))
+        def move(unit,guard,goal,speed,leg,ref):
+            self.assertEqual((self.live[0],self.live[6],self.live[7]),(4,0,129))
+            ref.update(origin=unit.center,planner_observations=[])
+            return [dict(label=leg)]
+        with patch.object(capture.measurement_profile,"PLANNER_VELOCITY_BUILDS",{"verified-041"}), \
+                patch.object(capture,"ROTOR_PLANNER_BUILDS",{"verified-041"}), \
+                patch.object(capture,"_referenced_move",side_effect=move):
+            capture.acquire(run,self.payload)
+        self.assertEqual(self.arm_count,32)
+        self.assertEqual(self.live,self.payload)
+        self.assertEqual(run.metrics["rotor_acquisition"]["attempts"][0]["capture_flags"],129)
+        self.assertTrue(run.metrics["rotor_acquisition"]["planner_velocity_enabled"])
+
     def test_guarded_slow_planner_release_uses_register_67(self):
         import json
-        from calibration.analysis import ROTOR_PLANNER_BUILDS
+        from calibration.analysis import PLANNER_VELOCITY_BUILDS, ROTOR_PLANNER_BUILDS
         ledger=Path(__file__).resolve().parents[1]/"firmware"/"released-identities.json"
         release,=[r for r in json.loads(ledger.read_text(encoding="utf8")) if r["version"]=="0.3.5"]
         self.assertIn(release["build_id"],ROTOR_PLANNER_BUILDS)
+        self.assertNotIn(release["build_id"],PLANNER_VELOCITY_BUILDS)
+        recent,=[r for r in json.loads(ledger.read_text(encoding="utf8")) if r["version"]=="0.4.1"]
+        self.assertIn(recent["build_id"],PLANNER_VELOCITY_BUILDS)
+        self.assertTrue(PLANNER_VELOCITY_BUILDS<=ROTOR_PLANNER_BUILDS)
 
     def test_real_endpoint_bracket_supplies_a_timed_observation_inside_31ms_poll_gap(self):
         # Tick values from rotor-1-1 on 3a259052; the separate native endpoint
@@ -253,8 +282,11 @@ class RotorAcquisitionTests(unittest.TestCase):
     def stage(self, port, node, uid, generation, payload):
         self.assertEqual((uid, node, generation), (self.uid, 3, 12))
         expected = bytearray(self.payload)
+        if payload[7]&128:
+            self.assertTrue(self.run.active.get("planner_velocity"))
+            expected=bytearray(capture.profiles.with_planner_velocity(expected))
         expected[6] = 0
-        expected[7] = 1
+        expected[7] = 129 if payload[7]&128 else 1
         if payload[2:5] != self.payload[2:5]:
             expected[2:5] = bytes(self.trial_gains)
         self.assertEqual(payload, expected)

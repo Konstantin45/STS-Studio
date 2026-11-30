@@ -73,7 +73,7 @@ class RotorCoverageTests(unittest.TestCase):
         self.assertTrue(all(f["passed"] for f in report["folds"][1:]))
 
     def test_replay_requires_ordered_completed_counted_series_and_matching_profile(self):
-        old = bytes((2,1,6,24,5,12,100,1))+bytes(264)
+        old = bytes((2,1,6,24,5,12,100,1))+bytes(256)+bytes((4,2,0,0,0,0,0,0))
         captured = bytearray(old)
         captured[6]=0
         captured[2:5]=bytes((9,4,7))
@@ -150,6 +150,17 @@ class RotorCoverageTests(unittest.TestCase):
                     ref.update(state="captured",planner_observations=[[100,1001,400]],
                                observations=[],command_windows=[],windows=[])
                 self.assertEqual(replay(result,experiment,active,legs)["sample_selection"],ROTOR_PLANNER_SELECTION)
+                import profile_transactions as profiles
+                crc=zlib.crc32(profiles.with_planner_velocity(captured))
+                with patch.dict(identity,build_id="verified-041"),patch.dict(aq,capture_flags=129,
+                        capture_crc32=crc,planner_velocity_enabled=True,planner_velocity_readback=True,reference_build="verified-041"), \
+                        patch.dict(capture,capture_flags=129,capture_crc32=crc), \
+                        patch.dict(active,max_profile_schema=4,precision_mask=255,planner_velocity=True), \
+                        patch("rotor_coverage_replay.ROTOR_PLANNER_BUILDS",{"verified-041"}), \
+                        patch("rotor_coverage_replay.PLANNER_VELOCITY_BUILDS",{"verified-041"}):
+                    self.assertEqual(replay(result,experiment,active,legs)["sample_selection"],ROTOR_PLANNER_SELECTION)
+                    with patch.dict(active,precision_mask=127),self.assertRaisesRegex(ValueError,"support"):
+                        replay(result,experiment,active,legs)
                 identity["build_id"]="older"
                 with self.assertRaisesRegex(ValueError,"firmware identity"):
                     replay(result,experiment,active,legs)
