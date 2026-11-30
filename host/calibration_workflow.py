@@ -12,13 +12,14 @@ import uuid
 import zlib
 from collections import deque
 
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
 import device
 import drive_range
 import calibration_history
 import profile_transactions as profiles
 from calibration_motion import CSV_FIELDS, Cancelled, InsufficientPulseRoom, Motion, PositionLeaseExpired, PulseExpired
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from calibration import MotorFitRejected, motor_model, repeatability
 from calibration.controller import GAIN_NAMES, controller_gains
 from calibration.drive import pulse_evidence, timing_evidence
