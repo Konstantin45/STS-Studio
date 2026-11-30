@@ -448,7 +448,12 @@ def threshold_start(run,level,sign,repeat,label,initial=None):
         previous=next((p for p in reversed(probes) if (p["level"],p["physical_sign"],p["repeat"])==(level,sign,3)),None)
         if previous is None:
             raise RangeRejected("The first offset rotor phase is missing for this direction.")
-    rows,noise,achieved=prepare_launch(run,bounds,"pwm-prepare-"+label,previous=previous,initial=initial,phase_level=level)
+    # Leave a code on each side for adjacent AS5600 values between the passive
+    # window and ARM. The final pre-PWM check still enforces the original bounds.
+    inset=1 if bounds[1]-bounds[0]>=2 else 0
+    preparation=bounds[0]+inset,bounds[1]-inset
+    rows,noise,achieved=prepare_launch(run,preparation,"pwm-prepare-"+label,
+                                     previous=previous,initial=initial,phase_level=level)
     return rows,noise,achieved,bounds,previous
 
 
@@ -506,7 +511,7 @@ def measure_probe(run,level,sign,repeat,label,initial):
         if direct_native_frame(run):
             origins.extend((raw-run.output_zero)%4096 for raw in (guard.raw_origin,check["output_raw"]))
         if not bounds[0]<=min(origins)<=max(origins)<=bounds[1]:
-            raise RangeRejected(f"Released output readings {origins} exceed the threshold launch interval {bounds} before PWM.")
+            raise LaunchPositionMiss(f"Released output readings {origins} exceed the threshold launch interval {bounds} before PWM.")
         if previous and phase_separation(check["motor_raw"],previous["start_motor_raw"])<ROTOR_PHASE_SECTOR+noise+previous["noise_counts"]:
             raise PhaseUnavailable("The final rotor acquisition did not confirm the independent phase before PWM.")
     guard,check,samples,_=released_pulse(run,level,sign,PULSE_MS,label,before=before)
@@ -601,7 +606,7 @@ def measure(run,save):
                             confirm_range_release(run)
                             reason=str(exc)
                             break
-                        except (SparseProbe, PulseExpired) as exc:
+                        except (SparseProbe, PulseExpired, LaunchPositionMiss) as exc:
                             discarded=str(exc)
                             report.setdefault("discarded_probes",[]).append(
                                 dict(level=level,sign=sign,repeat=repeat,attempt=attempt,reason=str(exc)))

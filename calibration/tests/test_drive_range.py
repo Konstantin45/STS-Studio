@@ -152,6 +152,30 @@ class DriveRangeTests(unittest.TestCase):
                 drive_range.measure(run,Mock())
         self.assertNotIn("measurement_retries",run.metrics)
 
+    def test_threshold_start_leaves_quantization_room_without_expanding_pulse_bounds(self):
+        run=SimpleNamespace(lo=3122,hi=3186,metrics=dict(drive_range=dict(probes=[])))
+        initial=([dict(native=3154)],dict(native=3154),1)
+        with patch.object(drive_range,"prepare_launch",return_value=(initial[0],1,3159)) as prepare:
+            _,_,_,bounds,_=drive_range.threshold_start(run,45,1,1,"probe",initial)
+        self.assertEqual(bounds,(3148,3160))
+        self.assertEqual(prepare.call_args.args[1],(3149,3159))
+
+    def test_pre_pwm_position_change_gets_one_new_preparation_then_stops(self):
+        run=SimpleNamespace(cap=60,metrics={},progress=Mock())
+        def probe(run,level,sign,repeat,attempt):
+            if (level,sign,repeat,attempt)==(45,1,1,1):
+                raise drive_range.LaunchPositionMiss("Adjacent code appeared after ARM; no PWM applied.")
+            return dict(level=level,physical_sign=sign,repeat=repeat,moved=level>=45,working=level>=45)
+        with patch.object(drive_range,"probe",side_effect=probe):
+            self.assertEqual(min(drive_range.measure(run,Mock())),45)
+        self.assertEqual(len(run.metrics["measurement_retries"]["range"]),1)
+        run.metrics={}
+        with patch.object(drive_range,"probe",side_effect=drive_range.LaunchPositionMiss("Still outside.")) as attempts:
+            with self.assertRaises(drive_range.LaunchPositionMiss):
+                drive_range.measure(run,Mock())
+        self.assertEqual(attempts.call_count,2)
+        self.assertNotIn("measurement_retries",run.metrics)
+
     def test_rest_recheck_is_visible_in_its_current_stage_and_keeps_the_pwm_epoch(self):
         def rest(start,positions,seq=1):
             return [dict(tick=start+dt,motor_tick=start+dt-100,output_tick=start+dt-200,
