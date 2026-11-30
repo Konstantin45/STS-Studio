@@ -104,7 +104,11 @@ class Servo:
         assert addr==0xa1 and length==70
         raw=round(self.position+84)%4096
         rotor=round(self.position*4*345)
-        return b"DS\2\0"+struct.pack("<14IIIh",6000000,now,now,0,now,3000,now,0,now,6000,
+        # The timer and encoder updates above precede the UART snapshot, which
+        # samples its own clock even when the read coincides with pulse expiry.
+        self.seconds+=1/6_000_000
+        snapshot=round(self.seconds*6e6)&0xffffffff
+        return b"DS\2\0"+struct.pack("<14IIIh",6000000,snapshot,now,0,now,3000,now,0,now,6000,
                                       rotor,raw*65536+rotor%16384,0,0,self.pwm_tick,self.pwm_seq,self.pwm)
 
 
