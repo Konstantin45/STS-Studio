@@ -241,9 +241,12 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(self.run.metrics["encoder_health"]["positioning"]["state"],"failed")
 
     def test_edge_post_stop_acquisition_error_aborts_without_measuring(self):
+        from acquisition_recovery import AcquisitionInterrupted, one_error
         self.edge_board(4088,post_error=True)
-        with self.assertRaisesRegex(ValueError,"error counter"):
+        with self.assertRaises(AcquisitionInterrupted) as stopped:
             health.measure_guided(self.run)
+        self.assertEqual(stopped.exception.kind,"counter_changed")
+        self.assertTrue(one_error(stopped.exception.before,stopped.exception.after))
         self.qualify.assert_not_called()
         self.assertEqual((self.board.log[-1],self.board.torque,self.run.cap),(5,0,120))
 
