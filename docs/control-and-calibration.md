@@ -2,6 +2,8 @@
 
 This is the design for STS Studio. A firmware capability read and a profile readback establish which features a connected servo actually supports and uses. Recorded STS3215 bench measurements establish the starting point.
 
+The [ServoProject control audit](servo-project-control-audit.md) traces each calibration stage to the original control equations, the GD32 feature flags and the evidence recorded on servo 1.
+
 ## One owner of motor effort
 
 The servo accepts addressed STS goals. A selected local trajectory generator supplies position and speed references. One position controller and one velocity controller calculate motor effort. Every compensation enters the same effort budget before motor protection and PWM. The host schedules experiments, fits coefficients, displays measurements and supplies robot-level inputs. Encoder acquisition, control, travel enforcement and expiry of calibration commands use the servo clock.
