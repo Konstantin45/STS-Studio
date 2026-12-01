@@ -68,6 +68,18 @@ class SourceParameterTests(unittest.TestCase):
         completed = attach([dict(id='rotor', state='completed')], metrics)[0]
         self.assertEqual(len(completed['parameter_table']['sections'][0]['rows']), 512)
 
+    def test_model_stage_shows_source_artifact_before_other_maps_exist(self):
+        generator, _ = fixture()
+        generator['model_parameters'] = [2.5, 17.25, 3, 0.125]
+        evidence = record('drive', generator=generator)
+        report = table('drive', evidence)
+        rows = {row[0]: row for row in report['rows']}
+        self.assertEqual(rows['a'][1:4], ['2.5', 'Not recorded', 'Not stored directly'])
+        self.assertEqual(rows['emf'][1], '0.125')
+        self.assertNotIn('calculated', evidence)
+        self.assertEqual(len(next(s for s in report['sections'] if s['title'].startswith('pwmComp'))['rows']), 256)
+        self.assertNotIn('maxVelocity', rows)  # Not inferred from an unrelated configuration.
+
 
 if __name__ == '__main__':
     unittest.main()

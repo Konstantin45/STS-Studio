@@ -43,6 +43,19 @@ every index. Their full tables are constructed only when expanded, including
 the 1025th output endpoint. Nine significant digits preserve stored float32
 values. Opening a table sends no commands to the servo.
 
+The first column is **Proposed / calculated**: source response settings are
+explicit configuration inputs, while fitted model parameters are calculated.
+`record(..., generator=artifact)` also accepts the original model-generator
+artifact before the other stages have produced the full device profile. It
+shows fitted a/b/friction/emf, reducedFriction and the supplied control period,
+without inventing applied or stored values for them.
+
+`diagnostics.servoproject_oracle.plot_export.export_plots()` exports the original
+plotting methods directly. Their full points, reference lines and gaps are
+preserved. The model time axis is the source analysis grid (`index * dt`), not
+a claim that each point is an individual acquisition timestamp. The replacement
+master must save these plot artifacts while the original result object exists.
+
 This display integration is offline while the replacement controller and new
 master remain under review. It does not imply that the running legacy master
 or the connected device has been migrated.

@@ -4,17 +4,19 @@ The schema-5 body is not a legacy STS gain/map format. Names below follow the
 pinned source constructors. A Flash readback is not proof of RAM application.
 """
 import hashlib
+import json
+import math
 
 import servoproject_profile as codec
 
 
-COLUMNS = ['Parameter', 'Calculated', 'Applied in RAM', 'Saved readback', 'Units', 'Meaning']
+COLUMNS = ['Parameter', 'Proposed / calculated', 'Applied in RAM', 'Saved readback', 'Units', 'Meaning']
 KINDS = ('calculated', 'applied', 'stored')
 STAGES = {'drive', 'controller', 'observer', 'trajectory_feedforward', 'rotor',
           'output_map', 'backlash', 'verify'}
 
 
-def record(stage, *, calculated=None, applied=None, stored=None):
+def record(stage, *, calculated=None, applied=None, stored=None, generator=None):
     """Called by the stage that obtained these bodies, never from live defaults."""
     if stage not in STAGES:
         raise ValueError('This stage does not produce ServoProject profile parameters.')
@@ -24,6 +26,13 @@ def record(stage, *, calculated=None, applied=None, stored=None):
             body = bytes(body)
             codec.decode(body)
             result[key] = dict(body_hex=body.hex(), sha256=hashlib.sha256(body).hexdigest())
+    if generator is not None:
+        if stage not in ('drive', 'observer', 'trajectory_feedforward') or generator.get('upstream_revision') != codec.REVISION:
+            raise ValueError('A matching source model generator artifact is required.')
+        # Keep the source artifact: a first model stage does not yet have all
+        # maps needed to assemble a complete device profile.
+        payload = json.dumps(generator, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        result['generator'] = dict(artifact=json.loads(payload), sha256=hashlib.sha256(payload.encode()).hexdigest())
     return result
 
 
@@ -49,6 +58,18 @@ def _profile(entry):
         return None
 
 
+def _generator(entry):
+    if not isinstance(entry, dict): return None
+    try:
+        artifact = entry['artifact']
+        payload = json.dumps(artifact, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        if (artifact.get('upstream_revision') != codec.REVISION
+                or hashlib.sha256(payload.encode()).hexdigest() != entry['sha256']): return None
+        return artifact
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def table(stage, evidence):
     """Only this stage's tagged receipts supply values; never fall back to v4."""
     report = dict(columns=COLUMNS, rows=[], sections=[],
@@ -58,6 +79,23 @@ def table(stage, evidence):
         report['note'] = 'ServoProject parameters are unavailable: the recorded format or stage does not match.'
         return report
     profiles = [_profile(evidence.get(key)) for key in KINDS]
+    generator = _generator(evidence.get('generator'))
+    if generator and profiles[0] is None:
+        plant = {}
+        for original, name, shape in [('A', 'a', (3, 3)), ('B', 'b', (3, 1)),
+                                      ('A_inverse', 'a_inverse', (3, 3)), ('observer_gain_polynomial', 'poly_k', (3, 7))]:
+            matrix = generator.get(original)
+            if (isinstance(matrix, list) and len(matrix) == shape[0]
+                    and all(isinstance(row, list) and len(row) == shape[1] for row in matrix)):
+                numbers = [n for row in matrix for n in row]
+                if all(type(n) in (int, float) and math.isfinite(n) for n in numbers): plant[name] = numbers
+        profiles[0] = dict(plant=plant)
+        pwm = generator.get('linearization')
+        if isinstance(pwm, list) and len(pwm) == 256 and all(type(n) in (int, float) and math.isfinite(n) for n in pwm):
+            profiles[0]['pwm'] = pwm
+        current = generator.get('current_model')
+        if isinstance(current, list) and len(current) == 2 and all(type(n) in (int, float) and math.isfinite(n) for n in current):
+            profiles[0].update(stall_current=current[0], back_emf=current[1])
     if not any(p is not None for p in profiles):
         report['note'] = 'No valid ServoProject parameter body was recorded for this stage.'
         return report
@@ -79,12 +117,14 @@ def table(stage, evidence):
 
     def scalar(label, path, unit, meaning, mask=None):
         items = values(path)
+        if all(v is None for v in items): return
         if mask is not None:
             items = [bool(v & mask) if v is not None else None for v in items]
         report['rows'].append([label, *map(fmt, items), unit, meaning])
 
     def array(label, path, unit, meaning, columns=None):
         arrays = values(path)
+        if all(a is None for a in arrays): return
         count = len(next(a for a in arrays if a is not None))
         summaries = ['Not recorded' if a is None else f'{len(a)} values; {fmt(min(a))} to {fmt(max(a))}' for a in arrays]
         report['rows'].append([label, *summaries, unit, meaning])
@@ -96,6 +136,20 @@ def table(stage, evidence):
                                       columns=['Index', *COLUMNS[1:4]], rows=rows))
 
     all_values = stage == 'verify'
+    if generator and stage == 'drive':
+        def measured(label, number, unit, meaning):
+            if type(number) in (int, float) and math.isfinite(number):
+                report['rows'].append([label, fmt(number), 'Not recorded', 'Not stored directly', unit, meaning])
+        parameters = generator.get('model_parameters') or []
+        if isinstance(parameters, list) and len(parameters) >= 4:
+            for number, (label, unit, meaning) in zip(parameters, [
+                ('a', '1/s', 'Fitted speed damping.'),
+                ('b', 'source position units/s² per linearized effort', 'Fitted acceleration gain.'),
+                ('friction', 'linearized effort units', 'Fitted Coulomb friction before the source reduction.'),
+                ('emf', '1/(s · linearized effort)', 'Fitted speed damping per input magnitude.')]):
+                measured(label, number, unit, meaning)
+        measured('reducedFriction', generator.get('reduced_friction'), 'model effort units', 'Source reduced friction used when building the control model.')
+        measured('controlPeriod', generator.get('control_period_s'), 's', 'Period supplied to the original discrete model generator.')
     if stage in ('drive', 'observer', 'trajectory_feedforward') or all_values:
         array('A', ('plant', 'a'), 'source state coordinates', 'Discrete state transition matrix, stored row by row.', 3)
         array('B', ('plant', 'b'), 'source state / model effort', 'Discrete response to the model effort command.', 1)
