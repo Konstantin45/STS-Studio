@@ -64,6 +64,7 @@ sqrt also remains reachable from native acceleration-limited trajectory updates.
 | `-fno-inline-functions` |33,888|0|
 | `-fno-inline-small-functions` |33,920|+32|
 | `-Os` replacing `-Oz` |33,888|0|
+| `EIGEN_UNROLLING_LIMIT=0`, not selected |33,680|−208|
 | Remove only empty-settings recovery initialization, diagnostic only |33,704|−184|
 | Remove all wire routes, diagnostic only |26,476|−7,412|
 
@@ -76,6 +77,14 @@ generic retained APIs may specialize differently in a future integration. It
 does show that deleting the current protocol route does not itself make this
 implementation fit. The 184-byte recovery branch does not explain the jump from
 earlier incomplete component links to the complete application.
+
+The Eigen variant changes three `AInvK0` values by one ULP in the existing
+22-history/44,640-value ARM corpus compared with float6. The worst absolute
+difference is 4.76837158203125e-7 for inertia 1.05/control 255. No nonfinite state or
+other recorded field difference occurred. The affected gain fixtures contain
+one frame, so this is not a long-term dynamic equivalence result. The 208-byte
+saving still leaves 9,104 bytes of overflow and has not been selected as a
+production setting. See `proofs/full-image-eigen0-numeric.json`.
 
 Static SRAM ends at 0x20000AF8: 2,808 bytes including 248 bytes of RAM Flash code.
 The old 256-byte heap and 1,024-byte stack reservations leave 8 bytes in the linker
