@@ -5,6 +5,7 @@ original start function, including Helper setup, range preparation, callback
 registration, completion, inversion check and result publication.
 """
 import ast
+import copy
 from dataclasses import replace
 import math
 from pathlib import Path
@@ -303,6 +304,27 @@ class CaptureTests(unittest.TestCase):
             recipe.send()
         with self.assertRaises(ValueError):
             recipe.result()
+
+    def test_cancelled_in_flight_receipt_does_not_mutate_recording(self):
+        for kind in ('cogging', 'output'):
+            with self.subTest(kind=kind):
+                recipe=CaptureRecipe(kind);servo=Servo();recipe.configure(servo)
+                servo.initialized=True;recipe.bind(servo)
+                recipe.send();servo.advance(recipe.period)
+                before=copy.deepcopy(recipe.state())
+                recipe.cancel()
+                with self.assertRaises(ValueError):
+                    recipe.read(receipt(servo,recipe.period))
+                self.assertEqual(recipe.state(),before)
+                self.assertEqual(recipe.receipts,[])
+
+    def test_control_parameters_cannot_wrap_source_wire_bytes_or_clip_inertia(self):
+        for parameters in ((-1,56,448,1), (256,56,448,1),
+                           (14,-4,448,1), (14,1024,448,1),
+                           (14,56,-32,1), (14,56,8192,1),
+                           (14,56,448,.5), (14,56,448,3)):
+            with self.subTest(parameters=parameters), self.assertRaises(ValueError):
+                CaptureRecipe('cogging',control_parameters=parameters)
 
     def test_modified_source_is_not_silently_executed(self):
         with tempfile.TemporaryDirectory() as directory:

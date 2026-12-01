@@ -98,6 +98,10 @@ The source recipe then sets its four control parameters, default
 parameters correspond to the original GUI's four values; they are forwarded
 without numerical adaptation. This configures the source controller. It does
 not mean legacy STS gain bytes or legacy feature flags.
+Negative speeds, encoded speeds outside one byte, and inertia outside the
+source's `1..1+255/128` interval are rejected before setup. Source byte rounding
+is retained; modulo wrapping and the source's silent inertia clipping are not
+accepted as the requested parameters.
 
 **Cogging:** nominal callback interval 6 ms, initial fast positioning to
 offset −0.25 rad, slow travel to offset +0.25, slow return to offset −0.25,
@@ -152,6 +156,8 @@ commit-timing and feedforward-delay qualification limits still apply.
 
 1. Create the source `DCServoCommunicator` on a capability/UID/profile-verified
    `STSReferenceBus`. One external supervisor owns the port and device lease.
+   Recipe `clock_hz` must match that descriptor; `SourceSession` rejects a
+   mismatch before source setup, rather than recording rescaled device times.
 2. Call `recipe.configure(servo)` before the source initialization handshake.
    Perform the source handshake under that supervisor, then `recipe.bind(servo)`.
 3. At the selected callback period (the explicit measured period for motor

@@ -31,6 +31,9 @@ def source_communication():
 class SourceSession:
     def __init__(self, port, node, capabilities, *, lease_ticks, recipe=None, first_sequence=None):
         self.clock = DeviceClock(capabilities.clock_hz)
+        recipe_clock = getattr(recipe, 'clock', None)
+        if recipe_clock is not None and recipe_clock.hz != capabilities.clock_hz:
+            raise ValueError('The recipe clock rate must match the selected device capabilities.')
         self._source_time = 0.0
         self.observations = []
         self.bus = STSReferenceBus(port, node, capabilities, lease_ticks=lease_ticks,

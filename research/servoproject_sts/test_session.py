@@ -88,6 +88,35 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(results[0].observations[-1]['device_cycle_time_s'], results[1].observations[-1]['device_cycle_time_s'])
         self.assertEqual(results[0].observations[0]['device_cycle_time_s'], 0)
 
+    def test_recipe_clock_must_match_selected_device_before_source_setup(self):
+        from .capture import CaptureRecipe
+        from .identification_capture import IdentificationRecipe
+        for make_recipe in (lambda hz: CaptureRecipe('output',clock_hz=hz),
+                            lambda hz: IdentificationRecipe(minimum_pwm=5,maximum_pwm=60,
+                                seed=7,acquisition_period_s=.006,clock_hz=hz)):
+            firmware=Firmware(hz=12_000_000)
+            wrong=make_recipe(6_000_000)
+            with patch.object(a.device,'read_registers',side_effect=firmware.read), patch.object(a.device,'send_write_ack',side_effect=firmware.send):
+                with self.assertRaisesRegex(ValueError,'clock'):
+                    self.make(firmware,wrong)
+                self.assertFalse(wrong.configured)
+                self.assertEqual(firmware.requests,[])
+                recipe=make_recipe(firmware.hz)
+                session=self.make(firmware,recipe)
+                self.initialize(session)
+                session.cycle();session.cycle()
+            self.assertAlmostEqual(recipe.receipts[-1]['device_time_s'],.006)
+
+    def test_source_control_byte_limits_remain_encodable_without_clipping(self):
+        from .capture import CaptureRecipe
+        firmware=Firmware()
+        recipe=CaptureRecipe('cogging',control_parameters=(255,1020,8160,1+255/128))
+        with patch.object(a.device,'read_registers',side_effect=firmware.read), patch.object(a.device,'send_write_ack',side_effect=firmware.send):
+            session=self.make(firmware,recipe)
+            session.initialize_cycle()
+        chars=firmware.requests[0][25:]
+        self.assertEqual(tuple(chars[index] for index in (3,4,5,10)),(255,255,255,255))
+
     def test_lost_receipt_ends_recipe_and_preserves_prior_rows_without_replay(self):
         firmware, recipe = Firmware(), Recipe()
         with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_ack', side_effect=firmware.send):

@@ -110,6 +110,12 @@ class CaptureRecipe:
         self.parameters=tuple(original_parameters if control_parameters is None else control_parameters)
         if len(self.parameters)!=4 or any(not math.isfinite(value) for value in self.parameters):
             raise ValueError('Supply the four finite source control parameters unchanged.')
+        control,velocity,filter_speed,inertia=self.parameters
+        # Match original byte quantization without allowing modulo wrap or inertia clipping.
+        if (any(value<0 for value in self.parameters[:3]) or
+                any(not 0<=value<=255 for value in (int(control),round(velocity/4),round(filter_speed/32))) or
+                not 1<=inertia<=1+255/128):
+            raise ValueError('Control parameters exceed the original source wire domains.')
         self.namespace['contorlParameters']=SimpleNamespace(getValues=lambda:self.parameters)
         self.start=_definition(self.source,'startCalibrationRun')
         self.context=next(n for n in ast.walk(self.start) if isinstance(n,ast.With)
@@ -190,7 +196,7 @@ class CaptureRecipe:
             raise
 
     def read(self,receipt):
-        if not self.awaiting_read or self.failed:
+        if not self.awaiting_read or self.failed or self.cancelled:
             raise ValueError('Observe exactly one receipt for the queued source cycle.')
         try:
             if not receipt.measurement_ready or receipt.sequence==self.last_sequence:
