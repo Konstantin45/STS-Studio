@@ -1,0 +1,7 @@
+{
+  "current": "build/reference-budget/sts-single-core/NONFLASHABLE-cpp-core.elf",
+  "prior": "build/reference-budget/cpp-core-normal/NONFLASHABLE-cpp-core.elf",
+  "sha256": "e0a20cc6c4988fbd39a281d43be801f999ca11832c84d78db454b569bb95f318",
+  "byte_identical": true,
+  "meaning": "Original controller+bank callback core unchanged; single-store and router are separately linked components."
+}

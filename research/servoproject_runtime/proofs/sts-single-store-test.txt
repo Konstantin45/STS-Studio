@@ -1,0 +1,1 @@
+single-slot SPC1: 5015 interrupted halfword/erase cuts; archive identity, exclusion, duplicates, full read, recovery and marker-last passed

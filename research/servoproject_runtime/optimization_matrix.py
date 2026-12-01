@@ -1,4 +1,4 @@
-"""Six predetermined compiler variants, same literal dual source and roots."""
+"""Six predetermined compiler variants, same selected STS-only source/roots."""
 from pathlib import Path
 import argparse
 import json
@@ -16,8 +16,8 @@ def run(storage,upstream,out):
         print('BUILD',name,flush=True)
         with (directory/'build.log').open('w') as log:
             for args in (
-                ['cpp_application.py',str(storage),str(upstream),str(directory/'core'),'--native-protocol','--variant',name],
-                ['lean_link.py',str(directory/'core'),str(directory/'dual'),'--normal-optimization','--native-protocol','--variant',name],
+                ['cpp_application.py',str(storage),str(upstream),str(directory/'core'),'--variant',name],
+                ['lean_link.py',str(directory/'core'),str(directory/'dual'),'--normal-optimization','--variant',name],
                 ['size_report.py',str(directory/'dual')]):
                 subprocess.run([sys.executable,str(HERE/args[0]),*args[1:]],stdout=log,stderr=subprocess.STDOUT,check=True)
         proof=json.loads((directory/'dual/size-receipt.json').read_text())

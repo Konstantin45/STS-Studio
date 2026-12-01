@@ -1,5 +1,10 @@
 # Literal C++ integration checkpoint, 2026-12-01 — NONFLASHABLE
 
+**Historical measurements below.** The subsequent user-selected active path
+is STS-only with one full calibration slot; see `SINGLE_PROFILE.md` and
+`proofs/sts-single-size.json`. No native SP wire parser or mode switch is
+available in the active builder. Ordinary settings retain their reservation.
+
 The preferred candidate compiles the original ServoProject DCServo, Kalman,
 ComplementaryFilter and ReferenceInterpolator source files. The unchanged
 CurrentControlModel methods and DCServoCommunicationHandler methods are

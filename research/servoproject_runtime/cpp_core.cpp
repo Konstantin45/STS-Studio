@@ -92,7 +92,3 @@ void __throw_bad_alloc(){__builtin_trap();}
 void __throw_length_error(const char*){__builtin_trap();}
 void __throw_bad_array_new_length(){__builtin_trap();}
 }
-
-#ifdef SP_NATIVE_PROTOCOL
-#include "cpp_native.inc"
-#endif

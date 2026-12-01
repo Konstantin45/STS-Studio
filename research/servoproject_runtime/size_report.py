@@ -18,6 +18,8 @@ def report(directory):
     result={k:proof[k] for k in ['nonflashable','complete_application','obsolete_controller_linked','text','data','bss_without_stack','flash','missing']}
     result['strict_fp']=True
     result['normal_optimization']=proof.get('normal_optimization',False)
+    for key in ('wire_protocol','profile_slots','profile_format','application_budget'):
+        if key in proof:result[key]=proof[key]
     result['raw_profile_body_bytes']=4844
     result['raw_profile_slot_bytes']=5120
     result['native_settings_and_bootloader_bytes']=4096

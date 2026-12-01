@@ -1,5 +1,11 @@
 # ServoProject runtime replacement research — NONFLASHABLE
 
+**Current selection: STS-only on the MCU, one full calibration slot, ordinary
+settings reservation unchanged.** See `SINGLE_PROFILE.md` for the active
+builder, SPC1 format, archive-before-overwrite contract and current limits.
+Earlier dual-protocol/combined-record discussions below are research history;
+the native-wire wrapper is archived and no combined-settings store exists.
+
 This directory is a code-size/interface experiment, not a release, not a
 qualified controller, and not a claim of source or physical equivalence.
 It never generates BIN, ENC, or an installer manifest. The measurement linker
