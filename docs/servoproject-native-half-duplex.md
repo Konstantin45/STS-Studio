@@ -2,8 +2,8 @@
 
 This checkpoint implements an **offline host adapter and parser proof**. It
 does not enable a new protocol on installed firmware. The incomplete dual
-composition measured during integration is 24,729 code + 5,120 profile +
-4,096 native boot bytes = 33,945 bytes, exceeding 32,768 by 1,177 bytes before
+composition measured during integration is 24,737 code + 5,120 profile +
+4,096 native boot bytes = 33,953 bytes, exceeding 32,768 by 1,185 bytes before
 the remaining integration. Deployment is therefore not qualified. No hardware,
 profile, firmware, bridge or live Studio instance was changed by these tests.
 
