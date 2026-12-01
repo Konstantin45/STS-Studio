@@ -19,12 +19,11 @@ def body():
 class Endpoint:
     """Flash/ACK fault fixture; deliberately no native-settings writer."""
     def __init__(self):
-        self.original = s.encode(body(), uid=UID, generation=19, transaction=7,
-            prior_valid=True, prior_generation=18, prior_crc32=123, archive_receipt='11' * 16)
+        self.original = s.encode(body(), generation=19)
         self.raw = bytearray(self.original)
         self.native = bytes(range(49))
         self.events = []
-        self.updating = self.verified = False
+        self.updating = False
         self.received = 0
         self.binding = None
         self.fail_after = set()
@@ -41,16 +40,14 @@ class Endpoint:
 
     def status(self):
         valid = self.raw[:2] == struct.pack('<H', s.MARKER)
-        if self.binding is None:
-            h = s.decode(bytes(self.raw))
-            gen, tx, crc, receipt = h['generation'], h['transaction'], h['body_crc32'], h['archive_receipt']
-            stage = 0
-        else:
+        if valid:
+            gen, crc = struct.unpack_from('<II',self.raw,4)
+        elif self.updating:
             b = self.binding
-            gen, tx, crc, receipt = (b['generation'] if valid else 0), b['transaction'], b['body_crc32'], b['archive_receipt']
-            stage = b['generation'] if self.updating else 0
-        return a.Status(UID, valid, self.updating, self.verified, self.received,
-                        gen, stage, tx, crc, s.crc32(self.raw), receipt)
+            gen, crc = b['generation'], b['body_crc32']
+        else:
+            gen = crc = 0
+        return a.Status(UID, valid, self.updating, self.received, gen, crc)
 
     def read(self, offset, count):
         if count > 64:
@@ -72,32 +69,24 @@ class Endpoint:
         self.binding = dict(binding)
         self.raw[:] = b'\xff' * s.SLOT_BYTES
         b = binding
-        struct.pack_into('<HH4s12sIIIII16sI', self.raw, 0, 0xffff, 1, b'SPC1', bytes.fromhex(b['uid']),
-            b['generation'], b['transaction'], b['body_crc32'], b['prior_generation'],
-            b['prior_crc32'], bytes.fromhex(b['archive_receipt']), int(b['prior_valid']))
-        struct.pack_into('<I', self.raw, 60, s.crc32(self.raw[2:60]))
+        struct.pack_into('<HHII', self.raw, 0, 0xffff, 2, b['generation'], b['body_crc32'])
+        struct.pack_into('<I', self.raw, 12, s.crc32(self.raw[2:12]))
         self.updating = True
         self.received = 0
         self._after('begin')
 
-    def chunk(self, tx, offset, part):
+    def chunk(self, offset, part):
         self._before(('chunk', offset))
-        assert tx == self.binding['transaction'] and offset == self.received
+        assert offset == self.received
         assert len(part) <= 64 and not len(part) % 2
-        self.raw[64 + offset:64 + offset + len(part)] = part
+        self.raw[s.HEADER_BYTES + offset:s.HEADER_BYTES + offset + len(part)] = part
         self.received += len(part)
         self._after(('chunk', offset))
 
-    def verify(self, tx):
-        self._before('verify')
-        assert tx == self.binding['transaction'] and self.received == 4844
-        assert s.crc32(self.raw[64:4908]) == self.binding['body_crc32']
-        self.verified = True
-        self._after('verify')
-
-    def commit(self, tx):
+    def commit(self):
         self._before('commit')
-        assert self.verified and tx == self.binding['transaction']
+        assert self.received == s.BODY_BYTES
+        assert s.crc32(self.raw[s.HEADER_BYTES:s.HEADER_BYTES+s.BODY_BYTES]) == self.binding['body_crc32']
         struct.pack_into('<H', self.raw, 0, s.MARKER)
         self.updating = False
         if self.corrupt_commit:
@@ -106,18 +95,24 @@ class Endpoint:
 
 
 class SlotTests(unittest.TestCase):
-    def test_exact_layout_full_roundtrip_and_reject_corrupt_tail_header_body(self):
+    def test_exact_layout_full_roundtrip_and_reject_corrupt_header_body(self):
         endpoint = Endpoint()
         raw = endpoint.original
-        self.assertEqual((len(raw), raw[4:8], raw[64:4908], raw[4908:]),
-                         (5120, b'SPC1', body(), b'\xff' * 212))
-        decoded = s.decode(raw, expected_uid=UID)
+        self.assertEqual((len(raw), raw[2:4], raw[16:4860], raw[4860:]),
+                         (5120, b'\x02\0', body(), b'\xff' * 260))
+        self.assertEqual(struct.unpack_from('<HHIII',raw),
+                         (s.MARKER,2,19,s.crc32(body()),s.crc32(raw[2:12])))
+        decoded = s.decode(raw)
         self.assertEqual(decoded['raw_crc32'], s.crc32(raw))
-        for index in (0, 2, 28, 56, 60, 100, 5119):
+        for index in (0, 2, 4, 8, 12, 16, 100):
             with self.subTest(index=index):
                 bad = bytearray(raw); bad[index] ^= 1
-                with self.assertRaises(ValueError): s.decode(bytes(bad), expected_uid=UID)
-        with self.assertRaises(ValueError): s.decode(raw, expected_uid='00' * 12)
+                with self.assertRaises(ValueError): s.decode(bytes(bad))
+        tail=bytearray(raw);tail[-1]=0x42
+        self.assertEqual(s.decode(bytes(tail))['body'],body())
+        for generation in (0,True,-1,2**32,1.5):
+            with self.subTest(generation=generation),self.assertRaises(ValueError):
+                s.encode(body(),generation=generation)
 
 
 class ArchiveTests(unittest.TestCase):
@@ -160,7 +155,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_intent_failure_after_archive_never_erases(self):
         def writer(path, value):
-            if value['format'] == 'spc1-write-intent-v1': raise OSError('journal full')
+            if value['format'] == 'sp2-write-intent-v1': raise OSError('journal full')
             return a.durable_json(path, value)
         self.store.writer = writer
         with self.assertRaises(OSError): self.replace()
@@ -168,14 +163,14 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(len(list(Path(self.temp.name).glob('*.archive.json'))), 1)
 
     def test_all_applied_lost_acks_are_read_reconciled_without_replay(self):
-        self.endpoint.fail_after = {'begin', ('chunk', 64), 'verify', 'commit'}
+        self.endpoint.fail_after = {'begin', ('chunk', 64), 'commit'}
         result = self.replace()
         self.assertEqual(result['status']['generation'], 20)
         for operation in self.endpoint.fail_after:
             self.assertEqual(self.endpoint.events.count(operation), 1)
 
     def test_unapplied_lost_ack_stops_and_keeps_recovery_evidence(self):
-        for operation in ('begin', ('chunk', 64), 'verify', 'commit'):
+        for operation in ('begin', ('chunk', 64), 'commit'):
             with self.subTest(operation=operation):
                 self.endpoint = Endpoint()
                 self.endpoint.fail_before = {operation}
@@ -194,7 +189,7 @@ class ArchiveTests(unittest.TestCase):
         original_writer = self.store.writer
         def changed(path, value):
             result = original_writer(path, value)
-            if value['format'] == 'spc1-write-intent-v1': self.endpoint.raw[-1] = 0
+            if value['format'] == 'sp2-write-intent-v1': self.endpoint.raw[-1] = 0
             return result
         self.store.writer = changed
         with self.assertRaises(ValueError): self.replace()
@@ -205,11 +200,83 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'readback'): self.replace()
         self.assertEqual(self.endpoint.events.count('commit'), 1)
 
+    def test_raw_change_between_complete_reads_never_archives_or_erases(self):
+        read=self.endpoint.read
+        def changing(offset,count):
+            result=read(offset,count)
+            if offset+count==s.SLOT_BYTES:self.endpoint.raw[-1]^=1
+            return result
+        self.endpoint.read=changing
+        with self.assertRaisesRegex(ValueError,'changed during'):self.replace()
+        self.assertEqual(self.endpoint.events,[])
+        self.assertEqual(list(Path(self.temp.name).iterdir()),[])
+
+    def test_settings_change_after_durable_archive_prevents_first_erase(self):
+        writer=self.store.writer
+        def changed(path,value):
+            result=writer(path,value)
+            if value['format']=='sp2-write-intent-v1':self.endpoint.native=b'\x19'*49
+            return result
+        self.store.writer=changed
+        with self.assertRaisesRegex(ValueError,'changed after archiving'):self.replace()
+        self.assertEqual(self.endpoint.events,[])
+
+    def test_reset_loses_staging_and_never_resumes_or_commits(self):
+        chunk=self.endpoint.chunk
+        def reset(offset,part):
+            chunk(offset,part)
+            if offset==64:
+                self.endpoint.updating=False
+                self.endpoint.binding=None
+                self.endpoint.received=0
+                raise TimeoutError('Power cut after chunk.')
+        self.endpoint.chunk=reset
+        with self.assertRaises(a.UnresolvedWrite):self.replace()
+        self.assertEqual(self.endpoint.events,['begin',('chunk',0),('chunk',64)])
+        self.assertEqual(self.endpoint.status().generation,0)
+
+    def test_reset_after_marker_is_resolved_only_by_complete_committed_readback(self):
+        commit=self.endpoint.commit
+        def reset():
+            commit()
+            self.endpoint.binding=None
+            self.endpoint.received=0
+            raise TimeoutError('Power cut after commit marker.')
+        self.endpoint.commit=reset
+        result=self.replace()
+        self.assertEqual(result['status']['generation'],20)
+        self.assertEqual(self.endpoint.events.count('commit'),1)
+
+    def test_generation_wrap_is_rejected_before_archive_or_erase(self):
+        self.endpoint.raw[:]=s.encode(body(),generation=0xffffffff)
+        with self.assertRaises(ValueError):self.replace()
+        self.assertEqual(self.endpoint.events,[])
+        self.assertEqual(list(Path(self.temp.name).iterdir()),[])
+
+    def test_crc_valid_but_unusable_old_profile_is_archived_before_full_replacement(self):
+        # SP2 storage validity only proves CRC/commit. The host must preserve
+        # even unusable coefficients and unused tail bytes before replacing it.
+        struct.pack_into('<I',self.endpoint.raw,s.HEADER_BYTES+p.OFFSETS['plant'],0x7fc00000)
+        struct.pack_into('<I',self.endpoint.raw,8,s.crc32(self.endpoint.raw[16:4860]))
+        struct.pack_into('<I',self.endpoint.raw,12,s.crc32(self.endpoint.raw[2:12]))
+        self.endpoint.raw[-1]=0x42
+        previous=bytes(self.endpoint.raw)
+        result=self.replace()
+        saved=json.loads(Path(result['archive']['path']).read_text())
+        self.assertEqual(bytes.fromhex(saved['raw_hex']),previous)
+        self.assertEqual(bytes.fromhex(result['stored_profile_hex']),body())
+        events=self.endpoint.events.copy()
+        with self.assertRaises(ValueError):
+            a.restore_profile(self.endpoint,result['archive']['path'],expected_uid=UID,archives=self.store)
+        self.assertEqual(self.endpoint.events,events)
+
     def test_explicit_invalid_recovery_copies_source_body_but_never_native_settings(self):
         self.endpoint.fail_before = {('chunk', 64)}
         with self.assertRaises(a.UnresolvedWrite): self.replace()
         archive = next(Path(self.temp.name).glob('*.archive.json'))
         self.endpoint.updating = False  # reboot into released invalid-slot recovery
+        self.endpoint.binding = None
+        self.endpoint.received = 0
         self.endpoint.native = b'\x29' * 49
         self.endpoint.fail_before.clear()
         with self.assertRaisesRegex(ValueError, 'explicit nonzero'): self.replace()

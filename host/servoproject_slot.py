@@ -1,4 +1,4 @@
-"""Offline SPC1 single-slot codec; ordinary EEPROM is deliberately separate.
+"""Offline SP2 single-slot codec; ordinary EEPROM is deliberately separate.
 
 The source 4844-byte profile is copied exactly. This module validates storage
 shape, not whether its coefficients are safe or calibrated for a physical servo.
@@ -6,17 +6,12 @@ shape, not whether its coefficients are safe or calibrated for a physical servo.
 import struct
 import zlib
 
-try:
-    from . import servoproject_profile as profile
-except ImportError:
-    import servoproject_profile as profile
-
 SLOT_BYTES = 5120
-HEADER_BYTES = 64
+HEADER_BYTES = 16
 BODY_BYTES = 4844
 CHUNK_BYTES = 64
 MARKER = 0x5A3C
-MAGIC = b'SPC1'
+FORMAT = 2
 
 
 def crc32(raw):
@@ -37,54 +32,28 @@ def _bytes(value, length, name):
     return value
 
 
-def encode(body, *, uid, generation, transaction, prior_valid,
-           prior_generation, prior_crc32, archive_receipt):
+def encode(body, *, generation):
     """Return the exact committed image (including erased FF tail)."""
     body = _bytes(body, BODY_BYTES, 'source profile')
-    profile.decode(body)
-    uid = _bytes(uid, 12, 'UID')
-    receipt = _bytes(archive_receipt, 16, 'archive receipt')
-    if not any(receipt):
-        raise ValueError('An archive receipt cannot be zero.')
-    if type(prior_valid) is not bool:
-        raise ValueError('prior_valid must be boolean.')
     generation = _u32(generation, 'generation', nonzero=True)
-    transaction = _u32(transaction, 'transaction', nonzero=True)
-    prior_generation = _u32(prior_generation, 'prior generation')
-    _u32(prior_crc32, 'prior CRC')
-    if prior_valid:
-        if not prior_generation or generation != prior_generation + 1:
-            raise ValueError('Replacement must advance the verified generation by exactly one.')
-    elif prior_generation:
-        raise ValueError('An invalid slot has no inferred previous generation.')
     header = bytearray(HEADER_BYTES)
-    struct.pack_into('<HH4s12sIIIII16sI', header, 0, MARKER, 1, MAGIC, uid,
-                     generation, transaction, crc32(body), prior_generation,
-                     prior_crc32, receipt, int(prior_valid))
-    struct.pack_into('<I', header, 60, crc32(header[2:60]))
+    struct.pack_into('<HHII', header, 0, MARKER, FORMAT, generation, crc32(body))
+    struct.pack_into('<I', header, 12, crc32(header[2:12]))
     return bytes(header) + body + b'\xff' * (SLOT_BYTES - HEADER_BYTES - BODY_BYTES)
 
 
-def decode(raw, *, expected_uid=None):
+def decode(raw):
     raw = _bytes(raw, SLOT_BYTES, 'complete slot')
-    (marker, version, magic, uid, generation, transaction, body_crc,
-     prior_generation, prior_crc, receipt, prior_valid, header_crc) = struct.unpack_from(
-         '<HH4s12sIIIII16sII', raw)
-    if marker != MARKER or version != 1 or magic != MAGIC or header_crc != crc32(raw[2:60]):
-        raise ValueError('Invalid or uncommitted SPC1 header.')
-    if expected_uid is not None and uid != _bytes(expected_uid, 12, 'expected UID'):
-        raise ValueError('The archived profile belongs to another physical UID.')
+    marker, version, generation, body_crc, header_crc = struct.unpack_from('<HHIII', raw)
+    if marker != MARKER or version != FORMAT or header_crc != crc32(raw[2:12]):
+        raise ValueError('Invalid or uncommitted SP2 header.')
     body = raw[HEADER_BYTES:HEADER_BYTES + BODY_BYTES]
     if body_crc != crc32(body):
         raise ValueError('Source profile CRC mismatch.')
-    if prior_valid not in (0, 1):
-        raise ValueError('Invalid previous-record validity flag.')
-    values = dict(uid=uid.hex(), generation=generation, transaction=transaction,
-                  prior_valid=bool(prior_valid), prior_generation=prior_generation,
-                  prior_crc32=prior_crc, archive_receipt=receipt.hex())
-    if encode(body, **values) != raw:
-        raise ValueError('Noncanonical SPC1 record or erased tail.')
-    return dict(values, body=body, body_crc32=body_crc, raw_crc32=crc32(raw))
+    _u32(generation, 'generation', nonzero=True)
+    # Match MCU storage integrity only. Keep unusable coefficients and unused
+    # tail bytes archivable; replace/restore validates the outgoing body.
+    return dict(generation=generation, body=body, body_crc32=body_crc, raw_crc32=crc32(raw))
 
 
 def chunks(body):

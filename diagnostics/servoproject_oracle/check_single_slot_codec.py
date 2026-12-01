@@ -22,9 +22,8 @@ def main():
             str(Path(__file__).with_name('slot_codec_oracle.c')), '-o',str(root/'oracle')],check=True)
         result=subprocess.run([str(root/'oracle'),str(root/'body.bin'),str(root/'record.bin')],check=True,capture_output=True,text=True)
         offsets=list(map(int,result.stdout.split()))
-        assert offsets==[64,8,20,28,40,56,60],offsets
-        expected=slot.encode(body,uid='564a574c30343107484b3735',generation=19,transaction=7,
-            prior_valid=False,prior_generation=0,prior_crc32=slot.crc32(b'\xff'*5120),archive_receipt='11'*16)
+        assert offsets==[16,0,2,4,8,12],offsets
+        expected=slot.encode(body,generation=19)
         actual=(root/'record.bin').read_bytes()
         assert actual==expected,'Actual C store/host full-record mismatch'
         slot.decode(actual)

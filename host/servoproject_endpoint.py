@@ -4,25 +4,31 @@ import time
 
 from . import device
 from .servoproject_archive import Status
+from . import servoproject_slot as slot
 
-STATUS = struct.Struct('<4s12s16s5IHBB')
-BEGIN = struct.Struct('<4s12s16s5IB')
+STATUS = struct.Struct('<4s12sIIHBBHH')
+BEGIN = struct.Struct('<4s12sII')
 
 
 class STSProfileEndpoint:
     def __init__(self, port, node, expected_uid):
-        self.port, self.node, self.uid = port, node, expected_uid
-        if not 0 <= node <= 253 or len(bytes.fromhex(expected_uid)) != 12:
+        if (type(node) is not int or not 0 <= node <= 253 or not isinstance(expected_uid, str)
+                or len(expected_uid) != 24 or len(bytes.fromhex(expected_uid)) != 12):
             raise ValueError('Expected an addressed servo and its 12-byte UID.')
+        self.port, self.node, self.uid = port, node, bytes.fromhex(expected_uid).hex()
 
     def _status(self):
         raw = device.read_registers(self.port, self.node, 0xa1, STATUS.size,
                                     allow_alarm_status=True)
-        magic, uid, receipt, gen, stage, tx, body_crc, raw_crc, received, flags, result = STATUS.unpack(raw)
-        if magic != b'SP1\0' or uid.hex() != self.uid or flags & ~7:
+        if len(raw) != STATUS.size:
+            raise ValueError('Incomplete profile endpoint status.')
+        magic, uid, gen, body_crc, received, flags, result, body_bytes, chunk_bytes = STATUS.unpack(raw)
+        if (magic != b'SP2\0' or uid.hex() != self.uid or flags not in (0, 1, 2)
+                or (body_bytes, chunk_bytes) != (slot.BODY_BYTES, slot.CHUNK_BYTES)
+                or received > slot.BODY_BYTES or received % 2
+                or (bool(flags) != bool(gen)) or (not flags and body_crc)):
             raise ValueError('Wrong device or unsupported profile endpoint.')
-        return Status(uid.hex(), bool(flags & 1), bool(flags & 2), bool(flags & 4),
-                      received, gen, stage, tx, body_crc, raw_crc, receipt.hex()), result
+        return Status(uid.hex(), bool(flags & 1), bool(flags & 2), received, gen, body_crc), result
 
     def status(self):
         return self._status()[0]
@@ -53,25 +59,28 @@ class STSProfileEndpoint:
 
     def begin(self, binding):
         b = binding
-        payload = BEGIN.pack(b'SP1\1', bytes.fromhex(b['uid']), bytes.fromhex(b['archive_receipt']),
-                             b['prior_generation'], b['prior_crc32'], b['generation'],
-                             b['transaction'], b['body_crc32'], b['prior_valid'])
+        if b['uid'] != self.uid:
+            raise ValueError('BEGIN is bound to another physical UID.')
+        payload = BEGIN.pack(b'SP2\1', bytes.fromhex(b['uid']),
+                             slot._u32(b['generation'], 'generation', nonzero=True),
+                             slot._u32(b['body_crc32'], 'body CRC'))
         self._command(payload, 3.0)
 
-    def chunk(self, transaction, offset, data):
-        self._command(struct.pack('<4sIH', b'SP1\2', transaction, offset) + data)
+    def chunk(self, offset, data):
+        if (type(offset) is not int or not isinstance(data, bytes) or not 2 <= len(data) <= slot.CHUNK_BYTES
+                or len(data) % 2 or offset % 2 or not 0 <= offset <= slot.BODY_BYTES - len(data)):
+            raise ValueError('Profile chunk must be an aligned in-range sequence of 2..64 bytes.')
+        self._command(struct.pack('<4sH', b'SP2\2', offset) + data)
 
-    def verify(self, transaction):
-        self._command(struct.pack('<4sI', b'SP1\3', transaction))
+    def commit(self):
+        self._command(b'SP2\4')
 
-    def commit(self, transaction):
-        self._command(struct.pack('<4sI', b'SP1\4', transaction))
-
-    def abort(self, transaction):
-        self._command(struct.pack('<4sI', b'SP1\5', transaction))
+    def abort(self):
+        self._command(b'SP2\5')
 
     def read(self, offset, count):
-        if not 0 < count <= 120 or not 0 <= offset <= 5120-count:
+        if (type(count) is not int or type(offset) is not int
+                or not 0 < count <= 120 or not 0 <= offset <= slot.SLOT_BYTES-count):
             raise ValueError('Profile read window is outside the slot.')
-        self._command(struct.pack('<4sHB', b'SP1\6', offset, count))
+        self._command(struct.pack('<4sHB', b'SP2\6', offset, count))
         return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)

@@ -25,11 +25,11 @@ The full body is 4844 bytes. No table is shortened, interpolated or compressed:
 | 4840 | flags | bit0 internal FF; bit1 PWM invert; remaining bits zero |
 | 4841 | reserved | three zero bytes |
 
-The store header 36 bytes, slot 5120 bytes and chunk 64 bytes remain the firmware
-store's separate responsibility. `chunks()` creates an offline plan of 75 full
+The SP2 store header is 16 bytes and the slot is 5120 bytes; their codec is
+`host/servoproject_slot.py`. `chunks()` creates an offline plan of 75 full
 64-byte chunks plus one 44-byte chunk; it sends nothing. The body CRC32 matches
-`sp_store_crc`. Header UID/generation/transaction binding must be implemented
-and verified before any writer is connected.
+`sp_store_crc`. The UID is bound by the STS endpoint and PC archive, while the
+device header contains generation, CRCs and the marker written last.
 
 ## Source-meaning conversion
 
@@ -63,8 +63,10 @@ pre-narrowing constants.
 The returned sidecar contains source revision, generator hash, original control
 period, exact table sizes, explicit source settings, provenance, body CRC/SHA,
 rounding description and `accepted_for_hardware=False`. Successful structural
-encoding is not model qualification. The firmware store still needs its required
-numerical validator before verification/preview/commit.
+encoding is not model qualification. `validate()` performs numerical validation
+on the host before any endpoint I/O in `replace_profile()` or `restore_profile()`;
+bootstrap construction uses the same validator. The firmware retains its actual
+runtime arithmetic guards, released-state enforcement and storage CRC checks.
 
 ## Executed proof
 

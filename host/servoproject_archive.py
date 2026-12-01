@@ -3,7 +3,7 @@
 No serial opener or wire opcodes: Endpoint is the frozen store API boundary.
 Ordinary EEPROM is read only. Ambiguous writes are reconciled by reads, never
 automatically replayed. Physical released/quiescent enforcement also belongs to
-the MCU; a host archive receipt cannot prove disk durability to the MCU.
+the MCU. Archive identity and recovery evidence live only on the PC.
 """
 from dataclasses import asdict, dataclass
 import hashlib
@@ -27,14 +27,9 @@ class Status:
     uid: str
     valid: bool
     updating: bool
-    verified: bool
     received: int
     generation: int
-    stage_generation: int
-    transaction: int
     body_crc32: int
-    raw_crc32: int
-    archive_receipt: str
 
 
 class Endpoint(Protocol):
@@ -44,9 +39,8 @@ class Endpoint(Protocol):
     def read(self, offset: int, count: int) -> bytes: ...
     def native_settings(self) -> bytes: ...  # regs 0..39 +78..86, exactly49
     def begin(self, binding: dict): ...
-    def chunk(self, transaction: int, offset: int, data: bytes): ...
-    def verify(self, transaction: int): ...
-    def commit(self, transaction: int): ...
+    def chunk(self, offset: int, data: bytes): ...
+    def commit(self): ...
 
 
 class UnresolvedWrite(RuntimeError):
@@ -126,15 +120,17 @@ def snapshot(endpoint, expected_uid):
         raise ValueError('Wrong physical UID or another profile transaction is active.')
     native = bytes(endpoint.native_settings())
     raw = _all(endpoint)
-    if (len(native) != 49 or bytes(endpoint.native_settings()) != native
-            or endpoint.status() != before or slot.crc32(raw) != before.raw_crc32):
+    # Invalid slots have no device checksum. Two complete matching reads retain
+    # torn-write evidence without inferring a previous profile or generation.
+    if (len(native) != 49 or _all(endpoint) != raw or bytes(endpoint.native_settings()) != native
+            or endpoint.status() != before):
         raise ValueError('The profile or native sidecar changed during the complete read.')
     if before.valid:
-        decoded = slot.decode(raw, expected_uid=expected_uid)
+        decoded = slot.decode(raw)
         if (decoded['generation'], decoded['body_crc32']) != (before.generation, before.body_crc32):
             raise ValueError('Slot header and status disagree.')
-    elif before.generation:
-        raise ValueError('An invalid slot must report generation zero.')
+    elif before.generation or before.body_crc32:
+        raise ValueError('An invalid slot must report generation and body CRC zero.')
     return before, raw, native
 
 
@@ -147,7 +143,7 @@ class ArchiveStore:
 
     def archive(self, status, raw, native):
         receipt = secrets.token_hex(16)
-        data = dict(format='spc1-pc-archive-v1', receipt=receipt, status=asdict(status),
+        data = dict(format='sp2-pc-archive-v1', receipt=receipt, status=asdict(status),
                     raw_hex=raw.hex(), raw_sha256=hashlib.sha256(raw).hexdigest(),
                     native49_hex=native.hex(), native_sha256=hashlib.sha256(native).hexdigest(),
                     native_policy='read-only sidecar; never written by profile restore')
@@ -170,18 +166,18 @@ class ArchiveStore:
 
 def read_archive(path, expected_uid):
     data = json.loads(Path(path).read_text(encoding='utf-8'))
-    if data.get('format') != 'spc1-pc-archive-v1' or data['status']['uid'] != expected_uid:
+    if data.get('format') != 'sp2-pc-archive-v1' or data['status']['uid'] != expected_uid:
         raise ValueError('Archive format or physical UID mismatch.')
     raw = bytes.fromhex(data['raw_hex'])
     if (len(raw) != slot.SLOT_BYTES or hashlib.sha256(raw).hexdigest() != data['raw_sha256']
-            or slot.crc32(raw) != data['status']['raw_crc32'] or len(bytes.fromhex(data['native49_hex'])) != 49
+            or len(bytes.fromhex(data['native49_hex'])) != 49
             or hashlib.sha256(bytes.fromhex(data['native49_hex'])).hexdigest() != data['native_sha256']):
         raise ValueError('Archive record or native sidecar is incomplete/corrupt.')
-    if not data['status']['valid']:
+    if data['status']['valid'] is not True or data['status']['updating'] is not False:
         raise ValueError('An interrupted raw slot is evidence, not a restorable valid profile.')
-    decoded = slot.decode(raw, expected_uid=expected_uid)
-    if decoded['generation'] != data['status']['generation']:
-        raise ValueError('Archive generation mismatch.')
+    decoded = slot.decode(raw)
+    if (decoded['generation'], decoded['body_crc32']) != (data['status']['generation'], data['status']['body_crc32']):
+        raise ValueError('Archive generation or body CRC mismatch.')
     return data, decoded
 
 
@@ -190,7 +186,8 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
 
     Invalid-slot recovery requires an explicit nonzero generation. An ambiguous
     write is queried once and advances only with affirmative matching evidence;
-    no BEGIN, CHUNK, VERIFY or COMMIT is resent by this function.
+    no BEGIN, CHUNK or COMMIT is resent by this function. Recovery after reset
+    is an explicitly requested complete rewrite, never a resumed transfer.
     """
     body = bytes(body)
     profile.validate(body)
@@ -203,16 +200,11 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
         if type(recovery_generation) is not int or not 0 < recovery_generation <= 0xffffffff:
             raise ValueError('Invalid-slot recovery requires an explicit nonzero generation.')
         generation = recovery_generation
-    transaction = secrets.randbelow(0xffffffff) + 1
-    while transaction == before.transaction:
-        transaction = secrets.randbelow(0xffffffff) + 1
+    desired = slot.encode(body, generation=generation)
     receipt = archives.archive(before, raw, native)
-    binding = dict(uid=expected_uid, generation=generation, transaction=transaction,
-                   prior_valid=before.valid, prior_generation=before.generation,
-                   prior_crc32=before.raw_crc32, archive_receipt=receipt['id'])
-    desired = slot.encode(body, **binding)
-    intent = dict(format='spc1-write-intent-v1', archive=receipt, binding=binding,
-                  body_crc32=slot.crc32(body), intended_raw_hex=desired.hex(), phase='prepared')
+    binding = dict(uid=expected_uid, generation=generation, body_crc32=slot.crc32(body))
+    intent = dict(format='sp2-write-intent-v1', archive=receipt, binding=binding,
+                  intended_raw_hex=desired.hex(), phase='prepared')
     journal = archives.journal(receipt, intent)
 
     def save(phase):
@@ -221,16 +213,16 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
 
     def staged(status):
         return (status.uid == expected_uid and status.updating and not status.valid
-                and status.stage_generation == generation and status.transaction == transaction
-                and status.body_crc32 == slot.crc32(body) and status.archive_receipt == receipt['id'])
+                and status.generation == generation and status.body_crc32 == binding['body_crc32'])
 
     try:
         endpoint.assert_released()
         # Recheck immediately before the first destructive operation.
-        if endpoint.status() != before:
+        if (_all(endpoint) != raw or bytes(endpoint.native_settings()) != native
+                or endpoint.status() != before):
             raise ValueError('The record changed after archiving; nothing was erased.')
         try:
-            endpoint.begin(dict(binding, body_crc32=slot.crc32(body)))
+            endpoint.begin(binding)
         except OSError:
             if not staged(endpoint.status()):
                 raise UnresolvedWrite('BEGIN acknowledgement is ambiguous; inspect the saved intent.')
@@ -240,7 +232,7 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
         save('transferring')
         for offset, part in slot.chunks(body):
             try:
-                endpoint.chunk(transaction, offset, part)
+                endpoint.chunk(offset, part)
             except OSError:
                 current = endpoint.status()
                 if (not staged(current) or current.received != offset + len(part)
@@ -251,35 +243,28 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
             raise UnresolvedWrite('Incomplete staging record.')
         if _read_range(endpoint, slot.HEADER_BYTES, slot.BODY_BYTES) != body:
             raise ValueError('Staged profile differs from the exact source body.')
-        save('verifying')
-        try:
-            endpoint.verify(transaction)
-        except OSError:
-            current = endpoint.status()
-            if not staged(current) or not current.verified:
-                raise UnresolvedWrite('VERIFY acknowledgement is ambiguous.')
         current = endpoint.status()
-        if not staged(current) or not current.verified:
-            raise UnresolvedWrite('Device did not verify the complete profile.')
+        endpoint.assert_released()
+        if not staged(current) or current.received != slot.BODY_BYTES:
+            raise UnresolvedWrite('Staging state changed during readback; COMMIT was not sent.')
         save('commit_pending')
         try:
-            endpoint.commit(transaction)
+            endpoint.commit()
         except OSError:
             pass  # Only the following complete readback can resolve a lost ACK.
         after = endpoint.status()
         if (after.uid != expected_uid or not after.valid or after.updating
-                or after.generation != generation or after.transaction != transaction
-                or after.body_crc32 != slot.crc32(body) or after.archive_receipt != receipt['id']):
+                or after.generation != generation or after.body_crc32 != binding['body_crc32']):
             raise UnresolvedWrite('COMMIT is not confirmed; do not replay it or enable the servo.')
         observed = _all(endpoint)
-        if (observed != desired or slot.crc32(observed) != after.raw_crc32
-                or endpoint.status() != after or bytes(endpoint.native_settings()) != native):
+        if (observed != desired or endpoint.status() != after or bytes(endpoint.native_settings()) != native):
             raise ValueError('Committed full-slot/native-sidecar readback mismatch.')
         endpoint.assert_released()
         intent['committed_status'] = asdict(after)
         save('verified_complete')
         return dict(status=asdict(after), archive=receipt, journal=str(journal),
-                    intended_profile_hex=body.hex(), stored_profile_hex=observed[64:4908].hex(),
+                    intended_profile_hex=body.hex(),
+                    stored_profile_hex=observed[slot.HEADER_BYTES:slot.HEADER_BYTES + slot.BODY_BYTES].hex(),
                     stored_slot_hex=observed.hex())
     except Exception:
         # The pre-operation intent remains durable even if this update fails.

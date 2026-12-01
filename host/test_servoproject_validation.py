@@ -60,9 +60,8 @@ class ValidationTests(unittest.TestCase):
 
     def test_numerically_invalid_archived_body_cannot_bypass_validation_on_restore(self):
         body=dict(invalid_profiles())['zero current model']
-        raw=slot.encode(body,uid=UID,generation=19,transaction=7,prior_valid=True,
-            prior_generation=18,prior_crc32=0,archive_receipt='11'*16)
-        status=archive.Status(UID,True,False,False,len(body),19,0,7,p.crc32(body),p.crc32(raw),'11'*16)
+        raw=slot.encode(body,generation=19)
+        status=archive.Status(UID,True,False,len(body),19,p.crc32(body))
         with tempfile.TemporaryDirectory() as directory:
             store=archive.ArchiveStore(directory)
             saved=store.archive(status,raw,bytes(49))
