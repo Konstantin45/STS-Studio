@@ -89,3 +89,72 @@ Each generated overlay, ELF, map and symbol list remains inspectable. Reports
 include source hashes, exact compiler/link commands, explicit missing pieces
 and a deduplicated list of the largest linked text symbols. No BIN, ENC,
 installer manifest, device access or production source replacement is made.
+
+## Dual-protocol checkpoint (not fitting, not deployed)
+
+The later user request is a mutually exclusive STS/native ServoProject mode,
+with STS at boot. The native-mode prototype compiles the entire original
+`Communication.cpp`. Its method bodies are unchanged. A one-node fixed slot
+replaces the dynamically allocated vector; the original handler is retained.
+The separate wrapper accepts complete, checksum-valid, grammar-validated
+requests up to 128 bytes and buffers responses up to 96 bytes. It preserves
+the actual buffered source parser's mixed old/new reply behavior, including
+sticky Changed flags. It does not use the earlier immutable AF adaptation.
+
+All validated source **requests**, including foreign node IDs, must reach
+this parser in SP mode to preserve global onComCycle timing. Foreign replies
+and STS envelopes must never reach it. The shared-bus arbiter and mode manager
+are not implemented by this measurement. In STS mode the application must not
+call `sp_native_poll_idle`: the source 100 ms idle policy must not disable
+ordinary STS position holding. Released-only transitions and complete old-mode
+UART transmission before mode change remain integration requirements.
+
+The linked `dual-native` measurement removes the earlier source-bank module
+and adds the literal source parser and the native 88-register adapter. It is
+still a **lower-bound component composition**, not a complete firmware. The
+checked-in `proofs/dual-native-size.json` contains final exact size, ELF hash,
+top linked symbols and the explicit missing components. In particular,
+replacing SB also removes its completed board-health/output-edge dispatcher;
+the retained deadline GPIO hook does not replace that safety work.
+
+Final dual measurement: **24,649 text + 88 data = 24,737 Flash bytes**,
+2,000 BSS bytes excluding stack. With one full 5,120-byte profile and the
+unchanged 4,096-byte settings/boot reservations, the total is **33,953 bytes**,
+already **1,185 over 32 KiB**. With two profiles it is **6,305 bytes over**.
+The initial dual measurement was eight bytes smaller; the final wrapper
+invalidates its parser after an internal bounded-loop/IO failure so future
+idle polling cannot resume a discarded caller-owned reply buffer.
+
+One full profile is shown only as a capacity alternative. It is **not**
+implemented or selected: the linked store APIs still implement the two-bank
+transaction design. Moving to one bank changes power-loss recovery/rollback
+and requires an explicit new writer, host archive and invalid-profile boot
+policy. No profile partition, bootloader or native settings have been changed.
+
+The pinned original inputs and license are now in `upstream/`, not an
+untracked `build/ui-review` checkout. Verify them with:
+
+```sh
+python research/servoproject_runtime/vendor_source.py
+python research/servoproject_runtime/cpp_application.py build/reference-budget/cpp-storage-normal research/servoproject_runtime/upstream build/reference-budget/cpp-native --native-protocol
+python research/servoproject_runtime/lean_link.py build/reference-budget/cpp-native build/reference-budget/dual-native --normal-optimization --native-protocol
+python research/servoproject_runtime/size_report.py build/reference-budget/dual-native
+```
+
+The storage build consumes the maintained original oracle output; that
+oracle's sources, generator artifact and build script are checked in by
+checkpoint `d5fec2979197f4b7d453431912e56d298adb88e4`. In an integrated clone,
+build it from `diagnostics/servoproject_oracle/build_runtime.py`, its committed
+`data/reference_coefficients.json`, Eigen 3.4 headers and ARM GCC 13.2.1 before
+running `cpp_storage.py`. Toolchain and Eigen are build dependencies, not
+untracked project source. No hardware artifact is produced by these commands.
+
+The final native fixture passed six byte-for-byte reply comparisons against
+the independent entire-source parser oracle: position/velocity/effort, two
+read-only executes, a foreign node request without reply, and sticky gain
+updates. Bad checksum and reserved mode-command grammar are rejected before
+the source parser; the next valid request still matches. The maintained
+`verify_cpp_native.py` driver and `proofs/native-wrapper-parity.json` record
+the final fixture and original-parser ELF hashes. These bounded tests do not
+prove shared-bus arbitration, electrical half-duplex timing or a complete
+application; those pieces remain absent from this checkpoint.

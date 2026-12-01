@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/adamb314/ServoProject",
+  "revision": "7a80c914be54e71f6d608ed3854188e269883d7c",
+  "author": "Adam Backstrom",
+  "license": "CC BY 3.0 US",
+  "hash_encoding": "UTF-8, LF",
+  "files": {
+    "LICENSE.txt": "7ff34c9bef4e319e3190731fb05982c22f1fa105888371c24c628fe3fed1b893",
+    "ArduinoSketch/src/Control/ComplementaryFilter.cpp": "b4af28bbb5ae1bbfbf524b4fdc27b2cbd3cdad1134cf1e320e6ac4684933c1b4",
+    "ArduinoSketch/src/Control/CurrentControlLoop.cpp": "03e1c0f7f3ba6c3cd3faabfe0d31386ea96b1851fdc582fccf1bd01f995eca80",
+    "ArduinoSketch/src/Control/DCServo.cpp": "867f3015b06f8f660987c8e8519469af89af88e4512f28b63dc197b67fb281f8",
+    "ArduinoSketch/src/Control/KalmanFilter.cpp": "6b958c19efe13aa3225ac4a3dd66b80bee9675da39afc6ddd1496594d78a1e4d",
+    "ArduinoSketch/src/Control/ReferenceInterpolator.cpp": "9f35d0f122ea90c415182c7b6c47a00295d17a3ee82895866d4c9676149f38a9",
+    "ArduinoSketch/src/Control/ComplementaryFilter.h": "461847925ce3bb610f1799e9c1dee8891e2ad6948fcdfcda42e4235265704efe",
+    "ArduinoSketch/src/Control/CurrentControlLoop.h": "83340bc53183aea18022bbddfdfda8efa0c39566cbb7f3360737d507157aeeff",
+    "ArduinoSketch/src/Control/DCServo.h": "b73d76133b5e64d1b0455c7bd18ab822528356c97377801bacf2619d2467b108",
+    "ArduinoSketch/src/Control/KalmanFilter.h": "1d8192efd928d2fb8c3776a466ca83b9b70d97ad04ae22998d4ed3eaea97aae3",
+    "ArduinoSketch/src/Control/ReferenceInterpolator.h": "35c8e6cb70f169dbd76ee61595b9a99ab5860f3226c9cf2b5d5199f66a75e06c",
+    "ArduinoSketch/src/Communication/Communication.cpp": "b0a7f95e783906b4faa85da831430c6d5f234cfe67d9e48a663dacc65f92ebe9",
+    "ArduinoSketch/src/Communication/CommunicationHandlers.cpp": "d5c41e60861063a0986ea8b7ed55243e5834d80e119ab6b64e059ca5066d472a",
+    "ArduinoSketch/src/Communication/SerialComOptimizer.cpp": "fa0fb9b489c65140d07c731257bbe2e42d809ea803744d5bce8593bb87f441bb",
+    "ArduinoSketch/src/Communication/StatusLightHandler.cpp": "1ef1588f483b470bfae095aff997cd3952ae1bae8bf8d8b64d823052ca770a2c",
+    "ArduinoSketch/src/Communication/Communication.h": "bca2a8b0acf77869c9e49462080c99a5342978abf6420834e75312b50b9ffd42",
+    "ArduinoSketch/src/Communication/CommunicationHandlers.h": "64aef55b72c3b420d50e029def9ceb34f0a3508a1befc67044c6df2df07cf14d",
+    "ArduinoSketch/src/Communication/SerialComOptimizer.h": "9f08fa18eab049d22008f90c9e67dd0e6d06855a6629537b69a42b12185b8fb2",
+    "ArduinoSketch/src/Communication/StatusLightHandler.h": "079b25c676e0aea4c567c6ba7a5d84412e01f9e14d839ac1b8d1fddae7b24387",
+    "ArduinoSketch/src/ArduinoC++BugFixes.h": "7b9b7671307aa9146bf87098746a1b8c90b0de6cf581f4ba5441f535eced3524",
+    "ArduinoSketch/src/adam_stl.h": "42b32cfc80e5b80a4b085d5eff308b5a86139fa01c1896f5da44adfe07d006d6",
+    "ArduinoSketch/src/SampleAveragingHandler.h": "3b371aa78535db8872586f720d0593e7f48101e0e7837a33e8075608b1fcb82f"
+  }
+}

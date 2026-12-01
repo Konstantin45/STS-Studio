@@ -26,6 +26,11 @@ void sp_cpp_receive_bank(void *,const uint16_t ints[16],const uint8_t chars[16],
 void sp_cpp_idle(void *);
 uint32_t sp_cpp_cycle_us(void);
 uint32_t sp_cpp_loop_count(void);
+/* Optional literal source protocol. Caller owns the half-duplex bus arbiter,
+ * accepted-frame timing, physical safety and complete reply transmission. */
+void sp_native_reset(uint8_t node);
+int sp_native_exchange(const uint8_t *request,unsigned count,uint8_t *reply,unsigned capacity);
+void sp_native_poll_idle(void);
 #ifdef __cplusplus
 }
 #endif

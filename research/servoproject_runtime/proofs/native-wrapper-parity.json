@@ -1,0 +1,38 @@
+{
+  "core_elf": "e92fdc95ff5b462e63ec593357f5d9c77e958cea7560e90440d4e7015b8c322b",
+  "original_parser_elf": "8a2397e40629bce30055a9899fc1512df814d438f9e037c2324cbed915f01f66",
+  "matched_frames": 6,
+  "malformed_rejected_without_poisoning": true,
+  "traces": [
+    {
+      "request": "01df0ac2404001410000425000",
+      "reply": "420000ff",
+      "bytes": 4
+    },
+    {
+      "request": "013c01c2",
+      "reply": "425000ff",
+      "bytes": 4
+    },
+    {
+      "request": "013c01c2",
+      "reply": "425000ff",
+      "bytes": 4
+    },
+    {
+      "request": "023b01c2",
+      "reply": "",
+      "bytes": 0
+    },
+    {
+      "request": "010d07850314041e0528",
+      "reply": "0500ff",
+      "bytes": 3
+    },
+    {
+      "request": "016d03850307",
+      "reply": "0528ff",
+      "bytes": 3
+    }
+  ]
+}

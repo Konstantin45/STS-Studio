@@ -124,8 +124,12 @@ binary64 narrowing can differ at halfway values.
    offset update last. Disabled and open-loop branches have distinct source
    reset/model behavior and remain represented.
 
-The preferred external adapter is the unchanged source communication register
-bank and read/write masks over one STS extension transaction. Public source
+The earlier source-bank experiment carries the communication register bank
+and read/write masks over one STS extension transaction. It is retained as a
+research proof; the latest requested design is mutually exclusive STS/native
+ServoProject half-duplex mode with STS at boot. The literal native parser,
+known timing adaptations and measured non-fit are recorded in
+`CPP_LEAN_CHECKPOINT.md`. No dual-mode firmware has been installed. Public source
 `loadNewReference` takes int16 external force; its internal interpolator stores
 int32. Native MOVE alone is not an equivalent reference-stream interface.
 An execute event must be dispatched exactly once; reference timing is device

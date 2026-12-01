@@ -1,0 +1,129 @@
+{
+  "nonflashable": true,
+  "complete_application": false,
+  "obsolete_controller_linked": false,
+  "text": 24649,
+  "data": 88,
+  "bss_without_stack": 2000,
+  "flash": 24737,
+  "missing": [
+    "native register/EEPROM side effects",
+    "physical PWM mapping/cap and ADC ISR",
+    "scheduler/boot/interrupt vectors",
+    "profile wire and migration",
+    "production numerical validator",
+    "dual bus arbiter and mode manager",
+    "board safety dispatch and output-edge checks (SB removed; deadline GPIO hook alone is insufficient)"
+  ],
+  "strict_fp": true,
+  "normal_optimization": true,
+  "raw_profile_body_bytes": 4844,
+  "raw_profile_slot_bytes": 5120,
+  "native_settings_and_bootloader_bytes": 4096,
+  "over_two_profiles": 6305,
+  "over_one_profile": 1185,
+  "top20_text_symbols": [
+    {
+      "address": 134225764,
+      "bytes": 1598,
+      "name": "sp_cpp_init"
+    },
+    {
+      "address": 134228176,
+      "bytes": 1432,
+      "name": "encoder_bus_tick"
+    },
+    {
+      "address": 134219812,
+      "bytes": 1220,
+      "name": "createThread<DCServo::init()::{lambda()#1}>(int, unsigned long, int, DCServo::init()::{lambda()#1})::{lambda(void*)#1}::_FUN(void*)"
+    },
+    {
+      "address": 134222808,
+      "bytes": 1134,
+      "name": "Communication::run()"
+    },
+    {
+      "address": 134236032,
+      "bytes": 940,
+      "name": "__ieee754_log"
+    },
+    {
+      "address": 134224240,
+      "bytes": 916,
+      "name": "DCServo::enable(bool)"
+    },
+    {
+      "address": 134235048,
+      "bytes": 868,
+      "name": "__ieee754_exp"
+    },
+    {
+      "address": 134237296,
+      "bytes": 634,
+      "name": "__aeabi_dsub"
+    },
+    {
+      "address": 134232764,
+      "bytes": 634,
+      "name": "lean_sts_dispatch"
+    },
+    {
+      "address": 134237300,
+      "bytes": 630,
+      "name": "__adddf3"
+    },
+    {
+      "address": 134238176,
+      "bytes": 596,
+      "name": "__aeabi_dmul"
+    },
+    {
+      "address": 134221036,
+      "bytes": 568,
+      "name": "DCServoCommunicationHandler::onComCycleEvent()"
+    },
+    {
+      "address": 134234576,
+      "bytes": 468,
+      "name": "__ieee754_sqrt"
+    },
+    {
+      "address": 134238772,
+      "bytes": 464,
+      "name": "__aeabi_ddiv"
+    },
+    {
+      "address": 134233710,
+      "bytes": 446,
+      "name": "lean_registers_write"
+    },
+    {
+      "address": 134218624,
+      "bytes": 398,
+      "name": "KalmanFilter::calculateNewKVector(float) const"
+    },
+    {
+      "address": 134219428,
+      "bytes": 384,
+      "name": "ReferenceInterpolator::stepAndUpdateInter()"
+    },
+    {
+      "address": 134225156,
+      "bytes": 368,
+      "name": "DCServoCommunicationHandler::onReceiveCompleteEvent()"
+    },
+    {
+      "address": 134239632,
+      "bytes": 364,
+      "name": "__aeabi_frsub"
+    },
+    {
+      "address": 134240396,
+      "bytes": 360,
+      "name": "__aeabi_fmul"
+    }
+  ],
+  "elf_sha256": "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+  "compiler": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009"
+}
