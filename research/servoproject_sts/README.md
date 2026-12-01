@@ -1,9 +1,10 @@
 # ServoProject over STS: candidate transport
 
-This page records the earlier AE/AF transport candidate. The subsequently
-requested switchable native ServoProject transport is documented in
-[the half-duplex checkpoint](../../docs/servoproject-native-half-duplex.md).
-Neither candidate is installed; their protocol contracts must not be mixed.
+The selected replacement architecture is **STS only on the MCU**, using the
+original ServoProject communicator and capture callbacks through
+`session.select_sts()` / `STSReferenceBus`. The native half-duplex experiment
+remains an unselected [research checkpoint](../../docs/servoproject-native-half-duplex.md).
+Nothing here is installed; source-bank capability discovery must succeed first.
 
 This is an **offline adapter and protocol contract**, not a released firmware
 capability. Studio 0.1.18 and servo firmware 0.4.10 do not use it. Nothing here
@@ -36,7 +37,7 @@ AD is a 40-byte descriptor, little-endian:
 | 24 | Reference control-loop period in device ticks, u32 |
 | 28 | Maximum command lease in ticks, u32 |
 | 32, 34 | Request and receipt lengths, u16: 84 and 120 |
-| 36 | Capability bits: 0 source-bank cycles; 1 frozen timed receipts |
+| 36 | Capability bits: 0 atomic source-bank bundle; 1 frozen device clocks; 2 STS-only. Required selected descriptor: 7. Reserved timed/group bits 3/4 remain off. |
 
 AE accepts one 84-byte cycle request (91 bytes including native STS framing):
 
@@ -57,9 +58,10 @@ startup exception: the source's first packet does not trigger a new com-cycle;
 it returns the initialized bank. The first-cycle validity flags must reflect
 that, and the adapter needs a handler-level priming test before deployment.
 The source
-handler decides closed-loop vs open-effort vs raw-PWM mode from changed
-registers. A cycle without a new reference disables the source controller; a
-plain AF read does **not** execute another cycle. Board emergency release and
+handler decides closed-loop vs open-effort vs raw-PWM mode from its original
+sticky changed-register flags. A cycle without new writes still follows that
+original handler (including unconsumed earlier flags); a plain AF read does
+**not** execute another cycle. Board emergency release and
 the device lease remain outside the numerical controller.
 
 Duplicate identical AE requests must return the original frozen result without
@@ -108,6 +110,21 @@ Host monotonic time is used only to prevent continuing a communication cycle
 after its command lease could have expired; it never replaces acquisition time.
 Reconnect/reset starts another recording segment; modulo-32-bit unwrapping
 cannot distinguish arbitrary long gaps or every reset by itself.
+
+Each `SourceSession` has its own clock origin/frequency/wrap state bound to the
+physical UID. Sequential polling of several servos does not establish a shared
+clock or synchronized group execution. The accepted sequence and the earlier
+reference-load event are distinct from the physical PWM edge sequence/tick.
+The session supplies the private original communicator's `time.time` dependency
+from that UID's validated AF `cycle_tick`, before `run()` updates its time
+handler. Its unchanged `getTime()` equations and fallback therefore use device
+time, never host arrival/wall time. `getTime()` is still the original estimator
+with its lazy loop-counter read schedule, not a relabeled motor acquisition
+timestamp. Original calibration rows retain that distinction; all exact physical
+ticks are separately recorded. A backward/reset device clock ends the segment.
+Position, velocity and effort are the original words 0/1/2 in one AE request,
+with one original receive callback. There is no timed/group client or invented
+capability fallback. The port owner still owns scheduling and release on error.
 
 ## What has and has not been demonstrated
 

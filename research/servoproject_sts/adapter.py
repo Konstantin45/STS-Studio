@@ -12,6 +12,8 @@ import time
 from host import device
 
 CAPABILITIES, CYCLE, REPLY = 0xAD, 0xAE, 0xAF
+CAP_ATOMIC_BANK, CAP_DEVICE_CLOCKS, CAP_STS_ONLY = 1, 2, 4
+CAP_TIMED_REFERENCE, CAP_GROUP_REFERENCE = 8, 16  # Reserved; no host execution API.
 DESCRIPTOR = struct.Struct('<4s12sIIIIHHI')
 REQUEST = struct.Struct('<4s12sIIIHHHH16H16B')
 RESPONSE = struct.Struct('<4s10I16H16BihHHHIIII')
@@ -24,6 +26,7 @@ class Capabilities:
     clock_hz: int
     loop_ticks: int
     max_lease_ticks: int
+    flags: int = CAP_ATOMIC_BANK | CAP_DEVICE_CLOCKS
 
     @classmethod
     def decode(cls, raw, expected_uid):
@@ -34,7 +37,7 @@ class Capabilities:
                 or not period <= lease < 2**31 or flags & 3 != 3
                 or (request, reply) != (REQUEST.size, RESPONSE.size)):
             raise ValueError('The selected servo does not advertise the reference STS transport.')
-        return cls(uid.hex(), gen, hz, period, lease)
+        return cls(uid.hex(), gen, hz, period, lease, flags)
 
 
 @dataclass(frozen=True)
@@ -107,7 +110,7 @@ class STSReferenceBus:
     resume halfway through. recover() then reads only an archival receipt.
     This object must not share its port with the Studio sampling thread.
     """
-    def __init__(self, port, node, capabilities, *, lease_ticks, first_sequence=None):
+    def __init__(self, port, node, capabilities, *, lease_ticks, first_sequence=None, on_receipt=None):
         if type(node) is not int or not 0 <= node <= 253:
             raise ValueError('Reference cycles require one unicast STS ID.')
         if not capabilities.loop_ticks <= lease_ticks <= capabilities.max_lease_ticks:
@@ -123,6 +126,7 @@ class STSReferenceBus:
         self.pending = None
         self.last_receipt = None
         self.failed = False
+        self.on_receipt = on_receipt
 
     def _index(self, index):
         index = int(index)
@@ -203,6 +207,10 @@ class STSReferenceBus:
 
     def _publish(self, receipt):
         sequence, masks, _ = self.pending
+        if self.on_receipt is not None:
+            # Selected source sessions supply their device-clock dependency
+            # before upstream run() consumes loopNr and updates getTime().
+            self.on_receipt(receipt)
         # Do not publish even half of the bank until the entire framed,
         # checksummed, sequence-bound response has passed validation.
         self.intArray = [value if masks[0] & (1 << i) else self.intArray[i]
