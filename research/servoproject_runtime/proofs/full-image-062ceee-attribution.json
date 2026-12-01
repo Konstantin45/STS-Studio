@@ -1,0 +1,583 @@
+{
+  "elf_sha256": "4952f93dfdb7417bed8c2a0c2581246aef8ecb7b4fc79d7d9b1f9443843a1f9d",
+  "load_sha256": "d3a0997f6175a8c0e91c8bf42d4ef4df200abfb08e716aeef85db514cbb9ef71",
+  "compared_allocated_bytes_identical": true,
+  "flash_span": 33888,
+  "sections": [
+    {
+      "name": ".isr_vector",
+      "vma": 134217728,
+      "load": 134217728,
+      "size": 204
+    },
+    {
+      "name": ".text",
+      "vma": 134217932,
+      "load": 134217932,
+      "size": 32716
+    },
+    {
+      "name": ".rodata",
+      "vma": 134250648,
+      "load": 134250648,
+      "size": 552
+    },
+    {
+      "name": ".ARM.exidx",
+      "vma": 134251200,
+      "load": 134251200,
+      "size": 8
+    },
+    {
+      "name": ".data",
+      "vma": 536870912,
+      "load": 134251208,
+      "size": 408
+    }
+  ],
+  "groups": [
+    {
+      "component": "Original ServoProject control",
+      "bytes": 4984,
+      "percent": 14.71
+    },
+    {
+      "component": "Board control and native trajectory",
+      "bytes": 4410,
+      "percent": 13.01
+    },
+    {
+      "component": "Acquisition and hardware drivers",
+      "bytes": 3928,
+      "percent": 11.59
+    },
+    {
+      "component": "Flash and persistent stores",
+      "bytes": 2768,
+      "percent": 8.17
+    },
+    {
+      "component": "libm float functions",
+      "bytes": 2114,
+      "percent": 6.24
+    },
+    {
+      "component": "C++ core adapter and runtime guards",
+      "bytes": 2106,
+      "percent": 6.21
+    },
+    {
+      "component": "Atomic source banks and lease checks",
+      "bytes": 1904,
+      "percent": 5.62
+    },
+    {
+      "component": "Application and UART orchestration",
+      "bytes": 1808,
+      "percent": 5.34
+    },
+    {
+      "component": "libgcc software arithmetic",
+      "bytes": 1614,
+      "percent": 4.76
+    },
+    {
+      "component": "STS framing and routing",
+      "bytes": 1588,
+      "percent": 4.69
+    },
+    {
+      "component": "Eigen and C++ template support",
+      "bytes": 1538,
+      "percent": 4.54
+    },
+    {
+      "component": "Profile numerical validation",
+      "bytes": 1276,
+      "percent": 3.77
+    },
+    {
+      "component": "Native STS registers",
+      "bytes": 1084,
+      "percent": 3.2
+    },
+    {
+      "component": "C library memory and errno",
+      "bytes": 580,
+      "percent": 1.71
+    },
+    {
+      "component": "Profile transaction wire",
+      "bytes": 556,
+      "percent": 1.64
+    },
+    {
+      "component": "Original ServoProject bank handler",
+      "bytes": 550,
+      "percent": 1.62
+    },
+    {
+      "component": "Other read-only data",
+      "bytes": 328,
+      "percent": 0.97
+    },
+    {
+      "component": "Startup and exception metadata",
+      "bytes": 280,
+      "percent": 0.83
+    },
+    {
+      "component": "C++ virtual tables",
+      "bytes": 224,
+      "percent": 0.66
+    },
+    {
+      "component": "Unattributed code or alignment",
+      "bytes": 168,
+      "percent": 0.5
+    },
+    {
+      "component": "Other initialized data",
+      "bytes": 80,
+      "percent": 0.24
+    },
+    {
+      "component": "Load alignment gaps",
+      "bytes": 0,
+      "percent": 0.0
+    }
+  ],
+  "files": [
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/research/servoproject_runtime/board_control.c",
+      "bytes": 4410
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/cpp_core.cpp",
+      "bytes": 2106
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/DCServo.cpp",
+      "bytes": 2092
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/firmware/reference/source_banks.c",
+      "bytes": 1904
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/firmware/reference/app.c",
+      "bytes": 1808
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/sensor_bus.c",
+      "bytes": 1766
+    },
+    {
+      "file": "/build/gcc-arm-none-eabi-TuTZN0/gcc-arm-none-eabi-13.2.rel1/build/arm-none-eabi/thumb/v7-m/nofp/libgcc/../../../../../../libgcc/config/arm/ieee754-sf.S",
+      "bytes": 1610
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/research/servoproject_runtime/profile_store.c",
+      "bytes": 1434
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/research/servoproject_runtime/lean_sts.c",
+      "bytes": 1344
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/research/servoproject_runtime/profile_validate.c",
+      "bytes": 1276
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/research/servoproject_runtime/lean_registers.c",
+      "bytes": 1084
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/research/servoproject_runtime/settings_store.c",
+      "bytes": 846
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/ReferenceInterpolator.cpp",
+      "bytes": 798
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/hardware_init.c",
+      "bytes": 722
+    },
+    {
+      "file": "??",
+      "bytes": 669
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/KalmanFilter.cpp",
+      "bytes": 652
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/math/ef_log.c",
+      "bytes": 600
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/sensor_i2c.c",
+      "bytes": 598
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/math/ef_exp.c",
+      "bytes": 576
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/firmware/reference/profile_wire.c",
+      "bytes": 556
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/firmware/reference/flash_store.c",
+      "bytes": 488
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Communication/CommunicationHandlers.cpp",
+      "bytes": 450
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/as5600.c",
+      "bytes": 444
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../Hardware/ThreadHandler.h",
+      "bytes": 380
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/newlib/c++/13.2.1/bits/stl_algobase.h",
+      "bytes": 376
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/CurrentControlLoop.cpp",
+      "bytes": 312
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/newlib/c++/13.2.1/bits/unique_ptr.h",
+      "bytes": 256
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/firmware/reference/source_banks_sts.c",
+      "bytes": 244
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build_nano/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libc/machine/arm/memcpy-armv7m.S",
+      "bytes": 236
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/ComplementaryFilter.cpp",
+      "bytes": 234
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/machine/arm/../../math/ef_sqrt.c",
+      "bytes": 212
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/sensor_output.c",
+      "bytes": 210
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/adc.c",
+      "bytes": 188
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../StorageViews.h",
+      "bytes": 186
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/AssignEvaluator.h",
+      "bytes": 184
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/PlainObjectBase.h",
+      "bytes": 162
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build_nano/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libc/string/memset.c",
+      "bytes": 160
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/common/math_errf.c",
+      "bytes": 140
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/machine/arm/../../math/sf_ceil.c",
+      "bytes": 136
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/BooleanRedux.h",
+      "bytes": 118
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../SampleAveragingHandler.h",
+      "bytes": 110
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/functors/BinaryFunctors.h",
+      "bytes": 92
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build_nano/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libc/string/memcmp.c",
+      "bytes": 90
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/math/wf_log.c",
+      "bytes": 84
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/newlib/c++/13.2.1/tuple",
+      "bytes": 82
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/math/wf_exp.c",
+      "bytes": 80
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/machine/arm/../../common/sf_round.c",
+      "bytes": 72
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/CommaInitializer.h",
+      "bytes": 68
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../Hardware/PwmHandler.h",
+      "bytes": 58
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/CoreEvaluators.h",
+      "bytes": 58
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/math/wf_sqrt.c",
+      "bytes": 58
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Communication/Communication.h",
+      "bytes": 56
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/common/sf_fpclassify.c",
+      "bytes": 52
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../adam_stl.h",
+      "bytes": 50
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/newlib/c++/13.2.1/cmath",
+      "bytes": 44
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../Hardware/EncoderHandler.h",
+      "bytes": 42
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/source/servo_types.h",
+      "bytes": 42
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/common/sf_fmin.c",
+      "bytes": 40
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/common/sf_fmax.c",
+      "bytes": 40
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/newlib/c++/13.2.1/bits/std_abs.h",
+      "bytes": 34
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/DCServo.h",
+      "bytes": 34
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Communication/CommunicationHandlers.h",
+      "bytes": 34
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/functors/AssignmentFunctors.h",
+      "bytes": 20
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/CurrentControlLoop.h",
+      "bytes": 18
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/common/sf_finite.c",
+      "bytes": 16
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Arduino.h",
+      "bytes": 12
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/CwiseBinaryOp.h",
+      "bytes": 12
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build_nano/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libc/errno/errno.c",
+      "bytes": 12
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/frozen-062ceee/firmware/lib/CMSIS/core_cm3.h",
+      "bytes": 12
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/ProductEvaluators.h",
+      "bytes": 10
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Communication/../Hardware/ThreadHandler.h",
+      "bytes": 10
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Communication/../Control/../adam_stl.h",
+      "bytes": 10
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate/core-float6/source/Control/../Hardware/FailSafeHandler.h",
+      "bytes": 8
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/Matrix.h",
+      "bytes": 8
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/newlib/c++/13.2.1/array",
+      "bytes": 8
+    },
+    {
+      "file": "/build/newlib-38V0JC/newlib-4.4.0.20231231/build/arm-none-eabi/thumb/v7-m/nofp/newlib/../../../../../../newlib/libm/common/sf_nan.c",
+      "bytes": 8
+    },
+    {
+      "file": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-servoproject-oracle/build/eigen-deps/extracted/usr/include/eigen3/Eigen/src/Core/Block.h",
+      "bytes": 6
+    }
+  ],
+  "largest_functions": [
+    {
+      "symbol": "main",
+      "bytes": 5536
+    },
+    {
+      "symbol": "board_bind",
+      "bytes": 1908
+    },
+    {
+      "symbol": "extension_write",
+      "bytes": 1664
+    },
+    {
+      "symbol": "write_bank",
+      "bytes": 1368
+    },
+    {
+      "symbol": "_ZZ12createThreadIZN7DCServo4initEvEUlvE_EP6ThreadimiT_ENUlPvE_4_FUNES5_",
+      "bytes": 1220
+    },
+    {
+      "symbol": "sp_profile_validate",
+      "bytes": 1220
+    },
+    {
+      "symbol": "TIMER0_BRK_UP_TRG_COM_IRQHandler",
+      "bytes": 888
+    },
+    {
+      "symbol": "_ZN7DCServo25calculateAndUpdateLVectorEv",
+      "bytes": 792
+    },
+    {
+      "symbol": "__ieee754_logf",
+      "bytes": 600
+    },
+    {
+      "symbol": "__ieee754_expf",
+      "bytes": 576
+    },
+    {
+      "symbol": "extension_read",
+      "bytes": 568
+    },
+    {
+      "symbol": "_ZL7qualifyjjjfjjj",
+      "bytes": 528
+    },
+    {
+      "symbol": "board_output",
+      "bytes": 460
+    },
+    {
+      "symbol": "USART1_IRQHandler",
+      "bytes": 448
+    },
+    {
+      "symbol": "board_native_snapshot",
+      "bytes": 432
+    },
+    {
+      "symbol": "board_native_apply",
+      "bytes": 432
+    },
+    {
+      "symbol": "_ZNK12KalmanFilter19calculateNewKVectorEf",
+      "bytes": 430
+    },
+    {
+      "symbol": "board_receive_bank",
+      "bytes": 404
+    },
+    {
+      "symbol": "_ZN27DCServoCommunicationHandler15onComCycleEventEv",
+      "bytes": 400
+    },
+    {
+      "symbol": "_ZN21ReferenceInterpolator18stepAndUpdateInterEv",
+      "bytes": 384
+    },
+    {
+      "symbol": "_ZN27DCServoCommunicationHandler22onReceiveCompleteEventEv",
+      "bytes": 368
+    },
+    {
+      "symbol": "__mulsf3",
+      "bytes": 360
+    },
+    {
+      "symbol": "__aeabi_fadd",
+      "bytes": 352
+    },
+    {
+      "symbol": "__divsf3",
+      "bytes": 310
+    },
+    {
+      "symbol": "read_bank",
+      "bytes": 308
+    },
+    {
+      "symbol": "ns_store_write.constprop.0",
+      "bytes": 308
+    },
+    {
+      "symbol": "i2c_service_output.constprop.0",
+      "bytes": 292
+    },
+    {
+      "symbol": "board_snapshot",
+      "bytes": 288
+    },
+    {
+      "symbol": "encoder_as_complete.part.0",
+      "bytes": 268
+    },
+    {
+      "symbol": "inspect",
+      "bytes": 248
+    }
+  ],
+  "limitations": "Line ownership is compiler DWARF attribution, not removable feature cost; in-function literal pools remain attributed with their function; unknown constants are separate."
+}

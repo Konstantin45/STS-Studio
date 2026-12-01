@@ -1,0 +1,103 @@
+# Full application size checkpoint: 062ceee
+
+This is an offline oversized link of the actual STS-only application, not a
+flashable image or a component-only fit estimate. The application allocation is
+24,576 bytes; the measured load span is **33,888 bytes**, exceeding it by **9,312**.
+The full calibration slot remains5,120 bytes, native settings1,024 and bootloader
+2,048. No tables, validation or control features were removed from the baseline.
+
+The normal linker rejects the image. A diagnostic linker changes only the Flash
+length and removes the application-overlap assertion; no BIN, encryption output
+or install manifest was emitted. Reset_Handler remains at0x080000CC.
+
+## Exact accounting
+
+`proofs/full-image-062ceee-attribution.json` accounts for every load byte once.
+A same-options `-g` build was compared with the original ELF: all allocated
+addresses and bytes are identical. `size_attribution.py` follows DWARF's
+innermost inline source location, so inlined parser and sensor work in `main`
+is attributed to its originating source rather than all5,536 bytes to `app.c`.
+Aliases are counted once. Compiler line attribution is not a promise that a
+feature can be removed for that many bytes. In-function literal pools remain
+with their containing function; other constants and unknown padding are separate.
+
+| Component | Flash bytes |
+|---|---:|
+| Original ServoProject control |4,984|
+| Board control and native trajectory |4,410|
+| Acquisition and hardware drivers |3,928|
+| Flash driver and persistent stores |2,768|
+| libm float functions |2,114|
+| C++ core adapter and runtime guards |2,106|
+| Atomic banks and lease checks |1,904|
+| Application and UART orchestration |1,808|
+| libgcc software arithmetic |1,614|
+| STS framing and routing |1,588|
+| Eigen and C++ template support |1,538|
+| Profile numerical validator |1,276|
+| Native STS registers |1,084|
+| C library memory operations and errno |580|
+| Profile transaction wire |556|
+| Original source bank handler |550|
+| Other constants, vtables, startup and alignment |1,080|
+| **Total** |**33,888**|
+
+The largest symbol is `main`5,536 bytes, followed by `board_bind`1,908,
+`extension_write`1,664, `write_bank`1,368, validator1,220 and the original control
+thread lambda1,220. These symbol sizes overlap the source categories above and
+must not be added to them.
+
+There are no linked double arithmetic helpers, RTTI, exception machinery,
+malloc/free, printf/assert or cxa thread-safe guard routines. The build already
+uses strict float6, `-Oz`, one LTO partition, disabled RTTI/exceptions/thread-safe
+statics and disabled unwind tables. C++ templates contribute code, but no
+libstdc++ runtime library is linked. `__cxa_pure_virtual` is a2-byte trap, not a
+diagnostic string system. Two local initialization guard words occupy8 SRAM
+bytes. Remaining math is float exp/log/sqrt/ceil/round/min/max and float software
+arithmetic. Exp/log and gain-selection sqrt are configuration-time calculations;
+sqrt also remains reachable from native acceleration-limited trajectory updates.
+
+## Bounded comparisons on the same full sources
+
+| Change | Flash | Difference from baseline |
+|---|---:|---:|
+| `-fno-inline-functions` |33,888|0|
+| `-fno-inline-small-functions` |33,920|+32|
+| `-Os` replacing `-Oz` |33,888|0|
+| Remove only empty-settings recovery initialization, diagnostic only |33,704|−184|
+| Remove all wire routes, diagnostic only |26,476|−7,412|
+
+The last row has no UART, STS parser/router, native control adapter, profile
+transaction wire, ARM or identity wire, and no replacement ServoProject protocol.
+The actual source core, physical sensors/PWM and safety, lease/check APIs and
+profile/settings storage APIs remain rooted. It still exceeds the allocation by
+1,900 bytes. This is not a universal mathematical lower bound for a rewrite:
+generic retained APIs may specialize differently in a future integration. It
+does show that deleting the current protocol route does not itself make this
+implementation fit. The184-byte recovery branch does not explain the jump from
+earlier incomplete component links to the complete application.
+
+Static SRAM ends at0x20000AF8:2,808 bytes including248 bytes of RAM Flash code.
+The old256-byte heap and1,024-byte stack reservations leave8 bytes in the linker
+region. There is no reachable allocator; removing that unused reservation would
+only correct the link budget, not create physical SRAM. Actual stack high-water
+measurement remains required.
+
+## Reproduce attribution
+
+```
+python research/servoproject_runtime/size_attribution.py DEBUG_ELF \
+  --compare SAME_OPTIONS_NORMAL_ELF --output attribution.json
+```
+
+The script rejects changed allocated bytes. The source checkpoint used
+GCC13.2.1/ARM Cortex-M3 soft-float and the already documented float6 adaptation.
+The diagnostic files are under `build/reference-candidate`: `build-inputs.json`,
+`NONFLASHABLE-overflow.elf/.map`, `flags-debug/NONFLASHABLE-full.elf`,
+`full-size-attribution.json`, `NONFLASHABLE-no-wire.json`,
+`NONFLASHABLE-no-settings-recovery.json` and `flags-*/size.json`.
+
+No numerical behavior changes were selected from this size experiment. The
+later encoder-unit/board arithmetic fixes are not included in this frozen
+checkpoint and must be present in any subsequent candidate build. No hardware
+execution, stack watermark, timing qualification or deployment was performed.
