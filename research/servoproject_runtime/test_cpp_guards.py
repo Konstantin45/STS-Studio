@@ -12,8 +12,8 @@ def main():
     m=ArmImage(Path(sys.argv[1]),'NONFLASHABLE-cpp-core.elf')
     g,a=fixture();a['force']=[0]*512;a['output']=[0]*1025;a['internal_ff']=False
     body,_=codec.from_artifacts(g,**a)
-    def init(data=body):
-        m.uc.mem_write(0x08100000,data);m.uc.mem_write(0x2003d000,struct.pack('<ffH2x',0,0,0))
+    def init(data=body,position=0):
+        m.uc.mem_write(0x08100000,data);m.uc.mem_write(0x2003d000,struct.pack('<ffH2x',position,position,0))
         m.call('core_test_init',0x08100000,0x2003d000)
     def healthy():
         m.call('sp_cpp_healthy');return m.uc.reg_read(UC_ARM_REG_R0)
@@ -77,6 +77,20 @@ def main():
         requests.append(struct.unpack('<i',m.uc.mem_read(0x2003d100,4))[0])
     assert requests[0]>100 and abs(requests[1])<10,requests
     m.call('core_test_init_units',0x08100000,0x2003d000,0);assert not healthy()
+    for position in (8192.,12000.,-8193.,4000000.):
+        init(position=position);move(position);assert healthy(),'unwrapped initial position'
+        m.call('sp_cpp_native_state',0x2003d400,0x2003d404,0x2003d408)
+        assert struct.unpack('<f',m.uc.mem_read(0x2003d400,4))[0]==position
+    init(position=8191.5)
+    for i in range(1,21):
+        position=8191.5+i*.125;move(position,i*600)
+        assert healthy(),'ordinary output turn crossing'
+        m.call('sp_cpp_native_state',0x2003d400,0x2003d404,0x2003d408)
+        assert struct.unpack('<f',m.uc.mem_read(0x2003d400,4))[0]==position
+    gains=dict(codec.decode(body)['initial_gains'],outer_speed=0)
+    init(variant(initial_gains=gains))
+    m.uc.mem_write(0x2003d000,struct.pack('<ffH2x',0,8192,0))
+    m.call('core_test_step',600,0x2003d000);assert not healthy(),'unsafe complementary product'
     # Source settings are stored without recomputing the running controller;
     # invalid division domains are rejected at the next actual enable.
     init();bank(0,8);assert healthy();bank(1,0);assert not healthy()

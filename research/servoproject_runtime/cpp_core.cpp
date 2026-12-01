@@ -38,6 +38,20 @@ static bool frame_ok(const sp_cpp_frame *f)
     return std::isfinite(f->main_position)&&std::isfinite(f->output_position)&&
         std::abs(f->main_position)<4194303.0f&&std::abs(f->output_position)<4194303.0f&&f->motor_phase4096<4096;
 }
+static bool filter_frame_ok(const sp_cpp_frame *frame)
+{
+    const auto& f=servo->outputEncoderFilter;
+    float low=(frame->output_position-f.outWrapAround)*f.fixedPoint;
+    if(!std::isfinite(low)||low<-2147483648.0f||low>=2147483648.0f)return false;
+    int32_t high=frame->main_position*f.fixedPoint;
+    int64_t difference=static_cast<int64_t>(high)-f.lastHighFrqInFixed;
+    if(difference<INT32_MIN||difference>INT32_MAX)return false;
+    int32_t delta=adam_std::wrapAroundDist<f.wrapAroundSize*f.fixedPoint>(static_cast<int32_t>(difference));
+    int64_t left=static_cast<int64_t>(f.aFixed)*(f.outFixed+delta);
+    int64_t right=static_cast<int64_t>(f.fixedPoint-f.aFixed)*static_cast<int32_t>(low);
+    return left>=INT32_MIN&&left<=INT32_MAX&&right>=INT32_MIN&&right<=INT32_MAX&&
+        left+right>=INT32_MIN&&left+right<=INT32_MAX;
+}
 class CheckedCurrentModel:public CurrentControlModel {
 public:
     using CurrentControlModel::CurrentControlModel;
@@ -126,6 +140,13 @@ extern "C" void sp_cpp_init(const sp_profile *p,const sp_cpp_frame *frame,sp_cpp
     // Original constructor leaves this high-frequency baseline unspecified.
     // The adapter initializes it to the same accepted motor frame as DCServo.
     servo->outputEncoderFilter.lastHighFrqInFixed=(int32_t)(frame->main_position*512);
+    // Start in the same wrapped Q9 representation maintained by update().
+    // An unwrapped initial value otherwise overflows on its next *512 at 8192.
+    auto& output_filter=servo->outputEncoderFilter;
+    int32_t turns=output_filter.outFixed/(output_filter.wrapAroundSize*output_filter.fixedPoint);
+    output_filter.outFixed%=output_filter.wrapAroundSize*output_filter.fixedPoint;
+    if(output_filter.outFixed<0){output_filter.outFixed+=output_filter.wrapAroundSize*output_filter.fixedPoint;--turns;}
+    output_filter.outWrapAround=turns*output_filter.wrapAroundSize;
     const auto& g=p->initial_gains;
     healthy=qualify(g.position_speed,g.velocity_speed,g.filter_speed,g.inertia,
                     g.outer_speed,g.outer_velocity_gain,g.backlash_size);
@@ -137,7 +158,7 @@ extern "C" void sp_cpp_init(const sp_profile *p,const sp_cpp_frame *frame,sp_cpp
 extern "C" void sp_cpp_step(const sp_cpp_frame *frame)
 {
     if(!healthy)return;
-    if(!frame_ok(frame)){trip();return;}
+    if(!frame_ok(frame)||!filter_frame_ok(frame)){trip();return;}
     sp_cpp_step_started=micros();
     motor->value=frame->main_position;motor->raw=frame->motor_phase4096;output->value=frame->output_position;
     // Invoke the original createThread lambda, including loop accounting and

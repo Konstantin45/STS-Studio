@@ -31,6 +31,24 @@ Nyquist command limiter. `sp_cpp_io.motor_units_per_rev` now supplies that value
 the STS board must pass `65536 * abs(output_scaling) / BOARD_GEAR_RATIO`.
 The independent source oracle retains its own 4096-unit fixture.
 
+A subsequent actual ARM test exposed another arithmetic defect: a released
+first step after initializing at output 8192 reported -8192 while remaining
+healthy; 12000 became -4384, and -8193 became 8191. The source complementary
+filter intentionally maintains a wrapped Q9 position plus a separate turn
+offset, but its constructor left the entire unwrapped position in Q9. The next
+weighted sum overflowed signed int32 at two output revolutions. Initialization
+now establishes that existing wrapped representation immediately. The source
+update and reported absolute position stay unchanged. A pre-update guard also
+checks the actual fixed-point conversions, subtraction, separate products and
+sum before calling the original implementation. Normal whole-turn crossings
+remain accepted; only undefined arithmetic is rejected.
+
+The corrected ARM fixture preserved initial positions 8192, 12000, -8193 and
+4000000, passed twenty increments across the 8192 boundary, and rejected an
+unsafe single-frame complementary product. This does not claim physical travel
+to those positions. It tests the source arithmetic domain without imposing an
+arbitrary shorter travel range.
+
 Validation: `test_cpp_guards.py` on the float6 ARM fixture passed the cases above,
 positive/negative current-model singularities and product overflow, 128 frames
 of adjacent MT6701 counts at rest, deferred settings application, reference
