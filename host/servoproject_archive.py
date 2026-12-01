@@ -193,7 +193,7 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
     no BEGIN, CHUNK, VERIFY or COMMIT is resent by this function.
     """
     body = bytes(body)
-    profile.decode(body)
+    profile.validate(body)
     before, raw, native = snapshot(endpoint, expected_uid)
     if before.valid:
         if recovery_generation is not None:

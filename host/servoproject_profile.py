@@ -137,6 +137,21 @@ def decode(body):
     return result
 
 
+def validate(body):
+    """Numerically validate a source body before any normal device operation.
+
+    Successful validation establishes representable source arithmetic domains,
+    not a calibrated physical model, stability or permission for motion.
+    """
+    try:
+        from .servoproject_validation import validate_decoded
+    except ImportError:
+        from servoproject_validation import validate_decoded
+    result=decode(body)
+    validate_decoded(result)
+    return result
+
+
 def _generated_table(values,count,signed,name):
     out=[]
     for value in _sequence(values,count,name):

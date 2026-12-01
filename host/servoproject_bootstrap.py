@@ -59,6 +59,7 @@ def bootstrap_profile(*, maximum_velocity, chain_id, output_direction=1, pwm_inv
         provenance=dict(stage_mask=0, method_revision=1, chain_id=chain_id),
         flags=codec.PWM_INVERT if pwm_invert else 0)
     body = codec.encode(profile)
+    codec.validate(body)
     provenance = dict(kind='uncalibrated_source_bootstrap', upstream_revision=codec.REVISION,
         source_path='ArduinoSketch/config/defaultDS3225.h', source_sha256=SOURCE_SHA256,
         setup_source='Python/ServoProjectModules/CalibrationAnalyzers/Helper.py:46-50',
