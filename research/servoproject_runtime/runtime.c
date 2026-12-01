@@ -8,12 +8,54 @@
 
 /* Retained by the offline linker to include genuine runtime RAM in its map. */
 struct sp_state sp_runtime_state;
-const uint32_t sp_layout_sizes[]={sizeof(struct sp_config),sizeof(struct sp_state),sizeof(struct sp_reference)};
+const uint32_t sp_layout_sizes[]={sizeof(struct sp_config),sizeof(struct sp_state),sizeof(struct sp_reference),sizeof(struct sp_plant),sizeof(struct sp_gains)};
 
 static float bounded(float x,float lo,float hi) { return fminf(fmaxf(x,lo),hi); }
 static int16_t clamp16(float x) { return (int16_t)bounded(x,-32768,32767); }
 static int iabs(int x) { return x<0?-x:x; }
 static int wrap(int x,int n) { int y=x%n;return y<0?y+n:y; }
+
+/* DCServo::calculateAndUpdateLVector, preserving its mixed double/float
+ * arithmetic. Publication/IRQ ownership belongs to the future adapter. */
+void sp_select(struct sp_state *state,struct sp_config *c,const struct sp_plant *p,const struct sp_gains *g)
+{
+    float dt=p->a[1],a=p->a[4],b=p->b[1],m=g->inertia;
+    float pos_pole=exp(-dt*g->position_speed);
+    float vel_pole=exp(-1.0f*dt*g->velocity_speed);
+    c->l[0]=(1.0f-pos_pole)/dt;
+    vel_pole=fminf(fminf(vel_pole,a),1.0f);
+    float l1=m*(a-2.0f*vel_pole+1.0f)+2.0f*sqrt(m*(m-1.0f)*(1.0f-vel_pole)*(a-vel_pole));
+    float l2=(l1*l1/m+(a-1.0f)*(m*(a-1.0f)-2.0f*l1))/4.0f;
+    c->l[1]=l1/b;c->l[2]=l2/b;c->l[3]=fminf(10*c->l[2],0.1f);
+    float continuous=(1.0f-a)/dt;
+    float cycle=continuous<=0.01f?dt:-log(a)/continuous;
+    float outer_pole=g->outer_speed*cycle;
+    c->l[4]=outer_pole/100.0f/100.0f;
+    c->l[5]=g->outer_velocity_gain*(1.0f/255)*(1.0f/10)*100.0f;
+    c->l[6]=g->backlash_size;c->backlash_size=g->backlash_size;
+    float marginal_pole=0.5f*(a-b*c->l[1]/m+1.0f);
+    uint16_t minimum=round(-log(marginal_pole)/dt*g->filter_speed/g->velocity_speed);
+    float speed=g->filter_speed>minimum?g->filter_speed:minimum;
+    float s2=speed*speed,s3=s2*speed,s4=s3*speed,s5=s4*speed,s6=s5*speed,k[3];
+    for(int i=0;i<3;i++) {
+        const float *q=p->poly_k+7*i;
+        k[i]=q[0]*s6+q[1]*s5+q[2]*s4+q[3]*s3+q[4]*s2+q[5]*speed+q[6];
+    }
+    for(int i=0;i<3;i++) {
+        const float *q=p->a_inverse+3*i;
+        /* Eigen's 3-term product reduction is right-recursive. The other
+         * association differs by one float32 ULP for valid inertia settings. */
+        c->a_inverse_k[i]=q[0]*k[0]+(q[1]*k[1]+q[2]*k[2]);
+    }
+    state->backlash_gain=c->l[4]*100*100;
+    float af=outer_pole!=0.0f?1.0f-outer_pole:0.0f;
+    c->complementary_a512=(int32_t)(af*512);
+    if(c->complementary_a512<0)c->complementary_a512=0;
+    if(c->complementary_a512>511)c->complementary_a512=511;
+    c->a01=dt;c->a11=a;c->b0=p->b[0];c->b1=b;c->b1_inverse=1.0f/b;
+    float rounded=round(cycle/0.0002f)*0.0002f;
+    c->cycle_us=(uint32_t)(rounded*1000000ul);
+}
 
 /* ReferenceInterpolator.cpp: preserve the operation order and narrowing. */
 static void next(struct sp_reference *r)

@@ -14,12 +14,17 @@ Bäckström**, pinned commit `7a80c914be54e71f6d608ed3854188e269883d7c`:
 The source is licensed under Creative Commons Attribution 3.0 United States;
 the original license notice is reproduced in `LICENSE.ServoProject.txt`.
 
-Changed here: C structs replace C++ objects/Eigen containers; immutable maps
-are read through Flash pointers; selected coefficients are supplied by the
-host; the hardware output is a descriptive result, not a register write.
-`runtime.c` is a source-derived budget translation awaiting differential
-verification against the separate unchanged-source ARM oracle. It must not
-be mistaken for that oracle. In particular, `sp_init` gives the high-frequency
+The preferred implementation experiment now compiles the original C++ control
+bodies. `cpp_storage.py` changes header storage to immutable Flash views and
+uses static placement instead of dynamic allocation. It asserts that all five
+control `.cpp` hashes remain unchanged. No table coefficients are reduced.
+
+`runtime.c` remains a separately verified C translation for comparison, not the
+preferred production implementation. Both include the original on-device
+mixed double/float gain calculation. The independent ARM oracle corpus covers
+22 histories and 44,640 float32 values; the C translation and C++ storage variant
+both match bit for bit in that corpus. This does not prove physical or arbitrary
+input equivalence. In particular, `sp_init` gives the high-frequency
 filter baseline a defined value whereas the pinned constructor leaves it
 uninitialized. Finite-input min/max behavior is assumed; invalid coefficients
 must be rejected by a future profile validator. Acquisition, command adapter,
@@ -44,6 +49,8 @@ optimization flags, compressed maps, reduced knots, or expanded MCU partition.
 | Dual core removed, opaque ABI functions retained | 22,172 B | Remaining old stack, not a working controller |
 | Above + reference runtime/softfloat | 26,404 B | Actual linked budget translation, not only object size |
 | Above + old native PID/planner bodies replaced | 24,472 B | Includes retained transport/sensors/safety/old profile manager; new command/profile adapters still missing |
+| Above + full original double/float gain calculation | 31,472 B | C translation with all gain calculation rooted; still old platform/profile stack |
+| Original C++ bodies, static lifetime, Flash views | 14,697 B | Standalone core plus test seam, **not a complete application**; 680 B static BSS, no heap allocation linked |
 
 Opaque dual ABI functions contribute 334 B. The last measurement intentionally
 removes native position/speed/current PID and planner implementations, listed
@@ -78,24 +85,26 @@ Tables are Flash views, not RAM copies. The original C++ table members would
 copy at least 4,098 B into SRAM, exceeding all 4,096 B before any state/stack.
 Changing storage to immutable Flash views preserves every coefficient.
 
-The budget interface's coefficient/config structure is 104 B on ARM, including
-16 B of table pointers. A serialized profile needs offsets rather than those
-addresses; its selected coefficient payload is about 88 B, giving a raw body
-about 4,700 B after alignment. A 36 B atomic header still fits within 5 KiB.
-This is a proposed layout, not a schema migration already implemented.
+The frozen `sp_profile` body is **4,844 B**: all raw tables, complete A/B/A-inverse
+and 3x7 gain polynomials, current model/scaling/control settings and 32 B durable
+stage provenance. A 36 B atomic header leaves 240 B in each 5 KiB slot.
+`profile_store.c` implements an offline board-neutral transactional store;
+the native test checks all 4,844 bytes, 93 interrupted writes, UID/generation,
+released-state checks, immutable verified staging, preview, CRC and rollback.
+The numerical validator and actual Flash driver are required callbacks and are
+not yet implemented by this module. No production schema migration exists yet.
 
 Two 5 KiB slots plus the existing native EEPROM 2 KiB and bootloader 2 KiB
 leave **18,432 B** for application code/data. Proposed offline addresses are
 `0x08004800` and `0x08005c00`; settings remain at `0x08007000`, loader at
 `0x08007800`. No production addresses have changed.
 
-Uploading host-computed `AInv*K` and selected `L` is equivalent only for that
-selected configuration and the exact original generator arithmetic. It does
-not make arbitrary live changes to filter/control speed equivalent: such a
-change must atomically select a new validated coefficient set. The prototype
-does not silently reuse old gains. Full polynomial coefficients remain in the
-host's calibration artifact; no downsampling or 8-bit conversion of maps is
-proposed.
+Full matrices and gain polynomials are retained in the profile and original
+gain calculation runs on the device. Source communication changes to control,
+filter speed and inertia therefore do not silently reuse a selected old gain.
+Host source-artifact conversion must round printed float literals directly to
+float32, as implemented by the independent `servoproject_profile` codec;
+binary64 narrowing can differ at halfway values.
 
 ## Required execution order / I/O seam
 
@@ -150,6 +159,11 @@ From WSL in this worktree:
 python research/servoproject_runtime/measure.py build/reference-budget/core-absent
 python research/servoproject_runtime/measure.py build/reference-budget/runtime --runtime
 python research/servoproject_runtime/measure.py build/reference-budget/replaced-loops --runtime --replace-legacy
+python research/servoproject_runtime/measure.py build/reference-budget/full-gains --runtime --replace-legacy --full-gains
+python research/servoproject_runtime/cpp_storage.py ../STS-Studio-servoproject-oracle/build/runtime-oracle build/reference-budget/cpp-storage
+python research/servoproject_runtime/verify_cpp_storage.py ../STS-Studio-servoproject-oracle ../STS-Studio-servoproject-oracle/build/runtime-oracle build/reference-budget/cpp-storage
+cc -std=c11 -Wall -Wextra -Werror -O2 research/servoproject_runtime/profile_store.c research/servoproject_runtime/test_profile_store.c -o /tmp/sts-profile-store-test
+/tmp/sts-profile-store-test
 ```
 
 Each output contains compile log, symbol sizes, map, explicitly NONFLASHABLE

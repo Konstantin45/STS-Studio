@@ -17,6 +17,14 @@ struct sp_config {
     uint8_t backlash_size;
     bool pwm_invert,internal_ff;
 };
+/* Full immutable model/polynomial in Flash. This honors source bandwidth
+ * changes on enable; selected-only coefficients are not sufficient for them. */
+struct sp_plant { float a[9],b[3],a_inverse[9],poly_k[21]; };
+struct sp_gains {
+    float inertia;
+    uint16_t velocity_speed,filter_speed;
+    uint8_t position_speed,outer_speed,outer_velocity_gain,backlash_size;
+};
 struct sp_reference {
     float pos[3],vel[3],inter_pos,inter_vel;
     int32_t feed[3],inter_feed;
@@ -46,6 +54,7 @@ struct sp_channels { uint16_t first,second; int16_t limited; };
 /* No I/O callback is called: output flags describe upstream requests only. */
 struct sp_result { struct sp_channels channels; bool damping,brake; };
 void sp_init(struct sp_state *,const struct sp_config *,float main,float output);
+void sp_select(struct sp_state *,struct sp_config *,const struct sp_plant *,const struct sp_gains *);
 void sp_load(struct sp_reference *,float position,float velocity,int32_t feed);
 void sp_timing(struct sp_reference *,uint16_t micros);
 void sp_step(struct sp_state *,const struct sp_config *,const struct sp_input *,struct sp_result *);
