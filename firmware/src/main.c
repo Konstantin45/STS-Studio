@@ -128,7 +128,8 @@ ALIGNED4 uint8_t motor_ctrl_arr[280]; volatile uint8_t * const motor_ctrl = moto
 ALIGNED4 uint8_t adc_state_arr[8]; volatile uint8_t * const adc_state = adc_state_arr;
 
 /* 0x20000618: PID controller state (84 bytes) */
-ALIGNED4 uint8_t pid_state_arr[84]; volatile uint8_t * const pid_state = pid_state_arr;
+/* Native planner fields at offsets 8, 24 and 32 are signed 64-bit values. */
+__attribute__((aligned(8))) uint8_t pid_state_arr[84]; volatile uint8_t * const pid_state = pid_state_arr;
 
 /* ================================================================
  * SystemInit — Clock configuration

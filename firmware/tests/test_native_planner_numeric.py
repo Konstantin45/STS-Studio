@@ -16,6 +16,7 @@ for a,n in [(0x08000000,32768),(0x20000000,4096),(0x40005000,4096),(0x48000000,4
 m.mem_write(0x08000000,(build/'sts3215-f6p6.bin').read_bytes())
 m.mem_write(sy['_sdata'],bytes(m.mem_read(sy['_sidata'],sy['_edata']-sy['_sdata'])))
 end=0x08006ff0;scratch=0x20000c40;sr=sy['servo_regs_arr'];pid=sy['pid_state_arr'];pc=sy['pwm_ctrl_arr'];motor=sy['motor_ctrl_arr']
+assert pid % 8 == 0, 'Native int64 planner fields require an explicitly aligned base'
 def call(n,*args):
  for r,v in zip([UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2],args):m.reg_write(r,v&0xffffffff)
  m.reg_write(UC_ARM_REG_SP,0x20001000);m.reg_write(UC_ARM_REG_LR,end|1)
