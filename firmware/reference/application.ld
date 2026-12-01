@@ -14,7 +14,7 @@ MEMORY {
 
 SECTIONS {
     .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
-    .text : {
+    .text 0x080000CC : {
         KEEP(*(.text.Reset_Handler))
         *(.text*) *(.glue_7) *(.glue_7t) *(.eh_frame*)
         KEEP(*(.init)) KEEP(*(.fini))
