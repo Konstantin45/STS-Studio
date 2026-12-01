@@ -92,7 +92,7 @@ bool lean_registers_write(void *ctx,uint8_t address,const uint8_t *data,unsigned
     if (save && (changed || s->recovered_settings)) {
         /* No buffer overrun: primary uses the exact49-byte legacy grouping. */
         memcpy(primary,candidate,40);memcpy(primary+40,candidate+78,9);
-        if (!s->io.persist(s->io.context,primary)) return false;
+        if (!s->io.persist(s->io.context,primary)) { s->recovered_settings=true;return false; }
         s->recovered_settings=false;
     }
     if (changed || (kind&LR_CONTROL))
