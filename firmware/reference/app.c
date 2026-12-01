@@ -5,7 +5,6 @@
 #include "board_control.h"
 #include "cpp_core.h"
 #include "profile_wire.h"
-#include "profile_validate.h"
 #include "flash_store.h"
 #include "settings_store.h"
 #include "source_banks_sts.h"
@@ -71,8 +70,6 @@ static void finish_profile(void *unused,const struct sp_profile *p)
 {(void)unused;(void)p;storage_owned=false;profile_bound=false;}
 static void finish_settings(void *unused,bool valid)
 {(void)unused;(void)valid;storage_owned=false;profile_bound=false;}
-static bool valid_settings(const uint8_t p[49])
-{uint8_t r[88];return lean_registers_decode(r,p);}
 static bool persist(void *unused,const uint8_t p[49])
 {(void)unused;return ns_store_write(&settings,p);}
 
@@ -211,13 +208,13 @@ int main(void)
     memcpy(uid,(const void *)0x1ffff7acu,12);
     encoder_bus_init();
     board_init();
-    const struct ns_store_io nio={enter_storage,quiescent,erase_settings,program_settings,finish_settings,valid_settings,0};
+    const struct ns_store_io nio={enter_storage,quiescent,erase_settings,program_settings,finish_settings,0};
     ns_store_boot(&settings,(const uint8_t *)SETTINGS_BASE,nio);
     const struct lean_register_io rio={released,source_owned,board_native_snapshot,board_native_validate,
         board_native_apply,persist,release,baud_after_tx,0};
     lean_registers_boot(&native,&settings,rio);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
-    const struct sp_store_io pio={enter_storage,quiescent,erase_profile,program_profile,finish_profile,sp_profile_validate,0};
+    const struct sp_store_io pio={enter_storage,quiescent,erase_profile,program_profile,finish_profile,0};
     sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid,pio);
     sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/baud_rate_config[native.regs[6]*2],native_command);
     router.extension_read=extension_read;router.extension_write=extension_write;
