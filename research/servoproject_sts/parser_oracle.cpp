@@ -16,13 +16,14 @@ unsigned fixture_rx_count=0,fixture_rx_at=0,fixture_tx_count=0;
 static Communication* parser;
 static DCServoCommunicationHandler* node;
 static DCServo* servo;
-extern "C" void parser_init(){
+extern "C" void parser_init_node(unsigned id){
     fixture_clock=fixture_rx_count=fixture_rx_at=fixture_tx_count=0;
     servo=new DCServo;
-    node=new DCServoCommunicationHandler(1,std::unique_ptr<DCServo>(servo));
+    node=new DCServoCommunicationHandler((uint8_t)id,std::unique_ptr<DCServo>(servo));
     parser=new Communication(SerialComOptimizer());
     parser->addCommunicationNode(std::unique_ptr<CommunicationNode>(node));
 }
+extern "C" void parser_init(){parser_init_node(1);}
 extern "C" void parser_feed(const uint8_t* bytes,unsigned count){
     if(count>sizeof(fixture_rx))__builtin_trap();
     memcpy(fixture_rx,bytes,count);fixture_rx_count=count;fixture_rx_at=fixture_tx_count=0;
@@ -37,6 +38,7 @@ extern "C" void parser_snapshot(int32_t*out){
     out[11]=fixture_tx_count;
 }
 extern "C" void parser_reply(uint8_t*out){memcpy(out,fixture_tx,fixture_tx_count);}
+extern "C" void parser_metadata(int32_t*out){out[0]=servo->timing_events;out[1]=parser->lastMessageNodeNr;}
 extern "C" void* _sbrk(int n){extern char end;static char*p=&end;char*old=p;p+=n;return old;}
 extern "C" void _exit(int){for(;;){}}
 extern "C" void __cxa_pure_virtual(){__builtin_trap();}

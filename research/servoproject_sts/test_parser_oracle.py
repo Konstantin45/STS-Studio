@@ -13,9 +13,9 @@ CORE=Path(os.environ.get('SOURCE_CORE_BUILD','build/reference-budget/cpp-core-fi
 
 
 class Parser(ArmImage):
-    def __init__(self,build):
+    def __init__(self,build,node=1):
         super().__init__(build,'NONFLASHABLE-parser.elf')
-        self.call('parser_init')
+        self.call('parser_init_node',node)
 
     def send(self,integers=(),characters=(),reads=(('i',3),)):
         # Same simple bank byte commands used by original SerialCommunication.
@@ -27,16 +27,20 @@ class Parser(ArmImage):
         packet=bytes((1,(-1-len(payload)-sum(payload))&255,len(payload),*payload))
         return self.execute_packet(packet)
 
-    def execute_packet(self,packet):
+    def execute_packet(self,packet,require_reply=True):
         self.uc.mem_write(0x2003d000,packet)
         self.call('parser_feed',0x2003d000,len(packet))
         self.call('parser_snapshot',0x2003d100)
         values=struct.unpack('<12i',self.uc.mem_read(0x2003d100,48))
         self.call('parser_reply',0x2003d200)
         reply=bytes(self.uc.mem_read(0x2003d200,values[-1]))
-        if packet[2] and (not reply or reply[-1]!=255):raise AssertionError('Original parser did not acknowledge request.')
+        if require_reply and packet[2] and (not reply or reply[-1]!=255):raise AssertionError('Original parser did not acknowledge request.')
         self.last_reply=reply
         return dict(zip(('int_changed','char_changed','enabled','open_loop','loads','ff','p','v','filter','char4','char5','reply_size'),values))
+
+    def metadata(self):
+        self.call('parser_metadata',0x2003d100)
+        return struct.unpack('<2i',self.uc.mem_read(0x2003d100,8))
 
     def returned(self):
         data=self.last_reply;offset=0;out={}

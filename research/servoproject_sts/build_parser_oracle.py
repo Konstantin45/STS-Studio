@@ -65,7 +65,7 @@ void collectReadData(){}void sendWrittenData(){}
     put('Control/DCServo.h','''#pragma once
 #include <Arduino.h>
 struct DCServo{
-bool enabled=false,open=false;int loads=0,ff=0,p=0,v=0,filter=0;
+bool enabled=false,open=false;int loads=0,ff=0,p=0,v=0,filter=0,timing_events=0;
 void onlyUseMainEncoder(bool){}void setControlSpeed(int a,int b,int c,float){p=a;v=b;filter=c;}
 void setBacklashControlSpeed(int,int,int){}
 void loadNewReference(float,float,int value){++loads;ff=value;}
@@ -73,7 +73,7 @@ void openLoopMode(bool b,bool=false){open=b;}void enable(bool b){enabled=b;}
 float getPosition(){return 0;}float getMainEncoderPosition(){return 0;}float getBacklashCompensation(){return 0;}
 float getVelocity(){return 0;}int getControlSignal(){return 0;}int getCurrent(){return 0;}
 int getPwmControlSignal(){return 0;}int getLoopTime(){return 0;}int getLoopNr(){return 0;}
-float getControlError(){return 0;}void triggerReferenceTiming(){}
+float getControlError(){return 0;}void triggerReferenceTiming(){++timing_events;}
 struct Diagnostic{int a=0,b=0,c=0,d=0;};Diagnostic getMainEncoderDiagnosticData(){return {};}
 };
 ''')
@@ -94,7 +94,7 @@ SECTIONS { .text : { *(.text*) *(.rodata*) } > FLASH
         '-I'+str(source),'-I'+str(headers),'-I'+str(headers/'arm-none-eabi'),
         str(source/'parser_oracle.cpp'),str(source/'Communication/Communication.cpp'),
         str(source/'Communication/CommunicationHandlers.cpp'),'-nostartfiles','-nodefaultlibs',
-        '-Wl,--gc-sections','-Wl,-T,'+str(linker),*['-Wl,-u,'+n for n in ('parser_feed','parser_snapshot','parser_reply')],
+        '-Wl,--gc-sections','-Wl,-T,'+str(linker),*['-Wl,-u,'+n for n in ('parser_feed','parser_snapshot','parser_reply','parser_init_node','parser_metadata')],
         '-Wl,--start-group','-lc','-lm','-lgcc','-lnosys','-Wl,--end-group','-o',str(elf)]
     subprocess.run(command,check=True)
     (out/'symbols.txt').write_text(subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True))
