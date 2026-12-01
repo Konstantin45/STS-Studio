@@ -3,3 +3,4 @@
 *.csv text eol=lf
 *.bin binary
 *.enc binary
+research/servoproject_sts/upstream/* text eol=lf
