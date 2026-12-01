@@ -127,6 +127,17 @@ static unsigned word(unsigned address)
 {return servo_regs_arr[address]|(unsigned)servo_regs_arr[address+1]<<8;}
 static unsigned read_word(const uint8_t *p){return p[0]|(unsigned)p[1]<<8;}
 static int signed_word(unsigned value,unsigned sign){return value&sign ? -(int)(value&~sign):(int)value;}
+static bool native_count(float value,int32_t *out)
+{
+    if(!(value>=-2147483648.0f && value<2147483648.0f))return false;
+    *out=(int32_t)value;return true;
+}
+static int status_count(float value,int offset)
+{
+    if(value>32766+offset)return 32766;
+    if(value<-32766+offset)return -32766;
+    return (int)value-offset;
+}
 static void write_word(uint8_t *p,int value,unsigned sign)
 {
     unsigned encoded=value<0 ? (unsigned)-value|sign:(unsigned)value;
@@ -239,11 +250,13 @@ bool board_bind(const struct sp_profile *p,uint32_t epoch)
     profile=p;generation=epoch;faults=0;loop_tick=0;
     applied_tick=applied_sequence=pending_tick=pending_sequence=0;
     struct sp_cpp_frame first=board_frame(p,&frame,(servo_regs_arr[SR_CONFIG]&128)!=0);
+    if(!native_count(first.output_position/(fabsf(p->output_scaling)*16),&native_origin)){
+        profile=0;board_release(0,SB_F_PROFILE);return false;
+    }
     sp_cpp_init(p,&first,(struct sp_cpp_io){board_micros,board_output,core_fault,0});
     if(!sp_cpp_healthy()){profile=0;return false;}
     bound=1;
     next_tick=encoder_ticks()+sp_cpp_cycle_us()*6;
-    native_origin=(int32_t)(first.output_position/(fabsf(p->output_scaling)*16));
     return true;
 }
 bool board_native_enable(bool enable)
@@ -270,8 +283,9 @@ bool board_calculate_offset(int desired,uint16_t *encoded)
     lean_sensor_snapshot(&live);
     if(!encoded || !board_released() || desired<-4095 || desired>4095 ||
        !live.output_count || live.now-live.output_tick>SENSOR_AGE)return false;
-    float current=bound ? board_output_position(profile,live.output_unwrapped)/native_scale():live.output_raw;
-    int delta=((int)current-desired+2048)&4095;
+    int32_t current=live.output_raw;
+    if(bound && !native_count(board_output_position(profile,live.output_unwrapped)/native_scale(),&current))return false;
+    int delta=((uint32_t)current-(uint32_t)desired+2048u)&4095u;
     delta-=2048;
     if(delta==-2048)return false; /* Bit11 is the sign; its magnitude has only11 bits. */
     *encoded=(uint16_t)(delta<0 ? -delta|0x800:delta);
@@ -282,20 +296,27 @@ bool board_native_snapshot(void *unused,uint8_t status[22],uint8_t *torque)
     (void)unused;
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
-    float pos=live.output_unwrapped,velocity=0;
+    float pos=0,velocity=0,scale=bound ? native_scale():1;
+    int32_t count=live.output_unwrapped;
     int pwm=0;
-    if(bound){sp_cpp_native_state(&pos,&velocity,&pwm);pos/=native_scale();velocity/=native_scale();}
+    if(bound){
+        sp_cpp_native_state(&pos,&velocity,&pwm);
+        if(!native_count(pos/scale,&count))return false;
+        velocity/=scale;
+    }
     int offset=signed_word(word(SR_GOAL_OFFSET_LO),0x800);
-    int position=(int)pos-offset;
+    float target=native_position/scale,target_velocity=native_velocity/scale;
+    if(!isfinite(velocity)||!isfinite(target)||!isfinite(target_velocity))return false;
+    int64_t position=(int64_t)count-offset;
     if(servo_regs_arr[SR_OPERATING_MODE]==3)position-=native_origin;
     else position=(unsigned)position&4095;
     if(position>32766)position=32766;
     if(position<-32766)position=-32766;
-    write_word(servo_regs_arr+56,position,0x8000);
+    write_word(servo_regs_arr+56,(int)position,0x8000);
     write_word(servo_regs_arr+58,live.physical_pwm,0x400);
-    write_word(servo_regs_arr+60,(int)velocity,0x8000);
-    write_word(servo_regs_arr+67,(int)(native_position/(bound ? native_scale():1))-offset,0x8000);
-    write_word(servo_regs_arr+69,(int)(native_velocity/(bound ? native_scale():1)),0x8000);
+    write_word(servo_regs_arr+60,status_count(velocity,0),0x8000);
+    write_word(servo_regs_arr+67,status_count(target,offset),0x8000);
+    write_word(servo_regs_arr+69,status_count(target_velocity,0),0x8000);
     write_word(servo_regs_arr+71,live.physical_pwm,0x8000);
     write_word(servo_regs_arr+73,current_native,0x8000);
     write_word(servo_regs_arr+75,current_delta,0x8000);
@@ -366,11 +387,12 @@ void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsign
         sp_cpp_native_reference(native_position,0,0,0,true);
         native_due=encoder_ticks()+108000;
     }
-    int goal=signed_word(word(42),0x8000)+signed_word(word(31),0x800);
+    int64_t goal=signed_word(word(42),0x8000)+signed_word(word(31),0x800);
     if(p[33]==3)goal+=native_origin;
     else {
-        int current=(int)(native_position/scale);
-        goal+=current-((unsigned)current&4095);
+        int32_t current;
+        if(!native_count(native_position/scale,&current)){board_release(0,SB_F_PROFILE);return;}
+        goal+=(int64_t)current-((uint32_t)current&4095);
         if(word(9)==0 && word(11)==4095){
             if(goal-current>2048)goal-=4096;
             if(goal-current<-2048)goal+=4096;

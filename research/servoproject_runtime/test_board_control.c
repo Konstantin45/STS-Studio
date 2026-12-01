@@ -12,7 +12,7 @@ static struct sp_profile test_profile;
 static uint32_t test_tick,loops,version;
 static unsigned idle_calls,init_calls;
 static uint32_t init_ticks;
-static float reference_position;
+static float reference_position,observed_velocity;
 static struct {uint32_t address,value;} registers[32];
 static unsigned register_count;
 static uint32_t gate;
@@ -51,7 +51,7 @@ void sp_cpp_capture_bank(void *ctx,uint16_t ints[16],uint8_t chars[16],bool cycl
 void sp_cpp_receive_bank(void *ctx,const uint16_t ints[16],const uint8_t chars[16],uint16_t im,uint16_t cm)
 {(void)ctx;(void)ints;(void)chars;(void)cm;if(im&5)++version;}
 void sp_cpp_idle(void *ctx){(void)ctx;++idle_calls;}
-void sp_cpp_native_state(float *p,float *v,int *u){*p=executed.output_position;*v=0;*u=0;}
+void sp_cpp_native_state(float *p,float *v,int *u){*p=executed.output_position;*v=observed_velocity;*u=0;}
 void sp_cpp_native_reference(float p,float v,int u,unsigned mode,bool enabled)
 {(void)v;(void)u;(void)enabled;reference_position=p;received_mode=(int)mode;}
 
@@ -66,6 +66,7 @@ static void fresh(void)
 static void setup(void)
 {
     init_ticks=0;
+    observed_velocity=0;
     memset(&source_bank,0,sizeof source_bank);memset(servo_regs_arr,0,88);
     servo_regs_arr[18]=0x0c;servo_regs_arr[13]=80;servo_regs_arr[14]=100;servo_regs_arr[15]=20;
     servo_regs_arr[11]=255;servo_regs_arr[12]=15;
@@ -138,6 +139,54 @@ static void check_bind_clock(void)
     init_ticks=7200;
     assert(board_bind(&test_profile,8));
     assert(next_tick==test_tick+3600);
+}
+
+static void check_native_numbers(void)
+{
+    setup();
+    test_profile.output_scaling=0x1p-24f;
+    measured.output_unwrapped=INT32_MAX;measured.output_raw=4095;
+    assert(!board_bind(&test_profile,8) && board_released() && (faults&SB_F_PROFILE));
+
+    setup();
+    test_profile.output_scaling=0x1p-24f;
+    assert(board_bind(&test_profile,8));
+    measured.output_unwrapped=INT32_MAX;measured.output_raw=4095;
+    uint16_t offset;
+    assert(!board_calculate_offset(2048,&offset));
+    measured.output_unwrapped=4095;
+    assert(board_calculate_offset(2048,&offset) && offset==2047);
+    uint8_t status[22],torque;
+    observed_velocity=32767;native_position=1000;native_velocity=-1000;
+    assert(board_native_snapshot(0,status,&torque));
+    assert(signed_word(read_word(status+4),0x8000)==32766);
+    assert(signed_word(read_word(status+11),0x8000)==32766);
+    assert(signed_word(read_word(status+13),0x8000)==-32766);
+    observed_velocity=NAN;
+    assert(!board_native_snapshot(0,status,&torque));
+    observed_velocity=0;
+    executed.output_position=2147483648.0f*native_scale();
+    assert(!board_native_snapshot(0,status,&torque));
+
+    setup();
+    write_word(servo_regs_arr+31,1,0x800);
+    native_position=0.5f;native_velocity=0;
+    assert(board_native_snapshot(0,status,&torque));
+    assert(signed_word(read_word(status+11),0x8000)==-1); /* Truncate before native offset. */
+    board_unbind();measured.output_unwrapped=INT32_MAX;
+    assert(board_native_snapshot(0,status,&torque) && read_word(status)==4094);
+
+    setup();
+    test_profile.output_scaling=0x1p-24f;
+    measured.output_unwrapped=INT32_MIN+1024;measured.output_raw=1024;
+    servo_regs_arr[33]=3;
+    assert(board_bind(&test_profile,8));
+    uint8_t candidate[88];memcpy(candidate,servo_regs_arr,88);
+    candidate[40]=1;write_word(candidate+42,-32767,0x8000);
+    board_native_apply(0,candidate,40,10,LR_CONTROL);
+    assert(native_enabled && native_goal<native_position);
+    executed.output_position=2000000000.0f*native_scale();
+    assert(board_native_snapshot(0,status,&torque) && read_word(status)==32766);
 }
 
 int main(void)
@@ -226,6 +275,7 @@ int main(void)
     check_native_write_cadence();
     check_native_recovery();
     check_bind_clock();
+    check_native_numbers();
 
     /* The 6 MHz counter wrap must not rewind micros() by ~716 seconds. */
     micro_tick=UINT32_MAX-12;micro_total=1234;micro_remainder=0;

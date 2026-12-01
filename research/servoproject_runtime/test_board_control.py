@@ -16,7 +16,8 @@ def main():
     test=native(Path(__file__).with_name('test_board_control.c'))
     executable=native(build/'board_control_test')
     helper.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
-                '-fsanitize=address,undefined','-fno-omit-frame-pointer',*includes,
+                '-fsanitize=address,undefined,float-cast-overflow','-fno-sanitize-recover=all',
+                '-fno-omit-frame-pointer',*includes,
                 test,native(ROOT/'firmware/reference/source_banks.c'),'-lm','-o',executable])
     print(helper.run([executable]).strip())
     obj=native(build/'board_control.o')
