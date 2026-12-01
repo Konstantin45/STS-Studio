@@ -55,7 +55,7 @@ SECTIONS {
     } > RAM
     ._user_heap_stack (NOLOAD) : {
         . = ALIGN(8); end = .; _end = .;
-        . += 0x100; /* Retain the previous conservative heap reservation. */
+        /* All objects use fixed placement storage; allocating new/delete trap. */
         . += 0x400; /* Minimum stack reservation; not a measured stack bound. */
     } > RAM
     .ARM.attributes 0 : { *(.ARM.attributes) }
