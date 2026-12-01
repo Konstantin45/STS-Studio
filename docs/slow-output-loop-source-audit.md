@@ -170,6 +170,32 @@ cell contains the goal but whose center differs from it. Such a change needs a
 coherent treatment of observation uncertainty and control innovation, not a
 larger deadband or a size-saving deletion.
 
-The candidate requires independent source/ARM review and the same directional
-physical checks. No gain increase, automatic feature enablement or claim of
-corrected mechanical stability follows from this audit.
+## Subsequent 0.4.11 directional checks
+
+The compact estimator was subsequently installed for a bounded physical check
+with profile 19 unchanged. It did **not** establish a holding improvement.
+
+| Approach | 0.4.10 observation | 0.4.11 observation |
+| --- | --- | --- |
+| Above | Post-arrival cycle about 3109 MT ticks; later 22–30 s span 2965. | `holding-approach-1-20261201-033912`: spans 5423 at 8–16 s, 2854 at 16–24 s, 2830 at 22–30 s. A complete later cycle spans about 3041 MT ticks. |
+| Below | From 19.679 s onward: constant motor samples, target0, integral2.0703 PWM. | `holding-approach--1-20261201-034030`: spans 580 at 8–16 s, 185 at 16–24 s, 10 at 22–30 s; last 4 s span4. Target remains +6 Q4, while integral changes from about -21.31 to -13.79 PWM over those last 4 s. |
+
+The above-approach pattern remains consistent with slow bias/integral loading,
+stiction and breakaway. Its larger early span includes an additional remaining
+excursion to AS2609; later cycle amplitude overlaps the previous firmware's
+range. Initial measured control states differ, so this single directional pair
+does not isolate a newly introduced code regression. It also does not establish
+physical non-regression or improvement. No new encoder error, controller fault
+or reported saturation was observed in these records.
+
+The below-approach small final shaft span is not equilibrium: +6 Q4 is
+0.375 count/s; with near-zero measured velocity and Ki5 it predicts an integral
+change of 1.875 PWM/s, consistent with the recorded tail. This is slower settling
+than the earlier below-approach record, with an unknown subsequent outcome.
+
+The numerical corrections retain their source/ARM evidence, but the estimator
+remains a source experiment rather than an accepted holding correction. The
+root operator chose to restore 0.4.10 after completing the current measurement;
+this document records that decision, not confirmation of the later installation.
+No further algorithm changes, gain changes or physical experiments were made
+by this audit. Mechanical holding stability remains unresolved.
