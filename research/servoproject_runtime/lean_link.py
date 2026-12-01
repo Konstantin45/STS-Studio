@@ -75,8 +75,8 @@ int motion_exclusive(void){return source_bank.leased;}
         'sb_init','sb_write','sb_read','sb_check','sb_stop','sb_output_cap_now',
         'sb_sts_init','sb_sts_after_tx','source_router',
         'lean_sts_init','lean_sts_feed','lean_sts_dispatch','lean_sts_after_tx',
-        'sp_store_boot','sp_store_generation','sp_store_active','sp_store_status','sp_store_begin','sp_store_chunk','sp_store_verify','sp_store_commit','sp_store_abort','sp_store_read',
-        'ns_store_boot','ns_store_generation','ns_store_read','ns_store_write','native_settings_store','lean_settings_persist','lean_registers_boot',
+        'sp_store_boot','sp_store_generation','sp_store_active','sp_store_status','sp_store_begin','sp_store_chunk','sp_store_commit','sp_store_abort','sp_store_read',
+        'ns_store_boot','ns_store_read','ns_store_write','native_settings_store','lean_settings_persist','lean_registers_boot',
         'encoder_bus_init','encoder_bus_tick','encoder_read_complete','encoder_start_read','lean_sensor_snapshot','encoder_pwm_update',
         'SystemInit','timer0_hw_init','encoder_init','usart1_dma_init','i2c_hw_init','update_temperature','adc_read_voltage','adc_read_current',
         'serial_parser','profile_store','source_bank',
@@ -91,7 +91,7 @@ int motion_exclusive(void){return source_bank.leased;}
     missing=['native register/ordinary-settings board side effects','physical PWM mapping/cap and ADC ISR','scheduler/boot/interrupt vectors','profile STS transport and physical Flash driver (no legacy schema migration)','production numerical validator']
     symbols=(out/'symbols.txt').read_text()
     assert 'sp_native_' not in symbols and 'Communication3run' not in symbols
-    result={'nonflashable':True,'complete_application':False,'wire_protocol':'STS-only','profile_slots':1,'profile_format':'SPC1','ordinary_settings_bytes':1024,'settings_journal_linked':True,'settings_board_integrated':False,'bootloader_bytes':2048,'variant':variant,'normal_optimization':normal_optimization,'strict_fp':True,'obsolete_controller_linked':False,'text':text,'data':data,'bss_without_stack':bss,'flash':text+data,'application_budget':24576,'missing':missing,'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
+    result={'nonflashable':True,'complete_application':False,'wire_protocol':'STS-only','profile_slots':1,'profile_format':'SP2','ordinary_settings_bytes':1024,'settings_journal_linked':False,'settings_single_record_linked':True,'settings_board_integrated':False,'bootloader_bytes':2048,'variant':variant,'normal_optimization':normal_optimization,'strict_fp':True,'obsolete_controller_linked':False,'text':text,'data':data,'bss_without_stack':bss,'flash':text+data,'application_budget':24576,'missing':missing,'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
     (out/'lean-proof.json').write_text(json.dumps(result,indent=2)+'\n')
 
 

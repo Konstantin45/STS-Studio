@@ -15,7 +15,6 @@ struct fixture {
     unsigned steps,erases,applies,baud_changes;
     uint8_t baud;
 };
-static bool validate_primary(const uint8_t p[49]){uint8_t regs[88];return lean_registers_decode(regs,p);}
 static bool enter(void *v){struct fixture *f=v;if(!f->powered||f->held||f->owned||f->torque)return false;f->held=true;return true;}
 static bool quiescent(void *v){struct fixture *f=v;return f->held&&f->powered&&!f->owned&&!f->torque;}
 static bool advance(struct fixture *f)
@@ -36,7 +35,7 @@ static bool program(void *v,unsigned offset,const void *data,unsigned count)
         assert((f->page[offset+i]&p[i])==p[i]&&(f->page[offset+i+1]&p[i+1])==p[i+1]);
         f->page[offset+i]=p[i];f->page[offset+i+1]=p[i+1];if(!advance(f))return false;
     }
-    if(f->lost_marker&&offset%64==0&&count==2)return false;
+    if(f->lost_marker&&offset==0&&count==2&&p[0]==0x53&&p[1]==0x6e)return false;
     return true;
 }
 static void finish(void *v,bool valid){struct fixture *f=v;f->held=false;f->recovery=!valid;f->torque=false;}
@@ -54,12 +53,12 @@ static void baud(void *v,uint8_t index){struct fixture *f=v;f->baud=index;f->bau
 static void boot(struct fixture *f)
 {
     f->held=f->owned=f->torque=false;f->powered=true;f->cut=-1;f->steps=0;
-    struct ns_store_io io={enter,quiescent,erase,program,finish,validate_primary,f};
+    struct ns_store_io io={enter,quiescent,erase,program,finish,f};
     ns_store_boot(&f->store,f->page,io);
     struct lean_register_io native={released,owned,snapshot,validate,apply,persist,release,baud,f};
     assert(lean_registers_boot(&f->native,&f->store,native));f->baud=f->native.regs[6];
-    struct lean_sts_io parser={lean_registers_id,lean_registers_status,lean_registers_reply_level,
-        lean_registers_read,lean_registers_write,lean_registers_pending,0,&f->native,0};
+    struct lean_sts_io parser={.id=lean_registers_id,.status=lean_registers_status,.reply_level=lean_registers_reply_level,
+        .read=lean_registers_read,.write=lean_registers_write,.pending=lean_registers_pending,.context=&f->native};
     lean_sts_init(&f->parser,parser,6000);
 }
 static void init(struct fixture *f)
@@ -78,23 +77,23 @@ static unsigned transact(struct fixture *f,uint8_t node,uint8_t op,const uint8_t
 static void cuts(void)
 {
     unsigned tested=0;
-    for(unsigned count=0;count<=16;count++){
+    for(unsigned count=0;count<=1;count++){
         struct fixture seed;init(&seed);uint8_t proposed[49],old[49];
         for(unsigned i=0;i<count;i++){primary(&seed,proposed,(uint8_t)(i+1));assert(ns_store_write(&seed.store,proposed));}
         bool prior=ns_store_read(&seed.store,old);primary(&seed,proposed,99);
-        unsigned operations=32+(count==16?512:0);
+        unsigned operations=1+512+31+1;
         for(unsigned cut=0;cut<=operations;cut++){
             struct fixture f;init(&f);memcpy(f.page,seed.page,1024);boot(&f);f.cut=(int)cut;
             (void)ns_store_write(&f.store,proposed);guards(&f);boot(&f);
             uint8_t actual[49];bool good=ns_store_read(&f.store,actual);
             if(cut==operations){assert(good&&!memcmp(actual,proposed,49));}
-            else if(count<16){assert(good==prior);if(good)assert(!memcmp(actual,old,49));}
-            else if(good)assert(!memcmp(actual,old,49));
+            else if(!cut){assert(good==prior);if(good)assert(!memcmp(actual,old,49));}
+            else assert(!good);
             if(!good){assert(f.native.recovered_settings&&f.native.regs[5]==1&&f.baud==0&&!f.torque);}
             assert(!f.torque);tested++;
         }
     }
-    printf("PASS %u halfword interruption positions across all append slots and page recycling\n",tested);
+    printf("PASS %u halfword interruption positions for blank/existing single-record replacement\n",tested);
 }
 static void standard_recovery_and_ack(void)
 {
@@ -112,9 +111,8 @@ static void standard_recovery_and_ack(void)
     assert(transact(&f,9,3,(uint8_t[]){6,2},2)==6&&!f.parser.tx[4]&&f.baud==0);
     lean_sts_after_tx(&f.parser);lean_registers_after_tx(&f.native);assert(f.baud==2);
     f.lost_marker=false;boot(&f);assert(f.native.regs[5]==9&&f.baud==2&&!f.native.recovered_settings&&!f.torque);
-    /* Fill, interrupt at the end of erase (before first replacement halfword). */
-    while(f.store.next<16){primary(&f,p,f.store.next);assert(ns_store_write(&f.store,p));}
-    primary(&f,p,77);f.cut=512;f.steps=0;assert(!ns_store_write(&f.store,p));boot(&f);
+    /* Invalidate then interrupt at the end of erase; no old-record fallback. */
+    primary(&f,p,77);f.cut=513;f.steps=0;assert(!ns_store_write(&f.store,p));boot(&f);
     assert(f.native.recovered_settings&&f.native.regs[5]==1&&f.baud==0&&!f.torque);
     assert(transact(&f,1,1,0,0)==6&&!f.parser.tx[4]);
     assert(transact(&f,1,3,(uint8_t[]){55,0},2)==6&&!f.parser.tx[4]);
@@ -129,9 +127,12 @@ static void ownership_failure_and_idempotence(void)
     f.owned=true;p[21]=2;assert(!ns_store_write(&f.store,p));f.owned=false;f.torque=true;assert(!ns_store_write(&f.store,p));f.torque=false;
     boot(&f);assert(transact(&f,1,3,(uint8_t[]){55,0},2)==6);memcpy(before,f.native.regs,88);memcpy(page,f.page,1024);
     f.cut=3;assert(transact(&f,1,3,(uint8_t[]){21,2},2)==6&&f.parser.tx[4]);assert(!memcmp(before,f.native.regs,88));
-    boot(&f);assert(f.native.regs[21]==1);assert(memcmp(page,f.page,1024));
+    boot(&f);assert(f.native.recovered_settings&&f.native.regs[21]==0);assert(memcmp(page,f.page,1024));
     f.owned=true;assert(transact(&f,1,3,(uint8_t[]){40,0},2)==6&&!f.parser.tx[4]);
     f.owned=false;guards(&f);
+    /* CRC-valid bytes still pass native settings validation at boot. */
+    primary(&f,p,1);p[5]=255;assert(ns_store_write(&f.store,p));boot(&f);
+    assert(f.native.recovered_settings&&f.native.regs[5]==1&&f.baud==0&&!f.torque);
     puts("PASS source ownership/released-only Flash, failed persist keeps RAM, idempotence and unconditional STOP");
 }
 int main(void){cuts();standard_recovery_and_ack();ownership_failure_and_idempotence();return 0;}
