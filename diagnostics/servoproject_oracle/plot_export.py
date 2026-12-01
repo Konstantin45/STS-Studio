@@ -12,7 +12,7 @@ from types import FunctionType, SimpleNamespace
 import numpy as np
 
 from . import calibration
-from research.servoproject_sts.capture import source_tree
+from research.servoproject_sts.capture import SOURCES, source_tree
 
 
 META = {
@@ -27,7 +27,7 @@ META = {
         '5': ('Model error relative to source velocity scale', 's', '%'),
     },
     'rotor': {
-        'primary': ('Rotor directional samples and compensation', 'source motor phase (2048/rev)', 'source drive units'),
+        'primary': ('Rotor samples and compensation', 'source motor phase (2048/rev)', 'source drive units'),
         '1': ('Low-level error over motor phase', 'source motor phase (2048/rev)', 'source position units'),
         '2': ('Low-level error over time', 's', 'source position units'),
         '3': ('Recorded PWM control signal', 's', 'source PWM units'),
@@ -37,6 +37,21 @@ META = {
     'output_map': {
         'primary': ('Output encoder error and correction', 'output counts (4096/rev)', 'output counts (4096/rev)'),
     },
+}
+
+LABELS = {
+    ('drive', '6'): ['Measured velocity', 'Predicted velocity', 'Measured velocity points', 'Zero error', 'Velocity error', 'Velocity error points'],
+    ('drive', '1'): ['Fitted inverse time constant', 'Measured inverse time constant'],
+    ('drive', '2'): ['Zero reference', 'Identity reference', 'PWM linearization curve', 'Measured linearization points', 'Friction reference'],
+    ('drive', '4'): ['Cycle time error'],
+    ('drive', '5'): ['Zero error', 'Normalized velocity error'],
+    ('drive', '7'): ['Discrete speed decay'],
+    ('drive', '8'): ['Discrete input gain'],
+    ('drive', '9'): ['Source fit diagnostic 1', 'Source fit diagnostic 2', 'Source fit diagnostic 3'],
+    ('rotor', '1'): ['Recorded low-level error'],
+    ('rotor', '2'): ['Recorded low-level error'],
+    ('rotor', '3'): ['Recorded source PWM'],
+    ('output_map', 'primary'): ['Recorded encoder error', 'Calculated encoder correction'],
 }
 
 
@@ -120,7 +135,7 @@ def _methods(kind, recorder):
     names = ('plotGeneratedVector', 'showAdditionalDiagnosticPlots') if kind == 'rotor' else ('plotGeneratedVector',)
     selected = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
     exec(compile(ast.fix_missing_locations(ast.Module(body=copy.deepcopy(selected), type_ignores=[])), path, 'exec'), namespace)
-    return {name: namespace[name] for name in names}, {filename: {'methods': {
+    return {name: namespace[name] for name in names}, {filename: {'sha256': SOURCES[filename], 'methods': {
         node.name: [node.lineno, node.end_lineno] for node in selected}}}
 
 
@@ -147,8 +162,32 @@ def export_plots(kind, source_result):
     for identity, fig in recorder.figures.items():
         if not fig.series: continue
         title, x_unit, y_unit = META[kind][identity]
+        for i, series in enumerate(fig.series):
+            labels = LABELS.get((kind, identity), [])
+            series['label'] = labels[i] if i < len(labels) else 'Source series '+str(i+1)
+            if kind == 'rotor' and identity in ('primary', '4', '5'):
+                cloud_count = 2 * len(source_result.samplesList)
+                if i < cloud_count:
+                    series['label'] = 'Lower sample branch' if i % 2 == 0 else 'Upper sample branch'
+                elif identity == 'primary':
+                    # Source sorts samples by signal value, not a recorded
+                    # rotation-direction flag. Do not invent direction labels.
+                    curves = ['Previous lower curve', 'Previous upper curve'] if source_result.oldCogging is not None and source_result.oldFriction is not None else []
+                    curves += ['Calculated lower curve', 'Calculated upper curve']
+                    series['label'] = curves[i-cloud_count]
+                elif identity == '4':
+                    curves = ['Filtered lower branch', 'Filtered upper branch']
+                    if source_result.oldCogging is not None: curves.append('Previous force map')
+                    curves.append('Calculated force map')
+                    series['label'] = curves[i-cloud_count]
+                else:
+                    curves = ['Previous friction map'] if source_result.oldFriction is not None else []
+                    curves.append('Reduced friction map')
+                    series['label'] = curves[i-cloud_count]
         plots.append(dict(id=f'servoproject-{kind}-{identity}', title=title,
                           source_title=fig.title, x_unit=x_unit, y_unit=y_unit,
                           x_limits=fig.x_limits, y_limits=fig.y_limits, series=fig.series))
     return dict(schema=1, upstream_revision=calibration.REVISION, stage=kind,
-                source=provenance, plots=plots, accepted_for_hardware=False)
+                source=provenance, plots=plots, accepted_for_hardware=False,
+                time_axis=('Original analysis grid: sample index multiplied by the fitted dt. Individual device acquisition timestamps remain in the recording.'
+                           if kind == 'drive' else 'Original recorded relative time is used for time-domain plots. Phase/angle plots retain source coordinates.'))
