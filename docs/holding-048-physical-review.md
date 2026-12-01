@@ -99,6 +99,43 @@ extended-hold check is separate evidence and must not inherit an old pass.
 
 ## Next bounded discriminator and candidate scope
 
+### Completed diagnostic comparisons
+
+The following recordings used eight-second, device-owned A5 leases. All ended
+with verified STOP, unchanged profile generation 19 / CRC 2493010924, and
+restored baseline RAM gains 6/12/5. They are diagnostics, not accepted calibration.
+
+| Recording under `build/` | Condition | MT span | Last four-second MT span |
+| --- | --- | ---: | ---: |
+| `outer-bias-ab-048-2527` | Normal outer correction | 2721 | 2710 |
+| Same pair | Outer correction paused | 872 | 156 |
+| `outer-bias-ba-048-2527` | Outer correction paused first | 2699 | 2244 |
+| Same reversed pair | Normal outer correction | 2704 | 2704 |
+| `kp12-kp24-ab-048` | Baseline velocity P = 12 | 214 | 25 |
+| Same pair | Temporary velocity P = 24 | 2586 | 2040 |
+
+The reversed comparison prevents concluding that pausing outer correction alone
+fixes the motion. The gain comparison does not justify accepting P = 24.
+Released origins were allowed to differ by one AS code; measured MT origin
+differences were 97, -2767 and 189 ticks respectively. These are not identical
+mechanical preload conditions. Complete DS3, DF and MP records and restoration
+receipts are in each directory's `report.json`.
+
+The exact startup path also has a separate compiled-code counterexample: with
+zero motor movement, initializing on raw AS 2612 versus 2613 and then converging
+to the same raw 2613 / native 2528 leaves motor anchors 1380 MT ticks apart.
+The resulting velocity targets are +1.875 versus -3.75 output counts/s. This
+proves initialization sensitivity; it does not isolate the cause of every
+physical excursion above. Unlike the upstream complementary output estimator,
+the current STS position anchor is initialized from one AS sample at enable.
+
+Studio 0.1.14 extends holding observations to eight seconds after a demonstrated
+four-second phase blind spot. It preserves the original motion/noise thresholds
+and requires enough remaining device lease time. A local Returns attempt
+`accd1594020244a2b1cfb0d8baeffb48` was rejected **before motion** because its old
+chain's firmware identity differed; it is not a physical validation result.
+That standalone Returns dependency is being corrected separately.
+
 Compare the same saved profile, goal, gains, cap, map strength and released
 initialization under ordinary holding and the existing loaded-sweep lease
 that pauses only outer bias. Retain both complete recordings and verify the
