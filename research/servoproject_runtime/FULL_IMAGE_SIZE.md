@@ -3,12 +3,12 @@
 This is an offline oversized link of the actual STS-only application, not a
 flashable image or a component-only fit estimate. The application allocation is
 24,576 bytes; the measured load span is **33,888 bytes**, exceeding it by **9,312**.
-The full calibration slot remains5,120 bytes, native settings1,024 and bootloader
+The full calibration slot remains 5,120 bytes, native settings 1,024 and bootloader
 2,048. No tables, validation or control features were removed from the baseline.
 
 The normal linker rejects the image. A diagnostic linker changes only the Flash
 length and removes the application-overlap assertion; no BIN, encryption output
-or install manifest was emitted. Reset_Handler remains at0x080000CC.
+or install manifest was emitted. Reset_Handler remains at 0x080000CC.
 
 ## Exact accounting
 
@@ -16,7 +16,7 @@ or install manifest was emitted. Reset_Handler remains at0x080000CC.
 A same-options `-g` build was compared with the original ELF: all allocated
 addresses and bytes are identical. `size_attribution.py` follows DWARF's
 innermost inline source location, so inlined parser and sensor work in `main`
-is attributed to its originating source rather than all5,536 bytes to `app.c`.
+is attributed to its originating source rather than all 5,536 bytes to `app.c`.
 Aliases are counted once. Compiler line attribution is not a promise that a
 feature can be removed for that many bytes. In-function literal pools remain
 with their containing function; other constants and unknown padding are separate.
@@ -42,17 +42,17 @@ with their containing function; other constants and unknown padding are separate
 | Other constants, vtables, startup and alignment |1,080|
 | **Total** |**33,888**|
 
-The largest symbol is `main`5,536 bytes, followed by `board_bind`1,908,
-`extension_write`1,664, `write_bank`1,368, validator1,220 and the original control
-thread lambda1,220. These symbol sizes overlap the source categories above and
+The largest symbol is `main` at 5,536 bytes, followed by `board_bind` at 1,908,
+`extension_write` at 1,664, `write_bank` at 1,368, the validator at 1,220 and the
+original control thread lambda at 1,220. These symbol sizes overlap the source categories above and
 must not be added to them.
 
 There are no linked double arithmetic helpers, RTTI, exception machinery,
 malloc/free, printf/assert or cxa thread-safe guard routines. The build already
 uses strict float6, `-Oz`, one LTO partition, disabled RTTI/exceptions/thread-safe
 statics and disabled unwind tables. C++ templates contribute code, but no
-libstdc++ runtime library is linked. `__cxa_pure_virtual` is a2-byte trap, not a
-diagnostic string system. Two local initialization guard words occupy8 SRAM
+libstdc++ runtime library is linked. `__cxa_pure_virtual` is a 2-byte trap, not a
+diagnostic string system. Two local initialization guard words occupy 8 SRAM
 bytes. Remaining math is float exp/log/sqrt/ceil/round/min/max and float software
 arithmetic. Exp/log and gain-selection sqrt are configuration-time calculations;
 sqrt also remains reachable from native acceleration-limited trajectory updates.
@@ -74,11 +74,11 @@ profile/settings storage APIs remain rooted. It still exceeds the allocation by
 1,900 bytes. This is not a universal mathematical lower bound for a rewrite:
 generic retained APIs may specialize differently in a future integration. It
 does show that deleting the current protocol route does not itself make this
-implementation fit. The184-byte recovery branch does not explain the jump from
+implementation fit. The 184-byte recovery branch does not explain the jump from
 earlier incomplete component links to the complete application.
 
-Static SRAM ends at0x20000AF8:2,808 bytes including248 bytes of RAM Flash code.
-The old256-byte heap and1,024-byte stack reservations leave8 bytes in the linker
+Static SRAM ends at 0x20000AF8: 2,808 bytes including 248 bytes of RAM Flash code.
+The old 256-byte heap and 1,024-byte stack reservations leave 8 bytes in the linker
 region. There is no reachable allocator; removing that unused reservation would
 only correct the link budget, not create physical SRAM. Actual stack high-water
 measurement remains required.
@@ -91,7 +91,7 @@ python research/servoproject_runtime/size_attribution.py DEBUG_ELF \
 ```
 
 The script rejects changed allocated bytes. The source checkpoint used
-GCC13.2.1/ARM Cortex-M3 soft-float and the already documented float6 adaptation.
+GCC 13.2.1/ARM Cortex-M3 soft-float and the already documented float6 adaptation.
 The diagnostic files are under `build/reference-candidate`: `build-inputs.json`,
 `NONFLASHABLE-overflow.elf/.map`, `flags-debug/NONFLASHABLE-full.elf`,
 `full-size-attribution.json`, `NONFLASHABLE-no-wire.json`,
