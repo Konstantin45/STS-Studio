@@ -11,7 +11,9 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from research.servoproject_sts.adapter import Capabilities, Receipt, REQUEST
+from research.servoproject_sts.adapter import (
+    Capabilities, Receipt, REQUEST, CAP_ATOMIC_BANK, CAP_DEVICE_CLOCKS, CAP_STS_ONLY,
+)
 
 
 def native_path(path):
@@ -41,7 +43,8 @@ def main():
     output=run([executable])
     vectors=dict(line.split(' ',1) for line in output.splitlines() if not line.startswith('PASS'))
     capabilities=Capabilities.decode(bytes.fromhex(vectors['descriptor']),'000102030405060708090a0b')
-    assert capabilities==Capabilities('000102030405060708090a0b',19,6000000,3600,360000)
+    assert capabilities==Capabilities('000102030405060708090a0b',19,6000000,3600,360000,
+                                     CAP_ATOMIC_BANK | CAP_DEVICE_CLOCKS | CAP_STS_ONLY)
     first=Receipt.decode(bytes.fromhex(vectors['first']),7,19)
     assert not first.measurement_ready and first.ints[0]==65535
     second=Receipt.decode(bytes.fromhex(vectors['second']),8,19)
