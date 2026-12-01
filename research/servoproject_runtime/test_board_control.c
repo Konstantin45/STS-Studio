@@ -29,7 +29,7 @@ void timer0_hw_init(uint8_t *p){assert(p[4]==0xe8 && p[5]==3);}
 void i2c_hw_init(uint8_t *p){assert(p[I2C_CURR_CH]==1);}
 uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}
 int16_t adc_read_current(uint8_t *p){if(p[I2C_WARMUP_CTR])--p[I2C_WARMUP_CTR];return 3;}
-void update_temperature(void){}
+uint8_t adc_linearize_temp(uint8_t *p,int32_t raw){(void)p;assert(raw>=15 && raw<=592);return 40;}
 void sp_cpp_init(const struct sp_profile *p,const struct sp_cpp_frame *f,struct sp_cpp_io io)
 {(void)p;(void)io;executed=*f;loops=version=0;}
 bool sp_cpp_healthy(void){return true;}
@@ -102,6 +102,11 @@ int main(void)
     board_output(0,-200,false,false);
     assert(MMIO(PWM_TIMER+0x34)==0 && MMIO(PWM_TIMER+0x3c)>0);
     board_output(0,100,false,true);assert(!native_enabled);
+    assert(board_native_enable(true));
+    for(unsigned i=0;i<256;i++)test_profile.pwm[i]=100;
+    write_word(servo_regs_arr+48,20,0);
+    assert(board_output(0,200,false,false)==0 && !native_enabled && (faults&SB_F_PWM));
+    setup();
 
     /* A new acquisition must never relabel the rawMainPos from the old loop. */
     test_tick+=3600;fresh();board_poll();
@@ -132,10 +137,12 @@ int main(void)
     candidate[33]=0;write_word(candidate+42,1800,0);write_word(candidate+46,500,0);
     assert(board_native_validate(0,candidate,40,10,LR_CONTROL));
     board_native_apply(0,candidate,40,10,LR_CONTROL);assert(native_enabled);
-    test_tick+=108000;fresh();board_poll();
+    for(unsigned i=0;i<30;i++){test_tick+=3600;fresh();board_poll();}
     assert(native_position>300 && native_position<1800 && received_mode==0);
     assert(native_velocity==500);
     candidate[40]=0;board_native_apply(0,candidate,40,1,LR_CONTROL);assert(!native_enabled);
+    memset(candidate,0,sizeof candidate); /* Recovery settings may be rewritten while released. */
+    assert(board_native_validate(0,candidate,55,1,LR_CONFIG));
 
     /* The 6 MHz counter wrap must not rewind micros() by ~716 seconds. */
     micro_tick=UINT32_MAX-12;micro_total=1234;micro_remainder=0;

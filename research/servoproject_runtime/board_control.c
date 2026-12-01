@@ -7,7 +7,8 @@
 extern struct sb_state source_bank;
 extern uint8_t servo_regs_arr[88],i2c_ctrl_arr[48];
 extern volatile uint32_t adc_temperature_sample;
-extern void timer0_hw_init(uint8_t *),i2c_hw_init(uint8_t *),update_temperature(void);
+extern void timer0_hw_init(uint8_t *),i2c_hw_init(uint8_t *);
+extern uint8_t adc_linearize_temp(uint8_t *,int32_t);
 extern int16_t adc_read_current(uint8_t *);
 extern uint8_t adc_read_voltage(uint8_t *);
 
@@ -32,6 +33,7 @@ static volatile int16_t current_native;
 static volatile int16_t current_delta;
 static volatile uint8_t current_valid,voltage_valid,temperature_samples,native_enabled;
 static uint16_t adc_counter;
+static uint16_t older_temperature,previous_temperature;
 static uint8_t bound;
 static float native_position,native_velocity,native_goal;
 static uint32_t native_due;
@@ -177,6 +179,7 @@ LOCAL int board_output(void *unused,int nominal,bool damping,bool brake)
     if(reason || faults){board_release(0,reason);board_unlock(0,key);return 0;}
     int limited=board_pwm_limit(profile->pwm,nominal,cap);
     unsigned duty=board_pwm_value(profile->pwm,limited<0 ? -limited:limited);
+    if(duty>cap){board_release(0,SB_F_PWM);board_unlock(0,key);return 0;}
     int direction=limited;
     if(profile->flags&SP_PWM_INVERTED)direction=-direction;
     if(!(servo_regs_arr[SR_CONFIG]&1))direction=-direction;
@@ -248,7 +251,8 @@ bool board_native_enable(bool enable)
     if(!enable){board_release(0,0);board_idle(0);return true;}
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
-    if(!bound || source_bank.leased || health(live.now,&live))return false;
+    if(!bound || source_bank.leased || (source_bank.ready && !source_bank.stopped) || health(live.now,&live))return false;
+    source_bank.ready=0;
     faults=0;native_enabled=1;
     return true;
 }
@@ -285,8 +289,8 @@ bool board_native_validate(void *unused,const uint8_t p[88],unsigned address,uns
     (void)unused;(void)address;(void)count;
     /* The tested board has a current shunt and 345:1 geometry. No pretend
      * support for the other PCB, current-mode PI, or alternate count scales. */
-    if((p[18]&~0x81u)!=0x0c || p[33]>3 || !read_word(p+28) ||
-       p[15]>=p[14] || !p[13] || p[82]>1)return false;
+    if(p[40] && ((p[18]&~0x81u)!=0x0c || p[33]>3 || !read_word(p+28) ||
+       p[15]>=p[14] || !p[13] || p[82]>1))return false;
     if((kind&LR_CONFIG) && p[40])return false;
     if((kind&LR_CONTROL) && p[40] && p[33]==0 &&
        (read_word(p+42)<read_word(p+9) || read_word(p+42)>read_word(p+11)))return false;
@@ -294,7 +298,7 @@ bool board_native_validate(void *unused,const uint8_t p[88],unsigned address,uns
     if(p[40]){
         struct lean_sensor_snapshot live;
         lean_sensor_snapshot(&live);
-        if(!bound || source_bank.ready || health(live.now,&live))return false;
+        if(!bound || (source_bank.ready && !source_bank.stopped) || health(live.now,&live))return false;
     }
     return true;
 }
@@ -357,13 +361,15 @@ void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsign
 }
 void board_poll(void)
 {
-    update_temperature();
     if(!bound)return;
     struct lean_sensor_snapshot next;
     lean_sensor_snapshot(&next);
     if((int32_t)(next.now-next_tick)<0)return;
     uint32_t period=sp_cpp_cycle_us()*6;
-    next_tick=next.now+period;
+    if(next.now-next_tick>=period){
+        next_tick=next.now+period;
+        if(native_enabled || source_bank.leased){board_release(0,SB_F_CLOCK);board_idle(0);return;}
+    }else next_tick+=period;
     uint32_t reason=health(next.now,&next);
     if((native_enabled || source_bank.leased) && reason){board_release(0,reason);board_idle(0);return;}
     if(faults)return;
@@ -381,9 +387,22 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
     unsigned slot=channel==1 ? 0:channel==3 ? 1:2;
     memcpy(i2c_ctrl_arr+I2C_DMA_BUF+slot*2,&raw,2);
     if(channel==1){
-        adc_temperature_sample=((adc_temperature_sample+0x1000u)&~0xfffu)|raw;
-        temperature_tick=tick;
+        uint16_t low=older_temperature<previous_temperature ? older_temperature:previous_temperature;
+        uint16_t high=older_temperature>previous_temperature ? older_temperature:previous_temperature;
+        older_temperature=previous_temperature;previous_temperature=raw;
         if(temperature_samples<3)++temperature_samples;
+        if(temperature_samples<3)return;
+        unsigned median=raw<low ? low:raw>high ? high:raw;
+        unsigned value=median>>2;
+        /* Existing descending LUT only interpolates indices 0..30. */
+        if(value>592)value=592;
+        if(value<15)value=15;
+        unsigned temperature=adc_linearize_temp(i2c_ctrl_arr+I2C_TEMP_FILTER,(int32_t)value);
+        servo_regs_arr[SR_TEMPERATURE]=(uint8_t)temperature;
+        temperature_tick=tick;
+        if(temperature>servo_regs_arr[SR_MAX_TEMP] || !median || median==4095)
+            servo_regs_arr[SR_ERROR_FLAGS]|=4;
+        else if(temperature+5<servo_regs_arr[SR_MAX_TEMP])servo_regs_arr[SR_ERROR_FLAGS]&=~4u;
     }else if(channel==4){
         voltage_tick=tick;voltage_valid=1;
         unsigned value=adc_read_voltage(i2c_ctrl_arr);
@@ -399,7 +418,7 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
         if(current_valid && word(SR_MAX_CURRENT_LO) && magnitude>word(SR_MAX_CURRENT_LO)){
             servo_regs_arr[SR_ERROR_FLAGS]|=32;
             board_release(0,SB_F_CURRENT);
-        }
+        }else if(board_released())servo_regs_arr[SR_ERROR_FLAGS]&=~32u;
     }
 }
 void TIMER0_BRK_UP_TRG_COM_IRQHandler(void)
