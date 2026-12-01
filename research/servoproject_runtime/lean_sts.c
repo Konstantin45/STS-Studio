@@ -106,6 +106,7 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
     }
     case 6: case 8: case 11:
         if(broadcast||!s->io.command||(n&&(op!=11||n!=2)))break;
+        if(s->io.command_valid&&!s->io.command_valid(s->io.context,op,p,n))break;
         s->deferred_instruction=op;s->deferred_count=(uint8_t)n;
         if(n)memcpy(s->deferred_data,p,n);
         goto status;

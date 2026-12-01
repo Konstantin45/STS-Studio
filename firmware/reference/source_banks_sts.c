@@ -31,12 +31,17 @@ static void command(void *v,uint8_t instruction,const uint8_t *p,unsigned length
     struct sb_sts_router *r=v;
     r->native_command(r->native->io.context,instruction,p,length);
 }
+static bool command_valid(void *v,uint8_t instruction,const uint8_t *p,unsigned length)
+{
+    struct sb_sts_router *r=v;
+    return !r->command_valid || r->command_valid(instruction,p,length);
+}
 void sb_sts_init(struct sb_sts_router *r,struct sb_state *source,struct lean_registers *native,
                  struct lean_sts *parser,uint32_t gap,
                  void (*handler)(void *,uint8_t,const uint8_t *,unsigned))
 {
     *r=(struct sb_sts_router){.source=source,.native=native,.parser=parser,.native_command=handler};
-    struct lean_sts_io io={node,status,level,read_bank,write_bank,pending,handler?command:0,r};
+    struct lean_sts_io io={node,status,level,read_bank,write_bank,pending,handler?command:0,r,command_valid};
     lean_sts_init(parser,io,gap);
 }
 void sb_sts_after_tx(struct sb_sts_router *r)

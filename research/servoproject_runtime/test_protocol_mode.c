@@ -49,7 +49,7 @@ static void init(struct fixture *f,uint8_t node)
     for(unsigned i=0;i<12;i++)f->uid[i]=(uint8_t)(i+node);
     struct protocol_mode_io io={id,generation,quiet,transition,f};
     protocol_mode_init(&f->mode,f->uid,io);
-    struct lean_sts_io sio={id,status,reply_level,read_bank,write_bank,0,0,f};
+    struct lean_sts_io sio={id,status,reply_level,read_bank,write_bank,0,0,f,0};
     lean_sts_init(&f->sts,sio,300);
 }
 static void command(const struct fixture *f,uint8_t out[20],uint8_t action,uint8_t target,uint32_t nonce)

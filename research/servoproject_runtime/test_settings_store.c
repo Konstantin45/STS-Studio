@@ -59,7 +59,7 @@ static void boot(struct fixture *f)
     struct lean_register_io native={released,owned,snapshot,validate,apply,persist,release,baud,f};
     assert(lean_registers_boot(&f->native,&f->store,native));f->baud=f->native.regs[6];
     struct lean_sts_io parser={lean_registers_id,lean_registers_status,lean_registers_reply_level,
-        lean_registers_read,lean_registers_write,lean_registers_pending,0,&f->native};
+        lean_registers_read,lean_registers_write,lean_registers_pending,0,&f->native,0};
     lean_sts_init(&f->parser,parser,6000);
 }
 static void init(struct fixture *f)

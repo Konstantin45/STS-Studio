@@ -31,7 +31,7 @@ static void command(void *v,uint8_t op,const uint8_t *p,unsigned n)
 static void init(struct lean_sts *s,struct fixture *f)
 {
     memset(f,0,sizeof *f);f->id=1;f->level=1;
-    struct lean_sts_io io={id,status,level,read_regs,write_regs,pending,command,f};
+    struct lean_sts_io io={id,status,level,read_regs,write_regs,pending,command,f,0};
     lean_sts_init(s,io,300000);
 }
 static unsigned frame(uint8_t *dst,uint8_t node,uint8_t op,const uint8_t *p,unsigned n)

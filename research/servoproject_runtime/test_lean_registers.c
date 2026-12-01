@@ -114,7 +114,7 @@ static void parser_and_deferred_baud(void)
 {
     struct fixture f;struct lean_sts parser;uint8_t old[88];init(&f);
     struct lean_sts_io io={lean_registers_id,lean_registers_status,lean_registers_reply_level,
-        lean_registers_read,lean_registers_write,lean_registers_pending,0,&f.table};
+        lean_registers_read,lean_registers_write,lean_registers_pending,0,&f.table,0};
     lean_sts_init(&parser,io,6000);
     assert(transact(&parser,1,3,(uint8_t[]){55,0},2)==6);
     assert(transact(&parser,1,3,(uint8_t[]){5,9},2)==6);

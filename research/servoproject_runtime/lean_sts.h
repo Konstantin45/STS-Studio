@@ -22,6 +22,7 @@ struct lean_sts_io {
      * no reply). Handler must release before reset/boot/factory operations. */
     void (*command)(void *,uint8_t instruction,const uint8_t *,unsigned length);
     void *context;
+    bool (*command_valid)(void *,uint8_t,const uint8_t *,unsigned);
 };
 struct lean_sts {
     struct lean_sts_io io;
