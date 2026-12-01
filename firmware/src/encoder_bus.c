@@ -16,15 +16,15 @@ enum { CLOCK_HZ = 6000000, STOCK_PERIOD = CLOCK_HZ/1000,
        MOTOR_PERIOD = CLOCK_HZ/2000, TIMEOUT = CLOCK_HZ/1000 };
 static volatile uint32_t *const systick = (volatile uint32_t *)0xe000e010;
 struct timing { uint32_t count, errors, latest, max_gap; };
-static __attribute__((section(".bss.encoder_state"))) struct timing motor, stock;
-static __attribute__((section(".bss.encoder_state"))) volatile uint32_t cycles;
-static __attribute__((section(".bss.encoder_state"))) uint32_t origin_counter, stock_due, motor_due;
-static __attribute__((section(".bss.encoder_state"))) volatile uint32_t pwm_changed_at, pwm_sequence;
-static __attribute__((section(".bss.encoder_state"))) volatile int16_t applied_pwm,lowest_pwm,highest_pwm;
-static __attribute__((section(".bss.encoder_state"))) volatile uint32_t pwm_area;
-static __attribute__((section(".bss.encoder_state"))) uint32_t previous_area;
+static struct timing motor, stock;
+static volatile uint32_t cycles;
+static uint32_t origin_counter, stock_due, motor_due;
+static volatile uint32_t pwm_changed_at, pwm_sequence;
+static volatile int16_t applied_pwm,lowest_pwm,highest_pwm;
+static volatile uint32_t pwm_area;
+static uint32_t previous_area;
 struct motor_drive_interval motor_drive;
-static __attribute__((section(".bss.encoder_state"))) uint8_t stock_pending, valid_output;
+static uint8_t stock_pending, valid_output;
 /* ISR reads the last published 32-bit time, without changing the epoch. */
 static inline uint32_t clock_sample(void)
 {
@@ -94,14 +94,14 @@ static volatile uint32_t *const bus = (volatile uint32_t *)I2C0_BASE;
 extern uint8_t encoder_i2c_arr[];
 extern void i2c_master_reset(uint8_t *);
 extern void i2c_start_reinit(uint8_t *);
-static __attribute__((section(".bss.encoder_state"))) enum phase phase;
-static __attribute__((section(".bss.encoder_state"))) uint8_t reg, high, low;
+static enum phase phase;
+static uint8_t reg, high, low;
 volatile uint32_t encoder_output_error;
 extern void i2c_service_output(uint8_t *state);
-static __attribute__((section(".bss.encoder_state"))) uint16_t paired_output;
+static uint16_t paired_output;
 uint16_t encoder_as_raw;
-static __attribute__((section(".bss.encoder_state"))) uint32_t started, total_motor, last_diagnostic;
-static __attribute__((section(".bss.encoder_state"))) uint16_t previous_motor;
+static uint32_t started, total_motor, last_diagnostic;
+static uint16_t previous_motor;
 int encoder_health(uint32_t now,uint16_t *raw,uint32_t *m,uint32_t *o,uint32_t *oldest)
 {
     *raw=paired_output;*m=motor.errors;*o=stock.errors;
@@ -167,7 +167,6 @@ static void abandon(uint32_t now)
     i2c_master_reset(encoder_i2c_arr);
     i2c_start_reinit(encoder_i2c_arr);
     ++motor.errors;
-    dual_output_reset();
     motor_due = now + MOTOR_PERIOD;
     phase = IDLE;
 }
@@ -185,7 +184,6 @@ int encoder_bus_tick(void)
             /* encoder_read_complete consumed an error or invalid angle. */
             if (stock_pending==1) {
                 ++stock.errors;
-                dual_output_reset();
                 stock_due=now+STOCK_PERIOD;
             }
             stock_pending = 0;

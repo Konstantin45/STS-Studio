@@ -59,3 +59,14 @@ The last three PWM medians were 40, 39 and 37 raw units; their full ranges
 The result is clear under that recorded eight-second method. It does not
 supersede the longer directional failure above or establish permanent holding
 stability. The run finished torque off, alarms clear and profile 19 unchanged.
+
+## Final installed state
+
+The separate continuous-estimator 0.4.11 experiment did not establish an
+improvement on the long directional observations. After its final short Returns
+test completed, the exact reviewed 0.4.10 image above was restored: 414 blocks
+and the final packet acknowledged, 45 persistent bytes verified, profile 19 /
+CRC 2493010924 unchanged, torque off and no alarm. No coefficient, map or sensor
+setting was changed by that restoration. Default firmware sources match the
+reviewed 0.4.10 source; the unqualified experiment remains in its own branch
+and full source archive. The remaining physical holding problem is unresolved.

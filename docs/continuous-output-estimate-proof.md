@@ -1,11 +1,14 @@
-# Unreleased continuous output-estimate candidate
+# Unqualified continuous output-estimate experiment
 
-This is an offline implementation and arithmetic/protocol proof. It is not a
-qualified release. The compact candidate fits the production partition but
-has not been tested on the servo. The 0.4.8 holding records remain mixed:
-some starts produced large excursions, others only slow drift, and a later
-preconditioned eight-second Returns capture passed. A fixed mechanical problem
-has not been established by the following software tests.
+The source is retained on branch `codex/unaccepted-output-estimator-0411`
+and in the complete 0.4.11 source archive. It is not active in the default
+firmware. The candidate passed software/protocol checks and was tested on the
+bare shaft, but did not establish better long-term holding in either direction.
+The device and default firmware were returned to the exact 0.4.10 source/image;
+its independent arithmetic corrections remain. See
+[the physical comparison](slow-output-loop-source-audit.md#0411-physical-follow-up)
+for the observed limits. The sections below preserve the implementation and
+proof history of this experiment; they do not claim physical qualification.
 
 ## Reference and actual defect
 

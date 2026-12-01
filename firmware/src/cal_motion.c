@@ -15,13 +15,13 @@ enum { IDLE, ARMED, MOVING, PULSING, FINISHED };
 enum { OFF, EXPLICIT, EXPIRED, STALE_SENSOR, TRAVEL, ALARM, CHANGED, LIMIT };
 enum { OK, INVALID, WRONG_UNIT, BUSY, WRONG_STATE, OUT_OF_RANGE, UNHEALTHY, SEQUENCE };
 enum { MS=6000 };
-static __attribute__((section(".bss.motion_state"))) volatile uint8_t state,reason,cleanup;
-static __attribute__((section(".bss.motion_state"))) volatile uint8_t loaded_sweep;
-static __attribute__((section(".bss.motion_state"))) volatile uint32_t deadline,health_due,stop_tick;
-static __attribute__((section(".bss.motion_state"))) uint32_t token,hard_end,pulse_end;
-static __attribute__((section(".bss.motion_state"))) uint16_t seq,low,high,origin,raw_origin,raw_last;
-static __attribute__((section(".bss.motion_state"))) uint8_t cap,saved[9],result;
-static __attribute__((section(".bss.motion_state"))) uint32_t motor_errors,output_errors;
+static volatile uint8_t state,reason,cleanup;
+static volatile uint8_t loaded_sweep;
+static volatile uint32_t deadline,health_due,stop_tick;
+static uint32_t token,hard_end,pulse_end;
+static uint16_t seq,low,high,origin,raw_origin,raw_last;
+static uint8_t cap,saved[9],result;
+static uint32_t motor_errors,output_errors;
 static uint16_t u16(const uint8_t *p){uint16_t n;memcpy(&n,p,2);return n;}
 static uint32_t u32(const uint8_t *p){uint32_t n;memcpy(&n,p,4);return n;}
 static void set16(uint8_t *p,uint16_t n){memcpy(p,&n,2);}

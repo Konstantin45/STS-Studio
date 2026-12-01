@@ -40,8 +40,6 @@ jobs:
       - run: python firmware/tests/test_native_feedback_frame.py build/firmware
       - run: python firmware/tests/test_bias_rate_remainder.py build/firmware
       - run: python firmware/tests/test_position_precision.py build/firmware
-      - run: python firmware/tests/test_output_estimate.py build/firmware
-      - run: python firmware/tests/test_compact_protocol.py build/firmware
       - run: python firmware/tests/test_native_planner_numeric.py build/firmware
       - run: python firmware/tests/test_full_map_status.py build/firmware
       - run: python -m unittest discover -s host -p test_maintenance.py

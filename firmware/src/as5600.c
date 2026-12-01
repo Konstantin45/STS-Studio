@@ -13,14 +13,14 @@ static struct {
     uint8_t status,agc;
     uint16_t magnitude;
     uint8_t original,reserved;
-} snapshot __attribute__((section(".bss.as_state")));
+} snapshot;
 _Static_assert(sizeof snapshot==32,"AS5600 diagnostic bank");
-static __attribute__((section(".bss.as_state"))) uint32_t last_read, last_trial;
-static __attribute__((section(".bss.as_state"))) uint8_t scanning,trial,dirty,stage,need_write,complete;
+static uint32_t last_read, last_trial;
+static uint8_t scanning,trial,dirty,stage,need_write,complete;
 /* A reset of the GD32 alone can leave the sensor's volatile CONF intact. */
 #define SAVED_HYST 0xa560ab00u
 static volatile uint32_t saved_hyst __attribute__((section(".noinit")));
-__attribute__((section(".bss.as_state"))) uint8_t as_write_value,as_profile_hyst;
+uint8_t as_write_value,as_profile_hyst;
 extern uint8_t servo_regs_arr[];
 
 void as_boot(void)

@@ -166,14 +166,12 @@ void __attribute__((noinline)) encoder_publish(void)
 {
     uint32_t mask=disable_irq();
     *(int32_t *)(pwm_ctrl_arr+PWM_ENCODER_POS)=encoder_read((int32_t *)encoder_ctrl_arr);
-    dual_output_position(*(int32_t *)(encoder_ctrl_arr+ENC_ACCUM_POS));
     restore_irq(mask);
 }
 
 /* Read encoder via vtable, set initial position for multiturn. */
 int32_t encoder_set_initial(int32_t *param, int32_t revolutions)
 {
-    dual_output_reset();
     typedef int32_t (*read_fn_t)(int32_t *);
     uint32_t vtable = param[0];
     read_fn_t fn = (read_fn_t)(*(uint32_t *)(vtable + 8));
@@ -212,7 +210,6 @@ int32_t encoder_multiturn_track(int32_t *param)
 /* Update multiturn position and store to encoder value register. */
 void encoder_update_position(int32_t *param)
 {
-    dual_output_reset();
     int32_t val = encoder_multiturn_track(param);
     encoder_set_value((uint32_t *)(((uint8_t *)param) + ENC_POSITION_VAL), val);
 }

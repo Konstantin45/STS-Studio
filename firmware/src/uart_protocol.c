@@ -229,31 +229,6 @@ extern int reg_read(uint32_t addr, uint8_t *out, uint8_t len);
 extern int32_t handle_write(uint32_t *param, uint8_t *params);
 extern int32_t handle_sync_write(uint32_t *param, uint8_t *params);
 
-/* READ/SYNC_READ use the same status bytes and checksum. Their caller
- * retains parameter validation and the SYNC_READ response-delay index. */
-static __attribute__((noinline)) void uart_read_response(uint8_t *state, int count)
-{
-    uint8_t *tx = uart_state_arr + UART_TX_BUF;
-    tx[0] = 0xFF;
-    tx[1] = 0xFF;
-    tx[2] = state[UART_SERVO_ID];
-    tx[3] = (uint8_t)(count + 2);  /* LEN = data_count + error + checksum */
-    tx[4] = servo_regs_arr[0x41];      /* error/status byte */
-
-    /* Calculate checksum */
-    uint8_t checksum = tx[2] + tx[3] + tx[4];
-    state[UART_TX_STATE] = 5;
-    for (int i = 0; i < count; i++) {
-        checksum += tx[state[UART_TX_STATE]];
-        state[UART_TX_STATE]++;
-    }
-    tx[state[UART_TX_STATE]] = ~checksum;
-    state[UART_TX_STATE]++;
-    /* TX_LEN goes to uart_state_arr, not motor_ctrl (original at 0x080023B0) */
-    uart_state_arr[UART_TX_LEN] = state[UART_TX_STATE];
-
-}
-
 /* WRITE instruction is handled by handle_write() in uart_subsys.c */
 
 /* ================================================================
@@ -279,7 +254,23 @@ static int uart_handle_read(uint8_t *state)
      * TX buffer is in uart_state_arr, but TX_STATE counter is tracked
      * on state (motor_ctrl_arr) — original uses r4 for state tracking. */
     state[UART_ERROR] = 0;
-    uart_read_response(state, count);
+    tx[0] = 0xFF;
+    tx[1] = 0xFF;
+    tx[2] = state[UART_SERVO_ID];
+    tx[3] = (uint8_t)(count + 2);  /* LEN = data_count + error + checksum */
+    tx[4] = servo_regs_arr[0x41];      /* error/status byte */
+
+    /* Calculate checksum */
+    uint8_t checksum = tx[2] + tx[3] + tx[4];
+    state[UART_TX_STATE] = 5;
+    for (int i = 0; i < count; i++) {
+        checksum += tx[state[UART_TX_STATE]];
+        state[UART_TX_STATE]++;
+    }
+    tx[state[UART_TX_STATE]] = ~checksum;
+    state[UART_TX_STATE]++;
+    /* TX_LEN goes to uart_state_arr, not motor_ctrl (original at 0x080023B0) */
+    uart_state_arr[UART_TX_LEN] = state[UART_TX_STATE];
 
     return count;
 }
@@ -332,7 +323,35 @@ static int uart_handle_sync_read(uint8_t *state)
 
     if (count == -1) return -1;
 
-    uart_read_response(state, count);
+    /* Build response header: FF FF ID LEN ERROR [DATA] CHECKSUM */
+    tx[0] = 0xFF;
+    tx[1] = 0xFF;
+    tx[2] = state[UART_SERVO_ID];
+    tx[3] = (uint8_t)(count + 2);           /* LEN = data + error + checksum */
+    tx[4] = servo_regs_arr[0x41];               /* error/status byte */
+
+    /* Compute checksum over header + data.
+     * TX_STATE counter on state (motor_ctrl), TX buffer on uart_state. */
+    uint8_t checksum = (uint8_t)count + state[UART_SERVO_ID]
+                       + servo_regs_arr[SR_ERROR_FLAGS] + 2;
+    state[UART_TX_STATE] = 5;
+
+    if (count > 0) {
+        uint32_t i = 0;
+        do {
+            checksum += tx[state[UART_TX_STATE]];
+            state[UART_TX_STATE]++;
+            i = (i + 1) & 0xFF;
+        } while ((int32_t)i < count);
+    }
+
+    /* Write checksum and finalize.
+     * TX_LEN goes to uart_state_arr (original hardcodes this). */
+    uint8_t final_idx = state[UART_TX_STATE];
+    tx[final_idx] = ~checksum;
+    state[UART_TX_STATE] = final_idx + 1;
+    uart_state_arr[UART_TX_LEN] = final_idx + 1;
+
     return count;
 }
 

@@ -2,7 +2,6 @@
 
 #include "gd32f1x0.h"
 #include "servo_types.h"
-#include "dual_feedback.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -139,8 +138,6 @@ void ring_buf_obj_init(uint32_t *param)
  * ================================================================ */
 void usart1_baud_init(uint8_t *param)
 {
-    /* This initializer also reloads the native zero from EEPROM. */
-    dual_output_reset();
     volatile uint8_t * volatile sr = servo_regs;
 
     /* Clear runtime state bytes — matches factory init at 0x0B48 */
@@ -832,8 +829,6 @@ static int reg_changed(unsigned field,unsigned size,unsigned start,unsigned coun
 void uart_parse_byte(uint8_t *param_1,unsigned start,unsigned count)
 {
     count=(uint8_t)count;
-    if(reg_changed(SR_CONFIG,1,start,count) || reg_changed(SR_PUNCH_DIVISOR,1,start,count))
-        dual_output_reset();
     pid_state_arr[PID_CW_CHANGED]=reg_changed(SR_GOAL_POS_LO,2,start,count);
     pid_state_arr[PID_CCW_CHANGED]=reg_changed(SR_GOAL_POS_LO+2,2,start,count);
     pid_state_arr[PID_ACCEL_CHANGED]=reg_changed(SR_ACCELERATION,1,start,count);
