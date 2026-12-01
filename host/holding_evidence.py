@@ -11,20 +11,23 @@ from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
 
 LEGACY_METHOD = 'motor_repeated_travel_4s_v1'
 MOTOR_ONLY_METHOD = 'motor_repeated_travel_8s_v2'
-METHOD = 'motor_and_effort_holding_8s_v3'
-METHOD_SECONDS = {LEGACY_METHOD: 4, MOTOR_ONLY_METHOD: 8, METHOD: 8}
+EFFORT_ONLY_METHOD = 'motor_and_effort_holding_8s_v3'
+METHOD = 'motor_effort_and_integral_holding_8s_v4'
+METHOD_SECONDS = {LEGACY_METHOD: 4, MOTOR_ONLY_METHOD: 8, EFFORT_ONLY_METHOD: 8, METHOD: 8}
 EFFORT_METHOD = 'three_device_seconds_separated_pwm_ranges_v1'
 SECONDS = METHOD_SECONDS[METHOD]
 LEASE_END_MARGIN_S = .5  # 250 ms acquisition tail plus time for end checks/STOP.
 
 
 def verified_receipt(hold):
+    from holding_control import verified as verified_control
     seconds = METHOD_SECONDS.get(hold.get('method'))
     duration = hold.get('duration_ms')
     return bool(seconds is not None and type(duration) in (int,float) and math.isfinite(duration)
                 and seconds*1000 <= duration <= seconds*1000+250
                 and hold.get('state') in ('clear','persistent','settling')
-                and (hold.get('method') != METHOD or _verified_effort(hold))
+                and (hold.get('method') not in (EFFORT_ONLY_METHOD, METHOD) or _verified_effort(hold))
+                and (hold.get('method') != METHOD or verified_control(hold))
                 and hold.get('owner_verified') is True and hold.get('released')
                 and hold.get('rest_windows') and hold['rest_windows'][-1].get('verified') is True)
 
@@ -104,11 +107,22 @@ def tail_effort(rows, limit):
                 direction=direction, changing=bool(direction))
 
 
-def qualify(rows, noise_ticks, limit):
-    evidence = analyze(rows, noise_ticks)
+def qualify(rows, noise_ticks, limit, *, method=METHOD, controls=None, settings=None):
+    """Explicit v3 replay remains unchanged; live collection requests v4 below."""
+    evidence = analyze(rows, noise_ticks, method=method)
     evidence['effort_trend'] = tail_effort(rows, limit)
     if evidence['state'] == 'clear' and evidence['effort_trend']['changing']:
         evidence.update(state='settling', reason='Holding effort is still changing; the controller has not settled.')
+    if method == METHOD:
+        from holding_control import assess
+        control = assess(controls or [], rows[0]['tick'], rows[-1]['tick'], settings or b'', limit)
+        evidence['control_trend'] = control
+        evidence.update(first_snapshot_tick=rows[0]['tick'],last_snapshot_tick=rows[-1]['tick'])
+        if control['state'] == 'incomplete':
+            evidence['motor_effort_state'] = evidence['state']
+            evidence.update(state='incomplete', reason='Holding control observations are incomplete: '+control['reason'])
+        elif evidence['state'] == 'clear' and control['state'] == 'settling':
+            evidence.update(state='settling', reason=control['reason'])
     return evidence
 
 
@@ -252,6 +266,9 @@ def collect(run, label):
             reserve_window(guard,label,detail)
             guard.segment=label
             rows=[]
+            from holding_control import Sampler
+            controls = detail.setdefault('control_observations', [])
+            diagnostics = Sampler(controls, profile[1:6])
             from controller_evidence import effort_interval, terminal_effort
             limit=min(run.cap,profile[5]*10) if profile[1] else run.cap
             deadline=time.monotonic()+SECONDS+.25
@@ -265,17 +282,27 @@ def collect(run, label):
                 if rows and effort_interval(rows[-1],row,limit)=='missing':
                     raise ReturnSampleGap('Applied drive could not be supervised throughout the holding interval.')
                 rows.append(row)
+                diagnostics.after(row)
                 if delta(row['motor_tick'],rows[0]['motor_tick'])>=SECONDS*device.TICK_HZ:
                     break
+                if time.monotonic() >= diagnostics.due:
+                    # Renew before ancillary traffic; no concurrent serial read
+                    # and no fabricated acquisition time for the DF fields.
+                    if time.monotonic()-guard.last_renewal>=POSITION_KEEPALIVE_S:
+                        guard.seq+=1
+                        guard._command(struct.pack('<BIH',4,guard.token,guard.seq),2)
+                    diagnostics.read(guard, row)
             guard.verify_position_end(label)
             native=guard.read(56,13)
             if len(native)!=13 or native[9] or int.from_bytes(native[11:13],'little')!=run.center:
                 raise ValueError('The planner target or alarm changed during holding.')
-            evidence=qualify(rows,noise,limit)
+            evidence=qualify(rows,noise,limit,method=METHOD,controls=controls,settings=profile[1:6])
+            control_incomplete = evidence['state'] == 'incomplete'
             if not guard.settled(rows,run.center):
-                evidence.update(state='settling',reason=guard.settle_failure)
+                if not control_incomplete:
+                    evidence.update(state='settling',reason=guard.settle_failure)
             effort=terminal_effort(rows,limit,run.center)
-            if effort['state']!='clear':
+            if effort['state']!='clear' and not control_incomplete:
                 evidence.update(state='persistent' if effort['state']=='hunting' else 'settling',
                                 reason='The established endpoint PWM check failed during extended holding: '+effort['state']+'.')
             # A one-code AS transition is deliberately not an oscillation criterion.
@@ -286,6 +313,9 @@ def collect(run, label):
             detail['trace']=[[delta(r['motor_tick'],rows[0]['motor_tick'])/device.TICK_HZ,
                               delta(r['rotor'],rows[0]['rotor'])/MOTOR_COUNTS_PER_OUTPUT_COUNT] for r in shown]
         detail['released']=guard.release_receipt.hex()
+        if detail['state'] == 'incomplete':
+            from calibration_attempts import AcquisitionIncomplete
+            raise AcquisitionIncomplete(detail['reason'])
         return dict(detail)
     except BaseException as exc:
         if detail['state']!='incomplete':
