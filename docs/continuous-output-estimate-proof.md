@@ -1,7 +1,7 @@
 # Unreleased continuous output-estimate candidate
 
 This is an offline implementation and arithmetic/protocol proof. It is not a
-qualified release, does not fit the production application partition yet, and
+qualified release. The compact candidate fits the production partition but
 has not been tested on the servo. The 0.4.8 holding records remain mixed:
 some starts produced large excursions, others only slow drift, and a later
 preconditioned eight-second Returns capture passed. A fixed mechanical problem
