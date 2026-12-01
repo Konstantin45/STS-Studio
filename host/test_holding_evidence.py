@@ -15,9 +15,9 @@ from controller_evidence import assess, terminal_effort
 from test_controller_evidence import trace
 
 
-def samples(fn, *, step=.01, origin=0, as_jitter=False):
+def samples(fn, *, step=.01, origin=0, as_jitter=False, seconds=hold.SECONDS):
     return [dict(motor_tick=(origin+round(i*step*6e6))&0xffffffff,rotor=round(fn(i*step)),
-                 output_raw=2048+(i%2 if as_jitter else 0)) for i in range(round(4/step)+1)]
+                 output_raw=2048+(i%2 if as_jitter else 0)) for i in range(round(seconds/step)+1)]
 
 
 def receipt(state='clear'):
@@ -66,8 +66,8 @@ class HoldingEvidenceTests(unittest.TestCase):
         # calibration receipt with the <=45 ms acquisition contract.
         for key,expected in (('cycle','persistent'),('drift','settling'),('bias_046','settling')):
             rows=actual[key]['rows']
-            with self.assertRaises(ReturnSampleGap): hold.analyze(rows,1)
-            record=hold.analyze(rows,1,max_gap_s=.15)
+            with self.assertRaises(ReturnSampleGap): hold.analyze(rows,1,method=hold.LEGACY_METHOD)
+            record=hold.analyze(rows,1,max_gap_s=.15,method=hold.LEGACY_METHOD)
             self.assertEqual(record['state'],expected)
             self.assertNotIn('owner_verified',record)
             self.assertNotIn('applied_pwm',record)
@@ -81,6 +81,57 @@ class HoldingEvidenceTests(unittest.TestCase):
             bad=copy.deepcopy(rows);bad[11].update(changed)
             with self.assertRaises(ValueError): hold.analyze(bad,1)
         with self.assertRaises(ValueError): hold.analyze(rows,25)
+
+    def test_actual_048_four_second_phase_hole_is_observed_by_eight_seconds(self):
+        actual=json.loads((Path(__file__).parent/'testdata/holding_048_slow_cycle.json').read_text())['rows']
+        def window(start,seconds):
+            rows=[]
+            for row in actual[start:]:
+                rows.append(row)
+                if hold.delta(row['motor_tick'],rows[0]['motor_tick'])>=seconds*6e6:return rows
+            return None
+        quiet_tail=next(rows for i in range(len(actual)) if (rows:=window(i,4)) is not None
+                        and hold.analyze(rows,24,max_gap_s=.15,method=hold.LEGACY_METHOD)['state']=='clear')
+        legacy=hold.analyze(quiet_tail,24,max_gap_s=.15,method=hold.LEGACY_METHOD)
+        self.assertEqual(legacy['motor_span_ticks'],136)
+        self.assertNotIn('owner_verified',legacy)
+        with self.assertRaises(ReturnSampleGap):hold.analyze(quiet_tail,24,max_gap_s=.15)
+        observed=[]
+        for i in range(len(actual)):
+            rows=window(i,8)
+            if rows is None:continue
+            with self.assertRaises(ReturnSampleGap):hold.analyze(rows,24)
+            record=hold.analyze(rows,24,max_gap_s=.15)
+            observed.append(record)
+            self.assertEqual(record['motor_span_ticks'],2832)
+            self.assertEqual(record['state'],'settling')
+            self.assertNotIn('owner_verified',record)
+        self.assertGreater(len(observed),10)
+
+    def test_method_version_preserves_legacy_without_claiming_eight_seconds(self):
+        legacy=hold.analyze(samples(lambda t:0,seconds=4),2,method=hold.LEGACY_METHOD)
+        legacy.update(owner_verified=True,released='owned stop',rest_windows=[dict(verified=True)])
+        self.assertTrue(hold.verified_receipt(legacy))
+        self.assertIn('four-second',legacy['reason'])
+        wrong=dict(legacy,method=hold.METHOD)
+        self.assertFalse(hold.verified_receipt(wrong))
+        current=receipt()
+        self.assertTrue(hold.verified_receipt(current))
+        self.assertIn('eight-second',current['reason'])
+
+    def test_remaining_device_lease_budget_includes_latency_and_wrap(self):
+        for origin in (0,0xff000000):
+            guard=SimpleNamespace(arm_deadline=(origin+1_500_000)&0xffffffff)
+            for elapsed,latency,passes in ((3.4,0,True),(3.5,0,True),(3.5,.01,False),(3.6,0,False),(12.1,0,False)):
+                status=b'SM\1\0'+bytes(8)+struct.pack('<I',(origin+round(elapsed*6e6))&0xffffffff)+bytes(16)
+                guard.verify_position_end=lambda _:status
+                detail={}
+                with self.subTest(origin=origin,elapsed=elapsed,latency=latency),patch.object(hold.time,'monotonic',side_effect=[0,latency]):
+                    if passes:hold.reserve_window(guard,'hold',detail)
+                    else:
+                        with self.assertRaisesRegex(ValueError,'No shortened hold'):hold.reserve_window(guard,'hold',detail)
+                self.assertEqual(detail['lease_budget']['required_ms'],8500)
+                self.assertAlmostEqual(detail['lease_budget']['remaining_ms'],(12-elapsed-latency)*1000)
 
     def test_healthy_baseline_and_bad_candidate_remain_distinct(self):
         old=pairs();baseline=pairs('clear');candidate=pairs('persistent')
@@ -112,15 +163,19 @@ class HoldingEvidenceTests(unittest.TestCase):
             self.assertFalse(hold.due(run,True,False))
 
     def test_collector_uses_one_new_lease_renews_unchanged_goal_and_releases_on_owner_fault(self):
-        for fail in (False,True):
+        for fail in (None,'owner','budget','stop'):
             with self.subTest(fail=fail),tempfile.TemporaryDirectory() as directory:
                 now=[0.0];guards=[]
                 class Guard:
                     def __init__(self,run,stream):
                         self.run=run;self.token=23;self.seq=1;self.last_renewal=0;self.release_receipt=None
+                        self.arm_deadline=1_500_000
                         self.rows=[];self.commands=[];self.moves=[];guards.append(self)
                     def __enter__(self): self.entered=True;return self
-                    def __exit__(self,*exc): self.release_receipt=b'owned stop';self.exited=True
+                    def __exit__(self,*exc):
+                        self.exited=True
+                        if fail=='stop':raise OSError('STOP did not verify')
+                        self.release_receipt=b'owned stop'
                     def move(self,*args,**kw): self.moves.append((args,kw))
                     def settled(self,*_): return True
                     def read(self,*args): return bytes(11)+struct.pack('<H',2000)
@@ -132,7 +187,9 @@ class HoldingEvidenceTests(unittest.TestCase):
                                  output_raw=2085,native=2000,applied_pwm=0,pwm_seq=1,pwm_tick=0)
                         self.rows.append((label,goal,row));return row
                     def verify_position_end(self,label):
-                        if fail: raise ValueError('Foreign lease token at holding end')
+                        if fail=='owner' and not label.endswith('-budget'): raise ValueError('Foreign lease token at holding end')
+                        tick=24_000_000 if fail=='budget' else round(now[0]*6e6)
+                        return b'SM\1\0'+bytes(8)+struct.pack('<I',tick)+bytes(16)
                 run=SimpleNamespace(center=2000,cap=120,active=dict(payload_hex=(bytes([4,1,6,12,5,12,100,133])+bytes(438)).hex(),generation=19),
                                     metrics={},stream=io.StringIO(),directory=Path(directory),comparison_stage='rotor')
                 def rest(run,label,detail,noise):
@@ -142,19 +199,29 @@ class HoldingEvidenceTests(unittest.TestCase):
                      patch('measurement_profile.activate_staged_start'),patch('measurement_profile._verify_live'), \
                      patch.object(hold.time,'monotonic',side_effect=lambda:now[0]):
                     if fail:
-                        with self.assertRaisesRegex(ValueError,'Foreign lease'): hold.collect(run,'compare-rotor-4-active-hold')
+                        reason={'budget':'No shortened hold','owner':'Foreign lease','stop':'STOP did not verify'}[fail]
+                        with self.assertRaisesRegex((ValueError,OSError),reason):
+                            hold.collect(run,'compare-rotor-4-active-hold')
                     else:
                         result=hold.collect(run,'compare-rotor-4-active-hold')
-                        self.assertEqual(result['state'],'clear');self.assertGreaterEqual(result['duration_ms'],4000)
+                        self.assertEqual(result['state'],'clear');self.assertGreaterEqual(result['duration_ms'],8000)
+                        self.assertGreaterEqual(result['lease_budget']['remaining_ms'],8500)
                         self.assertEqual(result['released'],b'owned stop'.hex())
                 guard=guards[0]
                 self.assertTrue(guard.exited)
                 self.assertEqual(len(guard.moves),1)
-                self.assertGreater(len(guard.commands),35)
+                if fail=='budget':self.assertEqual(guard.rows,[])
+                else:self.assertGreater(len(guard.commands),70)
                 self.assertTrue(all(packet[0]==4 for packet in guard.commands))
                 self.assertTrue(all(goal==2000 for _,goal,_ in guard.rows))
                 artifact=json.loads((Path(directory)/'holding-observations.json').read_text())
                 self.assertEqual(artifact['compare-rotor-4-active-hold']['state'],'incomplete' if fail else 'clear')
+                saved=artifact['compare-rotor-4-active-hold']
+                if fail=='stop':
+                    self.assertNotIn('released',saved)
+                    self.assertEqual(saved['observed_state'],'clear')
+                    self.assertFalse(hold.verified_receipt(saved))
+                else:self.assertEqual(saved['released'],b'owned stop'.hex())
 
     def test_projection_keeps_actual_hold_outcome_and_trace(self):
         from wizard_evidence import attach

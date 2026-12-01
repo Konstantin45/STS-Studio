@@ -105,11 +105,9 @@ def assess(pairs, *, expected_pairs=2):
         for side in ("above","below"):
             endpoint=pair.get(side,{})
             if endpoint.get('holding_required'):
+                from holding_evidence import verified_receipt
                 hold=endpoint.get('holding',{})
-                if (hold.get('method')!='motor_repeated_travel_4s_v1' or hold.get('state') not in ('clear','persistent','settling')
-                        or not 4000<=hold.get('duration_ms',0)<=4250 or hold.get('owner_verified') is not True
-                        or not hold.get('released') or not hold.get('rest_windows',[])
-                        or hold['rest_windows'][-1].get('verified') is not True):
+                if not verified_receipt(hold):
                     missing=True
                 elif hold['state']!='clear':
                     holds.append(dict(kind='long_hold',pair=index,side=side,leg='hold',

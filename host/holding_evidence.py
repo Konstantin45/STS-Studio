@@ -1,4 +1,4 @@
-"""Four-second holding observations, separate from the short return/tracking score."""
+"""Versioned holding observations, separate from the short return/tracking score."""
 import math
 import struct
 import time
@@ -8,8 +8,21 @@ import device
 from calibration_motion import Motion, POSITION_KEEPALIVE_S, ReturnSampleGap
 from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
 
-METHOD = 'motor_repeated_travel_4s_v1'
-SECONDS = 4
+LEGACY_METHOD = 'motor_repeated_travel_4s_v1'
+METHOD = 'motor_repeated_travel_8s_v2'
+METHOD_SECONDS = {LEGACY_METHOD: 4, METHOD: 8}
+SECONDS = METHOD_SECONDS[METHOD]
+LEASE_END_MARGIN_S = .5  # 250 ms acquisition tail plus time for end checks/STOP.
+
+
+def verified_receipt(hold):
+    seconds = METHOD_SECONDS.get(hold.get('method'))
+    duration = hold.get('duration_ms')
+    return bool(seconds is not None and type(duration) in (int,float) and math.isfinite(duration)
+                and seconds*1000 <= duration <= seconds*1000+250
+                and hold.get('state') in ('clear','persistent','settling')
+                and hold.get('owner_verified') is True and hold.get('released')
+                and hold.get('rest_windows') and hold['rest_windows'][-1].get('verified') is True)
 
 
 def _turns(points, noise):
@@ -42,8 +55,11 @@ def _turns(points, noise):
                 excursions_ticks=[abs(v) for v in moves])
 
 
-def analyze(rows, noise_ticks, *, max_gap_s=.045):
+def analyze(rows, noise_ticks, *, max_gap_s=.045, method=METHOD):
     """Observed MT motion only. No PWM/lease/profile claim follows from this function."""
+    seconds = METHOD_SECONDS.get(method)
+    if seconds is None:
+        raise ValueError('Unknown holding observation method.')
     if not rows or type(noise_ticks) not in (int,float) or not math.isfinite(noise_ticks) or not 0<=noise_ticks<=24:
         raise ValueError('Holding evidence requires a verified released motor-noise span of at most 24 ticks.')
     noise=max(1,noise_ticks)
@@ -64,8 +80,8 @@ def analyze(rows, noise_ticks, *, max_gap_s=.045):
         points.append((stamp,position))
         previous=points[-1]
     duration=points[-1][0]
-    if duration<SECONDS or duration>SECONDS+.25:
-        raise ReturnSampleGap('Holding needs four complete seconds on the motor acquisition clock.')
+    if duration<seconds or duration>seconds+.25:
+        raise ReturnSampleGap(f'Holding needs {seconds} complete seconds on the motor acquisition clock.')
     midpoint=duration/2
     halves=[_turns([p for p in points if (p[0]<=midpoint)==early],noise) for early in (True,False)]
     complete=_turns(points,noise)
@@ -78,10 +94,11 @@ def analyze(rows, noise_ticks, *, max_gap_s=.045):
               and complete['repeated_travel_ticks']>MOTOR_COUNTS_PER_OUTPUT_COUNT)
     span=max(p[1] for p in points)-min(p[1] for p in points)
     state='persistent' if repeated and not shrinking else 'settling' if span>MOTOR_COUNTS_PER_OUTPUT_COUNT or repeated else 'clear'
-    reason=(f'Motor reversals continued in both halves of the four-second hold, with more than {MOTOR_COUNTS_PER_OUTPUT_COUNT} ticks of repeated travel.'
-            if state=='persistent' else 'Motor motion was still settling during the four-second hold.' if state=='settling'
-            else 'No persistent motor oscillation was resolved during the four-second hold.')
-    return dict(method=METHOD,state=state,reason=reason,duration_ms=duration*1000,samples=len(points),
+    window = 'four-second' if method == LEGACY_METHOD else 'eight-second'
+    reason=(f'Motor reversals continued in both halves of the {window} hold, with more than {MOTOR_COUNTS_PER_OUTPUT_COUNT} ticks of repeated travel.'
+            if state=='persistent' else f'Motor motion was still settling during the {window} hold.' if state=='settling'
+            else f'No persistent motor oscillation was resolved during the {window} hold.')
+    return dict(method=method,state=state,reason=reason,duration_ms=duration*1000,samples=len(points),
                 motor_noise_ticks=noise,motor_span_ticks=span,motor_span_output_counts=span/MOTOR_COUNTS_PER_OUTPUT_COUNT,
                 repeated_travel_limit_ticks=MOTOR_COUNTS_PER_OUTPUT_COUNT,halves=halves,
                 repeated_travel_ticks=complete['repeated_travel_ticks'],reversals=complete['reversals'],
@@ -95,8 +112,27 @@ def due(run, reverse, endpoints_only):
              getattr(run,'stage','')=='output_map'))
 
 
+def reserve_window(guard, label, detail):
+    """Budget a complete observation against this lease's original device deadline."""
+    requested = time.monotonic()
+    status = guard.verify_position_end(label+'-budget')
+    latency = time.monotonic()-requested
+    if type(guard.arm_deadline) is not int:
+        raise ValueError('Holding has no original ARM deadline to bound its observation.')
+    hard_end = (guard.arm_deadline+round(11.75*device.TICK_HZ)) & device.MASK
+    now = int.from_bytes(status[12:16], 'little')
+    remaining = delta(hard_end,now)/device.TICK_HZ-latency
+    required = SECONDS+LEASE_END_MARGIN_S
+    detail['lease_budget'] = dict(method=METHOD,hard_end_tick=hard_end,checked_tick=now,
+                                 status_hex=status.hex(),read_elapsed_ms=latency*1000,
+                                 remaining_ms=remaining*1000,required_ms=required*1000)
+    if remaining < required:
+        raise ValueError(f'The holding lease has {remaining:.3f} s remaining; {required:g} s are required '
+                         'for the complete eight-second observation and release. No shortened hold was scored.')
+
+
 def collect(run, label):
-    """A fresh bounded lease after a completed pair; four seconds at one fixed goal."""
+    """A fresh bounded lease after a completed pair; eight seconds at one fixed goal."""
     import measurement_profile
     from released_condition import stationary_window
     from calibration_workflow import _save
@@ -126,6 +162,7 @@ def collect(run, label):
             native=guard.read(56,13)
             if len(native)!=13 or native[9] or int.from_bytes(native[11:13],'little')!=run.center:
                 raise ValueError('The native planner did not reach the fixed holding target.')
+            reserve_window(guard,label,detail)
             guard.segment=label
             rows=[]
             from controller_evidence import effort_interval, terminal_effort
@@ -163,7 +200,15 @@ def collect(run, label):
                               delta(r['rotor'],rows[0]['rotor'])/MOTOR_COUNTS_PER_OUTPUT_COUNT] for r in shown]
         detail['released']=guard.release_receipt.hex()
         return dict(detail)
+    except BaseException as exc:
+        if detail['state']!='incomplete':
+            detail['observed_state']=detail['state']
+        detail['state']='incomplete'
+        detail['reason']=str(exc)
+        raise
     finally:
+        if guard.release_receipt is not None:
+            detail['released']=guard.release_receipt.hex()
         _save(run.directory/'holding-observations.json',records)
 
 
@@ -179,10 +224,8 @@ def retained_issue(runs):
             # A simultaneous short-return/PWM fault cannot hide this independent
             # observed failure. ONLY holding is needed for a comparison exception;
             # ANY failed verified hold is enough to forbid silently retaining it.
-            if (endpoint.get('holding_required') and hold.get('method')==METHOD
-                    and hold.get('state') in ('persistent','settling') and hold.get('owner_verified') is True
-                    and hold.get('released') and hold.get('rest_windows')
-                    and hold['rest_windows'][-1].get('verified') is True):
+            if (endpoint.get('holding_required') and verified_receipt(hold)
+                    and hold.get('state') in ('persistent','settling')):
                 return f"Pair {number}, extended holding: "+hold['reason']
     return ''
 
@@ -197,4 +240,4 @@ def retained_stage_issue(metrics, name):
 
 def observations(metrics):
     return [entry for entry in metrics.get('holding_observations',{}).values()
-            if entry.get('method')==METHOD and entry.get('owner_verified') is True and entry.get('released')]
+            if verified_receipt(entry)]

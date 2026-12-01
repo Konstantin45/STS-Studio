@@ -13,6 +13,19 @@ const verifiedChecks=(...keys)=>Object.fromEntries(keys.map(k=>[k,['verified','R
 const preflightChecks=verifiedChecks('identity','range','guard');
 const encoderChecks=verifiedChecks('motor','output','moves');
 
+test('holding task displays its recorded duration without hardcoding the legacy window',()=>{
+  for(const duration of [4,8]){
+    const {device,render,selectStage,el}=fixture();
+    render({uid:device.uid,guided:true,run_id:'holding-'+duration,state:'completed',
+      steps:[{id:'rotor',state:'completed',tasks:{holding:['verified',`Observed duration: ${duration} s.`]}}]});
+    selectStage('Rotor map');
+    const text=el('wizard-tasks').children.map(row=>row.textContent || row.children.map(c=>c.textContent).join(' ')).join('|');
+    assert.match(text,/Observe extended holding/);
+    assert.match(text,new RegExp(`Observed duration: ${duration} s`));
+    assert.doesNotMatch(text,/Observe holding for four seconds/);
+  }
+});
+
 test('accepted physical precision matrices are green while offline holdout remains explicitly inconclusive',()=>{
   for (const [key,label] of [['observer','Observer'],['trajectory_feedforward','Feedforward']]) {
     const record=JSON.parse(execFileSync('python',['-c',

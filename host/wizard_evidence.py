@@ -96,7 +96,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             key=(stage,hold['goal_counts'],case)
             hold_plots.setdefault(key,[]).append(dict(name=label,x=[p[0] for p in points],y=[p[1] for p in points]))
     for (stage,goal,case),series in hold_plots.items():
-        charts.setdefault(stage,[]).append(dict(title=f"Four-second holding at {goal*360/4096:.2f}°"+(f" · {case}" if case else ''),
+        charts.setdefault(stage,[]).append(dict(title=f"Extended holding at {goal*360/4096:.2f}°"+(f" · {case}" if case else ''),
             x_unit='s',y_unit='MT motion (output counts)',series=series))
     for key,entries in metrics.get('map_effort_warnings',{}).items():
         for entry in entries:

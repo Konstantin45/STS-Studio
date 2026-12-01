@@ -247,7 +247,8 @@ def observations(metrics):
         selected=[h for h in evidence if chosen is None or h.get('profile')==chosen]
         status='verified' if selected and all(h['state']=='clear' for h in selected) else 'warning'
         detail=' '.join(f"{h.get('profile','installed').title()}: {h['reason']}" for h in evidence)
-        put(stage,'holding',status,detail+' This is an observed four-second check, not a guarantee of stability at every operating point.')
+        durations=', '.join(f"{h['duration_ms']/1000:g} s" for h in selected)
+        put(stage,'holding',status,detail+f' Observed duration: {durations}. This does not guarantee stability at every operating point.')
     for pair in return_pairs(ret):
         put("returns",str(pair["pair"]),"completed",f"{pair['signed_deg']:+.5f}°")
     if type(ret.get("feedback_goal_met")) is bool and measured(ret.get("target_deg")):
