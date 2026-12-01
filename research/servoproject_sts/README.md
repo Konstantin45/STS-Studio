@@ -7,7 +7,8 @@ native angle/speed command: that command does not carry the upstream reference.
 
 `upstream/Communication.py` is an unchanged copy from Adam Backstrom's
 [ServoProject 7a80c914](https://github.com/adamb314/ServoProject/blob/7a80c914be54e71f6d608ed3854188e269883d7c/Python/ServoProjectModules/Communication.py),
-SHA-256 `0b922ac1fb613dfea623536256fd13b93cf59b62cc9725ac54022a52197ac08f`.
+LF-normalized SHA-256 `ccdb74978a41d1d3db90cb949ce503468aa36f945e20fd1eb79d2f6526746212`
+(the exact pinned git blob; older Windows working copies can use CRLF).
 Its [CC BY 3.0 US license](upstream/LICENSE.txt) is retained. The new STS adapter
 is separate. The source communicator performs its own position Q5, velocity Q3,
 signed effort, scaling, wrapping and control-parameter conversions unchanged.
@@ -128,3 +129,8 @@ com-cycle at the first node byte, while this native STS extension admits a cycle
 only after validating the complete packet and UID. Both timestamps must be
 recorded where available. Equal register values alone do not prove identical
 reference interpolation phase under these different transport boundaries.
+
+The [source capture recipes](CAPTURE.md) now extract the unchanged MotorCogging
+and OutputEncoder callbacks without GTK. Full offline command/row traces are
+compared with the original complete start functions. Physical supervision and
+runtime integration remain separate qualification work.

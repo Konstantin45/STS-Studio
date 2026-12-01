@@ -1,0 +1,125 @@
+# Source capture recipes
+
+`capture.py` extracts the actual nested callbacks from Adam Backstrom's
+[ServoProject 7a80c914](https://github.com/adamb314/ServoProject/tree/7a80c914be54e71f6d608ed3854188e269883d7c).
+It does not reimplement their waveforms, sample selection or preparation
+conditions. The unchanged source files retain the [source license](upstream/LICENSE.txt).
+
+| Source | SHA-256 |
+| --- | --- |
+| `Helper.py` | `8116d29e6c3f83a74cdbf4645f46cd74bf9684197aa63b9b67130b0ce47404bc` |
+| `MotorCoggingTorque.py` | `aba4d49eec977de3049c16e2c67a2f1c0a4cfb078d3da1d76b71f320522108cd` |
+| `OutputEncoder.py` | `203cb656ffc4cf6d6cbd5f614e429329091f42bee85ed9ae3204c693debf1666` |
+
+The loader verifies these bytes before compiling any definitions. It compiles
+the original `SmoothMoveHandler`, `initFun`, pre-handler local setup, send/read
+callbacks and output inversion check. Original Helper communicator setup is
+executed before the original communicator's initialization handshake. No GTK,
+port constructor, simulation data, source file-loading mode or background
+thread is executed by this module. UI notifications are collected as progress
+events, and the result is returned instead of writing a current-directory file.
+
+## Parameters and sequence
+
+Both recipes start with the source scaling `2 * 3.1415926535 / 4096`, offset 0,
+control speed 20, backlash controls `(0, 3, 0)` and friction compensation 0.
+The source recipe then sets its four control parameters, default
+`(14, 56, 448, 1)`, and backlash controls `(0, 3, 0)`. Explicit advanced
+parameters correspond to the original GUI's four values; they are forwarded
+without numerical adaptation. This configures the source controller. It does
+not mean legacy STS gain bytes or legacy feature flags.
+
+**Cogging:** nominal callback interval 6 ms, initial fast positioning to
+offset −0.25 rad, slow travel to offset +0.25, slow return to offset −0.25,
+then fast return to the offset. Fast velocity is 0.2 rad/s. Slow velocity is
+`0.01 / 2**level` rad/s for source resolution levels 0, 1 and 2. Only the two
+slow phases with `abs(refV) >= 0.4 * maxRecordVel` contribute rows. Each row is
+`[plot_time, low_level_error, filtered_source_PWM, motor_phase_2048]`.
+The original offset continuation/reseeding rule remains in the extracted code.
+
+**Output encoder:** nominal interval 3 ms. The source first issues open-loop
+zero with `pwmMode=True` while the operator moves the shaft to establish the
+range and then leaves it near the middle. Its existing range, velocity, noise,
+six-second countdown and inversion checks remain unchanged. The measured phase
+travels back and forth across that same range under constant opposing torque:
+60/120/240 seconds in one load direction, a six-second pause to reverse the
+load, then 60/120/240 seconds in the other direction. Rows are exactly
+`[nominal_t, raw_output_position, output_minus_motor_position_in_source_units]`.
+The original progress events distinguish preparation and recording. This is a
+loaded output calibration, not Studio's former bare-shaft map experiment.
+The recipe neither supplies nor verifies an external constant-load fixture.
+
+The existing source model/controller and installed-compensation preparation
+must be established by the commissioning supervisor before capture. These
+callbacks do not infer that a model is valid, remove an old table, install a
+new one or bypass a missing fixture. They are intended to replace the old
+acquisition recipes after the complete source runtime has been qualified, not
+to add a permanent second calibration mode in the product.
+
+## Explicit I/O boundaries
+
+The digital phase compatibility adapter exposes only the field used by the
+unchanged cogging callback: `minCostIndex = AF.motor_phase // 8`. Thus
+14-bit MT6701 phase becomes the source's 2048-unit phase. Runtime's 4096-unit
+phase is `MT14 // 4`; both address the same full 512-bin table:
+`(MT14 // 8) // 4 == (MT14 // 4) // 8 == MT14 // 32`.
+The physical MT acquisition clock and counter remain in the accompanying
+receipt. No optical A/B values, matching cost or optical health are invented.
+The compatibility call does not queue optical banks 12–15: the frozen AF
+physical phase supplies the required angle directly. A future digital bank-14
+alias is optional, not required by this callback adapter.
+
+Cogging's `time.time()` column is used as plot time by the source. Here its
+clock provider is the wrap-unwrapped AF device cycle clock, relative to the
+first valid recording cycle. Output's nominal `t` arithmetic is unchanged.
+The complete receipt, including separate loop, motor, output, PWM, request and
+reference-application timestamps and acquisition counters, is kept beside
+every cycle. None is replaced with USB arrival time, and nominal callback time
+is not presented as an actual sensor timestamp. The adapter's existing
+commit-timing and feedforward-delay qualification limits still apply.
+
+## Embedding contract
+
+1. Create the source `DCServoCommunicator` on a capability/UID/profile-verified
+   `STSReferenceBus`. One external supervisor owns the port and device lease.
+2. Call `recipe.configure(servo)` before the source initialization handshake.
+   Perform the source handshake under that supervisor, then `recipe.bind(servo)`.
+3. At the original nominal callback period, call `recipe.send()`, execute the
+   unchanged `servo.run()`, retain the raw receipt, then call
+   `recipe.read(bus.last_receipt)`. Sending and reading cannot overlap.
+4. On completion, call `recipe.result()`. On failure/cancellation, discard the
+   whole attempt from fit input and preserve its raw evidence. The supervisor
+   releases its own lease in all cases. No continuation after transport failure
+   or automatic fixture retry is provided here.
+
+The supervisor must enforce device alarms, acquisition freshness, physical
+travel/PWM/lease bounds, source-controller readiness, fixture requirements and
+the source setup/restore sequence. This library is deliberately not a port
+owner and must not be called in parallel with Studio polling. It cannot create
+an accepted calibration receipt: `accepted_for_hardware` remains false until
+the actual runtime, transport timing, setup and physical experiment are
+qualified by that separate supervisor.
+
+## Offline evidence
+
+Run from the repository root:
+
+```text
+python -m unittest research.servoproject_sts.test_adapter research.servoproject_sts.test_capture
+```
+
+The independent reference harness executes the complete original nested
+`startCalibrationRun`, including original Helper setup and final result
+publication, with only GUI, serial/scheduler and physical input replaced by
+deterministic fixtures. It compares all setup calls, every reference/open-loop
+command, all recorded rows and every progress event against the extraction.
+Cogging runs to completion at all three source resolutions. Output uses a real
+manual-range fixture path, completes its standard 126-second logical run and
+records exactly 42,000 rows; the other two source duration assignments are also
+checked. An inverted-output fixture preserves the original command trace and
+cannot produce a usable result. All 16,384 motor phases preserve the 512 bins.
+Additional cases cover handshake ordering, source integrity, cancellation,
+invalid startup flags, duplicate receipts and backward device clocks.
+
+These are offline sequence and I/O-boundary proofs. No physical movement,
+motor model, loaded output accuracy or new firmware support is claimed.

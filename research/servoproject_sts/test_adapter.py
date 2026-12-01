@@ -63,7 +63,9 @@ class Wire:
 
 def source():
     path = Path(__file__).with_name('upstream')/'Communication.py'
-    if hashlib.sha256(path.read_bytes()).hexdigest() != '0b922ac1fb613dfea623536256fd13b93cf59b62cc9725ac54022a52197ac08f':
+    # Pinned git blob uses LF; older Windows working copies predate the eol
+    # attribute. Only line-ending normalization is permitted, never code edits.
+    if hashlib.sha256(path.read_text(encoding='utf-8').encode('utf-8')).hexdigest() != 'ccdb74978a41d1d3db90cb949ce503468aa36f945e20fd1eb79d2f6526746212':
         raise ValueError('Upstream communication source changed.')
     spec = importlib.util.spec_from_file_location('original_servoproject_communication', path)
     module = importlib.util.module_from_spec(spec)
