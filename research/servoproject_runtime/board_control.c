@@ -253,7 +253,8 @@ bool board_bind(const struct sp_profile *p,uint32_t epoch)
     if(!native_count(first.output_position/(fabsf(p->output_scaling)*16),&native_origin)){
         profile=0;board_release(0,SB_F_PROFILE);return false;
     }
-    sp_cpp_init(p,&first,(struct sp_cpp_io){board_micros,board_output,core_fault,0});
+    sp_cpp_init(p,&first,(struct sp_cpp_io){board_micros,board_output,core_fault,0,
+        65536.0f*fabsf(p->output_scaling)/BOARD_GEAR_RATIO});
     if(!sp_cpp_healthy()){profile=0;return false;}
     bound=1;
     next_tick=encoder_ticks()+sp_cpp_cycle_us()*6;

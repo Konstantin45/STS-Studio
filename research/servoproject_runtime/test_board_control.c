@@ -39,7 +39,11 @@ uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}
 int16_t adc_read_current(uint8_t *p){if(p[I2C_WARMUP_CTR])--p[I2C_WARMUP_CTR];return 3;}
 uint8_t adc_linearize_temp(uint8_t *p,int32_t raw){(void)p;assert(raw>=15 && raw<=592);return 40;}
 void sp_cpp_init(const struct sp_profile *p,const struct sp_cpp_frame *f,struct sp_cpp_io io)
-{(void)p;(void)io;assert(board_released());executed=*f;loops=version=0;++init_calls;test_tick+=init_ticks;}
+{
+    assert(io.motor_units_per_rev==65536.0f*fabsf(p->output_scaling)/BOARD_GEAR_RATIO);
+    assert(io.motor_units_per_rev>0);
+    assert(board_released());executed=*f;loops=version=0;++init_calls;test_tick+=init_ticks;
+}
 bool sp_cpp_healthy(void){return true;}
 void sp_cpp_unbind(void){}
 void sp_cpp_step(const struct sp_cpp_frame *f){executed=*f;++loops;}
