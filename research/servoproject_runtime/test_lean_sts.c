@@ -92,6 +92,13 @@ int main(void)
     /* A full binary source request is only legal as addressed immediate WRITE. */
     init(&s,&f);p[0]=0xae;memset(p+1,255,84);
     check_reply(&s,request(&s,1,3,p,85),1,0,0);assert(f.writes==1);
+    f.level=0;
+    check_reply(&s,request(&s,1,3,p,85),1,0,0);assert(f.writes==2);
+    f.fail_write=true;check_reply(&s,request(&s,1,3,p,85),1,0,0x40);f.fail_write=false;
+    check_reply(&s,request(&s,1,3,p,1),1,0,0x40);
+    p[0]=40;p[1]=0;assert(!request(&s,1,3,p,2));
+    init(&s,&f);p[0]=0xae;memset(p+1,255,84);
+    check_reply(&s,request(&s,1,3,p,85),1,0,0);assert(f.writes==1);
     assert(!request(&s,254,3,p,85)&&f.writes==1);
     check_reply(&s,request(&s,1,4,p,85),1,0,0x40);assert(!s.has_staged);
     p[0]=0xaf;p[1]=120;
