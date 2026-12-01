@@ -7,9 +7,11 @@
 #include "encoder_bus.h"
 #include "profile.h"
 #include "servo_types.h"
+#include "critical.h"
 #include <string.h>
 
 extern uint8_t servo_regs_arr[], timer_ctrl_arr[], pwm_ctrl_arr[],pid_state_arr[];
+extern uint8_t encoder_ctrl_arr[];
 extern uint8_t supply_in_range_since_reset;
 extern void pwm_apply_output(uint8_t *, int32_t, uint32_t, uint32_t);
 extern void pid_output_apply(uint8_t *);
@@ -34,6 +36,16 @@ static int8_t velocity_feedforward;
 static uint32_t motor_controls;
 static int32_t rotor_gap,output_anchor,reference_error,reference_speed,bias_time,bias_rate256;
 static int32_t bias_rate_remainder;
+/* Complementary principle: ServoProject DCServo/ComplementaryFilter at
+ * 7a80c914be54e71f6d608ed3854188e269883d7c (github.com/adamb314/ServoProject).
+ * This implementation uses measured intervals, signed carry and relative Q16,
+ * not upstream's fixed-period Q9 arithmetic. Ordinary release preserves it. */
+static struct {
+    int32_t offset16, filter_remainder, anchor, zero;
+    uint32_t at;
+    int16_t motor_remainder;
+    uint8_t valid;
+} output_estimate;
 static const struct observer_parameters *plant;
 static struct {
     int32_t x, v, d, offset, side_time, takeup_rate;
@@ -63,6 +75,54 @@ static __attribute__((noinline)) int limit(int32_t x, int32_t cap)
 static int timed(int rate, uint32_t ticks, unsigned divisor)
 {
     return scaled_divide((int64_t)rate*ticks,divisor);
+}
+void dual_output_reset(void) { output_estimate.valid=0; }
+
+/* The continuous output-map center is exact in Q7; the inner controller's
+ * older Q4 map expression is left unchanged. */
+static int output_center128(void)
+{
+    if(!(features&OUTPUT_MAP))return 0;
+    const int8_t *knots=(const int8_t *)options+8;
+    unsigned phase=encoder_as_raw, i=phase>>5;
+    return knots[i]*32+(knots[(i+1)&127]-knots[i])*(int)(phase&31);
+}
+
+/* Called once for each native publication, even while torque is released.
+ * MT motion feeds through immediately; only the AS reconciliation has the
+ * same one-second scale as the existing slow output correction. */
+void dual_output_position(int32_t actual)
+{
+    uint32_t mask=disable_irq(), now=encoder_ticks();
+    unsigned frame=servo_regs_arr[SR_CONFIG]+256u*servo_regs_arr[SR_PUNCH_DIVISOR];
+    int zero=*(int32_t *)(encoder_ctrl_arr+ENC_DELINEAR);
+    if(!dual_active() || !(features&MOTOR_POSITION) || frame!=0x10c ||
+       warm<WARM_SAMPLES || servo_regs_arr[SR_ERROR_FLAGS] ||
+       now-motor_at>MAX_GAP || now-output_at>MAX_GAP) {
+        output_estimate.valid=0;
+    } else {
+        uint32_t elapsed=output_at-output_estimate.at;
+        int change=(int32_t)((uint32_t)actual-(uint32_t)output_estimate.anchor);
+        int center=-output_center128()*512;
+        if(!output_estimate.valid || output_estimate.zero!=zero ||
+           elapsed>MAX_GAP || (!elapsed && change) || change < -32 || change>32) {
+            output_estimate.offset16=center;
+            output_estimate.motor_remainder=output_estimate.filter_remainder=0;
+            output_estimate.valid=1;
+        } else if(elapsed) {
+            output_estimate.offset16-=change*65536;
+            int64_t numerator=(int64_t)(center-output_estimate.offset16)*elapsed+
+                              output_estimate.filter_remainder;
+            int step=scaled_divide(numerator,CLOCK_HZ);
+            output_estimate.filter_remainder=(int32_t)(numerator-(int64_t)step*CLOCK_HZ);
+            output_estimate.offset16+=step;
+        }
+        output_estimate.anchor=actual;
+        output_estimate.at=output_at;
+        output_estimate.zero=zero;
+        if(__builtin_abs(output_estimate.offset16)>128*65536)output_estimate.valid=0;
+    }
+    restore_irq(mask);
 }
 /* The planner advances in 1/10000 native output count. Its final
  * fractional step can be nonzero while its internal speed is already zero. */
@@ -176,6 +236,7 @@ static void reset_loop(void)
 
 static void trip(uint8_t reason)
 {
+    output_estimate.valid=0;
     if (!fault) {
         fault=reason;
         alarm_at_trip=servo_regs_arr[SR_ERROR_FLAGS];
@@ -190,6 +251,7 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
     uint32_t epoch=profile_epoch;
     motor_at=now;
     if (interval<500 || interval>MAX_GAP || delta<=-7800 || delta>=7800) {
+        output_estimate.valid=0;
         velocity16=velocity_remainder=0;
         warm=0;
         if (config[0] && servo_regs_arr[SR_OPERATING_MODE]==0 &&
@@ -203,6 +265,19 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
     velocity16+=filtered/8;
     velocity_remainder=filtered%8;
     if (warm<WARM_SAMPLES) ++warm;
+    /* The first MT callback after a new AS epoch establishes its baseline;
+     * its crossing interval is not treated as entirely post-seed motion. */
+    uint32_t mask=disable_irq();
+    if(output_estimate.valid==1)output_estimate.valid=2;
+    else if(output_estimate.valid) {
+        int area=delta*65536+output_estimate.motor_remainder;
+        output_estimate.offset16+=area/TICKS_PER_OUTPUT_COUNT;
+        output_estimate.motor_remainder=area%TICKS_PER_OUTPUT_COUNT;
+        if(now-output_at>MAX_GAP || !dual_active() ||
+           servo_regs_arr[SR_CONFIG]!=0x0c ||
+           __builtin_abs(output_estimate.offset16)>128*65536)output_estimate.valid=0;
+    }
+    restore_irq(mask);
     if (!regulating || !(features&1)) return;
     if (!dual_active() || servo_regs_arr[SR_TORQUE_ENABLE]!=1) { reset_loop(); return; }
     if (servo_regs_arr[SR_ERROR_FLAGS] || servo_regs_arr[SR_CONFIG]!=0x0c ||
@@ -249,8 +324,8 @@ void __attribute__((noinline)) dual_output_sample(uint32_t now)
 
 void __attribute__((noinline)) dual_watch(uint32_t now)
 {
-    if (now-motor_at>MAX_GAP) warm=0;
-    if (now-output_at>MAX_GAP) have_output=0;
+    if (now-motor_at>MAX_GAP) { warm=0;output_estimate.valid=0; }
+    if (now-output_at>MAX_GAP) { have_output=0;output_estimate.valid=0; }
     if (servo_regs_arr[SR_TORQUE_ENABLE]!=1 || servo_regs_arr[SR_OPERATING_MODE]!=0) {
         if (regulating) reset_loop();
         return;
@@ -268,6 +343,7 @@ int dual_configure(const uint8_t *d, unsigned len)
         !d[6] || d[6]>100 || servo_regs_arr[SR_TORQUE_ENABLE]!=0) return -1;
     if (d[2] && (servo_regs_arr[SR_OPERATING_MODE]!=0 || warm<WARM_SAMPLES ||
         !have_output || servo_regs_arr[SR_ERROR_FLAGS])) return -1;
+    if(config[0]!=d[2])output_estimate.valid=0;
     memcpy(config,d+2,sizeof config);
     /* The original seven-byte profile selects the original unmapped cascade. */
     map_percent=len==8 ? d[7] : 0;
@@ -292,6 +368,11 @@ int dual_prepare_loaded_sweep(void)
 /* A validated, committed page remains immutable until a different page is active. */
 void dual_load_profile(const uint8_t *profile)
 {
+    unsigned next=profile[0]>=2 ? profile[7] : 0;
+    if(!options || config[0]!=profile[1] ||
+       ((features^next)&(MOTOR_POSITION|OUTPUT_MAP)) ||
+       ((next&OUTPUT_MAP) && memcmp(options+8,profile+PRECISION_BYTES,128)))
+        output_estimate.valid=0;
     memcpy(config,profile+1,sizeof config);
     boot_percent=map_percent=profile[6];
     rotor_map=(const int8_t *)(profile+8);
@@ -305,7 +386,7 @@ void dual_load_profile(const uint8_t *profile)
 }
 void dual_settings(uint8_t bytes[6],int restore)
 {
-    if(restore){memcpy(config,bytes,5);map_percent=bytes[5];reset_loop();pid_output_apply(pwm_ctrl_arr);}
+    if(restore){if(config[0]!=bytes[0])output_estimate.valid=0;memcpy(config,bytes,5);map_percent=bytes[5];reset_loop();pid_output_apply(pwm_ctrl_arr);}
     else {memcpy(bytes,config,5);bytes[5]=map_percent;}
 }
 
@@ -368,6 +449,9 @@ static int model_effort(int effort,int velocity)
 
 int dual_position_output(int32_t actual, int32_t goal)
 {
+    /* Profile activation can precede the next AS publication. A still-fresh
+     * accepted pair may seed the new frame, never an old control anchor. */
+    if(!output_estimate.valid)dual_output_position(actual);
     if (servo_regs_arr[SR_OPERATING_MODE]!=0 || servo_regs_arr[SR_TORQUE_ENABLE]!=1 ||
         warm<WARM_SAMPLES || !have_output || fault) {
         reset_loop();
@@ -387,6 +471,9 @@ int dual_position_output(int32_t actual, int32_t goal)
     int reference=output_reference(error);
     int correction=reference>>1, corrected_error=error*16+correction;
     if (features&1) {
+        /* A new observation epoch must establish its MT baseline before a
+         * powered anchor can consume a wholly post-epoch motor interval. */
+        if(output_estimate.valid==1) { reset_loop();return 0; }
         if (regulating) {
             int change=actual-output_anchor;
             if (change < -32 || change > 32 || elapsed>MAX_GAP) { trip(4); return 0; }
@@ -395,14 +482,16 @@ int dual_position_output(int32_t actual, int32_t goal)
             /* The output loop acts on a one-second time scale. A 32 ms filter limits
              * bias-rate transients. Freeze the bias when the effort is saturated. */
             int planned=*(int32_t *)(pid_state_arr+12);
-            int bias_error=(reference&1) ? 0 : corrected_error, weight=256;
+            int estimated_error=output_estimate.valid ?
+                (error*65536-output_estimate.offset16)/4096 : corrected_error;
+            int bias_error=(reference&1) ? 0 : estimated_error, weight=256;
             if(planned) {
                 bias_error=0;
                 if((features&BACKLASH) && observer.domain && elapsed) {
                     int speed=limit(planned,40950)*600/(int)elapsed;
                     int difference=16*rotor_gap/TICKS_PER_OUTPUT_COUNT+correction;
-                    if(__builtin_abs(speed)<=plant->max_speed && ((difference<0)==(corrected_error<0))) {
-                        bias_error=limit(corrected_error,__builtin_abs(difference));
+                    if(__builtin_abs(speed)<=plant->max_speed && ((difference<0)==(estimated_error<0))) {
+                        bias_error=limit(estimated_error,__builtin_abs(difference));
                         weight-=224*__builtin_abs(speed)/plant->max_speed;
                     }
                 }
@@ -421,7 +510,9 @@ int dual_position_output(int32_t actual, int32_t goal)
                 bias_rate256+=change;
                 bias_time=limit(bias_time+bias_rate256*(int32_t)elapsed/256,options[0]*CLOCK_HZ);
             }
-        } else rotor_gap=-correction*TICKS_PER_OUTPUT_COUNT/16;
+        } else rotor_gap=output_estimate.valid ?
+            scaled_divide((int64_t)output_estimate.offset16*TICKS_PER_OUTPUT_COUNT,65536) :
+            -correction*TICKS_PER_OUTPUT_COUNT/16;
         reference_error=error;
         output_anchor=actual;
         if(features&MODEL_FF)

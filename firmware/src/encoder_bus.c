@@ -167,6 +167,7 @@ static void abandon(uint32_t now)
     i2c_master_reset(encoder_i2c_arr);
     i2c_start_reinit(encoder_i2c_arr);
     ++motor.errors;
+    dual_output_reset();
     motor_due = now + MOTOR_PERIOD;
     phase = IDLE;
 }
@@ -184,6 +185,7 @@ int encoder_bus_tick(void)
             /* encoder_read_complete consumed an error or invalid angle. */
             if (stock_pending==1) {
                 ++stock.errors;
+                dual_output_reset();
                 stock_due=now+STOCK_PERIOD;
             }
             stock_pending = 0;
