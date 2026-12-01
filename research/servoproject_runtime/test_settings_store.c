@@ -135,4 +135,19 @@ static void ownership_failure_and_idempotence(void)
     assert(f.native.recovered_settings&&f.native.regs[5]==1&&f.baud==0&&!f.torque);
     puts("PASS source ownership/released-only Flash, failed persist keeps RAM, idempotence and unconditional STOP");
 }
-int main(void){cuts();standard_recovery_and_ack();ownership_failure_and_idempotence();return 0;}
+static void retry_same_ram_value_after_failed_persist(void)
+{
+    struct fixture f;init(&f);uint8_t p[49];primary(&f,p,1);
+    assert(ns_store_write(&f.store,p));boot(&f);
+    assert(transact(&f,1,3,(uint8_t[]){55,0},2)==6&&!f.parser.tx[4]);
+    f.cut=3;
+    assert(transact(&f,1,3,(uint8_t[]){21,2},2)==6&&f.parser.tx[4]);
+    assert(f.native.regs[21]==1&&f.native.recovered_settings&&!ns_store_read(&f.store,p));
+    /* The driver may fail without an MCU reset: retain the native RAM bank. */
+    f.powered=true;f.held=false;f.cut=-1;unsigned erases=f.erases;
+    assert(transact(&f,1,3,(uint8_t[]){21,1},2)==6&&!f.parser.tx[4]);
+    assert(f.erases==erases+1&&!f.native.recovered_settings&&ns_store_read(&f.store,p)&&p[21]==1);
+    boot(&f);assert(f.native.regs[21]==1&&!f.native.recovered_settings&&!f.torque);guards(&f);
+    puts("PASS failed persist -> same RAM value retry without reboot repairs the invalid single record");
+}
+int main(void){cuts();standard_recovery_and_ack();ownership_failure_and_idempotence();retry_same_ram_value_after_failed_persist();return 0;}
