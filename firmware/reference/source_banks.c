@@ -188,6 +188,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     now=s->ops.ticks(s->ctx);
     faults=inspect(s,&p,now);
     /* Receipt clocks are in the device clock domain, not host/dispatch time. */
+    if (s->seen && (p.flags&4) && chars[11]!=(uint8_t)p.loop_number) faults|=SB_F_CLOCK;
     if (p.cycle_tick-received>=UINT32_C(0x80000000)) faults|=SB_F_CLOCK;
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (!faults) freeze(s,&p,sequence,received,ints,chars);

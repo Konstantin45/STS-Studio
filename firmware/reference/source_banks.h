@@ -52,8 +52,9 @@ struct sb_ops {
     /* false: copy initialized bank, no source onComCycleEvent. true: invoke
      * that original method once (including averages/reference timing), copy. */
     void (*capture_bank)(void *ctx, uint16_t ints[16], uint8_t chars[16], bool run_cycle_event);
-    /* Apply exactly the masks/bit patterns, set original Changed arrays and
-     * invoke original onReceiveCompleteEvent. Same foreground as core step. */
+    /* Apply masked bit patterns, mark their original Changed fields while
+     * preserving unmasked Changed state, then original onReceiveCompleteEvent.
+     * The original handler clears its consumed flags. Same foreground as step. */
     void (*receive_bank)(void *ctx, const uint16_t ints[16], const uint8_t chars[16],
                          uint16_t write_int_mask, uint16_t write_char_mask);
     void (*idle)(void *ctx); /* original onComIdleEvent, outside core step */

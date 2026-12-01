@@ -23,6 +23,10 @@ including its telemetry-average consumption and reference-timing trigger,
 regardless of the read masks. All 16 integer words and 16 character bytes are
 then frozen together with the physical snapshot before any masked writes or
 `onReceiveCompleteEvent`. AF-only reads never trigger these callbacks.
+Valid-loop snapshots must also pair source `char[11]` with the low byte of
+`loop_number`; a contradictory producer is rejected before applying writes.
+Only newly masked source Changed fields are marked; existing unmasked flags
+are preserved for the original handler to consume, not cleared by transport.
 
 The native UART parser must verify addressing, framing and checksum, queue the
 whole packet and its actual device receive tick, and dispatch **all** AD/AE/AF
@@ -133,6 +137,16 @@ counter increments, invalid acquisitions, physical travel/PWM,
 alarms, STOP during the core step, and deferred idle. Its real binary frames
 are decoded by the existing Python adapter. The same module is compiled for
 Cortex-M3 with `arm-none-eabi-gcc` and its object size is reported.
+
+The integration harness additionally links the actual `lean_sts.c` parser to
+this dispatcher and sends a complete 91-byte native AE packet, then reads a
+126-byte native AF reply. It checks full native checksums, Python request bytes
+and response decoding, first/next-cycle validity, immutable duplicate response,
+broadcast/staged/sync isolation, wrong-UID rejection and error-response slot
+width. The bridge translates boolean `sb_read` success to the requested byte
+count required by `lean_sts_io.read`; returning the boolean directly is wrong.
+This integrated test requires the lean parser source, including its scheduled
+error-slot correction, rather than substituting a fake extension callback.
 
 The harness deliberately uses instrumented callback fixtures to prove the C
 dispatcher contract. It does not prove the literal C++ handler's numerical

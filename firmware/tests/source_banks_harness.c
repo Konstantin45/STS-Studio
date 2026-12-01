@@ -12,6 +12,7 @@ struct board {
     uint32_t now, receive_delay;
     unsigned lock, snapshots, captures, cycles, receives, releases, idles, in_core;
     uint16_t write_int, write_char;
+    uint8_t mismatch_loop;
 };
 static void p16(uint8_t *p,uint16_t v) { p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8); }
 static void p32(uint8_t *p,uint32_t v) { p16(p,(uint16_t)v);p16(p+2,(uint16_t)(v>>16)); }
@@ -26,7 +27,10 @@ static void snapshot(void *ctx,struct sb_snapshot *p)
 static void capture(void *ctx,uint16_t ints[16],uint8_t chars[16],bool cycle)
 {
     struct board *b=ctx;assert(b->lock);b->captures++;
-    if (cycle) { b->cycles++;b->ints[5]++; }
+    if (cycle) {
+        b->cycles++;b->ints[5]++;
+        b->chars[11]=(uint8_t)(b->physical.loop_number+b->mismatch_loop);
+    }
     memcpy(ints,b->ints,sizeof(b->ints));memcpy(chars,b->chars,sizeof(b->chars));
 }
 static void receive(void *ctx,const uint16_t ints[16],const uint8_t chars[16],uint16_t wi,uint16_t wc)
@@ -215,6 +219,9 @@ static void envelope(void)
     prepare(&b);{ struct sb_limits bad=limits;bad.pwm_max=1001;
       assert(!sb_init(&b.state,&config,&bad,&ops,&b)); }
     prepare(&b);first(&b,q);sb_stop(&b.state);assert(b.idles==1 && b.releases==1);
+    prepare(&b);first(&b,q);b.mismatch_loop=1;request(q,8);
+    assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_SAFETY);
+    assert(b.state.faults&SB_F_CLOCK);assert(b.receives==1 && b.releases==1);
     /* A recovered I2C attempt is diagnostic history. Fresh, valid new samples
      * within the original age/envelope limits remain safe to consume. */
     prepare(&b);first(&b,q);b.physical.motor_errors++;b.physical.output_errors++;
