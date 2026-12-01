@@ -126,6 +126,9 @@ static void transaction_and_wire(void)
     assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_OK);
     assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out,frozen,120));
     request(q,9);p16(q+28,0);p16(q+30,0);
+    assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_PACKET);
+    assert(b.captures==2 && b.receives==2 && b.state.deadline==deadline);
+    p16(q+32,2); /* valid write-only source packet, no requested reads */
     assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_OK);
     assert(b.cycles==2); /* onComCycle even when no register was requested */
 }

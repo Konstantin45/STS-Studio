@@ -157,6 +157,9 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
         memcmp(data,"BC\1\0",4)) return reject(s,SB_PACKET,sequence);
     if (memcmp(data+4,s->config.uid,12) || get32(data+20)!=s->config.generation)
         return reject(s,SB_IDENTITY,sequence);
+    /* Original empty source packets do not call receiveComplete. Do not turn
+     * one into a control change, sticky-flag consumption or a lease renewal. */
+    if (!(get32(data+28)|get32(data+32))) return reject(s,SB_PACKET,sequence);
     if (!sequence) return reject(s,SB_SEQUENCE,sequence);
     if (s->seen && sequence==s->sequence) {
         if (memcmp(data,s->request,SB_REQUEST_SIZE)) return reject(s,SB_SEQUENCE,sequence);
