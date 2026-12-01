@@ -33,6 +33,7 @@ static uint8_t features,saturated;
 static int8_t velocity_feedforward;
 static uint32_t motor_controls;
 static int32_t rotor_gap,output_anchor,reference_error,reference_speed,bias_time,bias_rate256;
+static int32_t bias_rate_remainder;
 static const struct observer_parameters *plant;
 static struct {
     int32_t x, v, d, offset, side_time, takeup_rate;
@@ -166,6 +167,7 @@ static void reset_loop(void)
     regulating=0;
     planner_speed16=planner_fraction=0;
     rotor_gap=reference_error=reference_speed=bias_time=bias_rate256=saturated=velocity_feedforward=0;
+    bias_rate_remainder=0;
     integral256=integral_remainder=0;
     candidate=0;
     map_pwm=0;
@@ -403,11 +405,16 @@ int dual_position_output(int32_t actual, int32_t goal)
                 }
             }
             if (saturated || motion_bias_paused() || !bias_error) {
-                bias_rate256=0;
+                bias_rate256=bias_rate_remainder=0;
             } else {
                 int requested=limit(bias_error,16*options[1])*weight/16;
-                int diff=requested-bias_rate256, change=diff*(int32_t)elapsed/(CLOCK_HZ/32);
-                if(planned && !change && diff)change=diff>0?1:-1;
+                /* Retain signed sub-Q8 rate updates instead of a forced step.
+                 * |diff|<=4096, elapsed<=9000, |remainder|<187500:
+                 * the numerator is bounded by 37051499 in signed int32. */
+                int diff=requested-bias_rate256;
+                int numerator=diff*(int32_t)elapsed+bias_rate_remainder;
+                int change=numerator/(CLOCK_HZ/32);
+                bias_rate_remainder=numerator%(CLOCK_HZ/32);
                 bias_rate256+=change;
                 bias_time=limit(bias_time+bias_rate256*(int32_t)elapsed/256,options[0]*CLOCK_HZ);
             }

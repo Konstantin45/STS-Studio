@@ -1978,6 +1978,7 @@ for number,knots in enumerate(bin_maps):
             output(0,error)
             assert signed_reg(symbols['rotor_gap'])==-trunc_div(q4*1380,16),(raw,error,q4)
             word(symbols['bias_time'],0);word(symbols['bias_rate256'],64)
+            word(symbols['bias_rate_remainder'],0)
             m.mem_write(symbols['saturated'],b'\0')
             tick=(tick+6000)&0xffffffff
             output(0,error)
