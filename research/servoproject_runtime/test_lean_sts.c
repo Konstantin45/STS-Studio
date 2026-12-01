@@ -28,6 +28,8 @@ static bool write_regs(void *v,uint8_t a,const uint8_t *p,unsigned n,bool apply)
 static void pending(void *v,bool p){((struct fixture *)v)->pending=p;}
 static void command(void *v,uint8_t op,const uint8_t *p,unsigned n)
 {(void)p;(void)n;((struct fixture *)v)->command=op;}
+static bool reject_command(void *v,uint8_t op,const uint8_t *p,unsigned n)
+{(void)v;(void)op;(void)p;(void)n;return false;}
 static void init(struct lean_sts *s,struct fixture *f)
 {
     memset(f,0,sizeof *f);f->id=1;f->level=1;
@@ -123,6 +125,9 @@ int main(void)
     init(&s,&f);f.level=0;assert(!request(&s,1,8,p,0)&&!f.command);
     lean_sts_after_tx(&s);assert(f.command==8);
     init(&s,&f);assert(!request(&s,254,8,p,0)&&!f.command&&!s.deferred_instruction);
+    init(&s,&f);s.io.command_valid=reject_command;
+    check_reply(&s,request(&s,1,11,p,0),1,0,0x40);
+    lean_sts_after_tx(&s);assert(!f.command&&!s.deferred_instruction);
     /* 32-bit RX timestamp wrap is not a gap or a fresh timestamp rewrite. */
     init(&s,&f);n=frame(wire,1,1,p,0);assert(feed(&s,wire,n,0xfffffff0u));
     assert(s.frame_tick==0xfffffff0u&&s.received_tick==(uint32_t)(0xfffffff0u+(n-1)*60));
