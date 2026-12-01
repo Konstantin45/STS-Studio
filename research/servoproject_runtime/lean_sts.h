@@ -23,17 +23,15 @@ struct lean_sts_io {
      * Handler must release before reset/boot/factory operations. */
     bool (*command)(void *,uint8_t instruction,const uint8_t *,unsigned length);
     void *context;
-    bool (*command_valid)(void *,uint8_t,const uint8_t *,unsigned);
 };
 struct lean_sts {
     struct lean_sts_io io;
     uint8_t packet[LS_PACKET_BYTES],tx[LS_PACKET_BYTES],staged[LS_NATIVE_BYTES];
-    uint32_t gap_ticks,last_tick,frame_tick,received_tick;
+    uint32_t gap_ticks,last_tick,received_tick;
     uint16_t used,left;
     uint8_t phase,sum,own_id,staged_address,staged_count;
-    uint8_t deferred_instruction,deferred_count,deferred_data[2];
     uint8_t slot,read_size;
-    bool skip,ready,has_staged,scheduled_reply;
+    bool skip,ready,has_staged,scheduled_reply,reset_after_tx;
 };
 void lean_sts_init(struct lean_sts *,struct lean_sts_io,uint32_t inter_byte_gap_ticks);
 /* Feed only when no reply is in flight. A true return requires immediate

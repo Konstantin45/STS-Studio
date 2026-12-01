@@ -8,15 +8,14 @@ void lean_sts_init(struct lean_sts *s,struct lean_sts_io io,uint32_t gap)
 
 bool lean_sts_feed(struct lean_sts *s,uint8_t b,uint32_t now)
 {
-    if(s->ready||s->deferred_instruction)return false;
+    if(s->ready||s->reset_after_tx)return false;
     if(s->phase&&s->gap_ticks&&now-s->last_tick>s->gap_ticks)s->phase=0;
-    uint32_t previous_tick=s->last_tick;
     s->last_tick=now;
     switch(s->phase){
-    case 0: if(b==255){s->phase=1;s->frame_tick=now;}break;
+    case 0: if(b==255)s->phase=1;break;
     case 1: s->phase=b==255?2:0;break;
     case 2:
-        if(b==255){s->frame_tick=previous_tick;break;}
+        if(b==255)break;
         s->own_id=s->io.id(s->io.context);s->packet[0]=b;s->sum=b;s->phase=3;break;
     case 3:
         if(b<2){s->phase=0;break;}
@@ -107,13 +106,11 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
     }
     case 6: case 8: case 11:
         if(broadcast||!s->io.command||(n&&(op!=11||n!=2)))break;
-        if(s->io.command_valid&&!s->io.command_valid(s->io.context,op,p,n))break;
         /* Persistent configuration completes before ACK. Only reset must wait
          * for the last reply stop bit, including factory-reset completion. */
         if(op!=8 && !s->io.command(s->io.context,op,p,n))break;
         if(op==11)goto status;
-        s->deferred_instruction=8;s->deferred_count=0;
-        if(n)memcpy(s->deferred_data,p,n);
+        s->reset_after_tx=true;
         goto status;
     }
     error=0x40;
@@ -124,8 +121,8 @@ status:
 
 void lean_sts_after_tx(struct lean_sts *s)
 {
-    if(s->deferred_instruction){
-        uint8_t op=s->deferred_instruction;s->deferred_instruction=0;
-        s->io.command(s->io.context,op,s->deferred_data,s->deferred_count);
+    if(s->reset_after_tx){
+        s->reset_after_tx=false;
+        s->io.command(s->io.context,8,0,0);
     }
 }

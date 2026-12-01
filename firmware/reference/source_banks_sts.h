@@ -14,7 +14,6 @@ struct sb_sts_router {
     bool (*native_command)(void *,uint8_t,const uint8_t *,unsigned);
     int (*extension_read)(uint8_t,uint8_t *,unsigned);
     bool (*extension_write)(uint8_t,const uint8_t *,unsigned);
-    bool (*command_valid)(uint8_t,const uint8_t *,unsigned);
 };
 /* Initializes only the parser/router. Does NOT authorize motion, initialize
  * the source core, call sb_init, or supply an implicit calibration envelope.

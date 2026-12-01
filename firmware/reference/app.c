@@ -37,7 +37,6 @@ static bool storage_owned,profile_bound;
 static volatile uint8_t wire_busy,tx_done;
 static uint16_t tx_length;
 static uint32_t tx_due;
-static uint16_t calibrated_offset;
 void encoder_init(void);
 
 static uint16_t get16(const uint8_t *p){return (uint16_t)(p[0]|p[1]<<8);}
@@ -121,15 +120,13 @@ static bool extension_write(uint8_t address,const uint8_t *p,unsigned n)
     return address==0xa4 && arm_source(p,n);
 }
 
-static bool command_valid(uint8_t op,const uint8_t *data,unsigned n)
-{
-    if(op!=11)return true;
-    return !source_owned(0) && !parser.has_staged &&
-        board_calculate_offset(n ? (int16_t)get16(data):2048,&calibrated_offset);
-}
 static bool native_command(void *unused,uint8_t op,const uint8_t *data,unsigned n)
 {
-    (void)unused;(void)data;(void)n;release(0);
+    (void)unused;
+    uint16_t calibrated_offset;
+    if(op==11 && (source_owned(0) || parser.has_staged ||
+       !board_calculate_offset(n ? (int16_t)get16(data):2048,&calibrated_offset)))return false;
+    release(0);
     if(op==11){
         uint8_t primary[49];lean_registers_encode(primary,native.regs);
         primary[31]=(uint8_t)calibrated_offset;primary[32]=(uint8_t)(calibrated_offset>>8);
@@ -170,7 +167,7 @@ void USART1_IRQHandler(void)
          * bounded register I/O; do it before opening the receiver. */
         lean_registers_after_tx(&native);
         UART[0]=(UART[0]&~(0x40u|8u))|4u;UART[8]=0x40u;tx_done=1;
-        if(!parser.deferred_instruction)wire_busy=0;
+        if(!parser.reset_after_tx)wire_busy=0;
     }
 }
 
@@ -224,7 +221,6 @@ int main(void)
     sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid,pio);
     sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/baud_rate_config[native.regs[6]*2],native_command);
     router.extension_read=extension_read;router.extension_write=extension_write;
-    router.command_valid=command_valid;
     uart_init();
     REG(0x40003000)=0x5555;REG(0x40003004)=6;REG(0x40003008)=150;
     while(REG(0x4000300c)&3u){}
