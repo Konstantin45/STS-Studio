@@ -424,9 +424,10 @@ class Run:
                 supply_v=regs[62]/10,temperature_c=regs[63],torque_on=bool(regs[40]))
             self.native_limits=(max(0,word(9)),min(4095,word(11)))
             self.center=self.args.get("center_counts",position)
-            if self.guide and self.stage!="fixed_output" and "radius_counts" not in self.args:
+            if (self.guide and self.stage!="fixed_output" and "radius_counts" not in self.args
+                    and "center_counts" not in self.args):
                 self.center,self.radius=working_arc(position,word(9),word(11))
-            elif self.guide and self.args.get("center_bare_shaft"):
+            elif self.guide and self.args.get("center_bare_shaft") and "center_counts" not in self.args:
                 # The operator selected this radius for the later centered test.
                 # Preflight only reads the current location and bounds its initial local observation.
                 self.center=max(self.native_limits[0]+self.radius,min(self.native_limits[1]-self.radius,position))
