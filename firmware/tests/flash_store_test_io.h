@@ -3,6 +3,7 @@
 extern uint32_t flash_test_fmc[6],flash_test_systick[3],flash_test_gate,flash_test_mask;
 extern uint16_t flash_test_memory[16384];
 extern unsigned flash_test_polls,flash_test_delay,flash_test_starts;
+extern unsigned flash_test_feeds;
 extern bool flash_test_stuck,flash_test_error,flash_test_unlock_fail,flash_test_reset_called;
 #define FMC flash_test_fmc
 #define SYSTICK flash_test_systick
@@ -12,6 +13,7 @@ static inline uint32_t irq_lock(void){uint32_t p=flash_test_mask;flash_test_mask
 static inline void irq_restore(uint32_t p){flash_test_mask=p;}
 static inline void clear_status(void){FMC[3]=0;flash_test_polls=0;}
 static inline void unlock(void){if(!flash_test_unlock_fail)FMC[4]&=~128u;}
+static inline void feed_watchdog(void){flash_test_feeds++;}
 static inline void poll(void)
 {
     assert(flash_test_mask);flash_test_polls++;

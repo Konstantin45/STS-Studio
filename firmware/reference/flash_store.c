@@ -15,6 +15,7 @@ static inline __attribute__((always_inline)) void irq_restore(uint32_t p){__asm_
 static inline __attribute__((always_inline)) void clear_status(void){FMC[3]=PGERR|WPERR|END;}
 static inline __attribute__((always_inline)) void unlock(void){FMC[1]=0x45670123;FMC[1]=0xcdef89ab;}
 static inline __attribute__((always_inline)) void poll(void){}
+static inline __attribute__((always_inline)) void feed_watchdog(void){*(volatile uint32_t *)0x40003000u=0xaaaau;}
 #endif
 
 static RAM bool timeout_reset(void)
@@ -37,6 +38,7 @@ static RAM bool operation(uint32_t address,uint16_t value,bool erase)
         irq_restore(mask);return false;
     }
     if(FMC[3]&BUSY)return timeout_reset();
+    feed_watchdog();
     unlock();
     if(FMC[4]&LOCK){irq_restore(mask);return false;}
     clear_status();
@@ -48,7 +50,7 @@ static RAM bool operation(uint32_t address,uint16_t value,bool erase)
         /* ENDF/error is required: BUSY may assert after the START write. */
         if(!(status&BUSY)&&(status&(END|PGERR|WPERR))){
             bool good=(status&(PGERR|WPERR))==0;
-            FMC[4]=LOCK;clear_status();irq_restore(mask);return good;
+            FMC[4]=LOCK;clear_status();feed_watchdog();irq_restore(mask);return good;
         }
         if(((start-SYSTICK[2])&0xffffffu)>=limit)return timeout_reset();
     }

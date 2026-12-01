@@ -20,6 +20,11 @@ struct sp_cpp_frame {
 extern "C" {
 #endif
 void sp_cpp_init(const struct sp_profile *,const struct sp_cpp_frame *,struct sp_cpp_io);
+bool sp_cpp_healthy(void);
+uint32_t sp_cpp_reference_version(void);
+void sp_cpp_unbind(void);
+void sp_cpp_native_reference(float position,float velocity,int effort,unsigned mode,bool enabled);
+void sp_cpp_native_state(float *position,float *velocity,int *pwm);
 void sp_cpp_step(const struct sp_cpp_frame *);
 void sp_cpp_capture_bank(void *,uint16_t ints[16],uint8_t chars[16],bool run_cycle_event);
 void sp_cpp_receive_bank(void *,const uint16_t ints[16],const uint8_t chars[16],uint16_t int_mask,uint16_t char_mask);
