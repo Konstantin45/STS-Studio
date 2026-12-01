@@ -2,29 +2,58 @@
 #define main source_bank_unit_tests
 #include "source_banks_harness.c"
 #undef main
-#include "../../research/servoproject_runtime/lean_sts.h"
+#include "../reference/source_banks_sts.h"
 
-struct bridge { struct board board; struct lean_sts parser; unsigned native_reads; };
-static uint8_t bridge_id(void *v) { (void)v;return 1; }
-static uint8_t bridge_status(void *v) { (void)v;return 0; }
-static uint8_t bridge_level(void *v) { (void)v;return 1; }
-static int bridge_read(void *v,uint8_t address,uint8_t *out,unsigned size)
+struct bridge {
+    struct board board;
+    struct lean_sts parser;
+    struct lean_registers native;
+    struct sb_sts_router router;
+    unsigned native_reads,native_applies,native_saves,baud_changes;
+    uint8_t baud;
+    bool fail_native_read;
+};
+static bool native_released(void *v) { return ((struct bridge *)v)->board.physical.released; }
+static bool native_owned(void *v)
 {
     struct bridge *b=v;
-    if (address<88) { b->native_reads++;return -1; }
-    /* sb_read is boolean, lean_sts.read returns byte COUNT. */
-    return sb_read(&b->board.state,address,out,size) ? (int)size : -1;
+    return b->board.state.ready&&!b->board.state.stopped;
 }
-static bool bridge_write(void *v,uint8_t address,const uint8_t *data,unsigned size,bool apply)
+static bool native_snapshot(void *v,uint8_t out[22],uint8_t *torque)
+{
+    struct bridge *b=v;b->native_reads++;
+    if(b->fail_native_read)return false;
+    memset(out,0,22);*torque=!b->board.physical.released;return true;
+}
+static bool native_validate(void *v,const uint8_t *candidate,unsigned a,unsigned n,unsigned kind)
+{ (void)v;(void)candidate;(void)a;(void)n;(void)kind;return true; }
+static void native_apply(void *v,const uint8_t *candidate,unsigned a,unsigned n,unsigned kind)
+{
+    struct bridge *b=v;(void)a;(void)n;(void)kind;b->native_applies++;
+    b->board.physical.released=!candidate[40];
+}
+static bool native_persist(void *v,const uint8_t p[49])
+{ struct bridge *b=v;(void)p;b->native_saves++;return true; }
+static void native_release(void *v)
 {
     struct bridge *b=v;
-    assert(apply); /* AE REG_WRITE must have been rejected before this callback. */
-    return sb_write(&b->board.state,address,data,size,b->parser.received_tick,true)==SB_OK;
+    /* Board owner unifies urgent native STOP with the source session. */
+    b->board.physical.board_inhibit=1;
+    b->board.physical.physical_pwm=0;b->board.physical.released=1;
+    sb_stop(&b->board.state);
 }
+static void native_baud(void *v,uint8_t value)
+{ struct bridge *b=v;b->baud_changes++;b->baud=value; }
 static void bridge_init(struct bridge *b)
 {
-    struct lean_sts_io io={bridge_id,bridge_status,bridge_level,bridge_read,bridge_write,0,0,b};
-    memset(b,0,sizeof(*b));prepare(&b->board);lean_sts_init(&b->parser,io,6000);
+    uint8_t payload[510]={0};
+    memset(b,0,sizeof(*b));prepare(&b->board);
+    payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[6]=1;payload[8]=1;
+    payload[11]=255;payload[12]=15;payload[16]=232;payload[17]=3;b->baud=1;
+    struct lean_register_io io={native_released,native_owned,native_snapshot,native_validate,
+        native_apply,native_persist,native_release,native_baud,b};
+    assert(lean_registers_init(&b->native,payload,io));
+    sb_sts_init(&b->router,&b->board.state,&b->native,&b->parser,6000,0);
 }
 static unsigned wire_packet(uint8_t *out,uint8_t node,uint8_t op,const uint8_t *p,unsigned size)
 {
@@ -63,6 +92,8 @@ int main(void)
     source_bank_unit_tests();
     bridge_init(&b);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AD,40},2),40,0);
+    assert(b.parser.tx[5+36]==(SB_CAP_ATOMIC_BANK|SB_CAP_DEVICE_CLOCKS|SB_CAP_STS_ONLY));
+    assert(!(b.parser.tx[5+36]&(SB_CAP_TIMED_REFERENCE|SB_CAP_GROUP_REFERENCE)));
     hex("wire_descriptor",b.parser.tx,46);
     request(q,7);p16(q+34,1u<<3);q[71]=14;
     params[0]=SB_AE;memcpy(params+1,q,84);
@@ -99,12 +130,42 @@ int main(void)
     assert(b.parser.tx[8]==SB_IDENTITY && b.board.receives==2);
     /* Invalid native read still waits its original slot width, never the
      * shorter six-byte error-frame width. Regression for 287671f. */
+    b.fail_native_read=true;unsigned reads=b.native_reads;
     native_reply(&b,wire_request(&b,254,0x82,(uint8_t[]){40,8,2,1},4),0,0x40);
-    assert(b.parser.scheduled_reply && b.parser.slot==1 && b.parser.read_size==8 && b.native_reads==1);
+    assert(b.parser.scheduled_reply && b.parser.slot==1 && b.parser.read_size==8 && b.native_reads>reads);
+    b.fail_native_read=false;
     /* A checksum failure never admits the enclosed complete AE bytes. */
     request(q,9);params[0]=SB_AE;memcpy(params+1,q,84);
     size=wire_packet(packet,1,3,params,85);packet[size-1]^=1;
     assert(!wire_feed(&b,packet,size) && b.board.receives==2);
+    /* No AC mode switch or raw source escape; both are unreachable. */
+    native_reply(&b,wire_request(&b,1,2,(uint8_t[]){0xac,32},2),0,0x40);
+    memset(params,0,21);params[0]=0xac;params[1]=0x3f;params[2]=1;
+    native_reply(&b,wire_request(&b,1,3,params,21),0,0x40);
+    assert(b.board.receives==2&&b.board.captures==calls);
+    /* One parser transaction loads all three signed reference words. */
+    request(q,9);p16(q+32,7);p16(q+36,0x8000);p16(q+38,0x7fff);p16(q+40,0xffff);
+    params[0]=SB_AE;memcpy(params+1,q,84);
+    native_reply(&b,wire_request(&b,1,3,params,85),0,0);
+    assert(b.board.receives==3&&b.board.write_int==7);
+    assert(b.board.ints[0]==0x8000&&b.board.ints[1]==0x7fff&&b.board.ints[2]==0xffff);
+    assert(!b.native_applies&&!b.native_saves);
+    /* Native targets cannot steal source ownership. Urgent STOP remains valid
+     * and its board callback terminates the source lease before next output. */
+    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){42,1,0},3),0,0x40);
+    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){40,0},2),0,0);
+    assert(b.board.state.stopped&&!b.board.state.leased&&b.board.physical.released);
+    assert(!sb_output_cap_now(&b.board.state));
+    /* Ordinary persistent native semantics are unchanged outside a session. */
+    bridge_init(&b);memset(&b.board.state,0,sizeof(b.board.state));
+    sb_sts_init(&b.router,&b.board.state,&b.native,&b.parser,6000,0);
+    native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AD,40},2),0,0x40);
+    assert(!b.board.state.ready); /* parser setup grants no implicit session */
+    native_reply(&b,wire_request(&b,1,1,params,0),0,0);
+    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){55,0},2),0,0);
+    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){6,2},2),0,0);
+    assert(b.native_saves==1&&b.baud==1&&!b.baud_changes);
+    sb_sts_after_tx(&b.router);assert(b.baud==2&&b.baud_changes==1);
     puts("PASS actual native STS parser to source-bank dispatcher, AE84/AF120, admission, duplicate, checksum, read count and scheduled error slot");
     return 0;
 }

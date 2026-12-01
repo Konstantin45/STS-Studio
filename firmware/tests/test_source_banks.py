@@ -66,6 +66,8 @@ def main():
         combined=native_path(build/'source_banks_sts_test')
         run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
              '-fsanitize=address,undefined','-fno-omit-frame-pointer',module,native_path(parser),
+             native_path(ROOT/'research/servoproject_runtime/lean_registers.c'),
+             native_path(ROOT/'firmware/reference/source_banks_sts.c'),
              native_path(ROOT/'firmware/tests/source_banks_sts_harness.c'),'-o',combined])
         output=run([combined])
         vectors=dict(line.split(' ',1) for line in output.splitlines() if not line.startswith('PASS'))
@@ -85,6 +87,11 @@ def main():
         assert wire[6:-1]==REQUEST.pack(b'BC\1\0',bytes.fromhex(capabilities.uid),7,19,
             180000,65535,65535,0,8,*words,*chars)
         print(output.splitlines()[-1])
+        router=native_path(ROOT/'firmware/reference/source_banks_sts.c')
+        router_obj=native_path(build/'source_banks_sts.o')
+        run(['arm-none-eabi-gcc','-std=c11','-mcpu=cortex-m3','-mthumb','-Os','-ffreestanding',
+             '-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Werror','-c',router,'-o',router_obj])
+        print(run(['arm-none-eabi-size',router_obj]).strip())
     else:
         raise RuntimeError('The integration test requires research/servoproject_runtime/lean_sts.c.')
 

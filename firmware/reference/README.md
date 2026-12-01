@@ -8,6 +8,20 @@ The wire layout is the one in
 40-byte AD descriptor, 84-byte AE request, 120-byte AF reply. All serialization
 is explicit little-endian byte access, including unaligned request buffers.
 
+`source_banks_sts.c` now provides the concrete STS-only router joining the
+actual `lean_sts` parser, unchanged `lean_registers` ordinary table and this
+dispatcher. It keeps only four pointers (16 bytes on ARM), with no extra queue
+or request copy. AC protocol switching and the raw source parser are not
+reachable. Native EEPROM callbacks retain their existing durable contract;
+the abandoned combined-record/volatile-settings policy is not implemented.
+
+AD flags are: 1 atomic masked bank transaction, 2 distinct device clocks,
+4 STS-only transport. Flags 8 timed reference and 16 grouped reference are
+reserved and **not advertised**. Current descriptor flags are exactly 7.
+Atomic means all masked words/chars precede one original receive handler;
+writing words0/1/2 together loads position, velocity and effort as one bundle.
+It does not mean instantaneous physical effort has reached the new value.
+
 ## Core and board boundary
 
 `sb_ops.capture_bank` matches `sp_cpp_capture_bank`, `receive_bank` matches
@@ -49,13 +63,79 @@ for board diagnostics. AF120 carries acquisition counts, not error counts;
 these two kinds of counter must not be mislabeled as each other. The startup descriptor/configuration
 and physical snapshot must refer to the same profile and coordinate frame.
 
-`applied_sequence`/`applied_tick` must have a declared meaning in the core's
-producer. Loading a new reference is not proof that its feedforward already
+`applied_sequence`/`applied_tick` identify the actual source reference-load
+event associated with the reported completed loop. The board producer must
+retain its real sequence/tick and publish that association with the completed
+loop; it must not infer it from a subsequent read or assign the newest command
+to an older loop. Loading a new reference is not proof that its feedforward already
 appeared at the shaft: the unchanged interpolator can still consume older
 references. The transport serializes these fields without inferring PWM delay
 or claiming one command caused a sensor interval. Physical PWM edge sequence,
 the source averaged control value, and physical encoder acquisitions remain
 separate evidence.
+
+The current AE receipt acknowledges acceptance of its sequence; received_tick
+is the actual complete-packet receive time, not a fabricated completion time.
+Its AF measurement was frozen BEFORE that command's load, so its reference-load
+fields normally describe a prior command. Accepted, loaded, completed-loop,
+sensor-acquired and physical-PWM-edge events are distinct. No new timestamp
+ABI or delayed-reference execution is added by the router.
+
+## Required board bootstrap, not provided by the router
+
+`sb_sts_init` initializes routing only. A not-yet-authorized source state stays
+inactive; even AD is unavailable until the board has configured a source
+session. There is no implicit whole-travel/default-current authorization.
+Production still needs an explicit board/host session setup path which pins
+UID, current profile, native frame, current units and authorized travel/PWM
+limits; confirms release; initializes the literal source core from accepted
+sensor coordinates; and then calls `sb_init`. That setup wire command is not
+invented here. It must reserve ownership before any conflicting native control
+can run. An active session must be reported by `lean_register_io.source_owned`.
+The ordinary native release callback must latch board inhibit, physically stop
+and terminate the source session. Initialization is never a recovery shortcut
+around a live owner. The test fixture implements these board callbacks; the
+router itself does not claim the actual board integration is finished.
+
+Source open-loop/raw-PWM requests remain the original bank operation
+(effort word2 and source mode char1), under the same session/deadline and
+physical output-cap checks. They do not bypass current/travel/alarms or write
+timer duty directly. The board must finish the physical LUT-limiting/limitedU
+contract before any such request is usable on hardware.
+
+## Bounded future timing/group proposal (not implemented)
+
+One pending reference per node is sufficient; no trajectory queue is proposed.
+Reserve an alternative AE body of 48 bytes, starting `TR`, version1, operation
+byte (stage/cancel), followed by UID12, generation u32, session u32, sequence
+u32, group u32, local execution tick u32, local expiry tick u32, position i16,
+velocity i16, effort i16, flags u16. All are little endian. The reference words
+retain source encoding: word0 wraps through its original continuous upcaster
+at 32 units per source position unit, word1 uses negotiated source velocity
+scaling (currently8), word2 is nominal signed source effort. No AS-count/PWM
+percent reinterpretation. Current firmware rejects this body, and the client
+must never send it without an implemented advertised capability/version.
+
+A stage validates session/UID/generation, sequence, complete bundle, remaining
+lease, expiry and physical envelope; acceptance never enables output or renews
+an expired owner. Duplicate identical stage is archival, conflicting stage is
+rejected, STOP clears pending. At execution, recheck ownership/health/expiry,
+then invoke the original reference load at one foreground core boundary and
+record actual load and completed-loop ticks. A second pending bundle cannot
+overwrite the first. An ordinary native REG_WRITE/SYNC_WRITE extension remains
+forbidden. Gain/config changes are excluded from this pending bundle.
+
+Grouped execution would require a typed ACTION payload `GA\1\0` + common
+session u32 + group u32, not the current zero-parameter generic ACTION. Host
+must first verify each member's qualified staged receipt; each device checks
+its own matching pending session/group and expiry at the common frame-end
+edge. Current parser rejects this payload. Each node records its own edge and
+load tick: independent oscillator clocks are not equal, and edge-to-loop delay
+is real. Scheduled local ticks instead require measured per-node clock mapping
+and uncertainty. Neither option promises simultaneous physical PWM or atomic
+all-axis safety; one device's last-moment fault cannot be prevented merely by
+another device's earlier ready ACK. This remains a design reservation until
+the board/host execution and skew/fault tests exist.
 
 ## Identity, duplicates and lease
 
