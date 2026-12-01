@@ -21,7 +21,7 @@ import report_selection
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
-STUDIO_VERSION = "0.1.16"
+STUDIO_VERSION = "0.1.17"
 STUDIO_BUILD = STUDIO_VERSION
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
