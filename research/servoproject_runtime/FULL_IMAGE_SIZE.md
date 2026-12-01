@@ -1,4 +1,21 @@
-# Full application size checkpoint: 062ceee
+# Full application size checkpoints
+
+## Current complete integration: e815c92
+
+The actual STS-only application with SP2 storage, the latest board/math guards,
+lean validator and protocol cleanup occupies **32,772 bytes**. The real linker
+rejects it: **8,196 bytes over** the unchanged 24,576-byte application region.
+This is a net 1,116-byte reduction from the frozen baseline below, including all
+intervening fixes; it is not a storage-only saving. Full tables and the original
+Eigen evaluation/unrolling remain. The selected float6 adaptation is unchanged.
+
+Static SRAM is 2,688 bytes, including 248 bytes of RAM Flash code. The remaining
+1,408 bytes to the stack top are an allocation measurement, not a demonstrated
+runtime stack bound. No installable image or hardware qualification was produced.
+The exact source/ELF identities and reproduction paths are recorded in
+`proofs/full-image-e815c92-sp2.json`.
+
+## Frozen detailed baseline: 062ceee
 
 This is an offline oversized link of the actual STS-only application, not a
 flashable image or a component-only fit estimate. The application allocation is
