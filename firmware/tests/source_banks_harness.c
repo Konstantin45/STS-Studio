@@ -115,16 +115,17 @@ static void transaction_and_wire(void)
     assert(out[44]==255 && out[45]==255 && out[102]==7);
     deadline=b.state.deadline;calls=b.snapshots;
     update_time(&b,b.now+6000);b.ints[0]=123;
-    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_OK);
-    assert(b.state.deadline==deadline && b.snapshots==calls && b.captures==2 && b.receives==2);
+    /* Recover a lost ACK by reading the frozen reply without replaying WRITE. */
     assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out,frozen,120));
     assert(sb_read(&b.state,SB_AF,out,120) && b.snapshots==calls);
+    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SEQUENCE);
+    assert(b.state.deadline==deadline && b.snapshots==calls && b.captures==2 && b.receives==2);
     memcpy(changed,q,84);changed[36]^=1;
     assert(sb_write(&b.state,SB_AE,changed,84,b.now,1)==SB_SEQUENCE);
     assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_SEQUENCE);hex("collision",out,120);
     assert(!memcmp(b.state.frozen,frozen,120));
-    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_OK);
-    assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out,frozen,120));
+    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SEQUENCE);
+    assert(!memcmp(b.state.frozen,frozen,120));
     request(q,9);p16(q+28,0);p16(q+30,0);
     assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_PACKET);
     assert(b.captures==2 && b.receives==2 && b.state.deadline==deadline);
@@ -178,17 +179,18 @@ static void expiry_and_wrap(void)
     b.now=deadline;b.in_core=1;
     assert(!sb_output_cap_now(&b.state));assert(b.releases==1 && !b.idles);
     b.in_core=0;assert(!sb_check(&b.state));assert(b.idles==1);
-    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_OK); /* archival, never revival */
-    assert(b.state.deadline==deadline && !sb_output_cap_now(&b.state));
     assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out,frozen,120));
+    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SEQUENCE);
+    assert(b.state.deadline==deadline && !sb_output_cap_now(&b.state));
+    assert(!memcmp(b.state.frozen,frozen,120));
     request(q,2);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
     assert(b.receives==2 && b.captures==2);
     prepare(&b);request(q,7);b.receive_delay=180000;
     assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_SAFETY);
     assert(b.state.faults&SB_F_LEASE);assert(b.releases==1 && b.idles==1);
     assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_SAFETY);
-    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SAFETY);
-    assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_SAFETY);
+    assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SEQUENCE);
+    assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_SEQUENCE);
     assert(b.receives==1 && b.captures==1 && b.releases==1);
 }
 

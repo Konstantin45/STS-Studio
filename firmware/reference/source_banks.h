@@ -72,11 +72,11 @@ struct sb_state {
     struct sb_limits limits;
     struct sb_ops ops;
     void *ctx;
-    uint8_t request[SB_REQUEST_SIZE], frozen[SB_REPLY_SIZE];
+    uint8_t frozen[SB_REPLY_SIZE];
     uint32_t sequence, deadline, motor_errors, output_errors, faults;
     uint32_t capture_motor_errors, capture_output_errors;
     uint32_t error_sequence, last_tick;
-    uint8_t ready, seen, leased, stopped, pending_idle, reply_error, transaction_result;
+    uint8_t ready, seen, leased, stopped, pending_idle, reply_error;
 };
 
 /* Initialize only after constructing/resetting the source handler and board

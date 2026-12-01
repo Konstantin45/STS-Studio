@@ -112,9 +112,11 @@ int main(void)
     hex("wire_second",b.parser.tx,126);memcpy(old,b.parser.tx+5,120);
     assert(b.parser.tx[5+102]==7 && b.board.receives==2 && b.board.cycles==1);
     deadline=b.board.state.deadline;calls=b.board.captures;
-    native_reply(&b,wire_request(&b,1,3,params,85),0,0);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
     assert(!memcmp(old,b.parser.tx+5,120) && b.board.state.deadline==deadline && b.board.captures==calls);
+    native_reply(&b,wire_request(&b,1,3,params,85),0,0x40);
+    native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
+    assert(b.parser.tx[8]==SB_SEQUENCE&&b.board.captures==calls&&b.board.state.deadline==deadline);
     /* No extension via broadcast, staged write/action, or either sync opcode. */
     assert(!wire_request(&b,254,3,params,85));
     native_reply(&b,wire_request(&b,1,4,params,85),0,0x40);assert(!b.parser.has_staged);

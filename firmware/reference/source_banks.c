@@ -161,12 +161,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
      * one into a control change, sticky-flag consumption or a lease renewal. */
     if (!(get32(data+28)|get32(data+32))) return reject(s,SB_PACKET,sequence);
     if (!sequence) return reject(s,SB_SEQUENCE,sequence);
-    if (s->seen && sequence==s->sequence) {
-        if (memcmp(data,s->request,SB_REQUEST_SIZE)) return reject(s,SB_SEQUENCE,sequence);
-        s->reply_error=s->transaction_result;
-        s->error_sequence=sequence;
-        return (enum sb_result)s->transaction_result; /* archival: NEVER re-arm */
-    }
+    /* A lost response is recovered by reading AF, never by replaying motion. */
     next=s->sequence+1u; if (!next) next=1;
     if (s->seen && sequence!=next) return reject(s,SB_SEQUENCE,sequence);
     if (s->stopped) return reject(s,SB_INACTIVE,sequence);
@@ -197,8 +192,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     if (!faults) freeze(s,&p,sequence,received,ints,chars);
     s->ops.unlock_snapshot(s->ctx,key);
     if (faults) { stop_with(s,faults,1); return reject(s,SB_SAFETY,sequence); }
-    memcpy(s->request,data,SB_REQUEST_SIZE);
-    s->sequence=sequence; s->seen=1; s->reply_error=0; s->transaction_result=SB_OK;
+    s->sequence=sequence; s->seen=1; s->reply_error=0;
     s->deadline=received+lease; s->leased=1; s->last_tick=now;
     for (i=0;i<16;i++) ints[i]=get16(data+36+i*2);
     memcpy(chars,data+68,16);
@@ -206,7 +200,6 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
      * after unlocking; core steps cannot interleave in this foreground owner. */
     s->ops.receive_bank(s->ctx,ints,chars,get16(data+32),get16(data+34));
     if (!sb_check(s)) {
-        s->transaction_result=SB_SAFETY;
         return reject(s,SB_SAFETY,sequence);
     }
     return SB_OK;
