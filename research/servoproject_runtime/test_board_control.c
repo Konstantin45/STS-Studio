@@ -1,0 +1,144 @@
+#define BOARD_CONTROL_TEST
+#include "board_control.c"
+#include <assert.h>
+#include <stdio.h>
+
+struct sb_state source_bank;
+uint8_t servo_regs_arr[88],i2c_ctrl_arr[48];
+volatile uint32_t adc_temperature_sample;
+static struct lean_sensor_snapshot measured;
+static struct sp_cpp_frame executed;
+static struct sp_profile test_profile;
+static uint32_t test_tick,loops,version;
+static unsigned idle_calls;
+static struct {uint32_t address,value;} registers[32];
+static unsigned register_count;
+static int received_mode;
+
+volatile uint32_t *board_test_register(uint32_t address)
+{
+    for(unsigned i=0;i<register_count;i++)if(registers[i].address==address)return &registers[i].value;
+    assert(register_count<32);
+    registers[register_count].address=address;
+    return &registers[register_count++].value;
+}
+uint32_t encoder_ticks(void){return test_tick;}
+void lean_sensor_snapshot(struct lean_sensor_snapshot *s){*s=measured;s->now=test_tick;}
+void encoder_pwm_update(void){}
+void timer0_hw_init(uint8_t *p){assert(p[4]==0xe8 && p[5]==3);}
+void i2c_hw_init(uint8_t *p){assert(p[I2C_CURR_CH]==1);}
+uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}
+int16_t adc_read_current(uint8_t *p){if(p[I2C_WARMUP_CTR])--p[I2C_WARMUP_CTR];return 3;}
+void update_temperature(void){}
+void sp_cpp_init(const struct sp_profile *p,const struct sp_cpp_frame *f,struct sp_cpp_io io)
+{(void)p;(void)io;executed=*f;loops=version=0;}
+bool sp_cpp_healthy(void){return true;}
+void sp_cpp_unbind(void){}
+void sp_cpp_step(const struct sp_cpp_frame *f){executed=*f;++loops;}
+uint32_t sp_cpp_cycle_us(void){return 600;}
+uint32_t sp_cpp_loop_count(void){return loops;}
+uint32_t sp_cpp_reference_version(void){return version;}
+void sp_cpp_capture_bank(void *ctx,uint16_t ints[16],uint8_t chars[16],bool cycle)
+{(void)ctx;(void)cycle;memset(ints,0,32);memset(chars,0,16);ints[10]=(uint16_t)(executed.main_position*32);chars[11]=(uint8_t)loops;}
+void sp_cpp_receive_bank(void *ctx,const uint16_t ints[16],const uint8_t chars[16],uint16_t im,uint16_t cm)
+{(void)ctx;(void)ints;(void)chars;(void)cm;if(im&5)++version;}
+void sp_cpp_idle(void *ctx){(void)ctx;++idle_calls;}
+void sp_cpp_native_state(float *p,float *v,int *u){*p=executed.output_position;*v=0;*u=0;}
+void sp_cpp_native_reference(float p,float v,int u,unsigned mode,bool enabled)
+{(void)p;(void)v;(void)u;(void)enabled;received_mode=(int)mode;}
+
+static void fresh(void)
+{
+    measured.motor_tick=measured.output_tick=test_tick;
+    measured.motor_count=measured.output_count=1;
+    for(unsigned i=0;i<17;i++)board_adc_sample(3,100,test_tick);
+    board_adc_sample(4,800,test_tick);
+    for(unsigned i=0;i<3;i++)board_adc_sample(1,400,test_tick);
+}
+static void setup(void)
+{
+    memset(&source_bank,0,sizeof source_bank);memset(servo_regs_arr,0,88);
+    servo_regs_arr[18]=0x0c;servo_regs_arr[13]=80;servo_regs_arr[14]=100;servo_regs_arr[15]=20;
+    servo_regs_arr[11]=255;servo_regs_arr[12]=15;
+    write_word(servo_regs_arr+16,1000,0);write_word(servo_regs_arr+48,1000,0);write_word(servo_regs_arr+28,1023,0);
+    memset(&test_profile,0,sizeof test_profile);
+    test_profile.output_scaling=0.0625f;test_profile.maximum_velocity=2000;
+    for(unsigned i=0;i<256;i++)test_profile.pwm[i]=(uint16_t)((i*1023+127)/255);
+    board_init();test_tick=1000000;fresh();
+    measured.motor_phase=100;measured.motor_unwrapped=100;
+    measured.output_raw=300;measured.output_unwrapped=300;
+    assert(board_bind(&test_profile,7));
+}
+
+int main(void)
+{
+    setup();
+    assert(current_native==100 && current_delta==3 && current_valid);
+    assert(board_output_position(&test_profile,4096)==4096);
+    assert(board_output_position(&test_profile,-1)==-1);
+    test_profile.output[0]=test_profile.output[1]=2;
+    assert(board_output_position(&test_profile,0)==-2);
+    test_profile.output[0]=test_profile.output[1]=0;
+    test_profile.output_scaling=-0.0625f;
+    assert(board_output_position(&test_profile,0)==4095.9375f);
+    assert(board_output_position(&test_profile,4096)==-0.0625f);
+    test_profile.output_scaling=0.0625f;
+    struct lean_sensor_snapshot motor={.motor_unwrapped=4*345,.motor_phase=16380};
+    struct sp_cpp_frame f=board_frame(&test_profile,&motor,false);
+    assert(f.main_position==1 && f.motor_phase4096==4095);
+    assert(board_frame(&test_profile,&motor,true).main_position==-1);
+
+    for(unsigned cap=0;cap<=1000;cap+=7)for(int input=-2000;input<=2000;input+=13){
+        int limited=board_pwm_limit(test_profile.pwm,input,cap);
+        unsigned magnitude=limited<0 ? -limited:limited;
+        assert(magnitude<=1023 && board_pwm_value(test_profile.pwm,magnitude)<=cap);
+        if(magnitude<1023 && magnitude<(unsigned)(input<0 ? -input:input))
+            assert(board_pwm_value(test_profile.pwm,magnitude+1)>cap);
+    }
+    assert(board_native_enable(true));
+    int limited=board_output(0,1023,false,false);
+    assert(limited<1023 && limited>970 && MMIO(PWM_TIMER+0x34)<=970);
+    assert(MMIO(PWM_TIMER+0x3c)==0); /* Native testedboard reverses electrical polarity. */
+    board_output(0,-200,false,false);
+    assert(MMIO(PWM_TIMER+0x34)==0 && MMIO(PWM_TIMER+0x3c)>0);
+    board_output(0,100,false,true);assert(!native_enabled);
+
+    /* A new acquisition must never relabel the rawMainPos from the old loop. */
+    test_tick+=3600;fresh();board_poll();
+    uint32_t executed_tick=frame.motor_tick;
+    int32_t executed_motor=frame.motor_unwrapped;
+    test_tick+=100;measured.motor_tick=test_tick;measured.motor_unwrapped=200;measured.motor_phase=200;
+    struct sb_snapshot snap;board_snapshot(0,&snap);
+    assert(snap.motor_tick==executed_tick && snap.motor_unwrapped==executed_motor);
+    assert(snap.cycle_tick==test_tick);
+    uint16_t ints[16]={0};uint8_t chars[16]={0};
+    source_bank.sequence=42;board_receive_bank(0,ints,chars,1,0);
+    board_snapshot(0,&snap);assert(snap.applied_sequence==0);
+    test_tick+=3600;fresh();board_poll();board_snapshot(0,&snap);
+    assert(snap.applied_sequence==42 && snap.applied_tick<=snap.loop_tick);
+    source_bank.sequence=43;board_receive_bank(0,ints,chars,0,8);
+    test_tick+=3600;fresh();board_poll();board_snapshot(0,&snap);
+    assert(snap.applied_sequence==42); /* Gain-only does not invent a LOAD. */
+
+    assert(board_native_enable(true));test_tick+=CURRENT_AGE+1;
+    assert(board_output(0,100,false,false)==0 && !native_enabled && (faults&SB_F_CURRENT));
+    test_tick+=1;fresh();assert(board_native_enable(true));
+    board_adc_sample(3,2000,test_tick);assert(!native_enabled && (servo_regs_arr[65]&32));
+
+    setup();
+    uint8_t candidate[88];memcpy(candidate,servo_regs_arr,88);
+    candidate[40]=1;candidate[33]=4;
+    assert(!board_native_validate(0,candidate,40,1,LR_CONTROL));
+    candidate[33]=0;write_word(candidate+42,1800,0);write_word(candidate+46,500,0);
+    assert(board_native_validate(0,candidate,40,10,LR_CONTROL));
+    board_native_apply(0,candidate,40,10,LR_CONTROL);assert(native_enabled);
+    test_tick+=108000;fresh();board_poll();
+    assert(native_position>300 && native_position<1800 && received_mode==0);
+    assert(native_velocity==500);
+    candidate[40]=0;board_native_apply(0,candidate,40,1,LR_CONTROL);assert(!native_enabled);
+
+    /* The 6 MHz counter wrap must not rewind micros() by ~716 seconds. */
+    micro_tick=UINT32_MAX-12;micro_total=1234;micro_remainder=0;
+    test_tick=17;assert(board_micros(0)==1239);
+    puts("PASS board frames, LUT limiting, acquisition clocks, native refs and physical release");
+}
