@@ -1,0 +1,21 @@
+from pathlib import Path
+import sys
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT))
+from firmware.tests.test_source_banks import native_path,run
+from host.servoproject_endpoint import STATUS
+
+def main():
+    build=ROOT/'build/profile-wire-test';build.mkdir(parents=True,exist_ok=True)
+    runtime=ROOT/'research/servoproject_runtime'
+    executable=native_path(build/'profile_wire_test')
+    files=[runtime/'profile_store.c',ROOT/'firmware/reference/profile_wire.c',Path(__file__).with_name('profile_wire_harness.c')]
+    run(['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',
+         '-I'+native_path(runtime),*[native_path(p) for p in files],'-o',executable])
+    output=run([executable]);values=STATUS.unpack(bytes.fromhex(output.splitlines()[0].split()[1]))
+    assert values[:2]==(b'SP1\0',b'offline\1\2\3\4\5')
+    assert (values[3],values[4],values[5],values[8],values[9],values[10])==(1,0,99,4844,1,0)
+    print(output)
+
+if __name__=='__main__':main()

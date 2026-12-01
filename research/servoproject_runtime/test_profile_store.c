@@ -121,4 +121,5 @@ int main(void)
     /* Invalid UID, tail or complete-but-uncommitted record never becomes active. */
     flash[5119]=0;boot();assert(!s.valid&&!view&&inhibited);
     printf("single-slot SPC1: %u interrupted halfword/erase cuts; archive identity, exclusion, duplicates, full read, recovery and marker-last passed\n",cases);
+    return 0;
 }
