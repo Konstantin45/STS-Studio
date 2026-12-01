@@ -27,7 +27,8 @@ def record(stage, *, calculated=None, applied=None, stored=None, generator=None)
             codec.decode(body)
             result[key] = dict(body_hex=body.hex(), sha256=hashlib.sha256(body).hexdigest())
     if generator is not None:
-        if stage not in ('drive', 'observer', 'trajectory_feedforward') or generator.get('upstream_revision') != codec.REVISION:
+        if (not isinstance(generator, dict) or stage not in ('drive', 'observer', 'trajectory_feedforward')
+                or generator.get('upstream_revision') != codec.REVISION):
             raise ValueError('A matching source model generator artifact is required.')
         # Keep the source artifact: a first model stage does not yet have all
         # maps needed to assemble a complete device profile.
@@ -62,6 +63,7 @@ def _generator(entry):
     if not isinstance(entry, dict): return None
     try:
         artifact = entry['artifact']
+        if not isinstance(artifact, dict): return None
         payload = json.dumps(artifact, sort_keys=True, separators=(',', ':'), allow_nan=False)
         if (artifact.get('upstream_revision') != codec.REVISION
                 or hashlib.sha256(payload.encode()).hexdigest() != entry['sha256']): return None
