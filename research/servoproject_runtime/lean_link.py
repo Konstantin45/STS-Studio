@@ -8,12 +8,13 @@ no obsolete control, vtables, PID or planner is linked.
 from pathlib import Path
 import argparse,hashlib,json,shutil,subprocess
 from lean_platform_sources import prepare
+from optimization_flags import VARIANTS,apply,c_flags
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 
 
-def build(core,out,normal_optimization=False,native_protocol=False):
+def build(core,out,normal_optimization=False,native_protocol=False,variant=None):
     core=core.resolve();out=out.resolve();out.mkdir(parents=True,exist_ok=True)
     source=out/'source';prepare(ROOT/'firmware',source)
     for name in ['profile_store.c','profile_store.h','runtime.h','lean_sts.c','lean_sts.h','lean_registers.c','lean_registers.h']:
@@ -59,6 +60,7 @@ int motion_exclusive(void){return source_bank.leased;}
     if normal_optimization:
         inherited={'-fno-ipa-sra','-fno-ipa-cp','-fno-inline-functions-called-once','-fno-schedule-insns2','-fno-tree-sra'}
         flags=[f for f in flags if f not in inherited]
+    flags=c_flags(apply(flags,variant))
     inc=['-I'+str(source),'-I'+str(ROOT/'firmware/lib/CMSIS'),'-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[Path(p) for p in proof['objects']]
     cfiles=['sensor_bus','sensor_i2c','sensor_output','hardware_init','as5600','adc','profile_store','lean_sts','source_banks','link_support']
@@ -85,9 +87,9 @@ int motion_exclusive(void){return source_bank.leased;}
     text,data,bss=map(int,size.splitlines()[-1].split()[:3])
     missing=['native register/EEPROM side effects','physical PWM mapping/cap and ADC ISR','scheduler/boot/interrupt vectors','profile wire and migration','production numerical validator']
     if native_protocol:missing+=['dual bus arbiter and mode manager','board safety dispatch and output-edge checks (SB removed; deadline GPIO hook alone is insufficient)']
-    result={'nonflashable':True,'complete_application':False,'native_protocol':native_protocol,'normal_optimization':normal_optimization,'strict_fp':True,'obsolete_controller_linked':False,'text':text,'data':data,'bss_without_stack':bss,'flash':text+data,'two_full_profiles_application_budget':18432,'missing':missing,'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
+    result={'nonflashable':True,'complete_application':False,'variant':variant,'native_protocol':native_protocol,'normal_optimization':normal_optimization,'strict_fp':True,'obsolete_controller_linked':False,'text':text,'data':data,'bss_without_stack':bss,'flash':text+data,'two_full_profiles_application_budget':18432,'missing':missing,'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
     (out/'lean-proof.json').write_text(json.dumps(result,indent=2)+'\n')
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('core',type=Path);p.add_argument('out',type=Path);p.add_argument('--normal-optimization',action='store_true');p.add_argument('--native-protocol',action='store_true');a=p.parse_args();build(a.core,a.out,a.normal_optimization,a.native_protocol)
+    p=argparse.ArgumentParser();p.add_argument('core',type=Path);p.add_argument('out',type=Path);p.add_argument('--normal-optimization',action='store_true');p.add_argument('--native-protocol',action='store_true');p.add_argument('--variant',choices=VARIANTS);a=p.parse_args();build(a.core,a.out,a.normal_optimization,a.native_protocol,a.variant)

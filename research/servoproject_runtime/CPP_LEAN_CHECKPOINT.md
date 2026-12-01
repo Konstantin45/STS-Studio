@@ -158,3 +158,8 @@ the source parser; the next valid request still matches. The maintained
 the final fixture and original-parser ELF hashes. These bounded tests do not
 prove shared-bus arbitration, electrical half-duplex timing or a complete
 application; those pieces remain absent from this checkpoint.
+
+The subsequent six-variant strict-FP compiler comparison is recorded in
+`STRICT_OPTIMIZATION.md`. Its explicit release bundle is byte-identical to
+this final dual ELF and saves no Flash; `-O2` is larger. The ordinary settings
+reservation and profile/body representation remain unchanged.

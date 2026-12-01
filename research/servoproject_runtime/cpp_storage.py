@@ -6,8 +6,9 @@ the test construction/inspection seam; no allocator or table RAM copies.
 """
 from pathlib import Path
 import argparse,hashlib,json,shutil,subprocess
+from optimization_flags import VARIANTS,apply
 
-def build(oracle,out,normal_optimization=False):
+def build(oracle,out,normal_optimization=False,variant=None):
     oracle=oracle.resolve();out=out.resolve();out.mkdir(parents=True,exist_ok=True)
     source=out/'source';shutil.copytree(oracle/'source',source,dirs_exist_ok=True)
     provenance=json.loads((oracle/'provenance.json').read_text())
@@ -73,6 +74,7 @@ template<class T,int Tag=0,class... A> static T* placed(A&&... a){
     if normal_optimization:
         inherited={'-fno-ipa-sra','-fno-ipa-cp','-fno-inline-functions-called-once','-fno-schedule-insns2','-fno-tree-sra'}
         flags=[f for f in flags if f not in inherited]
+    flags=apply(flags,variant)
     objects=[]
     for p in [wrapper,*sorted((source/'Control').glob('*.cpp'))]:
         obj=out/(p.stem+'.o');objects.append(obj)
@@ -88,11 +90,11 @@ template<class T,int Tag=0,class... A> static T* placed(A&&... a){
     subprocess.run(command,check=True)
     symbols=subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True)
     (out/'symbols.txt').write_text(symbols)
-    result={'nonflashable':True,'normal_optimization':normal_optimization,'strict_fp':True,'source_cpp_sha256':after,'original_source_cpp_unchanged':before==after,
+    result={'nonflashable':True,'normal_optimization':normal_optimization,'variant':variant,'strict_fp':True,'source_cpp_sha256':after,'original_source_cpp_unchanged':before==after,
         'objects':list(map(str,objects)),'link':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),
         'raw_tables_not_in_application_text':True,'not_full_application':True}
     (out/'storage-proof.json').write_text(json.dumps(result,indent=2)+'\n')
     print(subprocess.check_output(['arm-none-eabi-size',str(elf)],text=True))
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('oracle',type=Path);p.add_argument('out',type=Path);p.add_argument('--normal-optimization',action='store_true');a=p.parse_args();build(a.oracle,a.out,a.normal_optimization)
+    p=argparse.ArgumentParser();p.add_argument('oracle',type=Path);p.add_argument('out',type=Path);p.add_argument('--normal-optimization',action='store_true');p.add_argument('--variant',choices=VARIANTS);a=p.parse_args();build(a.oracle,a.out,a.normal_optimization,a.variant)

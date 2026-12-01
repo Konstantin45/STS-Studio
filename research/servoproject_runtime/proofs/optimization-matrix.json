@@ -1,0 +1,80 @@
+{
+  "nonflashable": true,
+  "complete_application": false,
+  "strict_fp": true,
+  "variants": [
+    {
+      "name": "oz",
+      "flags": [
+        "-Oz"
+      ],
+      "flash": 24737,
+      "bss": 2000,
+      "elf_sha256": "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+      "over_one_profile": 1185
+    },
+    {
+      "name": "os",
+      "flags": [
+        "-Os"
+      ],
+      "flash": 24737,
+      "bss": 2000,
+      "elf_sha256": "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+      "over_one_profile": 1185
+    },
+    {
+      "name": "o2",
+      "flags": [
+        "-O2"
+      ],
+      "flash": 28025,
+      "bss": 2000,
+      "elf_sha256": "ef1e3bf9e2dfd672c97debe8bfc7f470175fb043b6fbcf6b5af760d4e10a97d3",
+      "over_one_profile": 4473
+    },
+    {
+      "name": "oz-one",
+      "flags": [
+        "-Oz",
+        "-flto-partition=one"
+      ],
+      "flash": 24737,
+      "bss": 2000,
+      "elf_sha256": "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+      "over_one_profile": 1185
+    },
+    {
+      "name": "oz-release",
+      "flags": [
+        "-Oz",
+        "-DNDEBUG",
+        "-fno-unwind-tables",
+        "-fno-asynchronous-unwind-tables"
+      ],
+      "flash": 24737,
+      "bss": 2000,
+      "elf_sha256": "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+      "over_one_profile": 1185
+    },
+    {
+      "name": "oz-release-one",
+      "flags": [
+        "-Oz",
+        "-DNDEBUG",
+        "-fno-unwind-tables",
+        "-fno-asynchronous-unwind-tables",
+        "-flto-partition=one",
+        "-fno-use-cxa-atexit"
+      ],
+      "flash": 24737,
+      "bss": 2000,
+      "elf_sha256": "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+      "over_one_profile": 1185
+    }
+  ],
+  "compiler": "arm-none-eabi-gcc (15:13.2.rel1-2) 13.2.1 20231009",
+  "ordinary_settings_bytes": 2048,
+  "bootloader_bytes": 2048,
+  "profile_slot_bytes": 5120
+}

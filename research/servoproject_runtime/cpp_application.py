@@ -6,11 +6,12 @@ No BIN/ENC or installer output is produced.
 """
 from pathlib import Path
 import argparse, hashlib, json, shutil, subprocess
+from optimization_flags import VARIANTS,apply,c_flags
 
 HERE=Path(__file__).resolve().parent
 
 
-def build(storage, upstream, out, fixture=False,native_protocol=False):
+def build(storage, upstream, out, fixture=False,native_protocol=False,variant=None):
     storage=storage.resolve();upstream=upstream.resolve();out=out.resolve();out.mkdir(parents=True,exist_ok=True)
     if (upstream/'manifest.json').exists():
         from vendor_source import verify
@@ -107,6 +108,7 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
     h.write_text(text.replace('DiagnosticData getDiagnosticData(){return {};}','DiagnosticData getDiagnosticData(){DiagnosticData d;d.c=raw/2;return d;}'))
     proof=json.loads((storage/'storage-proof.json').read_text())
     old=proof['link'];flags=old[1:old.index(proof['objects'][0])]
+    flags=apply(flags,variant)
     if native_protocol:flags+=['-DSP_NATIVE_PROTOCOL']
     # Reuse exact compiler include paths from the source oracle provenance.
     # The original source overlay records the Eigen paths in storage's objects;
@@ -126,7 +128,7 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
         subprocess.run(['arm-none-eabi-g++',*flags,*includes,'-c',str(p),'-o',str(obj)],check=True)
     if fixture:
         obj=out/'cpp_core_fixture.o';objects.append(obj)
-        subprocess.run(['arm-none-eabi-gcc',*[f for f in flags if f not in ['-std=c++11','-fno-rtti','-fno-threadsafe-statics']],*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
+        subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
     linker=out/'NONFLASHABLE.ld';linker.write_text((storage/'NONFLASHABLE.ld').read_text().replace('ENTRY(oracle_init)','ENTRY(sp_cpp_init)'))
     elf=out/'NONFLASHABLE-cpp-core.elf'
     roots=['sp_cpp_init','sp_cpp_step','sp_cpp_capture_bank','sp_cpp_receive_bank','sp_cpp_idle','sp_cpp_cycle_us','sp_cpp_loop_count']
@@ -137,10 +139,10 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
     command=['arm-none-eabi-gcc',*flags,*map(str,objects),'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(linker),'-Wl,-Map,'+str(out/'NONFLASHABLE.map'),*['-Wl,-u,'+r for r in roots],'-lm','-lnosys','-o',str(elf)]
     subprocess.run(command,check=True)
     (out/'symbols.txt').write_text(subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True))
-    result={'nonflashable':True,'not_full_application':True,'fixture':fixture,'native_protocol':native_protocol,'original_communication_methods_sha256':hashlib.sha256(bodies.encode()).hexdigest(),'original_parser_sha256':hashlib.sha256((comm/'Communication.cpp').read_bytes()).hexdigest() if native_protocol else None,'objects':list(map(str,objects)),'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
+    result={'nonflashable':True,'not_full_application':True,'variant':variant,'fixture':fixture,'native_protocol':native_protocol,'original_communication_methods_sha256':hashlib.sha256(bodies.encode()).hexdigest(),'original_parser_sha256':hashlib.sha256((comm/'Communication.cpp').read_bytes()).hexdigest() if native_protocol else None,'objects':list(map(str,objects)),'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
     (out/'core-proof.json').write_text(json.dumps(result,indent=2)+'\n')
     print(subprocess.check_output(['arm-none-eabi-size',str(elf)],text=True))
 
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('storage',type=Path);p.add_argument('upstream',type=Path);p.add_argument('out',type=Path);p.add_argument('--fixture',action='store_true');p.add_argument('--native-protocol',action='store_true');a=p.parse_args();build(a.storage,a.upstream,a.out,a.fixture,a.native_protocol)
+    p=argparse.ArgumentParser();p.add_argument('storage',type=Path);p.add_argument('upstream',type=Path);p.add_argument('out',type=Path);p.add_argument('--fixture',action='store_true');p.add_argument('--native-protocol',action='store_true');p.add_argument('--variant',choices=VARIANTS);a=p.parse_args();build(a.storage,a.upstream,a.out,a.fixture,a.native_protocol,a.variant)
