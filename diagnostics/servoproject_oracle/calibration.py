@@ -117,6 +117,8 @@ def main():
     with redirect_stdout(messages):
         system=identify(np.loadtxt(args.input),[np.loadtxt(p)for p in args.additional],upstream=source)
         artifact=generate(system,args.period,upstream=source)
+        from .plot_export import export_plots
+        artifact['plots']=export_plots('drive',system)
     artifact.update(model_parameters=system.servoModelParameters,
                     inputs=[dict(path=str(p.resolve()),sha256=hashlib.sha256(p.read_bytes()).hexdigest())
                             for p in [args.input,*args.additional]],

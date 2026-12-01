@@ -382,6 +382,10 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
                 facts[key][:0]=trial.get("trial_findings",[])
             if facts[key]: step["facts"]=facts[key]
             if key in charts: step["plots"]=charts[key]
+            source_plots = metrics.get('servoproject_plots') or {}
+            if key in source_plots:
+                from servoproject_plots import stage_plots
+                step['plots'] = stage_plots(key, source_plots[key])
             if key in tasks: step["tasks"]={**step.get("tasks",{}),**tasks[key]}
             if key=="rotor" and step.get("state") in ("completed","verified","retained","rejected","failed","stopped","inconclusive"):
                 step.setdefault("tasks",{}).setdefault("trial",["skipped","A capture retry with temporary gains was not needed."

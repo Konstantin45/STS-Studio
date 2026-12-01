@@ -744,6 +744,7 @@ function renderPlots(container, plots, revision) {
     for (const [n, s] of (plot.series || []).entries()) {
       ctx.lineWidth = 2;
       ctx.strokeStyle = getComputedStyle(labels[n]).color;
+      ctx.setLineDash(s.dash || []);
       ctx.beginPath();
       let connected = false;
       for (let j = 0; j < s.x.length; j++) {
@@ -753,6 +754,7 @@ function renderPlots(container, plots, revision) {
         }
         const x = xx(s.x[j]),
           y = yy(s.y[j]);
+        if (s.points_only) continue;
         if (connected) ctx.lineTo(x, y);
         else {
           ctx.moveTo(x, y);
@@ -760,11 +762,12 @@ function renderPlots(container, plots, revision) {
         }
       }
       ctx.stroke();
-      if (s.x.length <= 12) {
+      ctx.setLineDash([]);
+      if (s.points_only || s.x.length <= 12) {
         ctx.fillStyle = ctx.strokeStyle;
         for (let j=0; j<s.x.length; j++) {
           if (!Number.isFinite(s.x[j]) || !Number.isFinite(s.y[j])) continue;
-          ctx.beginPath(); ctx.arc(xx(s.x[j]), yy(s.y[j]), 3, 0, Math.PI*2); ctx.fill();
+          ctx.beginPath(); ctx.arc(xx(s.x[j]), yy(s.y[j]), s.points_only ? 1.5 : 3, 0, Math.PI*2); ctx.fill();
         }
       }
     }
