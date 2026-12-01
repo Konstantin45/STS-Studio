@@ -8,7 +8,6 @@ import argparse
 import hashlib
 import json
 import shutil
-import struct
 import subprocess
 
 
@@ -76,9 +75,9 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
     shutil.copyfile(coefficients,output/'coefficients.json')
     def vals(a):
         if isinstance(a,list):return ','.join(vals(x)for x in a)
-        single=struct.unpack('<f',struct.pack('<f',float(a)))[0]
-        literal=format(single,'.9g')
-        return literal+('f' if '.' in literal or 'e' in literal else '.0f')
+        # Match original printAsEigenInit: compile its decimal literal directly.
+        # Pre-narrowing to binary32 can double-round a binary64 midpoint.
+        return str(float(a))+'f'
     put('coefficients.h','\n'.join('const float '+key+'[]={'+vals(data[field])+'};' for key,field in [('coeff_a','A'),('coeff_b','B'),('coeff_ai','A_inverse'),('coeff_k','observer_gain_polynomial'),('coeff_current','current_model')])+'\n')
     shutil.copyfile(here/'runtime.cpp',overlay/'runtime.cpp')
     linker=output/'oracle.ld';linker.write_text('''ENTRY(oracle_init)
