@@ -1,51 +1,51 @@
-﻿[
-    {
-        "protocol":  "dual",
-        "flash":  24737,
-        "data":  88,
-        "bss_without_stack":  2000,
-        "application_budget":  23552,
-        "remaining":  -1185,
-        "total_with_one_profile_settings_boot":  33953,
-        "nonflashable":  true,
-        "complete_application":  false,
-        "source_bank_guard_included":  false,
-        "sha256":  "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
-        "limitations":  null
-    },
-    {
-        "protocol":  "sts_only",
-        "flash":  25273,
-        "data":  88,
-        "bss_without_stack":  2056,
-        "application_budget":  23552,
-        "remaining":  -1721,
-        "total_with_one_profile_settings_boot":  34489,
-        "nonflashable":  true,
-        "complete_application":  false,
-        "source_bank_guard_included":  true,
-        "sha256":  "6135e37ab88afcdd5006b8fb541ced150270f181633ddab319603a11a01394c3",
-        "limitations":  [
-                            "Retains source-bank calibration transport and its guard; source-only/dual still lack equivalent board safety.",
-                            "Native register/EEPROM physical callbacks and other application glue remain absent."
-                        ]
-    },
-    {
-        "protocol":  "source_only",
-        "flash":  22825,
-        "data":  88,
-        "bss_without_stack":  1460,
-        "application_budget":  23552,
-        "remaining":  727,
-        "total_with_one_profile_settings_boot":  32041,
-        "nonflashable":  true,
-        "complete_application":  false,
-        "source_bank_guard_included":  false,
-        "sha256":  "9be46ad69aa1317d9cea874bd1d01baa4dc3c47592e27acb91f18f588d79d979",
-        "limitations":  [
-                            "No ordinary STS compatibility or native control-table protocol.",
-                            "Settings decode/encode retained; physical EEPROM side effects still absent.",
-                            "Missing output-edge safeguards, scheduler, PWM/ADC IRQ, profile wire and validation."
-                        ]
-    }
-]
+[
+    {
+        "protocol":  "dual",
+        "flash":  24737,
+        "data":  88,
+        "bss_without_stack":  2000,
+        "application_budget":  23552,
+        "remaining":  -1185,
+        "total_with_one_profile_settings_boot":  33953,
+        "nonflashable":  true,
+        "complete_application":  false,
+        "source_bank_guard_included":  false,
+        "sha256":  "a44943a2e8bff14b7368f0c6692fd146aa6bde2580d359877d58474dfb8ec22e",
+        "limitations":  null
+    },
+    {
+        "protocol":  "sts_only",
+        "flash":  25273,
+        "data":  88,
+        "bss_without_stack":  2056,
+        "application_budget":  23552,
+        "remaining":  -1721,
+        "total_with_one_profile_settings_boot":  34489,
+        "nonflashable":  true,
+        "complete_application":  false,
+        "source_bank_guard_included":  true,
+        "sha256":  "6135e37ab88afcdd5006b8fb541ced150270f181633ddab319603a11a01394c3",
+        "limitations":  [
+                            "Retains source-bank calibration transport and its guard; source-only/dual still lack equivalent board safety.",
+                            "Native register/EEPROM physical callbacks and other application glue remain absent."
+                        ]
+    },
+    {
+        "protocol":  "source_only",
+        "flash":  22825,
+        "data":  88,
+        "bss_without_stack":  1460,
+        "application_budget":  23552,
+        "remaining":  727,
+        "total_with_one_profile_settings_boot":  32041,
+        "nonflashable":  true,
+        "complete_application":  false,
+        "source_bank_guard_included":  false,
+        "sha256":  "9be46ad69aa1317d9cea874bd1d01baa4dc3c47592e27acb91f18f588d79d979",
+        "limitations":  [
+                            "No ordinary STS compatibility or native control-table protocol.",
+                            "Settings decode/encode retained; physical EEPROM side effects still absent.",
+                            "Missing output-edge safeguards, scheduler, PWM/ADC IRQ, profile wire and validation."
+                        ]
+    }
+]
