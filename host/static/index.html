@@ -422,6 +422,7 @@
               <details id="wizard-stage-details">
                 <summary class="wizard-stage-summary"><h2 id="wizard-inspected"></h2></summary>
                 <div id="wizard-stage-evidence">
+                  <p id="wizard-record-context" hidden></p>
                   <p id="wizard-explanation"></p>
                   <ol id="wizard-tasks" aria-label="Operations in the selected stage"></ol>
                   <p id="wizard-stage-result" hidden></p>
@@ -437,6 +438,10 @@
                   </section>
                   <p id="wizard-now" role="status" hidden></p>
                   <div class="wizard-disclosures">
+                    <details id="wizard-parameters" hidden><summary>Parameters</summary>
+                      <p id="wizard-parameter-note"></p>
+                      <div class="table-scroll"><table><thead id="wizard-parameter-head"></thead><tbody id="wizard-parameter-body"></tbody></table></div>
+                    </details>
                     <details id="wizard-measurements"><summary>Measurement details</summary><dl id="wizard-facts"></dl></details>
                   </div>
                 </div>

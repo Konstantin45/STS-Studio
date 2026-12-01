@@ -125,12 +125,14 @@ body:has(#cal-setup-view[open]) { overflow:hidden; }
 .wizard-warnings ul { list-style:none; margin:0; padding:0; }
 .wizard-warnings li { display:grid; gap:2px; margin-top:6px; font-size:13px; }
 #wizard-trials { margin:6px 0 2px; }
-#wizard-trial-note { margin:2px 0 8px; color:#475d56; font-size:13px; line-height:1.4; }
-#wizard-trials table { width:100%; table-layout:fixed; border-collapse:collapse; }
-#wizard-trials th,#wizard-trials td { text-align:left; vertical-align:top; padding:6px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; font:inherit; }
-#wizard-trials thead th { background:#eef4f0; color:#354a43; font-size:12px; font-weight:600; }
-#wizard-trials tbody { font-size:14px; font-variant-numeric:tabular-nums; }
-#wizard-trials tbody th { font-weight:600; }
+#wizard-trial-note, #wizard-parameter-note, #wizard-record-context { margin:2px 0 8px; color:#475d56; font-size:13px; line-height:1.4; }
+:is(#wizard-trials,#wizard-parameters) table { width:100%; table-layout:fixed; border-collapse:collapse; }
+:is(#wizard-trials,#wizard-parameters) :is(th,td) { text-align:left; vertical-align:top; padding:6px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; font:inherit; }
+:is(#wizard-trials,#wizard-parameters) thead th { background:#eef4f0; color:#354a43; font-size:12px; font-weight:600; }
+:is(#wizard-trials,#wizard-parameters) tbody { font-size:14px; font-variant-numeric:tabular-nums; }
+:is(#wizard-trials,#wizard-parameters) tbody th { font-weight:600; }
+#wizard-parameters table { min-width:640px; }
+#wizard-parameters :is(th,td):last-child { width:32%; }
 #wizard-trials small { display:block; margin-top:2px; color:#475d56; line-height:1.35; font-size:12px; font-weight:400; }
 #wizard-tasks { padding:0; margin:2px 0 0; list-style:none; }
 #wizard-tasks li { display:grid; grid-template-columns:21px minmax(0,1fr) max-content; column-gap:10px; align-items:center; min-height:38px; padding:7px 2px; border-top:1px solid var(--line); }

@@ -109,6 +109,9 @@ def checkpoint(run, name, candidate):
     _save(run.directory / (name + "-comparison.json"), evidence)
     run.metrics.setdefault("commissioning", {})[name] = {
         k: evidence[k] for k in ("base_generation", "generation", "accepted", "reason")}
+    from wizard_parameters import comparison as parameter_comparison
+    run.metrics['commissioning'][name]['parameters'] = parameter_comparison(
+        'output_map' if name == 'output' else name, evidence)
     if 'assessment' in evidence:
         run.metrics['commissioning'][name]['assessment']=evidence['assessment']
     if 'physical_trial_qualification' in evidence:

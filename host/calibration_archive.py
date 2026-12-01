@@ -6,6 +6,7 @@ import re
 import struct
 import zlib
 import wizard_evidence
+import wizard_parameters
 import calibration_history
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -111,6 +112,16 @@ def _stage_results(result, fixed_ceiling=None):
     return rows
 
 
+def _parameter_evidence(directory, metrics):
+    def load(name):
+        try:
+            value=json.loads((directory/name).read_bytes())
+            return value if isinstance(value,dict) else {}
+        except (OSError,ValueError):
+            return {}
+    return wizard_parameters.hydrate(metrics,load)
+
+
 def list_runs(root, node=None, uid=None, *, include_stage_results=False):
     records = []
     files=list(root.glob("*/*/*/result.json"))
@@ -152,7 +163,7 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
                         result.get("start_stage") in (None,"preflight")):
                     try:
                         record["chain_steps"]=wizard_evidence.attach(result.get("steps",[]),
-                            result.get("metrics",{}),archived=True,expand_legacy=False)
+                            _parameter_evidence(path.parent,result.get("metrics",{})),archived=True,expand_legacy=False)
                         record["sequence"]=result.get("sequence",[])
                     except (TypeError,AttributeError,KeyError,ValueError):
                         # Keep a damaged recording browsable without claiming its checks passed.
@@ -587,6 +598,7 @@ def read_run(root, record, level=None, segment=None):
     plots, groups, parts = [], defaultdict(list), []
     metrics = result.get("metrics", {})
     _standing_evidence(directory,result)
+    metrics = _parameter_evidence(directory,metrics)
     reading=_recorded_readback(result)
     if reading:
         if reading.get("purpose")=="checkpoint":

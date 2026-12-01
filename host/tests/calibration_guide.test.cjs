@@ -270,8 +270,54 @@ test('same-chain sensor controller and rotor commits preserve earlier measured o
   assert.equal(stageButton('Rotor map').children[2].textContent,'Complete');
   render({uid,guided:true,chain_id:root,run_id:'firmware-change',test_stage:'range',current_stage:'range',
     history_context:{...context,build:'044'},steps:[{id:'range',state:'running'}]},true);
-  assert.notEqual(stageButton('Encoders').dataset.tone,'green');
-  assert.notEqual(stageButton('Rotor map').dataset.tone,'green');
+  assert.equal(stageButton('Encoders').dataset.tone,'green');
+  assert.equal(stageButton('Rotor map').dataset.tone,'green');
+  selectStage('Encoders');
+  assert.equal(el('wizard-record-context').hidden,false);
+  assert.match(el('wizard-record-context').textContent,/Recorded with different firmware/);
+  assert.equal(guide.stagePlots([],true)[0].title,'encoders measured plot');
+});
+
+test('parameter tables distinguish calculated and applied values and preserve each disclosure without calls',()=>{
+  const {render,selectStage,el,calls}=fixture();
+  const table={columns:['Parameter','Calculated','Applied / stored','Units','Meaning'],note:'Recorded values.',
+    rows:[['Position P','9','6','1/s','Position error to requested speed.']]};
+  const snapshot={uid:'physical-unit',guided:true,run_id:'parameters',state:'completed',steps:[
+    {id:'controller',state:'retained',tasks:verifiedChecks('candidate','compare','stored'),parameter_table:table},
+    {id:'rotor',state:'completed',tasks:verifiedChecks('coverage','compare','stored'),parameter_table:{...table,
+      rows:[['Map','128 coefficients; -2 to 2.25','128 coefficients; -2 to 2.25','output counts','<Recorded, not HTML>']]}},
+    {id:'output_map',state:'pending'}]};
+  render(snapshot);selectStage('Gains');
+  assert.equal(el('wizard-stage-details').open,false);
+  assert.equal(el('wizard-parameters').hidden,false);
+  assert.equal(el('wizard-parameters').open,false);
+  assert.deepEqual(el('wizard-parameter-body').children[0].children.map(n=>n.textContent),table.rows[0]);
+  el('wizard-parameters').open=true;
+  render(snapshot);assert.equal(el('wizard-parameters').open,true);
+  selectStage('Rotor map');assert.equal(el('wizard-parameters').open,false);
+  assert.equal(el('wizard-parameter-body').children[0].children[4].textContent,'<Recorded, not HTML>');
+  selectStage('Gains');assert.equal(el('wizard-parameters').open,true);
+  selectStage('Output map');assert.equal(el('wizard-parameters').hidden,true);
+  assert.equal(calls.length,0);
+});
+
+test('restart after firmware update restores only the selected chain and its recorded parameters',()=>{
+  const {render,guide,stageButton,selectStage,el}=fixture();
+  const uid='physical-unit',root='30101cf5fa124343b38f46fa4d531e44';
+  render({uid,guided:true,chain_id:root,run_id:'ecd7a123a16b4db797ea0fc0d0bcebf6',test_stage:'returns',
+    history_context:{build:'049',profile:19},current_stage:'returns',state:'completed',
+    steps:[{id:'returns',state:'completed'}]},false);
+  const table={columns:['Parameter','Calculated','Applied / stored','Units','Meaning'],
+    rows:[['Position P','9','6','1/s','Position error to requested speed.']]};
+  guide.loadHistory(uid,[{uid,run_id:root,stage:'sequence',history_context:{build:'044',profile:19},
+    chain_steps:[{id:'controller',state:'retained',tasks:verifiedChecks('candidate','compare','stored'),parameter_table:table}]},
+    {uid,run_id:'foreign',chain_id:'other-chain',chain_steps:[{id:'rotor',state:'completed',tasks:verifiedChecks('coverage','compare','stored')}]}]);
+  assert.equal(stageButton('Gains').children[2].textContent,'Complete');
+  assert.equal(stageButton('Rotor map').children[2].textContent,'Not run');
+  selectStage('Gains');
+  assert.equal(el('wizard-parameters').hidden,false);
+  assert.equal(el('wizard-parameter-body').children[0].children[2].textContent,'6');
+  assert.match(el('wizard-record-context').textContent,/original test results/);
 });
 
 test('restart replaces stale cached outcomes with the newest same-chain measured attempt',()=>{

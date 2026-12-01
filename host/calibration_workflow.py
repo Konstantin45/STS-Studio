@@ -857,7 +857,9 @@ class Run:
         if rejection:
             result["reason"]=rejection
         _save(self.directory/"motor-model.json",result)
+        from wizard_parameters import model_parameters
         self.metrics["motor_model"]=dict(status=result["status"],qualified_for_control=rejection is None,
+                 parameters=model_parameters(result),
                  reason=rejection or "Independent PWM model qualification passed.",
                  stable=result["stable_on_levels"],levels=len(result["validation"]),
                  improved=sum(r["model_rmse"]<r["sign_mean_rmse"] for r in result["validation"]),

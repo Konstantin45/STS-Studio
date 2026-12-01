@@ -11,7 +11,7 @@ const CalibrationGuide = (() => {
   const manualStages=new Set(['backlash','fixed_output']);
   const completedStates=new Set(['completed','verified','retained','warning']);
   const stageHistory=new Map(), archivesByUnit=new Map();
-  const stageDisclosures=new Map();
+  const stageDisclosures=new Map(), parameterDisclosures=new Map();
   let liveContext={}, sequenceForUnit=null, railOrder='';
   const groups=[
     ['Sensors',['preflight','encoders','output_filter']],
@@ -95,6 +95,33 @@ const CalibrationGuide = (() => {
         value.textContent=label;cell.append(value);
         if (detail) {const secondary=document.createElement('small');secondary.textContent=detail;cell.append(secondary);}
         row.append(cell);
+      });
+      return row;
+    }));
+  }
+  function renderParameters(step, disclosureKey) {
+    const panel=el('wizard-parameters'), report=step.parameter_table;
+    if (panel.dataset.stage!==disclosureKey) {
+      if (panel.dataset.stage) parameterDisclosures.set(panel.dataset.stage,Boolean(panel.open));
+      panel.open=parameterDisclosures.get(disclosureKey) || false;
+      panel.dataset.stage=disclosureKey;
+    }
+    panel.hidden=!report?.rows?.length;
+    if (panel.hidden) return;
+    const key=JSON.stringify(report);
+    if (panel.dataset.key===key) return;
+    panel.dataset.key=key;text('wizard-parameter-note',report.note || '');
+    const heading=document.createElement('tr');
+    for (const label of report.columns) {
+      const cell=document.createElement('th');cell.scope='col';cell.textContent=label;heading.append(cell);
+    }
+    el('wizard-parameter-head').replaceChildren(heading);
+    el('wizard-parameter-body').replaceChildren(...report.rows.map(values=>{
+      const row=document.createElement('tr');
+      values.forEach((value,i)=>{
+        const cell=document.createElement(i===0?'th':'td');
+        if (i===0) cell.scope='row';
+        cell.textContent=value;row.append(cell);
       });
       return row;
     }));
@@ -621,9 +648,10 @@ const CalibrationGuide = (() => {
     if (inChain) {
       for (const [id,row] of Object.entries(chain.rows)) {
         if (recorded.has(id) || manualStages.has(id)) continue;
-        const compatible=sameMeasurementDevice(row.context,raw.history_context || liveContext);
-        if (compatible) recorded.set(id,row);
-        else delete chain.rows[id];
+        // A firmware update cannot erase a measurement already made in this
+        // chain. These are recorded outcomes, not permission to reuse inputs;
+        // the service independently checks prerequisites before new motion.
+        recorded.set(id,row);
       }
       for (const id of manualStages) if (localStage!==id) recorded.delete(id);
       saveChain();
@@ -650,6 +678,9 @@ const CalibrationGuide = (() => {
       if (!active && localInternal && id===localStage && ['failed','rejected','stopped'].includes(raw.archive?.outcome || raw.state))
         Object.assign(row,{state:raw.archive?.outcome || raw.state,detail:raw.message || raw.summary?.decision || '',fraction:0});
       delete row.historyBadge;delete row.previousResult;
+      const context=raw.history_context || liveContext;
+      row.recordContext=row.context?.build && context.build && row.context.build!==context.build ?
+        'Recorded with different firmware. These are the original test results.' : '';
       row.chainScoped=true;
       return row;
     });
@@ -717,6 +748,9 @@ const CalibrationGuide = (() => {
     text('wizard-inspected',s.label+' · '+state);
     const disclosure=el('wizard-stage-details');
     const disclosureKey=uid+':'+key+':'+s.id;
+    renderParameters(s,disclosureKey);
+    text('wizard-record-context',s.recordContext || '');
+    el('wizard-record-context').hidden=!s.recordContext;
     if (disclosure.dataset.stage!==disclosureKey) {
       if (disclosure.dataset.stage) stageDisclosures.set(disclosure.dataset.stage,Boolean(disclosure.open));
       disclosure.open=stageDisclosures.get(disclosureKey) || false;

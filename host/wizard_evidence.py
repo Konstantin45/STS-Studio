@@ -369,9 +369,13 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
         if step.get("state") in ("pending","not_run","outside"):
             # Other stages may have read the same registers, including emergency cleanup.
-            for field in ("facts","plots","tasks","trial_report","physical_trial_qualification"):
+            for field in ("facts","plots","tasks","trial_report","physical_trial_qualification","parameter_table"):
                 step.pop(field,None)
         else:
+            from wizard_parameters import table as parameter_table
+            parameters=parameter_table(key,metrics)
+            if parameters:
+                step['parameter_table']=parameters
             trial=stage_report(key,metrics)
             if trial:
                 step["trial_report"]=trial
