@@ -1,0 +1,18 @@
+[
+  {
+    "caller": "ControlConfigurationInterface::getCycleTimeUs()",
+    "instruction": "8001b0e:\tf003 f99f \tbl\t8004e50 <__aeabi_f2d>"
+  },
+  {
+    "caller": "ControlConfigurationInterface::getCycleTimeUs()",
+    "instruction": "8001b12:\tf002 fc93 \tbl\t800443c <round>"
+  },
+  {
+    "caller": "ControlConfigurationInterface::getCycleTimeUs()",
+    "instruction": "8001b1c:\tf003 fd00 \tbl\t8005520 <__aeabi_dmul>"
+  },
+  {
+    "caller": "ControlConfigurationInterface::getCycleTimeUs()",
+    "instruction": "8001b20:\tf003 fe28 \tbl\t8005774 <__aeabi_d2f>"
+  }
+]
