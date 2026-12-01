@@ -106,7 +106,8 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
         subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
     linker=out/'NONFLASHABLE.ld';linker.write_text((storage/'NONFLASHABLE.ld').read_text().replace('ENTRY(oracle_init)','ENTRY(sp_cpp_init)'))
     elf=out/'NONFLASHABLE-cpp-core.elf'
-    roots=['sp_cpp_init','sp_cpp_step','sp_cpp_capture_bank','sp_cpp_receive_bank','sp_cpp_idle','sp_cpp_cycle_us','sp_cpp_loop_count']
+    roots=['sp_cpp_init','sp_cpp_step','sp_cpp_capture_bank','sp_cpp_receive_bank','sp_cpp_idle','sp_cpp_cycle_us','sp_cpp_loop_count',
+           'sp_cpp_healthy','sp_cpp_unbind','sp_cpp_reference_version','sp_cpp_native_reference','sp_cpp_native_state']
     if fixture:roots+=['core_test_init','core_test_step','core_test_clock','core_test_diagnostics']
     command=['arm-none-eabi-gcc',*flags,*map(str,objects),'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(linker),'-Wl,-Map,'+str(out/'NONFLASHABLE.map'),*['-Wl,-u,'+r for r in roots],'-lm','-lnosys','-o',str(elf)]
     subprocess.run(command,check=True)
