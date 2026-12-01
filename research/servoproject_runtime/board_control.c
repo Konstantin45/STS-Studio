@@ -415,7 +415,7 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
         current_delta=adc_read_current(i2c_ctrl_arr);current_native=raw;
         current_tick=tick;current_valid=!warming;
         unsigned magnitude=current_native<0 ? -current_native:current_native;
-        if(current_valid && word(SR_MAX_CURRENT_LO) && magnitude>word(SR_MAX_CURRENT_LO)){
+        if(current_valid && (raw==4095 || (word(SR_MAX_CURRENT_LO) && magnitude>word(SR_MAX_CURRENT_LO)))){
             servo_regs_arr[SR_ERROR_FLAGS]|=32;
             board_release(0,SB_F_CURRENT);
         }else if(board_released())servo_regs_arr[SR_ERROR_FLAGS]&=~32u;
@@ -445,6 +445,7 @@ void board_init(void)
     uint8_t timer[8]={0,0,0,0,0xe8,3,0,0};
     timer0_hw_init(timer);
     memset(i2c_ctrl_arr,0,48);
+    memset(i2c_ctrl_arr+28,1,8); /* Retained board ADC sampling-time defaults. */
     i2c_ctrl_arr[I2C_ADC_PA1]=i2c_ctrl_arr[I2C_ADC_PA3]=i2c_ctrl_arr[I2C_ADC_PA4]=1;
     i2c_ctrl_arr[I2C_TEMP_FILTER]=5;i2c_ctrl_arr[I2C_VOLT_CH]=2;
     i2c_ctrl_arr[I2C_CURR_CH]=1;i2c_ctrl_arr[I2C_WARMUP_CTR]=16;
