@@ -1,7 +1,9 @@
-"""One normal/outer-bias-paused hold pair; run only after Studio disconnects.
+"""One bounded holding diagnostic pair; run only after Studio disconnects.
 
-No profile, controller-gain, EEPROM or firmware writes. Each trial owns a fresh
-A5 lease and ends with verified STOP. This is diagnostic data, not calibration.
+The default compares normal/paused outer bias without settings writes.
+--experiment velocity-kp compares temporary RAM gains with explicit restoration.
+No durable profile, EEPROM or firmware writes. Each trial owns a fresh A5 lease
+and ends with verified STOP. This is diagnostic data, not calibration.
 """
 import argparse
 import csv
@@ -70,6 +72,9 @@ def telemetry(guard):
     if (len(df) != 42 or df[:3] != b'DF\1' or df[9]
             or len(mp) != 24 or mp[:4] != b'MP\1\0' or mp[4] != 133):
         raise ValueError('Invalid controller diagnostics, changed features or controller fault.')
+    runtime = getattr(guard.run, 'runtime_settings', None)
+    if runtime is not None and df[4:9]+df[36:37] != runtime:
+        raise ValueError('Runtime controller settings changed during the gain diagnostic.')
     v, target, candidate, output, integral = struct.unpack_from('<5i', df, 12)
     gap, bias, error = struct.unpack_from('<3i', mp, 8)
     return dict(host_start_ns=start, host_end_ns=time.perf_counter_ns(),
@@ -90,15 +95,21 @@ def owned_hold(guard, detail):
             detail['stop_status_hex'] = guard.release_receipt.hex()
 
 
-def collect(run, paused, seconds, first_origin=None):
-    name = 'outer-paused' if paused else 'normal'
+def collect(run, paused, seconds, first_origin=None, *, name=None):
+    name = name or ('outer-paused' if paused else 'normal')
     detail = dict(name=name, state='incomplete', arm_opcode=6 if paused else 1, samples=[])
     run.report['trials'].append(detail)
     rest, _ = stationary_window(run, name, detail, 24)
     guard = DiagnosticMotion(run, run.stream)
     guard.paused = paused
     # Verify the live saved profile while released, before spending ARM time.
-    measurement_profile._verify_live(guard.read, run.expected_profile, run.active['generation'])
+    runtime = getattr(run, 'runtime_settings', None)
+    if runtime is None:
+        measurement_profile._verify_live(guard.read, run.expected_profile, run.active['generation'])
+    else:
+        from diagnostics.ram_gain_ab import verify_runtime
+        verify_runtime(run, guard.read, runtime)
+        detail['runtime_settings'] = list(runtime)
     with owned_hold(guard, detail):
         guard.check_stop_owner = True
         detail['arm_status_hex'] = guard.last_guard_ack[0].hex()
@@ -192,8 +203,12 @@ def main(argv=None):
     parser.add_argument('--goal', type=int, choices=(2527,2528), default=2527)
     parser.add_argument('--seconds', type=int, choices=(8,9,10), default=8)
     parser.add_argument('--order', choices=('normal-first','paused-first'), default='normal-first')
+    parser.add_argument('--experiment', choices=('outer-bias','velocity-kp'), default='outer-bias')
+    parser.add_argument('--gain-order', choices=('baseline-first','candidate-first'), default='baseline-first')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.experiment == 'velocity-kp' and (args.goal != 2527 or args.seconds != 8 or args.order != 'normal-first'):
+        parser.error('The RAM gain diagnostic requires goal2527, exactly8s and normal outer bias; use --gain-order for its order.')
     from studio import call_session
     live = call_session('state', {'compact': True})
     if live.get('port'):
@@ -219,9 +234,13 @@ def main(argv=None):
                 tx=None, guide=None, plot_sample=lambda *a:None)
             run.arm = lambda: Motion(run, stream)
             try:
-                paused_first = args.order == 'paused-first'
-                first = collect(run, paused_first, args.seconds)
-                collect(run, not paused_first, args.seconds, first)
+                if args.experiment == 'velocity-kp':
+                    from diagnostics.ram_gain_ab import collect_pair
+                    collect_pair(run, collect, reverse=args.gain_order == 'candidate-first')
+                else:
+                    paused_first = args.order == 'paused-first'
+                    first = collect(run, paused_first, args.seconds)
+                    collect(run, not paused_first, args.seconds, first)
             finally:
                 report['metrics'] = run.metrics
                 after = device.read_registers(port, 1, 0, 71)
