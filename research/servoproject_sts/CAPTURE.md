@@ -1,5 +1,38 @@
 # Source capture recipes
 
+`identification_capture.py` also extracts the complete continuous motor-model
+experiment from the pinned `SystemIdentification.py` used by the numerical
+oracle. Its send/read callbacks, sample-period expression, 30 square-root-spaced
+PWM amplitudes, 50 sign intervals per amplitude, position-dependent sign choice,
+and four recorded columns run unchanged. At the original 0.3-second settle
+setting the experiment lasts about 90 seconds with a nominal 4 ms callback
+period. This replaces neither the source's waveform with short released blocks
+nor its data with concatenated independent starts.
+
+The minimum/maximum PWM must be supplied explicitly in original 0..1023 units;
+they are not percentages or a permission to exceed the device's physical bound.
+A recorded random seed supplies the original `random.random()` call. The
+optional source start position retains its original directional bias. That
+bias is not a hardware travel limit. A separate device envelope and port owner
+are still required before any physical use.
+
+Identification differs from the two map recipes below: its send callback is
+empty, and its read callback queues the **next** PWM command. The owner must
+preserve this order through the unchanged communicator. The final zero is
+queued too, so returning a completed result is not evidence that this last zero
+was transmitted; the owner must explicitly release on completion and failure.
+Each fit row retains the source's nominal time, motor position/scaling,
+`getFeedforwardU()` and communicator `getTime()` values. Actual AF acquisition,
+loop and PWM timestamps remain separately attached. No host-arrival timestamp
+is substituted for a sensor timestamp, and no new time correction is hidden in
+the original fitting input.
+
+`test_identification_capture.py` executes the whole original GUI start function
+with deterministic I/O sinks independently of the extracted callback factory.
+Free, centered and longer-settle fixtures compare every command, row and
+progress event through completion. These prove source sequence equivalence
+offline, not the duration accuracy or model quality of a real STS recording.
+
 `capture.py` extracts the actual nested callbacks from Adam Backstrom's
 [ServoProject 7a80c914](https://github.com/adamb314/ServoProject/tree/7a80c914be54e71f6d608ed3854188e269883d7c).
 It does not reimplement their waveforms, sample selection or preparation

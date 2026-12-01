@@ -223,6 +223,8 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(recipe.inversion_checks,[False])
         self.assertEqual(recipe.state()['runTime'],126.)
         self.assertEqual(len(actual['rows']),42_000)
+        self.assertEqual([sample['nominal_time_s'] for sample in actual['receipts'][-len(actual['rows']):]],
+                         [row[0] for row in actual['rows']])
         self.assertGreater(sum(c[0]=='open' for c in new_servo.commands),2000)
         pause=[c for c in new_servo.commands if c[0]=='reference' and c[1][1]==0.]
         self.assertGreaterEqual(len(pause),1999)

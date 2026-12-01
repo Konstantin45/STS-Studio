@@ -197,8 +197,13 @@ class CaptureRecipe:
                 raise ValueError('A new, valid physical receipt is required; startup/replayed snapshots are not measurements.')
             self.now=self.clock.observe(receipt.cycle_tick)
             self.proxy.receipt=receipt
+            nominal_before=self._state()['t']
             self._read(self.period,self.manager)
-            self.receipts.append(dict(receipt=asdict(receipt),device_time_s=self.now,nominal_time_s=self._state()['t']))
+            # Output appends with t before incrementing; cogging increments t
+            # first and uses device time for its plot row. Keep both callback
+            # boundaries explicitly rather than mislabel the next cycle as now.
+            self.receipts.append(dict(receipt=asdict(receipt),device_time_s=self.now,
+                nominal_time_s=nominal_before,next_nominal_time_s=self._state()['t']))
             self.last_sequence=receipt.sequence
             self.awaiting_read=False
         except Exception:
