@@ -20,8 +20,24 @@ def samples(fn, *, step=.01, origin=0, as_jitter=False, seconds=hold.SECONDS):
                  output_raw=2048+(i%2 if as_jitter else 0)) for i in range(round(seconds/step)+1)]
 
 
+def effort_samples(pwm, *, motor=lambda t:0, step=.01, origin=0):
+    rows=samples(motor,step=step,origin=origin,as_jitter=True)
+    sequence=0xfffffffc
+    edge=origin
+    for index,row in enumerate(rows):
+        duty=round(pwm(index*step))
+        tick=(row['motor_tick']+1700)&0xffffffff
+        if not index or duty!=rows[index-1]['applied_pwm']:
+            sequence=(sequence+1)&0xffffffff
+            edge=tick
+        row.update(tick=tick,pwm_tick=edge,pwm_seq=sequence,applied_pwm=duty)
+    return rows
+
+
 def receipt(state='clear'):
-    record=hold.analyze(samples(lambda t:450*math.sin(2*math.pi*t) if state=='persistent' else 0),2)
+    rows=effort_samples(lambda t:-2*t if state=='settling' else 5,
+                       motor=lambda t:450*math.sin(2*math.pi*t) if state=='persistent' else 0)
+    record=hold.qualify(rows,2,120)
     record.update(owner_verified=True,released='534d0100',rest_windows=[dict(verified=True,motor_span=2)])
     return record
 
@@ -36,6 +52,60 @@ def pairs(state=None):
 
 
 class HoldingEvidenceTests(unittest.TestCase):
+    def test_effort_trend_keeps_static_load_noise_and_bidirectional_chatter(self):
+        for pwm in (lambda t:55,lambda t:-55,lambda t:55+int(t*100)%2,
+                    lambda t:30 if int(t*100)%2 else -30,
+                    lambda t:50-10*t if t<4 else 10):
+            record=hold.qualify(effort_samples(pwm),2,120)
+            self.assertEqual(record['state'],'clear',record)
+            self.assertFalse(record['effort_trend']['changing'])
+        # Even ordered medians do not resolve a trend across just one PWM code.
+        rows=effort_samples(lambda t:0 if t<6 else int(t*100)%2 if t<7 else 1)
+        self.assertFalse(hold.tail_effort(rows,120)['changing'])
+
+    def test_effort_trend_is_directional_clocked_and_not_an_oscillation_label(self):
+        for sign in (-1,1):
+            for origin in (0,0xffff0000):
+                report=hold.qualify(effort_samples(lambda t:sign*4*t,origin=origin),1,120)
+                self.assertEqual(report['state'],'settling')
+                self.assertEqual(report['effort_trend']['direction'],sign)
+                self.assertIn('effort is still changing',report['reason'])
+                windows=report['effort_trend']['windows']
+                self.assertTrue(all(hold.delta(w['end_tick'],w['start_tick'])==6_000_000 for w in windows))
+                self.assertEqual(sum(w['samples'] for w in windows),301)
+        # Effort variation while real motor travel fails remains a motor result.
+        moving=hold.qualify(effort_samples(lambda t:t*4,motor=lambda t:t*500),1,120)
+        self.assertEqual(moving['state'],'settling')
+        self.assertIn('Motor motion',moving['reason'])
+
+    def test_effort_clock_sequence_and_full_tail_cannot_be_fabricated(self):
+        rows=effort_samples(lambda t:5)
+        with self.assertRaises(hold.ReturnSampleGap):hold.tail_effort(rows[-300:],120)
+        with self.assertRaises(hold.ReturnSampleGap):hold.tail_effort(rows[:620]+rows[640:],120)
+        for update in (dict(tick=rows[650]['tick']),dict(pwm_seq=rows[650]['pwm_seq']-1),
+                       dict(applied_pwm=6),dict(pwm_tick=rows[651]['tick']),
+                       dict(pwm_seq=(rows[650]['pwm_seq']+1)&0xffffffff,pwm_tick=(rows[651]['tick']+1)&0xffffffff)):
+            bad=copy.deepcopy(rows);bad[651].update(update)
+            with self.subTest(update=update),self.assertRaises(ValueError):hold.tail_effort(bad,120)
+
+    def test_actual_441b_motor_only_clear_has_unsettled_effort_in_real_ds3(self):
+        fixture=json.loads((Path(__file__).parent/'testdata/holding_441b_effort_trend.json').read_text())
+        rows=[dict(zip(fixture['columns'],row)) for row in fixture['rows']]
+        old=hold.analyze(rows,fixture['motor_noise_ticks'],method=hold.MOTOR_ONLY_METHOD)
+        self.assertEqual((old['state'],old['motor_span_ticks']),('clear',340))
+        current=hold.qualify(rows,fixture['motor_noise_ticks'],120)
+        self.assertEqual(current['state'],'settling')
+        self.assertEqual([w['median'] for w in current['effort_trend']['windows']],[27,22,14])
+        self.assertEqual([(w['minimum'],w['maximum']) for w in current['effort_trend']['windows']],
+                         [(25,29),(19,25),(10,19)])
+        self.assertNotIn('owner_verified',current)  # A fixture is not a new physical lease.
+        old.update(owner_verified=True,released=fixture['released'],rest_windows=[dict(verified=True)])
+        self.assertTrue(hold.verified_receipt(old))
+        self.assertFalse(hold.verified_receipt(dict(old,method=hold.METHOD)))
+        current.update(owner_verified=True,released=fixture['released'],rest_windows=[dict(verified=True)])
+        self.assertTrue(hold.verified_receipt(current))
+        self.assertFalse(hold.verified_receipt(dict(current,state='clear')))
+
     def test_adjacent_as_codes_and_quantized_mt_noise_are_not_oscillation(self):
         for fn in (lambda t:0,lambda t:round(t*100)%3-1):
             record=hold.analyze(samples(fn,as_jitter=True),2)
@@ -163,7 +233,7 @@ class HoldingEvidenceTests(unittest.TestCase):
             self.assertFalse(hold.due(run,True,False))
 
     def test_collector_uses_one_new_lease_renews_unchanged_goal_and_releases_on_owner_fault(self):
-        for fail in (None,'owner','budget','stop'):
+        for fail in (None,'owner','budget','stop','effort'):
             with self.subTest(fail=fail),tempfile.TemporaryDirectory() as directory:
                 now=[0.0];guards=[]
                 class Guard:
@@ -185,6 +255,12 @@ class HoldingEvidenceTests(unittest.TestCase):
                         now[0]+=.02
                         row=dict(tick=round(now[0]*6e6),motor_tick=round(now[0]*6e6),rotor=2000*1380,
                                  output_raw=2085,native=2000,applied_pwm=0,pwm_seq=1,pwm_tick=0)
+                        if fail=='effort':
+                            previous=self.rows[-1][2] if self.rows else row
+                            pwm=round(now[0]*4)
+                            changed=pwm!=previous['applied_pwm']
+                            row.update(applied_pwm=pwm,pwm_seq=previous['pwm_seq']+int(changed),
+                                       pwm_tick=row['tick'] if changed else previous['pwm_tick'])
                         self.rows.append((label,goal,row));return row
                     def verify_position_end(self,label):
                         if fail=='owner' and not label.endswith('-budget'): raise ValueError('Foreign lease token at holding end')
@@ -198,13 +274,15 @@ class HoldingEvidenceTests(unittest.TestCase):
                 with patch.object(hold,'Motion',Guard),patch('released_condition.stationary_window',side_effect=rest), \
                      patch('measurement_profile.activate_staged_start'),patch('measurement_profile._verify_live'), \
                      patch.object(hold.time,'monotonic',side_effect=lambda:now[0]):
-                    if fail:
+                    if fail not in (None,'effort'):
                         reason={'budget':'No shortened hold','owner':'Foreign lease','stop':'STOP did not verify'}[fail]
                         with self.assertRaisesRegex((ValueError,OSError),reason):
                             hold.collect(run,'compare-rotor-4-active-hold')
                     else:
                         result=hold.collect(run,'compare-rotor-4-active-hold')
-                        self.assertEqual(result['state'],'clear');self.assertGreaterEqual(result['duration_ms'],8000)
+                        self.assertEqual(result['state'],'settling' if fail=='effort' else 'clear')
+                        self.assertTrue(hold.verified_receipt(result))
+                        self.assertGreaterEqual(result['duration_ms'],8000)
                         self.assertGreaterEqual(result['lease_budget']['remaining_ms'],8500)
                         self.assertEqual(result['released'],b'owned stop'.hex())
                 guard=guards[0]
@@ -215,7 +293,8 @@ class HoldingEvidenceTests(unittest.TestCase):
                 self.assertTrue(all(packet[0]==4 for packet in guard.commands))
                 self.assertTrue(all(goal==2000 for _,goal,_ in guard.rows))
                 artifact=json.loads((Path(directory)/'holding-observations.json').read_text())
-                self.assertEqual(artifact['compare-rotor-4-active-hold']['state'],'incomplete' if fail else 'clear')
+                self.assertEqual(artifact['compare-rotor-4-active-hold']['state'],
+                                 'settling' if fail=='effort' else 'incomplete' if fail else 'clear')
                 saved=artifact['compare-rotor-4-active-hold']
                 if fail=='stop':
                     self.assertNotIn('released',saved)
@@ -237,7 +316,9 @@ class HoldingEvidenceTests(unittest.TestCase):
         from calibration_workflow import matched_assessment
         from test_controller_tracking import leg
         for active,candidate,expected in (('clear','clear','accepted'),('persistent','clear','accepted'),
-                                          ('clear','persistent','rejected'),('persistent','persistent','rejected')):
+                                          ('clear','persistent','rejected'),('persistent','persistent','rejected'),
+                                          ('clear','settling','rejected'),('settling','clear','accepted'),
+                                          ('settling','settling','rejected')):
             runs={name:[{side:leg(side,effort=duty) for side in ('above','below')} for _ in range(2)]
                   for name,duty in (('active',30),('candidate',20))}
             effort=terminal_effort(trace([5]*52),120,100)
@@ -274,7 +355,7 @@ class HoldingEvidenceTests(unittest.TestCase):
         self.assertIn('-attempt-2',run.metrics['accepted_return_recordings']['compare-rotor-3-candidate'])
         self.assertEqual(len(run.metrics['discarded_returns']),1)
         self.assertEqual(result['above']['holding']['state'],'clear')
-        for state in ('clear','persistent'):
+        for state in ('clear','persistent','settling'):
             calls=[]
             def recording(label,reverse,preview,**kw):
                 calls.append(kw)
@@ -283,7 +364,7 @@ class HoldingEvidenceTests(unittest.TestCase):
                 return result
             final=SimpleNamespace(center=2000,args={},metrics={},candidate=None,fixture='bare',
                                   progress=Mock(),recorded_returns=recording)
-            if state=='persistent':
+            if state!='clear':
                 with self.assertRaisesRegex(RangeRejected,'Final holding stability'):Run.return_report(final)
             else:Run.return_report(final)
             self.assertEqual([c['holding'] for c in calls],[False,False,True])

@@ -1,5 +1,6 @@
 """Versioned holding observations, separate from the short return/tracking score."""
 import math
+import statistics
 import struct
 import time
 import zlib
@@ -9,8 +10,10 @@ from calibration_motion import Motion, POSITION_KEEPALIVE_S, ReturnSampleGap
 from drive_range import delta, MOTOR_COUNTS_PER_OUTPUT_COUNT
 
 LEGACY_METHOD = 'motor_repeated_travel_4s_v1'
-METHOD = 'motor_repeated_travel_8s_v2'
-METHOD_SECONDS = {LEGACY_METHOD: 4, METHOD: 8}
+MOTOR_ONLY_METHOD = 'motor_repeated_travel_8s_v2'
+METHOD = 'motor_and_effort_holding_8s_v3'
+METHOD_SECONDS = {LEGACY_METHOD: 4, MOTOR_ONLY_METHOD: 8, METHOD: 8}
+EFFORT_METHOD = 'three_device_seconds_separated_pwm_ranges_v1'
 SECONDS = METHOD_SECONDS[METHOD]
 LEASE_END_MARGIN_S = .5  # 250 ms acquisition tail plus time for end checks/STOP.
 
@@ -21,8 +24,92 @@ def verified_receipt(hold):
     return bool(seconds is not None and type(duration) in (int,float) and math.isfinite(duration)
                 and seconds*1000 <= duration <= seconds*1000+250
                 and hold.get('state') in ('clear','persistent','settling')
+                and (hold.get('method') != METHOD or _verified_effort(hold))
                 and hold.get('owner_verified') is True and hold.get('released')
                 and hold.get('rest_windows') and hold['rest_windows'][-1].get('verified') is True)
+
+
+def _effort_direction(windows):
+    first, middle, last = windows
+    if (first['median'] < middle['median'] < last['median']
+            and last['minimum'] - first['maximum'] > 1):
+        return 1
+    if (first['median'] > middle['median'] > last['median']
+            and first['minimum'] - last['maximum'] > 1):
+        return -1
+    return 0
+
+
+def _verified_effort(hold):
+    """Do not relabel a motor-only receipt as having observed effort convergence."""
+    try:
+        record = hold['effort_trend']
+        windows = record['windows']
+        limit = record['limit_pwm']
+        if (record['method'] != EFFORT_METHOD or record['quantum_pwm'] != 1
+                or type(limit) is not int or limit <= 0 or len(windows) != 3):
+            return False
+        for index, window in enumerate(windows):
+            if (type(window['samples']) is not int or window['samples'] < 3
+                    or not all(type(window[k]) in (int, float) and math.isfinite(window[k])
+                               for k in ('minimum', 'median', 'maximum'))
+                    or not -limit <= window['minimum'] <= window['median'] <= window['maximum'] <= limit
+                    or any(type(window[k]) is not int or not 0 <= window[k] <= device.MASK
+                           for k in ('start_tick', 'end_tick'))
+                    or delta(window['end_tick'], window['start_tick']) != device.TICK_HZ
+                    or index and windows[index-1]['end_tick'] != window['start_tick']):
+                return False
+        direction = _effort_direction(windows)
+        return (type(record['direction']) is int and record['direction'] == direction
+                and record['changing'] is bool(direction)
+                and not (direction and hold['state'] == 'clear'))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def tail_effort(rows, limit):
+    """A sufficient non-settling witness, not a bound on constant load effort.
+
+    Use three complete seconds of DS snapshot time and the actual PWM edge
+    clock/sequence. One raw duty quantum is 0.1% PWM on this board. No DF view
+    or interpolation is used, and the PWM values need not be close to zero.
+    """
+    from controller_evidence import effort_interval
+    if not rows or type(limit) is not int or limit <= 0:
+        raise ValueError('Holding needs a verified PWM ceiling and effort observations.')
+    for previous, row in zip(rows, rows[1:]):
+        if effort_interval(previous, row, limit) == 'missing':
+            raise ReturnSampleGap('Holding effort has an unresolved acquisition gap.')
+    end = rows[-1]['tick']
+    start = (end - 3*device.TICK_HZ) & device.MASK
+    # Include the original sample bracketing the left boundary, but count only
+    # samples inside each second. These rows belong to holding, never arrival.
+    before = [index for index, row in enumerate(rows) if delta(row['tick'], start) <= 0]
+    if not before:
+        raise ReturnSampleGap('Holding effort needs three complete device-time seconds.')
+    tail = rows[before[-1]:]
+    windows = []
+    for index in range(3):
+        low, high = index*device.TICK_HZ, (index+1)*device.TICK_HZ
+        values = [row['applied_pwm'] for row in tail
+                  if low <= delta(row['tick'], start) < high
+                  or index == 2 and delta(row['tick'], start) == high]
+        if len(values) < 3:
+            raise ReturnSampleGap('Each holding effort second needs distinct device observations.')
+        windows.append(dict(start_tick=(start+low)&device.MASK, end_tick=(start+high)&device.MASK,
+                            samples=len(values), minimum=min(values), median=statistics.median(values),
+                            maximum=max(values)))
+    direction = _effort_direction(windows)
+    return dict(method=EFFORT_METHOD, quantum_pwm=1, limit_pwm=limit, windows=windows,
+                direction=direction, changing=bool(direction))
+
+
+def qualify(rows, noise_ticks, limit):
+    evidence = analyze(rows, noise_ticks)
+    evidence['effort_trend'] = tail_effort(rows, limit)
+    if evidence['state'] == 'clear' and evidence['effort_trend']['changing']:
+        evidence.update(state='settling', reason='Holding effort is still changing; the controller has not settled.')
+    return evidence
 
 
 def _turns(points, noise):
@@ -184,7 +271,7 @@ def collect(run, label):
             native=guard.read(56,13)
             if len(native)!=13 or native[9] or int.from_bytes(native[11:13],'little')!=run.center:
                 raise ValueError('The planner target or alarm changed during holding.')
-            evidence=analyze(rows,noise)
+            evidence=qualify(rows,noise,limit)
             if not guard.settled(rows,run.center):
                 evidence.update(state='settling',reason=guard.settle_failure)
             effort=terminal_effort(rows,limit,run.center)
