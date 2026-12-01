@@ -73,10 +73,11 @@ extern "C" void sp_cpp_capture_bank(void *,uint16_t ints[16],uint8_t chars[16],b
 extern "C" void sp_cpp_receive_bank(void *,const uint16_t ints[16],const uint8_t chars[16],uint16_t im,uint16_t cm)
 {
     for(unsigned i=0;i<16;i++){
-        communication->intArrayChanged[i]=(im>>i)&1;
-        communication->charArrayChanged[i]=(cm>>i)&1;
-        if((im>>i)&1)communication->intArray[i]=(int16_t)ints[i];
-        if((cm>>i)&1)communication->charArray[i]=(char)chars[i];
+        // Communication.cpp copies the previous Changed arrays at packet
+        // start and sets newly written fields true. The source handler alone
+        // consumes selected flags; unmasked fields are deliberately sticky.
+        if((im>>i)&1){communication->intArray[i]=(int16_t)ints[i];communication->intArrayChanged[i]=true;}
+        if((cm>>i)&1){communication->charArray[i]=(char)chars[i];communication->charArrayChanged[i]=true;}
     }
     communication->onReceiveCompleteEvent();
 }

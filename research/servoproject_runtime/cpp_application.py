@@ -94,7 +94,7 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
         subprocess.run(['arm-none-eabi-g++',*flags,*includes,'-c',str(p),'-o',str(obj)],check=True)
     if fixture:
         obj=out/'cpp_core_fixture.o';objects.append(obj)
-        subprocess.run(['arm-none-eabi-gcc',*[f for f in flags if f!='-std=c++11'],*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
+        subprocess.run(['arm-none-eabi-gcc',*[f for f in flags if f not in ['-std=c++11','-fno-rtti','-fno-threadsafe-statics']],*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
     linker=out/'NONFLASHABLE.ld';linker.write_text((storage/'NONFLASHABLE.ld').read_text().replace('ENTRY(oracle_init)','ENTRY(sp_cpp_init)'))
     elf=out/'NONFLASHABLE-cpp-core.elf'
     roots=['sp_cpp_init','sp_cpp_step','sp_cpp_capture_bank','sp_cpp_receive_bank','sp_cpp_idle','sp_cpp_cycle_us','sp_cpp_loop_count']

@@ -70,6 +70,23 @@ void i2c_configure(uint8_t *);uint8_t i2c_get_state(uint8_t *);uint16_t i2c_read
     (out/'sensor_output.c').write_text(header+function(encoder,'encoder_start_read')+function(encoder,'encoder_read_complete'))
     text=(src/'as5600.c').read_text().replace('#include "cal_motion.h"','#include "lean_board.h"')
     (out/'as5600.c').write_text(text)
+    main=(src/'main.c').read_text()
+    motor=(src/'pid_motor.c').read_text()
+    hardware='''#include "gd32f1x0.h"
+#include "servo_types.h"
+#include "encoder_bus.h"
+#define DMA_CH3_BASE 0x40020044U
+extern uint8_t encoder_i2c_arr[];
+extern const uint32_t baud_rate_config[];
+'''
+    hardware+='\n'.join(function(main,n) for n in ['SystemInit','gpio_config_pin','timer0_hw_init'])
+    hardware+=function(encoder,'encoder_init')
+    hardware+=function(motor,'usart1_dma_init')
+    hardware+=function(i2c,'i2c_hw_init')
+    (out/'hardware_init.c').write_text(hardware)
+    # Existing ADC conversion/filter/protection inputs remain in their native
+    # raw units. This driver does not invent a current-to-mA conversion.
+    shutil.copyfile(src/'adc.c',out/'adc.c')
     result={'inputs':{n:hashlib.sha256((src/n).read_bytes()).hexdigest() for n in ['encoder_bus.c','encoder.c','i2c.c','as5600.c']},'retained_i2c_functions':names,'changes':['replace old control/profile poll hooks','remove legacy kinematics publication','add atomic unwrapped output snapshot'],'nonflashable':True}
     (out/'sensor-source-proof.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
