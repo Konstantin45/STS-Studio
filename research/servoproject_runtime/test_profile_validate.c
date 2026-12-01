@@ -10,8 +10,10 @@ int main(int argc,char **argv)
     assert(fread(&valid,1,sizeof valid,f)==sizeof valid);fclose(f);
     assert(sp_profile_validate(&valid));
     p=valid;p.stall_current=0;assert(!sp_profile_validate(&p));
-    p=valid;p.maximum_velocity=20000;assert(!sp_profile_validate(&p));
-    p=valid;p.back_emf=-1;p.maximum_velocity=1;assert(!sp_profile_validate(&p));
+    p=valid;p.maximum_velocity=20000;assert(sp_profile_validate(&p));
+    p=valid;p.back_emf=-1;p.maximum_velocity=1;assert(sp_profile_validate(&p));
+    p=valid;p.stall_current=5000;assert(!sp_profile_validate(&p));
+    p=valid;p.back_emf=10000;assert(!sp_profile_validate(&p));
     p=valid;p.plant.a[1]=0;assert(!sp_profile_validate(&p));
     p=valid;p.plant.a[4]=1.1f;assert(!sp_profile_validate(&p));
     p=valid;p.plant.b[1]=0;assert(!sp_profile_validate(&p));

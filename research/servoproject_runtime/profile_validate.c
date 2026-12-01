@@ -37,14 +37,12 @@ bool sp_profile_validate(const struct sp_profile *p)
     for(unsigned i=1;i<256;i++)if(p->pwm[i]>1023||p->pwm[i]<p->pwm[i-1])return false;
     float stall=p->stall_current*512.0f,emf=p->back_emf*262144.0f;
     if(!(stall>=1&&stall<2147483648.0f&&emf>-2147483648.0f&&emf<2147483648.0f))return false;
-    int32_t stall_fixed=(int32_t)stall,emf_fixed=(int32_t)emf;
-    float emf_span=fabsf((float)emf_fixed)*p->maximum_velocity/512.0f;
-    if(!isfinite(emf_span)||emf_span>=2147483648.0f)return false;
-    uint32_t bound=(uint32_t)ceilf(emf_span);
-    if(bound>=(uint32_t)stall_fixed||(uint32_t)stall_fixed+bound>(uint32_t)INT32_MAX/1023u)return false;
-    uint32_t minimum=(uint32_t)stall_fixed-bound;
+    uint32_t stall_fixed=(uint32_t)stall;
+    /* maxVel saturates commands; only the active model's actual velocity and
+     * reference determine its denominator. cpp_core checks those before use. */
+    if(stall_fixed>(uint32_t)INT32_MAX/1023u)return false;
     uint32_t reference=65536u+force+friction+((p->flags&SP_INTERNAL_FEEDFORWARD)?32768u:0u);
-    if(262144u/minimum>(uint32_t)INT32_MAX/reference)return false;
+    if(262144u/stall_fixed>(uint32_t)INT32_MAX/reference)return false;
     /* Finite input alone does not prevent overflow in the original K polynomial.
      * Bound its six powers over the entire uint16 filter-setting domain. */
     float bounds[3];

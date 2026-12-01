@@ -80,6 +80,8 @@ struct PwmHandler {
 using HBridgeHighResPin11And12Pwm=PwmHandler;
 ''')
     h=source/'Hardware/EncoderHandler.h';text=h.read_text().replace('struct DiagnosticData {};','struct DiagnosticData { uint16_t a=0,b=0,c=0,d=0; };')
+    text=text.replace('const float unitsPerRev=4096.0f;',
+        'const float unitsPerRev; EncoderHandlerInterface(float units=4096.0f):unitsPerRev(units){}')
     h.write_text(text.replace('DiagnosticData getDiagnosticData(){return {};}','DiagnosticData getDiagnosticData(){DiagnosticData d;d.c=raw/2;return d;}'))
     proof=json.loads((storage/'storage-proof.json').read_text())
     old=proof['link'];flags=old[1:old.index(proof['objects'][0])]
@@ -108,7 +110,7 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
     elf=out/'NONFLASHABLE-cpp-core.elf'
     roots=['sp_cpp_init','sp_cpp_step','sp_cpp_capture_bank','sp_cpp_receive_bank','sp_cpp_idle','sp_cpp_cycle_us','sp_cpp_loop_count',
            'sp_cpp_healthy','sp_cpp_unbind','sp_cpp_reference_version','sp_cpp_native_reference','sp_cpp_native_state']
-    if fixture:roots+=['core_test_init','core_test_step','core_test_clock','core_test_diagnostics']
+    if fixture:roots+=['core_test_init','core_test_init_units','core_test_step','core_test_clock','core_test_diagnostics']
     command=['arm-none-eabi-gcc',*flags,*map(str,objects),'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(linker),'-Wl,-Map,'+str(out/'NONFLASHABLE.map'),*['-Wl,-u,'+r for r in roots],'-lm','-lnosys','-o',str(elf)]
     subprocess.run(command,check=True)
     (out/'symbols.txt').write_text(subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True))

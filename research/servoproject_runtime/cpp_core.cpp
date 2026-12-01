@@ -42,12 +42,18 @@ class CheckedCurrentModel:public CurrentControlModel {
 public:
     using CurrentControlModel::CurrentControlModel;
     void updateVelocity(float v) override {
-        if(!std::isfinite(v)||std::abs(v)>velocity_bound){trip();v=0;}
+        if(!std::isfinite(v)){trip();v=0;}
         CurrentControlModel::updateVelocity(v);
     }
     void applyChanges() override {
+        // maxVel limits the source command, not measured velocity or overshoot.
+        float emf_float=(backEmfCurrentFF*vel)/fixedPoint;
+        if(!std::isfinite(emf_float)||std::abs(emf_float)>=2147483648.0f)trip();
+        int32_t emf=healthy?static_cast<int32_t>(emf_float):0;
+        uint32_t emf_magnitude=emf<0?0u-static_cast<uint32_t>(emf):static_cast<uint32_t>(emf);
+        // Source back-calculation adds two signed products at physical duty <=1023.
+        if(static_cast<uint32_t>(pwmToStallCurrentF)+emf_magnitude>0x7fffffffu/1023u)trip();
         if(healthy&&!pwmOverride){
-            int32_t emf=(backEmfCurrentFF*vel)/fixedPoint;
             int32_t denominator=pwmToStallCurrentF+(ref>=0?emf:-emf);
             uint32_t magnitude=ref<0?0u-static_cast<uint32_t>(ref):static_cast<uint32_t>(ref);
             if(denominator<=0){trip();}
@@ -66,7 +72,7 @@ public:
     Eigen::Vector3f update(float y) override {
         auto result=KalmanFilter::update(y);
         if(!result.allFinite()||!std::isfinite(servo->Ivel)||std::abs(result[0])>=4194303.0f||
-            std::abs(result[1])>velocity_bound||std::abs(result[2])>2000000000.0f){
+            std::abs(result[2])>2000000000.0f){
             trip();result<<y,0,0;reset(result);
         }
         return result;
@@ -80,9 +86,11 @@ static bool qualify(unsigned position,unsigned velocity,unsigned filter,float in
     // Check the domain before the original uint16 filter-rate conversion.
     float pole=std::min(a(1,1),expf(-dt*velocity));
     float l1=inertia*(a(1,1)-2*pole+1)+2*sqrtf(inertia*(inertia-1)*(1-pole)*(a(1,1)-pole));
-    float at_margin=0.5f*(a(1,1)-l1/inertia+1);
-    float requested=-logf(at_margin)/dt*filter/velocity;
-    if(!(at_margin>0)||!std::isfinite(requested)||requested<0||requested>65534)return false;
+    // Preserve the original /b then *b rounding before its uint16 conversion.
+    l1=l1/servo->controlConfig->getB()[1];
+    float at_margin=0.5f*(a(1,1)-servo->controlConfig->getB()[1]*l1/inertia+1);
+    float requested=roundf(-logf(at_margin)/dt*filter/velocity);
+    if(!(at_margin>0)||!std::isfinite(requested)||requested<0||requested>65535)return false;
     servo->setControlSpeed(position,velocity,filter,inertia);
     servo->setBacklashControlSpeed(outer,outer_velocity,backlash);
     servo->calculateAndUpdateLVector();
@@ -98,14 +106,15 @@ extern "C" void sp_cpp_init(const sp_profile *p,const sp_cpp_frame *frame,sp_cpp
 {
     sp_cpp_board=io;
     sp_cpp_unbind();velocity_bound=p?p->maximum_velocity:0;
-    if(!sp_profile_validate(p)||!frame_ok(frame)){trip();return;}
+    if(!sp_profile_validate(p)||!frame_ok(frame)||!std::isfinite(io.motor_units_per_rev)||
+       io.motor_units_per_rev<=0){trip();return;}
     Eigen::Matrix3f a,ai;Eigen::Vector3f b;Eigen::Matrix<float,3,7> poly;
     for(int i=0;i<3;i++){
         b[i]=p->plant.b[i];
         for(int j=0;j<3;j++){a(i,j)=p->plant.a[i*3+j];ai(i,j)=p->plant.a_inverse[i*3+j];}
         for(int j=0;j<7;j++)poly(i,j)=p->plant.poly_k[i*7+j];
     }
-    motor=placed<EncoderHandlerInterface,0>();output=placed<EncoderHandlerInterface,1>();
+    motor=placed<EncoderHandlerInterface,0>(io.motor_units_per_rev);output=placed<EncoderHandlerInterface,1>();
     motor->value=frame->main_position;motor->raw=frame->motor_phase4096;output->value=frame->output_position;
     auto bridge=placed<PwmHandler>();
     actuator=placed<CheckedCurrentModel>(p->stall_current,p->back_emf,std::unique_ptr<PwmHandler>(bridge));

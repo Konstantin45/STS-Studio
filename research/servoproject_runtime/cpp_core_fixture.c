@@ -9,10 +9,11 @@ static int drive(void *p,int u,bool d,bool b){
     return limited;
 }
 static void fail(void *p){(void)p;++faults;}
-void core_test_init(const struct sp_profile *p,const struct sp_cpp_frame *f){
+void core_test_init_units(const struct sp_profile *p,const struct sp_cpp_frame *f,float units){
     clock_us=0;requested=limited=damping=brake=faults=0;
-    sp_cpp_init(p,f,(struct sp_cpp_io){now,drive,fail,0});
+    sp_cpp_init(p,f,(struct sp_cpp_io){now,drive,fail,0,units});
 }
+void core_test_init(const struct sp_profile *p,const struct sp_cpp_frame *f){core_test_init_units(p,f,4096.0f);}
 void core_test_step(uint32_t time,const struct sp_cpp_frame *f){clock_us=time;sp_cpp_step(f);}
 void core_test_clock(uint32_t time){clock_us=time;}
 void core_test_diagnostics(int32_t *out){

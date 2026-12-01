@@ -11,6 +11,8 @@ struct sp_cpp_io {
     int (*output)(void *,int nominal,bool damping,bool brake);
     void (*fault)(void *);
     void *context;
+    /* Scaled main-encoder units per motor revolution, for the source limiter. */
+    float motor_units_per_rev;
 };
 struct sp_cpp_frame {
     float main_position,output_position;
