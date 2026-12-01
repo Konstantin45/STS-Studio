@@ -417,8 +417,10 @@ function fixture(storage=new Map(), delayReset=false) {
   const document = {getElementById:el, createElement:element, addEventListener:(name,fn) => {if(name==='DOMContentLoaded')fn();}};
   const api = (name,args) => {
     calls.push({name,args:{...args}});
-    if (name==='archive_reset' && !delayReset) return Promise.resolve();
-    return new Promise((resolve, reject) => {complete = resolve; fail = reject;});
+    if (name==='profile_read') return Promise.resolve({id:device.id,uid:device.uid,generation:19,crc32:12345});
+    const response=name==='calibration_reset'?{state:'verified',profile:{uid:args.uid},request:args}:undefined;
+    if (name==='calibration_reset' && !delayReset) return Promise.resolve(response);
+    return new Promise((resolve, reject) => {complete = (value=response)=>resolve(value); fail = reject;});
   };
   const sessionStorage={getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   const guide = vm.runInNewContext(settingsScript + '\n' + script + '\nCalibrationGuide',
@@ -434,7 +436,7 @@ function fixture(storage=new Map(), delayReset=false) {
   const selectStage = label => stageButton(label).onclick();
   render();
   return {state,device,el,calls,start,runTest,stageButton,selectStage,render,guide,
-    complete:()=>complete(),fail:message=>fail(new Error(message))};
+    complete:value=>complete(value),fail:message=>fail(new Error(message))};
 }
 
 test('whole stage starts collapsed and remembers each stage choice across polling and navigation',()=>{
@@ -1103,7 +1105,7 @@ test('a replacement servo at the same address invalidates the inputs shown for i
   assert.equal(calls.length,0);
 });
 
-test('reset clears only this wizard view, survives status refresh, and leaves the archive accessible',()=>{
+test('verified servo reset starts a fresh wizard, survives refresh, and leaves the archive accessible',async()=>{
   const storage=new Map();
   const first=fixture(storage);
   const run={guided:true,uid:first.device.uid,run_id:'saved-test',state:'failed',current_stage:'rotor',final_phase:'rotor',
@@ -1113,7 +1115,7 @@ test('reset clears only this wizard view, survives status refresh, and leaves th
   first.device.profile={generation:13,crc32:987};
   first.state.analysis=archive; first.render(run); first.guide.renderResult(archive,run,run.uid);
   assert.equal(first.stageButton('Rotor map').dataset.tone,'red');
-  first.el('wizard-reset').onclick();
+  await first.el('wizard-reset').onclick();
   assert.equal(first.guide.isReset(),true);
   assert.equal(first.stageButton('Rotor map').dataset.tone,'gray');
   first.render(run);first.guide.renderResult(archive,run,run.uid);
@@ -1129,14 +1131,16 @@ test('reset clears only this wizard view, survives status refresh, and leaves th
   reopened.guide.inspectArchive(run.run_id);reopened.guide.renderResult(archive,run,run.uid);
   assert.equal(reopened.stageButton('Rotor map').dataset.tone,'red');
   assert.equal(reopened.el('wizard-stop-reason').textContent,run.message);
-  assert.deepEqual(first.calls.map(c=>c.name),['archive_reset']);
+  assert.deepEqual(first.calls.map(c=>c.name),['profile_read','calibration_reset']);
+  assert.equal(first.calls[1].args.expected_generation,19);
+  assert.equal(first.calls[1].args.expected_crc32,12345);
   assert.equal(reopened.calls.length,0);
 });
 
 test('running keeps global controls visible and disabled; reset never sends STOP or hides an external run',async()=>{
   const {el,render,start,runTest,calls,guide,device}=fixture();
   const run={guided:true,uid:device.uid,run_id:'r1',state:'running',current_stage:'drive',steps:[{id:'drive',state:'running'}]};
-  el('wizard-reset').onclick();
+  await el('wizard-reset').onclick();
   render(run,true);
   assert.equal(guide.isReset(),false);
   for(const id of ['wizard-reset','guided-open']){
@@ -1146,10 +1150,10 @@ test('running keeps global controls visible and disabled; reset never sends STOP
   el('wizard-reset').onclick();await start();await runTest();
   assert.equal(guide.activeStage(),'drive');
   assert.equal(el('stop-run').hidden,false);
-  assert.deepEqual(calls.map(c=>c.name),['archive_reset']);
+  assert.deepEqual(calls.map(c=>c.name),['profile_read','calibration_reset']);
 });
 
-test('reset followed by a fresh full run never imports old failures facts or plots into unmeasured stages',()=>{
+test('reset followed by a fresh full run never imports old failures facts or plots into unmeasured stages',async()=>{
   for (const start_stage of [undefined,'preflight']) {
     const {el,guide,device,render,stageButton,selectStage}=fixture();
     const uid=device.uid,origin='c'.repeat(32);
@@ -1159,7 +1163,7 @@ test('reset followed by a fresh full run never imports old failures facts or plo
     guide.loadHistory(uid,[{uid,run_id:origin,completed_at:'2026-11-30T09:00:00Z',
       stage_results:Object.fromEntries(old.map(row=>[row.id,row]))}]);
     render({uid,guided:true,stage:'sequence',run_id:origin,state:'rejected',current_stage:'rotor',steps:old},false);
-    el('wizard-reset').onclick();assert.equal(guide.isReset(),true);
+    await el('wizard-reset').onclick();assert.equal(guide.isReset(),true);
     const fresh={uid,guided:true,stage:'sequence',run_id:'fresh-full',start_stage,
       prerequisite_source:{stages:['output_map'],run_id:origin},
       prerequisite_steps:[{...old.at(-1),state:'verified',reused:true,source_run:origin}]};
@@ -1655,8 +1659,52 @@ test('pending reset cannot race either launch route or send a duplicate reset',a
   assert.equal(el('guided-open').disabled,true);
   assert.equal(el('wizard-rerun').disabled,true);
   await start();await runTest();await el('wizard-reset').onclick();
-  assert.deepEqual(calls.map(c=>c.name),['archive_reset']);
+  assert.deepEqual(calls.map(c=>c.name),['profile_read','calibration_reset']);
   complete();await pending;
   const launched=start();assert.equal(calls.at(-1).name,'calibrate');
   complete();await launched;
+});
+
+test('an ambiguous reset keeps recorded outcomes and retries the same device transaction',async()=>{
+  const {el,render,device,guide,stageButton,calls,fail,complete}=fixture(new Map(),true);
+  const old={uid:device.uid,guided:true,stage:'sequence',run_id:'old',state:'failed',current_stage:'drive',
+    steps:[{id:'preflight',state:'completed'},{id:'drive',state:'failed',detail:'Recorded model rejected.'}]};
+  render(old);
+  assert.equal(stageButton('Motor model').dataset.tone,'red');
+  const pending=el('wizard-reset').onclick();
+  assert.equal(guide.isReset(),false);
+  assert.equal(stageButton('Motor model').dataset.tone,'red');
+  await new Promise(setImmediate);
+  const sent={...calls.at(-1).args};
+  fail('Connection lost after COMMIT');await pending;
+  assert.equal(guide.isReset(),false);
+  assert.equal(stageButton('Motor model').dataset.tone,'red');
+  assert.match(el('guided-error').textContent,/not confirmed.*Recorded results are kept.*Connection lost/);
+  const retry=el('wizard-reset').onclick();
+  assert.deepEqual(calls.at(-1).args,sent);
+  assert.deepEqual(calls.map(call=>call.name),['profile_read','calibration_reset','calibration_reset']);
+  complete();await retry;
+  assert.equal(guide.isReset(),true);
+  assert.equal(stageButton('Motor model').dataset.tone,'gray');
+});
+
+test('offline and busy workspaces cannot reset a servo; a foreign verification never clears history',async()=>{
+  for (const change of [s=>s.source='archive',s=>s.port=null,s=>s.scanning=true,s=>s.maintenance={state:'running'}]) {
+    const {state,render,el,calls}=fixture();change(state);render();
+    assert.equal(el('wizard-reset').disabled,true);
+    await el('wizard-reset').onclick();assert.equal(calls.length,0);
+  }
+  const {el,complete,guide}=fixture(new Map(),true);
+  const pending=el('wizard-reset').onclick();await new Promise(setImmediate);
+  complete({state:'verified',profile:{uid:'foreign'},request:{request_id:'foreign'}});await pending;
+  assert.equal(guide.isReset(),false);
+  assert.match(el('guided-error').textContent,/did not confirm this reset request/);
+});
+
+test('a reply for the previous physical servo cannot reset the newly selected chain',async()=>{
+  const {el,device,render,guide,complete}=fixture(new Map(),true);
+  const pending=el('wizard-reset').onclick();await new Promise(setImmediate);
+  device.uid='replacement-unit';render();
+  complete();await pending;
+  assert.equal(guide.isReset(),false);
 });

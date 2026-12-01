@@ -5,7 +5,7 @@ const CalibrationGuide = (() => {
   let launchDevice=null, launchIdentity=null, launchUid=null, request=null;
   let tracker=null, inspected=null, railNodes=[], redrawScope=null;
   let observedRun=null, lastActive=null, selectedArchive=null, latestArchive=null;
-  let resetView=null,lastRunId=null,resetPending=false;
+  let resetView=null,lastRunId=null,resetPending=false,resetAvailable=false,resetRequest=null;
   let chain=null;
   let fullTurnPreference=null;
   const manualStages=new Set(['backlash','fixed_output']);
@@ -496,21 +496,35 @@ const CalibrationGuide = (() => {
   }
 
   async function resetWizard() {
-    if (!launchUid || tracker?.active || submitting || resetPending || el('wizard-reset').disabled) return;
-    const uid=launchUid;
+    if (!resetAvailable || !launchIdentity || tracker?.active || submitting || resetPending || el('wizard-reset').disabled) return;
+    const uid=launchUid,id=launchDevice.id,originalIdentity=launchIdentity;
     resetPending=true;
-    setResetView({run:lastRunId});
-    chain=null;saveChain();
-    selectedArchive=awaitingArchive=observedRun=inspected=lastActive=resumable=request=null;
     showError('');
-    paintTracker({},launchIdentity,false,true);
-    el('guided-result').hidden=true;
-    if (redrawScope) redrawScope();
+    updateLaunchControls();
     try {
-      await api('archive_reset',{uid});
-      await refresh();
+      if (!resetRequest) {
+        const profile=await api('profile_read',{id});
+        if (launchIdentity!==originalIdentity || profile.uid!==uid || profile.id!==id ||
+            !Number.isInteger(profile.generation) || !Number.isInteger(profile.crc32))
+          throw new Error('The selected servo changed before its profile could be verified.');
+        resetRequest={id,uid,expected_generation:profile.generation,expected_crc32:profile.crc32,request_id:crypto.randomUUID()};
+      }
+      const sent=resetRequest;
+      const result=await api('calibration_reset',sent);
+      if (result?.state!=='verified' || result.profile?.uid!==uid || result.request?.request_id!==sent.request_id)
+        throw new Error('The servo did not confirm this reset request.');
+      if (launchIdentity!==originalIdentity) return;
+      resetRequest=null;
+      setResetView({run:lastRunId});
+      chain=null;saveChain();
+      selectedArchive=awaitingArchive=observedRun=inspected=lastActive=resumable=request=null;
+      paintTracker({},launchIdentity,false,true);
+      el('guided-result').hidden=true;
+      if (redrawScope) redrawScope();
+      try { await refresh(); }
+      catch (error) { notice('Calibration reset was verified. Could not refresh the display: '+error.message); }
     } catch (error) {
-      notice('Could not save the reset view: '+error.message);
+      showError('Calibration reset was not confirmed. Recorded results are kept. '+error.message);
     } finally {
       resetPending=false;
       updateLaunchControls();
@@ -1076,6 +1090,8 @@ const CalibrationGuide = (() => {
     if (cal.wizard_plan?.length) catalogue=Object.fromEntries(cal.wizard_plan.map(s=>[s.id,s]));
     const current = identity(session, device);
     const free=Boolean(current && !active && !session.scanning && session.view==='calibration');
+    resetAvailable=Boolean(free && session.port && session.selected===device?.id && (device.caps&18)===18 && session.maintenance?.state!=='running');
+    if (current!==launchIdentity) resetRequest=null;
     available=free && supported; basicAvailable=free && basic;
     el('guided-open').disabled = !available || submitting || resetPending;
     el('guided-open').hidden = false;
@@ -1117,7 +1133,7 @@ const CalibrationGuide = (() => {
       text('wizard-report-status',session.analysis.error || 'Restoring selected report...');
       for (const id of ['wizard-detail','wizard-interruption','guided-result','guided-live','wizard-start-note','guided-sequence-options']) el(id).hidden=true;
       el('guided-open').disabled=el('wizard-rerun').disabled=true;
-      el('wizard-reset').disabled=!viewUid || resetPending;
+      el('wizard-reset').disabled=!resetAvailable || resetPending;
       available=basicAvailable=false;
       return;
     }
@@ -1286,7 +1302,7 @@ const CalibrationGuide = (() => {
       !currentChain?'Start calibration begins at Preflight on a free shaft. Remove the lever or load and keep the full travel clear.':
       'Continue calibration from '+nextLabel+' through Readback. Completed tests in this calibration are kept. Keep the shaft free.');
     el('guided-open').title=!currentChain?'Run the full calibration sequence from Preflight':sequenceStage?'Continue from '+nextLabel+' through Readback':'Automatic calibration is complete';
-    el('wizard-reset').disabled=!launchUid || submitting || resetPending || Boolean(tracker?.active);
+    el('wizard-reset').disabled=!resetAvailable || submitting || resetPending || Boolean(tracker?.active);
     el('wizard-start-note').hidden=Boolean(tracker?.active) || !available;
     el('guided-sequence-options').hidden=!available || !sameUnit || Boolean(tracker?.active);
     el('guided-filter-label').hidden=!device?.as5600_diagnostics;

@@ -180,6 +180,18 @@ class ProfileSchemaTests(unittest.TestCase):
                 self.assertEqual(b''.join(chunks), payload)
                 self.assertEqual(len(chunks[-1]), len(payload)-256)
 
+    def test_durable_reset_transaction_id_is_used_for_every_staging_operation(self):
+        with patch.object(profiles,'read_registers',side_effect=read_banks(legacy())), patch.object(
+                profiles,'_write',return_value=dict(stage_tx=321,flags=3)) as write:
+            self.assertEqual(profiles.stage_candidate(object(),1,bytes(range(12)).hex(),5,legacy(),tx=321),321)
+            self.assertTrue(all(call.args[3]==321 for call in write.call_args_list))
+            self.assertEqual([call.args[2] for call in write.call_args_list],[1]+[2]*9+[3])
+            write.reset_mock()
+            for tx in (0,-1,0x100000000,True,'321'):
+                with self.subTest(tx=tx),self.assertRaisesRegex(ValueError,'transaction identifier'):
+                    profiles.stage_candidate(object(),1,bytes(range(12)).hex(),5,legacy(),tx=tx)
+            write.assert_not_called()
+
     def test_rotor_fit_preserves_precision_flags_and_every_tail_byte(self):
         import calibration_workflow as flow
         import rotor_acquisition

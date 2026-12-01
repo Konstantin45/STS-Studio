@@ -34,6 +34,14 @@ SPECS = {
     ),
     "export": ("Export retained raw device samples as CSV.", {}, []),
     "profile_read": ("Read the active profile on the selected physical servo.", {"id": INTEGER}, ["id"]),
+    "calibration_reset": (
+        "Back up and reset the released servo's calibration to initial Dual gains and empty maps/models. "
+        "Preserve native geometry and sensor settings; verify exact device readback before clearing the active wizard. "
+        "Read profile_read first, then reuse the same request UUID if the reply is lost.",
+        {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "expected_crc32": INTEGER,
+         "request_id": {"type":"string", "format":"uuid"}},
+        ["id", "uid", "expected_generation", "expected_crc32", "request_id"],
+    ),
     "profile_apply": (
         "Apply a complete profile and verify readback. An explicit target_schema of 1 strips schema 2 precision settings.",
         {"id": INTEGER, "uid": STRING, "expected_generation": INTEGER, "payload_hex": STRING,

@@ -309,7 +309,7 @@ def execute(session, command, args):
     return commit_candidate(port,node,tx,current["uid"],expected,payload)
 
 
-def stage_candidate(port,node,uid_hex,expected_generation,payload):
+def stage_candidate(port,node,uid_hex,expected_generation,payload,*,tx=None):
     # BEGIN erases the inactive rollback slot. Reject invalid user data before
     # touching either flash page, including all controller field limits.
     validate(payload)
@@ -321,7 +321,10 @@ def stage_candidate(port,node,uid_hex,expected_generation,payload):
     if (uid.hex() != uid_hex or
             _status(port,node)["generation"] != expected_generation or read_registers(port,node,40,1) != b'\x00'):
         raise ValueError("Profile staging requires the selected unit, current generation and released torque.")
-    tx = secrets.randbelow(0xffffffff) + 1
+    if tx is None:
+        tx = secrets.randbelow(0xffffffff) + 1
+    elif type(tx) is not int or not 0<tx<=0xffffffff:
+        raise ValueError('Invalid profile transaction identifier.')
     crc = zlib.crc32(payload)
     try:
         _write(port, node, 1, tx, struct.pack("<12sIHI", uid, expected_generation, len(payload), crc))

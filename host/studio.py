@@ -370,6 +370,20 @@ class Session:
                 if command.startswith("joint_"):
                     self.joint = flow.execute(self, "joint_status", {"id": args["id"]})
                 return result
+            if command == "calibration_reset":
+                from calibration_reset import execute
+                result=execute(self,args,session_file().parent/"calibration-resets")
+                # A disconnected or ambiguous transaction preserves the old
+                # report. Only exact device readback starts a fresh UI chain.
+                self.profile=result["profile"]
+                current=flow.status(self) if flow else {}
+                run_id=current.get("run_id") if current.get("uid")==args["uid"] else None
+                self.save_report_selection(dict(version=1,state="reset",uid=args["uid"],run_id=run_id))
+                self.analysis={}
+                self.last_charted_run=run_id
+                self.revision+=1
+                self.view="calibration"
+                return result
             if command in ("analysis_import", "analysis_demo"):
                 import calibration_replay
 
