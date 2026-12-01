@@ -1,0 +1,66 @@
+{
+  "repository": "https://github.com/adamb314/ServoProject",
+  "revision": "7a80c914be54e71f6d608ed3854188e269883d7c",
+  "files": {
+    "Helper.py": {
+      "path": "Python/ServoProjectModules/CalibrationAnalyzers/Helper.py",
+      "sha256_lf": "8116d29e6c3f83a74cdbf4645f46cd74bf9684197aa63b9b67130b0ce47404bc"
+    },
+    "SystemIdentification.py": {
+      "path": "Python/ServoProjectModules/CalibrationAnalyzers/SystemIdentification.py",
+      "sha256_lf": "43d9b841bf47250c1d75b250a7a1749ae47e5d422a04fb3a8b424d4476f38e87"
+    },
+    "cpp/Control/ComplementaryFilter.h": {
+      "path": "ArduinoSketch/src/Control/ComplementaryFilter.h",
+      "sha256_lf": "461847925ce3bb610f1799e9c1dee8891e2ad6948fcdfcda42e4235265704efe"
+    },
+    "cpp/Control/ComplementaryFilter.cpp": {
+      "path": "ArduinoSketch/src/Control/ComplementaryFilter.cpp",
+      "sha256_lf": "b4af28bbb5ae1bbfbf524b4fdc27b2cbd3cdad1134cf1e320e6ac4684933c1b4"
+    },
+    "cpp/Control/ReferenceInterpolator.h": {
+      "path": "ArduinoSketch/src/Control/ReferenceInterpolator.h",
+      "sha256_lf": "35c8e6cb70f169dbd76ee61595b9a99ab5860f3226c9cf2b5d5199f66a75e06c"
+    },
+    "cpp/Control/ReferenceInterpolator.cpp": {
+      "path": "ArduinoSketch/src/Control/ReferenceInterpolator.cpp",
+      "sha256_lf": "9f35d0f122ea90c415182c7b6c47a00295d17a3ee82895866d4c9676149f38a9"
+    },
+    "cpp/Control/KalmanFilter.h": {
+      "path": "ArduinoSketch/src/Control/KalmanFilter.h",
+      "sha256_lf": "1d8192efd928d2fb8c3776a466ca83b9b70d97ad04ae22998d4ed3eaea97aae3"
+    },
+    "cpp/Control/KalmanFilter.cpp": {
+      "path": "ArduinoSketch/src/Control/KalmanFilter.cpp",
+      "sha256_lf": "6b958c19efe13aa3225ac4a3dd66b80bee9675da39afc6ddd1496594d78a1e4d"
+    },
+    "cpp/Control/DCServo.cpp": {
+      "path": "ArduinoSketch/src/Control/DCServo.cpp",
+      "sha256_lf": "867f3015b06f8f660987c8e8519469af89af88e4512f28b63dc197b67fb281f8"
+    },
+    "cpp/Control/DCServo.h": {
+      "path": "ArduinoSketch/src/Control/DCServo.h",
+      "sha256_lf": "b73d76133b5e64d1b0455c7bd18ab822528356c97377801bacf2619d2467b108"
+    },
+    "cpp/adam_stl.h": {
+      "path": "ArduinoSketch/src/adam_stl.h",
+      "sha256_lf": "42b32cfc80e5b80a4b085d5eff308b5a86139fa01c1896f5da44adfe07d006d6"
+    },
+    "cpp/ArduinoC++BugFixes.h": {
+      "path": "ArduinoSketch/src/ArduinoC++BugFixes.h",
+      "sha256_lf": "7b9b7671307aa9146bf87098746a1b8c90b0de6cf581f4ba5441f535eced3524"
+    },
+    "cpp/Control/CurrentControlLoop.cpp": {
+      "path": "ArduinoSketch/src/Control/CurrentControlLoop.cpp",
+      "sha256_lf": "03e1c0f7f3ba6c3cd3faabfe0d31386ea96b1851fdc582fccf1bd01f995eca80"
+    },
+    "cpp/Control/CurrentControlLoop.h": {
+      "path": "ArduinoSketch/src/Control/CurrentControlLoop.h",
+      "sha256_lf": "83340bc53183aea18022bbddfdfda8efa0c39566cbb7f3360737d507157aeeff"
+    },
+    "cpp/SampleAveragingHandler.h": {
+      "path": "ArduinoSketch/src/SampleAveragingHandler.h",
+      "sha256_lf": "3b371aa78535db8872586f720d0593e7f48101e0e7837a33e8075608b1fcb82f"
+    }
+  }
+}
