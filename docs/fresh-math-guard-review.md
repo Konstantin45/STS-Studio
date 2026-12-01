@@ -67,3 +67,27 @@ source force/friction/feedforward but still passes through the board PWM map.
 
 No physical timing, stability, calibration accuracy or loaded backlash result
 was established. No device, serial port or firmware installation was used.
+
+## Host-owned admission; lean device checks
+
+At the user's subsequent request, full static calibration admission moved to
+the host. The MCU store callback now checks finite payloads, reserved/flag shape,
+and PWM table range/monotonicity needed by the physical-cap search. It no longer
+scans force/friction maxima, predicts all uint16 polynomial settings, or imposes
+hypothetical model/reference/scaling bounds. CRC, UID, commit marker, Flash
+readback and power-loss recovery were not changed.
+
+Structural storage validity is not controller enable permission. Before source
+construction, the core checks positive dt/A11/B1/maxVel, finite B1 reciprocal,
+current-model fixed-point conversions, and the actual source period's rounding
+bin. Gain qualification and the existing runtime current/observer/complementary
+guards still run on the values actually used. Finite but malformed stored
+coefficients cannot bypass those activation boundaries.
+
+On the same GCC ARM 13.2.1 float6 fixture, text decreased **15336 to 14864 bytes
+(472 bytes)**; data stayed 88 bytes and BSS 864 bytes. The standalone C validator
+decreased 1176 to 392 bytes; part of that saving is retained as required
+construction checks. These are component measurements, not a complete image
+fit claim. The ARM tests passed all 80 legal clock bins, malformed construction
+and gain inputs, active current overflow with zero physical output, and all
+earlier arithmetic regressions. The C ASan/UBSan storage/shape tests also passed.

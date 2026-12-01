@@ -122,6 +122,11 @@ extern "C" void sp_cpp_init(const sp_profile *p,const sp_cpp_frame *frame,sp_cpp
     sp_cpp_unbind();velocity_bound=p?p->maximum_velocity:0;
     if(!sp_profile_validate(p)||!frame_ok(frame)||!std::isfinite(io.motor_units_per_rev)||
        io.motor_units_per_rev<=0){trip();return;}
+    float stall=p->stall_current*512.0f,emf=p->back_emf*262144.0f;
+    // These source constructor conversions must be defined before activation.
+    if(!(p->plant.a[1]>0&&p->plant.a[4]>0&&p->plant.b[1]>0&&p->maximum_velocity>0&&
+         std::isfinite(1.0f/p->plant.b[1])&&stall>=1&&stall<2147483648.0f&&
+         emf>-2147483648.0f&&emf<2147483648.0f)){trip();return;}
     Eigen::Matrix3f a,ai;Eigen::Vector3f b;Eigen::Matrix<float,3,7> poly;
     for(int i=0;i<3;i++){
         b[i]=p->plant.b[i];
@@ -134,9 +139,14 @@ extern "C" void sp_cpp_init(const sp_profile *p,const sp_cpp_frame *frame,sp_cpp
     actuator=placed<CheckedCurrentModel>(p->stall_current,p->back_emf,std::unique_ptr<PwmHandler>(bridge));
     const auto& force=*reinterpret_cast<const std::array<int16_t,512>*>(p->force);
     const auto& friction=*reinterpret_cast<const std::array<int16_t,512>*>(p->friction);
-    auto config=std::unique_ptr<ControlConfigurationInterface>(placed<DefaultControlConfiguration>(a,b,p->maximum_velocity,0.0f,force,friction,motor));
+    auto config=placed<DefaultControlConfiguration>(a,b,p->maximum_velocity,0.0f,force,friction,motor);
+    // Positive roundf bins 1..80 yield 200..16000 us; bound its input before
+    // the source uint32 conversion and signed int16 double-period storage.
+    float period_steps=config->getCycleTime()/0.0002f;
+    if(!(period_steps>=0.5f&&period_steps<80.5f)){trip();return;}
     servo=placed<DCServo>(std::unique_ptr<CurrentController>(actuator),std::unique_ptr<EncoderHandlerInterface>(motor),
-        std::unique_ptr<EncoderHandlerInterface>(output),std::unique_ptr<KalmanFilter>(placed<CheckedObserver>(a,b,ai,poly)),std::move(config));
+        std::unique_ptr<EncoderHandlerInterface>(output),std::unique_ptr<KalmanFilter>(placed<CheckedObserver>(a,b,ai,poly)),
+        std::unique_ptr<ControlConfigurationInterface>(config));
     // Original constructor leaves this high-frequency baseline unspecified.
     // The adapter initializes it to the same accepted motor frame as DCServo.
     servo->outputEncoderFilter.lastHighFrqInFixed=(int32_t)(frame->main_position*512);

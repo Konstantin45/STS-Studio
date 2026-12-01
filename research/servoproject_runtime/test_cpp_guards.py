@@ -35,6 +35,32 @@ def main():
     m.call('core_test_step',600,0x2003d000);assert not healthy()
     bad=bytearray(body);struct.pack_into('<f',bad,codec.OFFSETS['stall_current'],0)
     init(bytes(bad));assert not healthy()
+    # These finite bodies may be stored structurally, but their actual source
+    # construction/enable arithmetic must fail before any motor output.
+    for section,index,value in [('a',1,0.),('a',1,-1.),('a',1,1.),('a',4,0.),
+                                ('b',1,0.),('b',1,1e-45),('poly_k',0,1e30)]:
+        p=codec.decode(body);p['plant'][section][index]=value
+        init(codec.encode(p));assert not healthy(),(section,index,value)
+    for fields in (dict(maximum_velocity=0.),dict(stall_current=1e8),dict(back_emf=10000.)):
+        init(variant(**fields));assert not healthy(),fields
+    for fields in (dict(velocity_speed=0),dict(filter_speed=0),dict(inertia=.5)):
+        gains=dict(codec.decode(body)['initial_gains'],**fields)
+        init(variant(initial_gains=gains));assert not healthy(),fields
+    # No whole-uint16 polynomial scan on the MCU: only the selected gain is
+    # evaluated. Host admission still owns whether this model may be written.
+    p=codec.decode(body);p['plant']['poly_k'][0]=1e14
+    init(codec.encode(p));assert healthy();move(0);assert healthy()
+    p=codec.decode(body);p['plant']['a'][4]=1.
+    p['initial_gains'].update(inertia=1.,velocity_speed=1,filter_speed=1)
+    for steps in range(1,81):
+        p['plant']['a'][1]=steps*.0002
+        init(codec.encode(p));assert healthy(),('actual rounded hardware clock',steps)
+        m.call('sp_cpp_cycle_us');assert 200<=m.uc.reg_read(UC_ARM_REG_R0)<=16000
+    init(variant(stall_current=5000.));assert healthy()
+    m.call('sp_cpp_native_reference',0,0,80,2,1);move(0);assert not healthy()
+    m.call('core_test_diagnostics',0x2003d100)
+    diagnostics=struct.unpack('<7i',m.uc.mem_read(0x2003d100,28))
+    assert diagnostics[1]==0 and diagnostics[4]>0
     # Source maxVel is command saturation, not a sensor/observer speed limit.
     for mode in (0,2):
         init(variant(maximum_velocity=1.0));assert healthy()
@@ -100,6 +126,6 @@ def main():
     bank(0,64);m.call('sp_cpp_reference_version');assert m.uc.reg_read(UC_ARM_REG_R0)==1
     m.call('sp_cpp_unbind');assert not healthy()
     m.call('sp_cpp_reference_version');assert m.uc.reg_read(UC_ARM_REG_R0)==0
-    print('PASS ARM core enable/step, overshoot/direct PWM, actual model overflow/singularities, uint16 filter boundary, nonfinite frame/velocity, deferred gain validation and LOAD version')
+    print('PASS ARM actual construction/enable domains, 80 clock bins, overshoot/direct PWM, model overflow/singularities, uint16 filter boundary, multi-turn arithmetic and deferred gain/LOAD semantics')
 
 if __name__=='__main__':main()
