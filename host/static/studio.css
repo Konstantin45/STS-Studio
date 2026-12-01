@@ -578,3 +578,8 @@ progress[hidden],
 [hidden] {
   display: none !important;
 }
+#wizard-parameter-sections > details { margin-top: 10px; }
+#wizard-parameter-sections summary { cursor: pointer; padding: 8px 0; }
+#wizard-parameter-sections .table-scroll { max-height: 360px; overflow: auto; }
+#wizard-parameter-sections th, #wizard-parameter-sections td { font-variant-numeric: tabular-nums; }
+#wizard-parameter-sections thead { position: sticky; top: 0; background: var(--card, white); }

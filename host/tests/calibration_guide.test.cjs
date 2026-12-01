@@ -301,6 +301,29 @@ test('parameter tables distinguish calculated and applied values and preserve ea
   assert.equal(calls.length,0);
 });
 
+test('source coefficient arrays stay collapsed and render every value only on expansion',()=>{
+  const {render,selectStage,el,calls}=fixture();
+  const rows=Array.from({length:1025},(_,i)=>[`[${i}]`,String(i-512),'Not recorded',String(i-512)]);
+  render({uid:'physical-unit',guided:true,run_id:'source-parameters',state:'completed',steps:[
+    {id:'output_map',state:'completed',parameter_table:{columns:['Parameter','Calculated','Applied in RAM','Saved readback','Units','Meaning'],
+      note:'Source readback.',rows:[['Output map','1025 values','Not recorded','1025 values','counts','Source coordinates']],
+      sections:[{title:'Output encoder compensation · 1025 values',columns:['Index','Calculated','Applied in RAM','Saved readback'],rows}]}},
+    {id:'rotor',state:'completed',parameter_table:{columns:[],rows:[],note:'No valid source body.',sections:[]}}]});
+  selectStage('Output map');
+  const detail=el('wizard-parameter-sections').children[0];
+  assert.equal(detail.children.length,1);
+  detail.open=true;detail.ontoggle();
+  const body=detail.children[1].children[0].children[1];
+  assert.equal(body.children.length,1025);
+  assert.deepEqual(body.children[1024].children.map(c=>c.textContent),rows[1024]);
+  detail.ontoggle();assert.equal(detail.children.length,2);
+  selectStage('Rotor map');
+  assert.equal(el('wizard-parameters').hidden,false);
+  assert.equal(el('wizard-parameter-sections').children.length,0);
+  assert.equal(el('wizard-parameter-note').textContent,'No valid source body.');
+  assert.equal(calls.length,0);
+});
+
 test('restart after firmware update restores only the selected chain and its recorded parameters',()=>{
   const {render,guide,stageButton,selectStage,el}=fixture();
   const uid='physical-unit',root='30101cf5fa124343b38f46fa4d531e44';

@@ -106,7 +106,7 @@ const CalibrationGuide = (() => {
       panel.open=parameterDisclosures.get(disclosureKey) || false;
       panel.dataset.stage=disclosureKey;
     }
-    panel.hidden=!report?.rows?.length;
+    panel.hidden=!report;
     if (panel.hidden) return;
     const key=JSON.stringify(report);
     if (panel.dataset.key===key) return;
@@ -116,7 +116,7 @@ const CalibrationGuide = (() => {
       const cell=document.createElement('th');cell.scope='col';cell.textContent=label;heading.append(cell);
     }
     el('wizard-parameter-head').replaceChildren(heading);
-    el('wizard-parameter-body').replaceChildren(...report.rows.map(values=>{
+    el('wizard-parameter-body').replaceChildren(...(report.rows || []).map(values=>{
       const row=document.createElement('tr');
       values.forEach((value,i)=>{
         const cell=document.createElement(i===0?'th':'td');
@@ -124,6 +124,29 @@ const CalibrationGuide = (() => {
         cell.textContent=value;row.append(cell);
       });
       return row;
+    }));
+    const sections=el('wizard-parameter-sections');
+    sections.replaceChildren(...(report.sections || []).map(section=>{
+      const detail=document.createElement('details'), summary=document.createElement('summary');
+      summary.textContent=section.title;detail.append(summary);
+      // Full tables can have 1025 rows. Create their cells only when opened.
+      detail.ontoggle=()=>{
+        if (!detail.open || detail.dataset.loaded) return;
+        detail.dataset.loaded='true';
+        const scroll=document.createElement('div'), table=document.createElement('table');
+        scroll.className='table-scroll';
+        const head=document.createElement('thead'), row=document.createElement('tr');
+        for (const label of section.columns) {const cell=document.createElement('th');cell.scope='col';cell.textContent=label;row.append(cell);}
+        head.append(row);table.append(head);
+        const body=document.createElement('tbody');
+        for (const values of section.rows) {
+          const row=document.createElement('tr');
+          values.forEach((value,i)=>{const cell=document.createElement(i===0?'th':'td');if(i===0)cell.scope='row';cell.textContent=value;row.append(cell);});
+          body.append(row);
+        }
+        table.append(body);scroll.append(table);detail.append(scroll);
+      };
+      return detail;
     }));
   }
   const basicTests=['preflight','verify','fixed_output','returns'];
