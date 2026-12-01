@@ -91,7 +91,7 @@ def build(out, eigen):
         '#define REFERENCE_BUILD_ID {'+','.join(map(str,build_id))+'}\n')
     old=proof['command'];flags=c_flags(old[1:old.index(proof['objects'][0])])
     flags += ['-DGD32F130_150']
-    include=['-I'+str(source), '-I'+str(HERE), '-I'+str(RUNTIME),
+    include=['-I'+str(HERE), '-I'+str(RUNTIME), '-I'+str(source),
              '-I'+str(ROOT/'firmware/lib/CMSIS'), '-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[Path(p) for p in proof['objects']]
     generated=['sensor_bus','sensor_i2c','sensor_output','hardware_init','as5600','adc']
