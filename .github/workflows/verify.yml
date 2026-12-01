@@ -35,6 +35,7 @@ jobs:
       - run: python firmware/tests/test_encoder_retry.py build/firmware
       - run: python firmware/tests/test_planner_snapshot.py build/firmware
       - run: python firmware/tests/test_numeric_bounds.py build/firmware
+      - run: python firmware/tests/test_host_profile_validation.py build/firmware
       - run: python firmware/tests/test_baud_table.py build/firmware
       - run: python firmware/tests/test_native_feedback_frame.py build/firmware
       - run: python firmware/tests/test_bias_rate_remainder.py build/firmware
