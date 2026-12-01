@@ -26,7 +26,9 @@ class PlotProjectionTests(unittest.TestCase):
         self.assertEqual(stage_plots('drive', source), [])
         metrics = dict(servoproject_plots=dict(rotor=source))
         self.assertNotIn('plots', attach([dict(id='rotor', state='pending')], metrics)[0])
-        self.assertEqual(attach([dict(id='rotor', state='completed')], metrics)[0]['plots'], plots)
+        # Large source bundles are published as immutable files first. State
+        # polling must not inline or re-encode these arrays.
+        self.assertNotIn('plots', attach([dict(id='rotor', state='completed')], metrics)[0])
 
 
 if __name__ == '__main__': unittest.main()

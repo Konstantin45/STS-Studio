@@ -12,6 +12,7 @@ const CalibrationGuide = (() => {
   const completedStates=new Set(['completed','verified','retained','warning']);
   const stageHistory=new Map(), archivesByUnit=new Map();
   const stageDisclosures=new Map(), parameterDisclosures=new Map();
+  const plotArtifacts=new Map(), plotRequests=new Map(), plotErrors=new Map();
   let liveContext={}, sequenceForUnit=null, railOrder='';
   const groups=[
     ['Sensors',['preflight','encoders','output_filter']],
@@ -729,7 +730,7 @@ const CalibrationGuide = (() => {
         const icon=document.createElement('span'),label=document.createElement('small'),status=document.createElement('small'),prior=document.createElement('small');
         button.type='button'; icon.className='wizard-dot'; icon.setAttribute('aria-hidden','true');
         label.textContent=short;status.className='wizard-state-label';prior.className='wizard-prior-label';button.append(icon,label,status,prior); li.append(button);
-        button.onclick=()=>{ inspected=id; repaint(); };
+        button.onclick=()=>{ plotErrors.clear(); inspected=id; repaint(); };
         return {id,li,button,icon,label,status,prior};
       });
     }
@@ -840,7 +841,47 @@ const CalibrationGuide = (() => {
     runTest.hidden=!s.id;
     runTest.disabled=submitting || (active && (!stepAction || !waitingStep?.can_repeat || submittedStep===waitingStep?.token));
     tracker.stage=s.id; tracker.current=currentStep.id;
+    requestArtifactPlots(s);
     updateLaunchControls();
+  }
+  function artifactReference(step) {
+    const ref=step?.plot_artifact;
+    return ref && ref.kind==='source_plot_artifact' && ref.schema===1 &&
+      /^[0-9a-f]{64}$/.test(ref.id) && ref.uid===tracker?.uid &&
+      /^[0-9a-f]{24}$/.test(ref.uid) && /^[0-9a-f]{32}$/.test(ref.run_id) && ref.stage===step.id ? ref : null;
+  }
+  function artifactScope(ref) {
+    return [tracker?.uid,tracker?.key,tracker?.stage,ref?.id,ref?.run_id].join(':');
+  }
+  function requestArtifactPlots(step) {
+    const status=el('wizard-plot-status'), ref=artifactReference(step);
+    status.hidden=true;
+    if (!ref) return;
+    if (plotArtifacts.has(ref.id)) return;
+    status.hidden=false;
+    status.textContent=plotErrors.get(ref.id) || 'Loading recorded plots…';
+    if (plotErrors.has(ref.id) || plotRequests.has(ref.id) || typeof fetch!=='function') return;
+    const scope=artifactScope(ref);
+    const request=fetch('/calibration-plots/'+ref.id, {headers:{'X-Studio-Key':sessionStorage.getItem('sts-key') || ''}})
+      .then(async response=>{
+        if (!response.ok) throw new Error('Recorded plots are unavailable. Select this stage again to retry.');
+        const payload=await response.json();
+        if (payload.schema!==1 || payload.uid!==ref.uid || payload.run_id!==ref.run_id ||
+            payload.stage!==ref.stage || !Array.isArray(payload.plots))
+          throw new Error('Recorded plots do not match this servo, run and stage.');
+        // A late reply must never repaint another servo, run or selected test.
+        const selected=tracker?.item.steps.find(item=>item.id===tracker.stage);
+        if (artifactScope(artifactReference(selected))!==scope) return;
+        plotArtifacts.set(ref.id,payload.plots.map(plot=>({...plot,artifact_id:ref.id})));
+        while (plotArtifacts.size>3) plotArtifacts.delete(plotArtifacts.keys().next().value);
+      }).catch(error=>{
+        plotErrors.set(ref.id,error.message || 'Recorded plots could not be loaded.');
+      }).finally(()=>{
+        plotRequests.delete(ref.id);
+        const selected=tracker?.item.steps.find(item=>item.id===tracker.stage);
+        if (artifactScope(artifactReference(selected))===scope) repaint();
+      });
+    plotRequests.set(ref.id,request);
   }
   function repaint() {
     if (!tracker) return;
@@ -850,7 +891,8 @@ const CalibrationGuide = (() => {
   function stagePlots(plots, live=false) {
     if (!tracker || tracker.preview) return plots;
     const s=tracker.item.steps.find(step=>step.id===tracker.stage);
-    const extra=s?.plots || [];
+    const artifact=artifactReference(s);
+    const extra=artifact ? (plotArtifacts.get(artifact.id) || []) : s?.plots || [];
     if (live) return tracker.active && tracker.stage===tracker.current ? [...plots,...extra] : extra;
     const tests={drive:/model speed|held-out speed|holdout motor speed|applied motor drive|measured rotor speed/i,
       output_filter:/AS5600 register/i,rotor:/rotor fit|rotor compensation|periodic rotor correction|rotor phase coverage|directional friction|cogging/i,

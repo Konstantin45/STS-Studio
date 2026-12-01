@@ -112,7 +112,12 @@ def main():
     parser.add_argument('--additional',type=Path,action='append',default=[])
     parser.add_argument('--period',type=float,required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--artifact-uid', help='Physical UID owning the separately served plot artifact.')
+    parser.add_argument('--artifact-run', help='Run ID owning the separately served plot artifact.')
+    parser.add_argument('--artifact-root',type=Path)
     args=parser.parse_args()
+    if bool(args.artifact_uid) != bool(args.artifact_run):
+        parser.error('--artifact-uid and --artifact-run must be supplied together.')
     source=load();messages=io.StringIO()
     with redirect_stdout(messages):
         system=identify(np.loadtxt(args.input),[np.loadtxt(p)for p in args.additional],upstream=source)
@@ -124,6 +129,10 @@ def main():
                             for p in [args.input,*args.additional]],
                     primary_friction_objective='unchanged upstream: testData[0] only',
                     upstream_console=messages.getvalue(),accepted_for_hardware=False)
+    if args.artifact_uid:
+        from host.calibration_plot_artifacts import publish
+        artifact['plot_artifact']=publish(artifact['plots'], uid=args.artifact_uid,
+            run_id=args.artifact_run, stage='drive', root=args.artifact_root)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     def encode(x):
         if isinstance(x,np.ndarray):return x.tolist()
@@ -132,7 +141,8 @@ def main():
     args.output.write_text(json.dumps(artifact,default=encode,indent=2)+'\n',encoding='utf-8')
     print(json.dumps(dict(output=str(args.output.resolve()),revision=REVISION,
                          parameters=list(map(float,system.servoModelParameters[:4])),
-                         pwm_table_entries=len(artifact['linearization']),accepted_for_hardware=False)))
+                         pwm_table_entries=len(artifact['linearization']),accepted_for_hardware=False,
+                         plot_artifact=artifact.get('plot_artifact'))))
 
 
 if __name__=='__main__':main()

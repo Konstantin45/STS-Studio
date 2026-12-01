@@ -608,7 +608,7 @@ function renderPlots(container, plots, revision) {
     });
     return {...p, title:'Shaft displacement', x_unit:'s', y_unit:'°', series, note:''};
   }));
-  const structure = JSON.stringify(plots.map(p => [p.title,p.note,p.series.map(s => s.name)]));
+  const structure = JSON.stringify(plots.map(p => [p.title,p.note,p.artifact_id,p.series.map(s => s.name)]));
   const size = [container.clientWidth,window.innerHeight,window.devicePixelRatio,structure].join(':');
   if (container._revision === revision && container._size === size) return;
   container._revision = revision;

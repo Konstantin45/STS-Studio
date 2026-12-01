@@ -412,7 +412,7 @@ test('preparation shows the achieved resting angle without claiming the measurem
   selectStage('Preflight');assert.doesNotMatch(facts(),/Starting angle|Both shafts at rest/);
 });
 
-function fixture(storage=new Map(), delayReset=false) {
+function fixture(storage=new Map(), delayReset=false, fetchPlots=undefined) {
   const nodes = new Map(), calls = [];
   const element = () => ({
     value:'', dataset:{}, children:[], events:{}, parentElement:{},
@@ -447,7 +447,7 @@ function fixture(storage=new Map(), delayReset=false) {
   };
   const sessionStorage={getItem:k=>storage.get(k) ?? null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   const guide = vm.runInNewContext(settingsScript + '\n' + script + '\nCalibrationGuide',
-    {state,document,api,sessionStorage,notice(){},refresh(){},crypto:{randomUUID:()=>'request-'+(++requestNumber)}});
+    {state,document,api,sessionStorage,fetch:fetchPlots,notice(){},refresh(){},crypto:{randomUUID:()=>'request-'+(++requestNumber)}});
   const render = (cal={},active=false) => guide.render(state,device,cal,active,true);
   const start = () => el('guided-open').onclick();
   const runTest = () => el('wizard-rerun').onclick();
@@ -461,6 +461,49 @@ function fixture(storage=new Map(), delayReset=false) {
   return {state,device,el,calls,start,runTest,stageButton,selectStage,render,guide,
     complete:value=>complete(value),fail:message=>fail(new Error(message))};
 }
+
+test('source plot artifacts are fetched once outside API and cached for their stage',async()=>{
+  const pending=[];
+  const {device,render,selectStage,guide,calls,el}=fixture(new Map([['sts-key','local-key']]),false,
+    (url,options)=>new Promise(resolve=>pending.push({url,options,resolve})));
+  device.uid='a'.repeat(24);
+  const ref={kind:'source_plot_artifact',schema:1,id:'c'.repeat(64),uid:device.uid,run_id:'b'.repeat(32),stage:'drive',plot_count:1};
+  const snapshot={uid:device.uid,run_id:ref.run_id,guided:true,state:'completed',current_stage:'drive',
+    steps:[{id:'drive',state:'completed',plot_artifact:ref}]};
+  render(snapshot);selectStage('Motor model');
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].url,'/calibration-plots/'+ref.id);
+  assert.equal(pending[0].options.headers['X-Studio-Key'],'local-key');
+  assert.equal(el('wizard-plot-status').hidden,false);
+  pending[0].resolve({ok:true,json:async()=>({schema:1,uid:ref.uid,run_id:ref.run_id,stage:'drive',
+    plots:[{title:'Source response',series:[{name:'Measured',x:[0],y:[2]}]}]})});
+  await new Promise(setImmediate);
+  assert.equal(guide.stagePlots([],true)[0].title,'Source response');
+  assert.equal(guide.stagePlots([],true)[0].artifact_id,ref.id);
+  render(snapshot);selectStage('Motor model');
+  assert.equal(pending.length,1);assert.equal(calls.length,0);
+  assert.equal(el('wizard-plot-status').hidden,true);
+});
+
+test('late or foreign plot replies cannot repaint another selected test or run',async()=>{
+  const pending=[];
+  const {device,render,selectStage,guide,el,calls}=fixture(new Map(),false,
+    ()=>new Promise(resolve=>pending.push(resolve)));
+  device.uid='a'.repeat(24);
+  const ref={kind:'source_plot_artifact',schema:1,id:'c'.repeat(64),uid:device.uid,run_id:'b'.repeat(32),stage:'drive',plot_count:1};
+  const snapshot={uid:device.uid,run_id:ref.run_id,guided:true,state:'completed',current_stage:'drive',steps:[
+    {id:'drive',state:'completed',plot_artifact:ref},{id:'rotor',state:'completed'}]};
+  render(snapshot);selectStage('Motor model');selectStage('Rotor map');
+  pending[0]({ok:true,json:async()=>({schema:1,uid:ref.uid,run_id:ref.run_id,stage:'drive',plots:[{title:'Old response',series:[]}]})});
+  await new Promise(setImmediate);
+  assert.equal(guide.stagePlots([],true).length,0);
+  selectStage('Motor model');assert.equal(pending.length,2);
+  pending[1]({ok:true,json:async()=>({schema:1,uid:ref.uid,run_id:'d'.repeat(32),stage:'drive',plots:[]})});
+  await new Promise(setImmediate);
+  assert.equal(guide.stagePlots([],true).length,0);
+  assert.match(el('wizard-plot-status').textContent,/do not match/);
+  render(snapshot);assert.equal(pending.length,2);assert.equal(calls.length,0);
+});
 
 test('whole stage starts collapsed and remembers each stage choice across polling and navigation',()=>{
   const {render,selectStage,el}=fixture();

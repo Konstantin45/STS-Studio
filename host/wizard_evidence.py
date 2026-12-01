@@ -369,7 +369,7 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             step.update(state="partial",detail="Last saved progress. This stage has no recorded outcome.")
         if step.get("state") in ("pending","not_run","outside"):
             # Other stages may have read the same registers, including emergency cleanup.
-            for field in ("facts","plots","tasks","trial_report","physical_trial_qualification","parameter_table"):
+            for field in ("facts","plots","plot_artifact","tasks","trial_report","physical_trial_qualification","parameter_table"):
                 step.pop(field,None)
         else:
             from wizard_parameters import table as parameter_table
@@ -384,8 +384,13 @@ def attach(steps, metrics, archived=False, *, expand_legacy=True):
             if key in charts: step["plots"]=charts[key]
             source_plots = metrics.get('servoproject_plots') or {}
             if key in source_plots:
-                from servoproject_plots import stage_plots
-                step['plots'] = stage_plots(key, source_plots[key])
+                from calibration_plot_artifacts import reference
+                step.pop('plots', None)
+                artifact = reference(key, source_plots[key])
+                if artifact:
+                    step['plot_artifact'] = artifact
+                else:
+                    step.pop('plot_artifact', None)
             if key in tasks: step["tasks"]={**step.get("tasks",{}),**tasks[key]}
             if key=="rotor" and step.get("state") in ("completed","verified","retained","rejected","failed","stopped","inconclusive"):
                 step.setdefault("tasks",{}).setdefault("trial",["skipped","A capture retry with temporary gains was not needed."

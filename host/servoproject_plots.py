@@ -1,5 +1,8 @@
 """Present original plot artifacts without refitting, scaling or interpolation."""
-from servoproject_profile import REVISION
+try:
+    from .servoproject_profile import REVISION
+except ImportError:
+    from servoproject_profile import REVISION
 
 
 def stage_plots(stage, bundle):

@@ -584,6 +584,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local():
             return self.reply(403, {"error": "Local workspace required."})
+        path = urlsplit(self.path).path
+        if path.startswith('/calibration-plots/'):
+            if not secrets.compare_digest(self.headers.get('X-Studio-Key', ''), self.server.key):
+                return self.reply(403, {'error': 'Open the workspace using its local launcher.'})
+            from calibration_plot_artifacts import read_bytes
+            try:
+                body = read_bytes(path.removeprefix('/calibration-plots/'),
+                                  root=getattr(self.server, 'plot_artifact_root', None))
+            except FileNotFoundError:
+                return self.reply(404, {'error': 'Recorded plots are unavailable.'})
+            except (ValueError, OSError):
+                return self.reply(400, {'error': 'Recorded plots could not be verified.'})
+            # Already encoded by the analysis process. No session.run(),
+            # device lock, JSON decoding or expensive re-encoding here.
+            return self.reply(200, body)
         files = {
             "/": ("index.html", "text/html; charset=utf-8"),
             "/studio.css": ("studio.css", "text/css"),
