@@ -139,6 +139,8 @@ void ring_buf_obj_init(uint32_t *param)
  * ================================================================ */
 void usart1_baud_init(uint8_t *param)
 {
+    /* This initializer also reloads the native zero from EEPROM. */
+    dual_output_reset();
     volatile uint8_t * volatile sr = servo_regs;
 
     /* Clear runtime state bytes — matches factory init at 0x0B48 */

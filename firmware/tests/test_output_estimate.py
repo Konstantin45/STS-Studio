@@ -30,7 +30,7 @@ m.mem_write(PAGE_A,profile)
 def word(address,value):m.mem_write(address,struct.pack('<I',value&0xffffffff))
 def signed(address):return struct.unpack('<i',m.mem_read(address,4))[0]
 def trunc(value,divisor):return (abs(value)//divisor)*(-1 if value<0 else 1)
-def estimate():return struct.unpack('<4iIhB',m.mem_read(s['output_estimate'],23))
+def estimate():return struct.unpack('<3iIhB',m.mem_read(s['output_estimate'],19))
 def absolute():
     q=estimate();return q[0]+q[2]*65536
 def clock(tick):
@@ -83,7 +83,7 @@ assert m.mem_read(s['regulating'],1)==b'\1'
 m.mem_write(sr+40,b'\0');call('dual_watch',now)
 before=estimate();motor(now+3000,17)
 assert estimate()[0]-before[0]==trunc(17*65536,1380)
-assert estimate()[5]==17*65536-trunc(17*65536,1380)*1380
+assert estimate()[4]==17*65536-trunc(17*65536,1380)*1380
 print('PASS explicit cold epoch baseline; subsequent MT motion feeds through while released')
 
 # Exact continuous center, not the midpoint of an asymmetric transformed bin.
@@ -96,6 +96,31 @@ for left,right,raw in ((0,-1,1),(-1,0,1),(-1,0,31),(0,127,0)):
     correction=(left*32+(right-left)*(raw&31))*512
     assert estimate()[0]==-correction,(left,right,raw,estimate())
 print('PASS exact Q7 map center, signed interpolation and unequal knot-side slopes')
+
+# Constant-denominator anchor conversion must keep C signed truncation, not
+# an arithmetic shift that rounds a negative fractional tick down.
+reset();motor(now+3000);m.mem_write(sr+40,b'\1')
+values=set(range(-70000,70001,137)) | {0,1,-1,8388608,-8388608,8388607,-8388607,4095,-4095,4096,-4096,65535,-65535,65536,-65536}
+for value in values:
+    word(s['output_estimate'],value);m.mem_write(s['regulating'],b'\0')
+    call('dual_position_output',signed(pc+8),2527)
+    assert signed(s['rotor_gap'])==trunc(value*1380,65536),value
+print('PASS exact signed Q16-to-MT anchor conversion:',len(values),'fractional and accepted-bound cases')
+
+# Wide AS innovation area crosses the low-word boundary in both directions.
+# Its final signed remainder must equal arbitrary-precision division exactly.
+plain_bounds=bytearray(profile);plain_bounds[7]=129;plain_bounds[272:400]=bytes(128)
+for value in (-8388608,-65537,-1,0,1,65537,8388608):
+    for remainder in (-5999999,0,5999999):
+        for dt in (6000,9000):
+            reset(500,0,plain_bounds)
+            word(s['output_estimate'],value);word(s['output_estimate']+4,remainder)
+            word(s['motor_at'],now+dt)  # fresh zero-delta observation at this boundary
+            numerator=-value*dt+remainder;step=trunc(numerator,6000000)
+            output(now+dt,500)
+            assert estimate()[0]==value+step
+            assert estimate()[1]==numerator-step*6000000
+print('PASS 42 wide signed AS-innovation/remainder boundary cases')
 
 # Common released history makes the final AS code a small measurement update,
 # rather than choosing a new one-count motor reference at enable.
@@ -196,7 +221,7 @@ m.mem_write(sr+31,struct.pack('<h',86))
 call('uart_parse_byte',s['motor_ctrl_arr'],31,2)
 assert not estimate()[-1]
 call('dual_position_output',signed(pc+8),2527)
-assert estimate()[-1]==1 and estimate()[3]==86
+assert estimate()[-1]==1 and signed(ec+32)==86
 assert estimate()[2]==signed(ec+4)
 for reason in ('mode','polarity','scale','stale_motor','stale_output','invalid_motor','fault'):
     reset();motor(now+3000)
@@ -210,6 +235,13 @@ for reason in ('mode','polarity','scale','stale_motor','stale_output','invalid_m
         m.mem_write(sr+40,b'\1');m.mem_write(sr+65,b'\2');call('dual_watch',now)
     assert not estimate()[-1],reason
 print('PASS map/offset/native-frame/health epochs invalidate; actual R31 callback reseeds new native frame')
+
+# The other native-zero writer is the EEPROM/runtime initializer; it must
+# invalidate even when called with an already populated observation history.
+reset();motor(now+3000)
+m.mem_write(sr+31,struct.pack('<h',86));call('usart1_baud_init',pc)
+assert not estimate()[-1] and signed(ec+32)==86
+print('PASS native EEPROM initialization invalidates a populated estimator')
 
 # Constant velocity: use causal AS/MT orderings and the real clock wrap. The
 # estimate is not an atomic two-sensor observation; one unresolved seed interval

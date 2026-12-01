@@ -11,7 +11,6 @@
 #include <string.h>
 
 extern uint8_t servo_regs_arr[], timer_ctrl_arr[], pwm_ctrl_arr[],pid_state_arr[];
-extern uint8_t encoder_ctrl_arr[];
 extern uint8_t supply_in_range_since_reset;
 extern void pwm_apply_output(uint8_t *, int32_t, uint32_t, uint32_t);
 extern void pid_output_apply(uint8_t *);
@@ -19,35 +18,34 @@ extern void pid_output_apply(uint8_t *);
 enum { CLOCK_HZ=6000000, MAX_GAP=CLOCK_HZ*3/2000, WARM_SAMPLES=16 };
 /* mode, position gain (1/s), velocity P (1/8), velocity I (1/s),
  * cap in tens of PWM units */
-static uint8_t config[5]={0,6,12,5,12};
-static uint8_t map_percent,boot_percent;
-static uint32_t planner_at;
-static int planner_speed16, planner_fraction; /* Native goal's fractional position, Q16 counts. */
-static const int8_t *rotor_map;
-static int16_t map_pwm;
-static uint8_t warm, fault, alarm_at_trip, have_output, regulating;
-static uint32_t motor_at, output_at, previous_control;
-static int32_t velocity16, velocity_remainder, target16, integral256, integral_remainder, candidate;
+static __attribute__((section(".data.dual_config"))) uint8_t config[5]={0,6,12,5,12};
+static __attribute__((section(".bss.dual_state"))) uint8_t map_percent,boot_percent;
+static __attribute__((section(".bss.dual_state"))) uint32_t planner_at;
+static __attribute__((section(".bss.dual_state"))) int planner_speed16, planner_fraction; /* Native goal's fractional position, Q16 counts. */
+static __attribute__((section(".bss.dual_state"))) int16_t map_pwm;
+static __attribute__((section(".bss.dual_state"))) uint8_t warm, fault, alarm_at_trip, have_output, regulating;
+static __attribute__((section(".bss.dual_state"))) uint32_t motor_at, output_at, previous_control;
+static __attribute__((section(".bss.dual_state"))) int32_t velocity16, velocity_remainder, target16, integral256, integral_remainder, candidate;
 /* Relative motor position in MT6701 ticks, anchored to the native output frame. */
 enum { TICKS_PER_OUTPUT_COUNT=4*345 };
-static const uint8_t *options;
-static uint8_t features,saturated;
-static int8_t velocity_feedforward;
-static uint32_t motor_controls;
-static int32_t rotor_gap,output_anchor,reference_error,reference_speed,bias_time,bias_rate256;
-static int32_t bias_rate_remainder;
+static __attribute__((section(".bss.dual_state"))) const uint8_t *options;
+static __attribute__((section(".bss.dual_state"))) uint8_t features,saturated;
+static __attribute__((section(".bss.dual_state"))) int8_t velocity_feedforward;
+static __attribute__((section(".bss.dual_state"))) uint32_t motor_controls;
+static __attribute__((section(".bss.dual_state"))) int32_t rotor_gap,output_anchor,reference_error,reference_speed,bias_time,bias_rate256;
+static __attribute__((section(".bss.dual_state"))) int32_t bias_rate_remainder;
 /* Complementary principle: ServoProject DCServo/ComplementaryFilter at
  * 7a80c914be54e71f6d608ed3854188e269883d7c (github.com/adamb314/ServoProject).
  * This implementation uses measured intervals, signed carry and relative Q16,
  * not upstream's fixed-period Q9 arithmetic. Ordinary release preserves it. */
-static struct {
-    int32_t offset16, filter_remainder, anchor, zero;
+static __attribute__((section(".bss.dual_state"))) struct {
+    int32_t offset16, filter_remainder, anchor;
     uint32_t at;
     int16_t motor_remainder;
     uint8_t valid;
 } output_estimate;
-static const struct observer_parameters *plant;
-static struct {
+static __attribute__((section(".bss.dual_state"))) const struct observer_parameters *plant;
+static __attribute__((section(".bss.dual_state"))) struct {
     int32_t x, v, d, offset, side_time, takeup_rate;
     int request_ff, applied_ff, takeup16;
     int8_t first_side, sign;
@@ -60,9 +58,9 @@ struct observer_snapshot {
     int16_t pwm;
     uint8_t domain,saturated;
 };
-static struct observer_snapshot snapshots[2];
-static volatile uint8_t published;
-static volatile uint32_t profile_epoch, published_epoch;
+static __attribute__((section(".bss.dual_state"))) struct observer_snapshot snapshots[2];
+static __attribute__((section(".bss.dual_state"))) volatile uint8_t published;
+static __attribute__((section(".bss.dual_state"))) volatile uint32_t profile_epoch, published_epoch;
 _Static_assert(sizeof(struct observer_snapshot)==32,"observer diagnostic layout");
 static int velocity_effort(int position_speed16,uint32_t elapsed);
 extern int dual_current_ceiling(void);
@@ -95,7 +93,6 @@ void dual_output_position(int32_t actual)
 {
     uint32_t mask=disable_irq(), now=encoder_ticks();
     unsigned frame=servo_regs_arr[SR_CONFIG]+256u*servo_regs_arr[SR_PUNCH_DIVISOR];
-    int zero=*(int32_t *)(encoder_ctrl_arr+ENC_DELINEAR);
     if(!dual_active() || !(features&MOTOR_POSITION) || frame!=0x10c ||
        warm<WARM_SAMPLES || servo_regs_arr[SR_ERROR_FLAGS] ||
        now-motor_at>MAX_GAP || now-output_at>MAX_GAP) {
@@ -104,7 +101,7 @@ void dual_output_position(int32_t actual)
         uint32_t elapsed=output_at-output_estimate.at;
         int change=(int32_t)((uint32_t)actual-(uint32_t)output_estimate.anchor);
         int center=-output_center128()*512;
-        if(!output_estimate.valid || output_estimate.zero!=zero ||
+        if(!output_estimate.valid ||
            elapsed>MAX_GAP || (!elapsed && change) || change < -32 || change>32) {
             output_estimate.offset16=center;
             output_estimate.motor_remainder=output_estimate.filter_remainder=0;
@@ -114,12 +111,13 @@ void dual_output_position(int32_t actual)
             int64_t numerator=(int64_t)(center-output_estimate.offset16)*elapsed+
                               output_estimate.filter_remainder;
             int step=scaled_divide(numerator,CLOCK_HZ);
-            output_estimate.filter_remainder=(int32_t)(numerator-(int64_t)step*CLOCK_HZ);
+            /* As for the inner PI, the signed remainder is smaller than its
+             * divisor; low-word subtraction preserves that exact result. */
+            output_estimate.filter_remainder=(int32_t)((uint32_t)numerator-(uint32_t)step*CLOCK_HZ);
             output_estimate.offset16+=step;
         }
         output_estimate.anchor=actual;
         output_estimate.at=output_at;
-        output_estimate.zero=zero;
         if(__builtin_abs(output_estimate.offset16)>128*65536)output_estimate.valid=0;
     }
     restore_irq(mask);
@@ -375,7 +373,6 @@ void dual_load_profile(const uint8_t *profile)
         output_estimate.valid=0;
     memcpy(config,profile+1,sizeof config);
     boot_percent=map_percent=profile[6];
-    rotor_map=(const int8_t *)(profile+8);
     features=profile[0]>=2 ? profile[7] : 0;
     if(features&(OBSERVER|MODEL_FF))plant=(const void *)(profile+MODEL_BYTES);
     ++profile_epoch;
@@ -395,7 +392,8 @@ void dual_settings(uint8_t bytes[6],int restore)
 static int rotor_effort(uint16_t angle, int direction)
 {
     unsigned index=angle>>7, fraction=angle&127u;
-    if (!rotor_map) return 0;
+    if (!options) return 0;
+    const int8_t *rotor_map=(const int8_t *)(options-(PROFILE_BYTES-8));
     const int8_t *a=rotor_map+2*index, *b=rotor_map+2*((index+1u)&127u);
     int left=a[0]+direction*a[1], right=b[0]+direction*b[1];
     int scaled=(left*128+(right-left)*(int)fraction)*map_percent;

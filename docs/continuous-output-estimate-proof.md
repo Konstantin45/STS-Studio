@@ -115,3 +115,13 @@ produces no encrypted release package. Full flash-profile suites cannot run
 on that oversized image because the application overlaps their profile pages.
 A real partition fit, all firmware suites, independent final ELF review and
 physical holding/return comparisons are required before release acceptance.
+
+The subsequent size-only cleanup groups private globals into existing `.bss*`
+and `.data*` linker sections without changing types, qualifiers, initialization,
+flags, addresses of peripherals or flash partitions. The zero cache is removed
+only after covering every native-zero writer: encoder initialization, native
+offset update and EEPROM/runtime initialization explicitly invalidate history.
+Actual R31 and EEPROM callbacks are exercised. Mode/config/scale callbacks keep
+their invalidation; same-map gains still preserve observation. The rotor-map
+pointer is derived from the same immutable profile's options pointer, guarded
+against NULL, rather than storing a duplicate pointer. No feature is removed.

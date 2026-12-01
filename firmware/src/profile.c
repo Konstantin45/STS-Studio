@@ -17,22 +17,22 @@ extern void flash_page_erase(uint32_t address);
 extern void flash_write_halfword(uint16_t *address, uint16_t value);
 /* The blank rotor map is 256 zeroes. BSS supplies it without a flash copy. */
 static uint8_t defaults[PROFILE_BYTES];
-static int8_t active=-1, stage=-1;
-static uint16_t received;
-static uint32_t transaction,last_request;
-static uint8_t verified,result,last_op;
-static uint8_t trial,prior_settings[6],previous_valid;
-static uint32_t arm_by;
+static __attribute__((section(".data.profile_init"))) int8_t active=-1, stage=-1;
+static __attribute__((section(".bss.profile_state"))) uint16_t received;
+static __attribute__((section(".bss.profile_state"))) uint32_t transaction,last_request;
+static __attribute__((section(".bss.profile_state"))) uint8_t verified,result,last_op;
+static __attribute__((section(".bss.profile_state"))) uint8_t trial,prior_settings[6],previous_valid;
+static __attribute__((section(".bss.profile_state"))) uint32_t arm_by;
 static struct {
     uint8_t tag[3], result;
     uint32_t token;
     int32_t accepted;
     uint16_t target, speed;
     int32_t start;
-} route = {{'R','T',1},1,0,0,0,0,0};
+} route __attribute__((section(".data.profile_init"))) = {{'R','T',1},1,0,0,0,0,0};
 _Static_assert(sizeof route == 20, "position route receipt layout");
-static uint8_t route_kind;
-static int16_t route_turns;
+static __attribute__((section(".bss.profile_state"))) uint8_t route_kind;
+static __attribute__((section(".bss.profile_state"))) int16_t route_turns;
 
 static const uint8_t *page(int slot) { return (const uint8_t *)(0x08006800u+(unsigned)slot*PAGE_BYTES); }
 static uint16_t u16(const uint8_t *p) { uint16_t x; memcpy(&x,p,2); return x; }
