@@ -3,13 +3,14 @@
 #include <stdio.h>
 #include <string.h>
 
-struct fixture {uint8_t id,level,regs[88],writes,validations,pending,command;bool fail_write;};
+struct fixture {uint8_t id,level,regs[88],writes,validations,pending,command;bool fail_write,fail_read;};
 static uint8_t id(void *v){return ((struct fixture *)v)->id;}
 static uint8_t status(void *v){(void)v;return 0;}
 static uint8_t level(void *v){return ((struct fixture *)v)->level;}
 static int read_regs(void *v,uint8_t a,uint8_t *p,unsigned n)
 {
     struct fixture *f=v;
+    if(f->fail_read)return -1;
     if(a==0xaf&&n==120){for(unsigned i=0;i<n;i++)p[i]=(uint8_t)i;return (int)n;}
     if(a+n>88)return -1;
     memcpy(p,f->regs+a,n);return (int)n;
@@ -108,6 +109,9 @@ int main(void)
     uint8_t sr[]={40,2,3,4,1,7};
     check_reply(&s,request(&s,254,0x82,sr,sizeof sr),1,2,0);
     assert(s.scheduled_reply&&s.slot==2&&s.read_size==2);
+    f.fail_read=true;
+    check_reply(&s,request(&s,254,0x82,sr,sizeof sr),1,0,0x40);
+    assert(s.scheduled_reply&&s.slot==2&&s.read_size==2);f.fail_read=false;
     sr[4]=2;assert(!request(&s,254,0x82,sr,sizeof sr));
     /* Old ID is used for the acknowledgment of an ID write. */
     init(&s,&f);p[0]=5;p[1]=9;

@@ -73,9 +73,10 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
             s->scheduled_reply=true;
         }
         if(!p[1]||p[1]>LS_REPLY_DATA||(op==0x82&&!native_range(p[0],p[1])))break;
+        s->read_size=p[1]; /* Keep the requested slot width even on read error. */
         int count=s->io.read?s->io.read(s->io.context,p[0],s->tx+5,p[1]):-1;
         if(count<0||(unsigned)count!=p[1])return reply(s,0,0x40);
-        s->read_size=p[1];return reply(s,(unsigned)count,0);
+        return reply(s,(unsigned)count,0);
     }
     case 3: /* WRITE */
         if(n<2)break;
