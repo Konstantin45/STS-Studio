@@ -95,7 +95,7 @@ def build(out, eigen):
              '-I'+str(ROOT/'firmware/lib/CMSIS'), '-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[Path(p) for p in proof['objects']]
     generated=['sensor_bus','sensor_i2c','sensor_output','hardware_init','as5600','adc']
-    runtime=['profile_store','settings_store','lean_sts','lean_registers','board_control','profile_validate']
+    runtime=['profile_store','settings_store','lean_sts','lean_registers','board_control']
     cfiles=[source/(name+'.c') for name in generated]
     cfiles += [RUNTIME/(name+'.c') for name in runtime]
     cfiles += sorted(HERE.glob('*.c'))

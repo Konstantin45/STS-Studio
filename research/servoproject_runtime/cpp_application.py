@@ -17,7 +17,7 @@ def build(storage, upstream, out, fixture=False,variant='oz-release-one'):
         from vendor_source import verify
         verify(upstream)
     source=out/'source';shutil.copytree(storage/'source',source,dirs_exist_ok=True)
-    for name in ['cpp_core.cpp','cpp_core.h','runtime.h','profile_store.h']:
+    for name in ['cpp_core.cpp','cpp_core.h','runtime.h','profile_store.h','profile_validate.c','profile_validate.h']:
         shutil.copyfile(HERE/name,source/name)
     path=source/'profile_store.h';path.write_text(path.read_text().replace('_Static_assert','static_assert'))
     comm=source/'Communication';comm.mkdir(exist_ok=True)
@@ -99,6 +99,8 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
     for p in cpp:
         obj=out/(p.stem+'.o');objects.append(obj)
         subprocess.run(['arm-none-eabi-g++',*flags,*includes,'-c',str(p),'-o',str(obj)],check=True)
+    obj=out/'profile_validate.o';objects.append(obj)
+    subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(source/'profile_validate.c'),'-o',str(obj)],check=True)
     if fixture:
         obj=out/'cpp_core_fixture.o';objects.append(obj)
         subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
