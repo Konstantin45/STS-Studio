@@ -1,6 +1,8 @@
 # Bounded float-transcendental experiment
 
-Research only, based on integrated commit `8371e5b`. No default builder,
+Research only, based on integrated commit `8371e5b`, recorded in `5e50f9e`.
+For the subsequent one-page journal/roundf link see `SETTINGS_FLOAT_LINK.md`.
+Reproduce this historical two-page measurement at `5e50f9e`. No default builder,
 vendored source, firmware partition, table, control guard, or device changed.
 Both links are **NONFLASHABLE, incomplete application** measurements. The
 experiment does **not** preserve bitwise numerical equivalence.

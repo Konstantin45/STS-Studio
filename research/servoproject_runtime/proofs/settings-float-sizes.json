@@ -1,0 +1,60 @@
+{
+    "nonflashable":  true,
+    "complete_application":  false,
+    "journal_source_commit":  "c25a3b3",
+    "application_budget":  24576,
+    "ordinary_settings_bytes":  1024,
+    "profile_bytes":  5120,
+    "bootloader_bytes":  2048,
+    "original":  {
+                     "text":  26505,
+                     "data":  88,
+                     "flash":  26593,
+                     "bss_without_stack":  2120,
+                     "elf_sha256":  "d40be024080385e01d66a6f5a87f40ea350e6a9b9b794c70ae36646df017a396",
+                     "missing":  [
+                                     "native register/ordinary-settings board side effects",
+                                     "physical PWM mapping/cap and ADC ISR",
+                                     "scheduler/boot/interrupt vectors",
+                                     "profile STS transport and physical Flash driver (no legacy schema migration)",
+                                     "production numerical validator"
+                                 ]
+                 },
+    "float5":  {
+                   "text":  24440,
+                   "data":  88,
+                   "flash":  24528,
+                   "bss_without_stack":  2120,
+                   "elf_sha256":  "a6f277323f345aeb91ae5931b19834c2cc83c053d47c0bc70470d9a00b0ee6f7",
+                   "missing":  [
+                                   "native register/ordinary-settings board side effects",
+                                   "physical PWM mapping/cap and ADC ISR",
+                                   "scheduler/boot/interrupt vectors",
+                                   "profile STS transport and physical Flash driver (no legacy schema migration)",
+                                   "production numerical validator"
+                               ]
+               },
+    "float6":  {
+                   "text":  22620,
+                   "data":  88,
+                   "flash":  22708,
+                   "bss_without_stack":  2120,
+                   "elf_sha256":  "0a33d93e1875edf5cc507ade530672666cb1044ac675df12b460f28dfa5c4b4a",
+                   "missing":  [
+                                   "native register/ordinary-settings board side effects",
+                                   "physical PWM mapping/cap and ADC ISR",
+                                   "scheduler/boot/interrupt vectors",
+                                   "profile STS transport and physical Flash driver (no legacy schema migration)",
+                                   "production numerical validator"
+                               ]
+               },
+    "float6_math_symbols":  [
+                                "08004724 00000054 T logf",
+                                "08004778 0000003a T sqrtf",
+                                "080047b4 00000048 T roundf",
+                                "08004804 00000050 T expf",
+                                "08004864 00000258 T __ieee754_logf",
+                                "08004abc 000000d4 T __ieee754_sqrtf",
+                                "08004b90 00000240 T __ieee754_expf"
+                            ]
+}

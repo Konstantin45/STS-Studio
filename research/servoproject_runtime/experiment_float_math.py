@@ -12,11 +12,16 @@ ROOT=HERE.parents[1]
 
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 
-def float_copy(base,out,includes,proof_name,command_key,elf_name):
+def float_copy(base,out,includes,proof_name,command_key,elf_name,round_cycle=False):
     base=base.resolve();out=out.resolve();shutil.copytree(base,out,dirs_exist_ok=True)
     source=out/'source/Control/DCServo.cpp';before=source.read_text()
     after,count=re.subn(r'\b(exp|log|sqrt)(\s*\()',lambda m:m[1]+'f'+m[2],before)
     assert count==5
+    if round_cycle:
+        needle='round(getCycleTime() / 0.0002f)'
+        assert after.count(needle)==1
+        after=after.replace(needle,'roundf(getCycleTime() / 0.0002f)')
+        count+=1
     source.write_text(after)
     proof=json.loads((out/proof_name).read_text())
     old_command=proof[command_key];old_objects=proof['objects']
@@ -31,7 +36,8 @@ def float_copy(base,out,includes,proof_name,command_key,elf_name):
     proof[command_key]=command;proof['elf_sha256']=sha(elf)
     proof['original_source_cpp_unchanged']=False
     proof['experimental_math_override']={'calls':count,'before_sha256':hashlib.sha256(before.encode()).hexdigest(),
-        'after_sha256':hashlib.sha256(after.encode()).hexdigest(),'change':'exp/log/sqrt -> expf/logf/sqrtf; all other expressions unchanged'}
+        'after_sha256':hashlib.sha256(after.encode()).hexdigest(),
+        'change':'exp/log/sqrt -> expf/logf/sqrtf'+('; cycle round -> roundf' if round_cycle else '')+'; all other expressions unchanged'}
     (out/proof_name).write_text(json.dumps(proof,indent=2)+'\n')
     return proof
 

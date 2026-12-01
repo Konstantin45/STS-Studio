@@ -28,7 +28,7 @@ class Metrics:
             if x and absolute/abs(x)>row['max_relative']:row['max_relative']=absolute/abs(x);row['relative_witness']=witness
             if ulp>row['max_ulp']:row['max_ulp']=ulp;row['ulp_witness']=witness
 
-def compare(original,candidate,out):
+def compare(original,candidate,out,history_source=None):
     metrics=Metrics()
     # Reuse the maintained histories verbatim; only insert an observation hook.
     source=inspect.getsource(compare_port.compare)
@@ -36,6 +36,8 @@ def compare(original,candidate,out):
     assert source.count(needle)==1
     source=source.replace(needle,needle+'\n            metrics.observe(label,i,a,b)')
     namespace=dict(vars(compare_port));namespace['metrics']=metrics
+    if history_source is not None:
+        namespace['export']=lambda unused:compare_port.export(history_source)
     exec(source,namespace)
     result=namespace['compare'](original,candidate)
     assert len(result['suites'])==22 and metrics.values==44640
@@ -44,11 +46,14 @@ def compare(original,candidate,out):
                   interpretation='Numerical difference measurement, NOT acceptance or physical equivalence')
     result['original_elf_sha256']=__import__('hashlib').sha256((original/'NONFLASHABLE-upstream-oracle.elf').read_bytes()).hexdigest()
     result['candidate_elf_sha256']=__import__('hashlib').sha256((candidate/'NONFLASHABLE-upstream-oracle.elf').read_bytes()).hexdigest()
+    if history_source is not None:
+        result['history_source_elf_sha256']=__import__('hashlib').sha256((history_source/'NONFLASHABLE-upstream-oracle.elf').read_bytes()).hexdigest()
     out.write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(dict(histories=22,values=metrics.values,different=metrics.different,nonfinite=len(metrics.nonfinite),
           bitwise_equal=result['passed'],largest_absolute=sorted([(k,v['max_absolute'])for k,v in metrics.fields.items()],key=lambda x:x[1],reverse=True)[:8]),indent=2))
     if metrics.nonfinite:raise SystemExit('Nonfinite state encountered')
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('original',type=Path);p.add_argument('candidate',type=Path);p.add_argument('output',type=Path);a=p.parse_args()
-    compare(a.original,a.candidate,a.output)
+    p=argparse.ArgumentParser();p.add_argument('original',type=Path);p.add_argument('candidate',type=Path);p.add_argument('output',type=Path)
+    p.add_argument('--history-source',type=Path);a=p.parse_args()
+    compare(a.original,a.candidate,a.output,a.history_source)
