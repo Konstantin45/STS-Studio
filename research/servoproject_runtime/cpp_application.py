@@ -100,7 +100,7 @@ using HBridgeHighResPin11And12Pwm=PwmHandler;
         obj=out/(p.stem+'.o');objects.append(obj)
         subprocess.run(['arm-none-eabi-g++',*flags,*includes,'-c',str(p),'-o',str(obj)],check=True)
     obj=out/'profile_validate.o';objects.append(obj)
-    subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(source/'profile_validate.c'),'-o',str(obj)],check=True)
+    subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(HERE/'profile_validate.c'),'-o',str(obj)],check=True)
     if fixture:
         obj=out/'cpp_core_fixture.o';objects.append(obj)
         subprocess.run(['arm-none-eabi-gcc',*c_flags(flags),*includes,'-c',str(HERE/'cpp_core_fixture.c'),'-o',str(obj)],check=True)
