@@ -48,3 +48,14 @@ Thus 0.4.10 fixes a real arithmetic defect but does not resolve holding under
 all tested approaches. Continuous output observation, quantized outer feedback,
 inner-loop tuning and electrical damping are separate questions. No new
 coefficients or previously unqualified algorithms were saved by these tests.
+
+## Subsequent Studio Returns
+
+Local Returns run `eb2c8ad07ec84131aeff40892d2a8c4c` completed in Studio 0.1.17
+on the same profile. Its v3 observation lasted 8.003 seconds with 1795 samples,
+377 MT ticks of monotonic span, no resolved reversals and no new sensor errors.
+The last three PWM medians were 40, 39 and 37 raw units; their full ranges
+39-40, 38-39 and 36-38 did not meet the existing separated-range witness.
+The result is clear under that recorded eight-second method. It does not
+supersede the longer directional failure above or establish permanent holding
+stability. The run finished torque off, alarms clear and profile 19 unchanged.
