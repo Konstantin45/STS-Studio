@@ -6,7 +6,7 @@ firmware. The candidate passed software/protocol checks and was tested on the
 bare shaft, but did not establish better long-term holding in either direction.
 The device and default firmware were returned to the exact 0.4.10 source/image;
 its independent arithmetic corrections remain. See
-[the physical comparison](slow-output-loop-source-audit.md#0411-physical-follow-up)
+[the physical comparison](slow-output-loop-source-audit.md#subsequent-0411-directional-checks)
 for the observed limits. The sections below preserve the implementation and
 proof history of this experiment; they do not claim physical qualification.
 
