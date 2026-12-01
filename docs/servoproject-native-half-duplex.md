@@ -1,8 +1,8 @@
 # Native ServoProject frames on the shared half-duplex DATA wire
 
 This checkpoint implements an **offline host adapter and parser proof**. It
-does not enable a new protocol on installed firmware. The current full dual
-firmware budget reported during integration is 24,729 code + 5,120 profile +
+does not enable a new protocol on installed firmware. The incomplete dual
+composition measured during integration is 24,729 code + 5,120 profile +
 4,096 native boot bytes = 33,945 bytes, exceeding 32,768 by 1,177 bytes before
 the remaining integration. Deployment is therefore not qualified. No hardware,
 profile, firmware, bridge or live Studio instance was changed by these tests.
@@ -52,7 +52,8 @@ No extra STS envelope is added. The maximum full source register-bank cycle is
 115 request bytes and 81 reply bytes; the advertised limits are 128 and 96.
 Unsupported/oversized operations and zero-operation requests are rejected
 before transmission. The source itself supplies no ACK for a zero-length
-request. Native ID range is the same 1..253 used by this STS installation.
+request. This source adaptation supports IDs 1..253. Standard STS ID 0 remains
+a separate native-protocol case and cannot be switched to this source mode.
 
 The adapter makes one complete write and buffers one bounded reply before the
 original decoder sees any of it. USB fragmentation cannot publish half a bank.

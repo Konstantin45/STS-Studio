@@ -1,5 +1,10 @@
 # ServoProject over STS: candidate transport
 
+This page records the earlier AE/AF transport candidate. The subsequently
+requested switchable native ServoProject transport is documented in
+[the half-duplex checkpoint](../../docs/servoproject-native-half-duplex.md).
+Neither candidate is installed; their protocol contracts must not be mixed.
+
 This is an **offline adapter and protocol contract**, not a released firmware
 capability. Studio 0.1.18 and servo firmware 0.4.10 do not use it. Nothing here
 changes a connected device automatically. The adapter cannot fall back to a
