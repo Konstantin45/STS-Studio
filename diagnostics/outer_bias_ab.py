@@ -191,6 +191,7 @@ def main(argv=None):
     parser.add_argument('--build-id', required=True)
     parser.add_argument('--goal', type=int, choices=(2527,2528), default=2527)
     parser.add_argument('--seconds', type=int, choices=(8,9,10), default=8)
+    parser.add_argument('--order', choices=('normal-first','paused-first'), default='normal-first')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     from studio import call_session
@@ -218,8 +219,9 @@ def main(argv=None):
                 tx=None, guide=None, plot_sample=lambda *a:None)
             run.arm = lambda: Motion(run, stream)
             try:
-                first = collect(run, False, args.seconds)
-                collect(run, True, args.seconds, first)
+                paused_first = args.order == 'paused-first'
+                first = collect(run, paused_first, args.seconds)
+                collect(run, not paused_first, args.seconds, first)
             finally:
                 report['metrics'] = run.metrics
                 after = device.read_registers(port, 1, 0, 71)
