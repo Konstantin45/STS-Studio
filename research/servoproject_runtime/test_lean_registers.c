@@ -6,7 +6,7 @@
 
 struct fixture {
     struct lean_registers table;
-    uint8_t payload[510],status[22],last[88],torque,baud;
+    uint8_t payload[49],status[22],last[88],torque,baud;
     unsigned saves,applies,stops,baud_changes,validations,last_kind;
     bool owned,fail_read,fail_save,reject;
 };
@@ -54,7 +54,7 @@ static bool one(struct fixture *f,uint8_t a,uint8_t value) { return write_bytes(
 
 static void codec_and_permissions(void)
 {
-    struct fixture f;uint8_t before[510],regs[88],out[88];init(&f);memcpy(before,f.payload,510);
+    struct fixture f;uint8_t regs[88],out[88];init(&f);
     assert(lean_registers_decode(regs,f.payload));
     for(unsigned i=0;i<40;i++)assert(regs[i]==f.payload[i]);
     for(unsigned i=78;i<87;i++)assert(regs[i]==f.payload[40+i-78]);
@@ -66,12 +66,11 @@ static void codec_and_permissions(void)
     }
     assert(!write_bytes(&f,77,(uint8_t[]){0,0},2));assert(!f.saves);
     assert(one(&f,78,7));assert(f.saves==1&&f.payload[40]==7);
-    assert(!memcmp(f.payload+49,before+49,510-49)); /* factory backup + unused tail exact */
     assert(one(&f,78,7));assert(f.saves==1); /* idempotent no flash */
     assert(lean_registers_read(&f.table,0,out,87)==87);
     assert(lean_registers_read(&f.table,86,out,2)<0);assert(lean_registers_read(&f.table,87,out,1)<0);
     f.payload[0]=255;assert(!lean_registers_decode(regs,f.payload));
-    memset(f.payload,255,510);assert(!lean_registers_decode(regs,f.payload));
+    memset(f.payload,255,49);assert(!lean_registers_decode(regs,f.payload));
 }
 
 static void validation_and_controls(void)
@@ -142,6 +141,6 @@ static void parser_and_deferred_baud(void)
 int main(void)
 {
     codec_and_permissions();validation_and_controls();parser_and_deferred_baud();
-    puts("PASS native EEPROM grouping/tail preservation, permissions/lock, atomic validation, ownership STOP, source callback, native parser ID/baud/ACTION/readback");
+    puts("PASS native49 settings grouping, permissions/lock, atomic validation, ownership STOP, source callback, native parser ID/baud/ACTION/readback");
     return 0;
 }

@@ -12,7 +12,7 @@ def main():
     build=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'build/lean-registers-test'
     build.mkdir(parents=True,exist_ok=True)
     files=[helper.native_path(Path(__file__).with_name(name)) for name in
-           ('lean_registers.c','lean_sts.c','test_lean_registers.c')]
+           ('lean_registers.c','lean_sts.c','settings_store.c','test_lean_registers.c')]
     executable=helper.native_path(build/'lean_registers_test')
     helper.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
                 '-fsanitize=address,undefined','-fno-omit-frame-pointer',*files,'-o',executable])

@@ -1,4 +1,5 @@
 #include "lean_registers.h"
+#include "settings_store.h"
 #include <string.h>
 
 static uint16_t word(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
@@ -12,7 +13,7 @@ static bool valid_config(const uint8_t *p)
            word(p+16)<=1000 && p[33]<=4;
 }
 
-bool lean_registers_decode(uint8_t regs[88],const uint8_t payload[510])
+bool lean_registers_decode(uint8_t regs[88],const uint8_t payload[49])
 {
     memset(regs,0,LR_BYTES);
     memcpy(regs,payload,40);memcpy(regs+78,payload+40,9);
@@ -20,17 +21,30 @@ bool lean_registers_decode(uint8_t regs[88],const uint8_t payload[510])
     return valid_config(regs);
 }
 
-void lean_registers_encode(uint8_t payload[510],const uint8_t regs[88])
+void lean_registers_encode(uint8_t payload[49],const uint8_t regs[88])
 {
     memcpy(payload,regs,40);memcpy(payload+40,regs+78,9);
 }
 
-bool lean_registers_init(struct lean_registers *s,const uint8_t payload[510],struct lean_register_io io)
+bool lean_registers_init(struct lean_registers *s,const uint8_t payload[49],struct lean_register_io io)
 {
     memset(s,0,sizeof(*s));s->io=io;
     if (!io.released || !io.source_owned || !io.snapshot || !io.validate || !io.apply ||
         !io.persist || !io.release || !io.baud_after_tx) return false;
     return lean_registers_decode(s->regs,payload);
+}
+
+bool lean_registers_boot(struct lean_registers *s,const struct ns_store *store,struct lean_register_io io)
+{
+    uint8_t payload[LR_PERSISTENT_BYTES];
+    if(ns_store_read(store,payload)&&lean_registers_init(s,payload,io))return true;
+    /* These are explicit recovery values, not recovered or factory settings.
+     * Reading/rewriting native settings remains possible without any profile. */
+    memset(payload,0,sizeof payload);
+    payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[8]=1;
+    payload[11]=255;payload[12]=15;payload[16]=120; /* 12% recovery drive ceiling */
+    if(!lean_registers_init(s,payload,io))return false;
+    s->recovered_settings=true;s->io.release(s->io.context);return true;
 }
 
 static bool refresh(struct lean_registers *s)
@@ -75,10 +89,11 @@ bool lean_registers_write(void *ctx,uint8_t address,const uint8_t *data,unsigned
     if (!s->io.validate(s->io.context,candidate,address,length,kind)) return false;
     if (!apply) return true;
     changed=memcmp(s->regs+address,candidate+address,length)!=0;
-    if (save && changed) {
+    if (save && (changed || s->recovered_settings)) {
         /* No buffer overrun: primary uses the exact49-byte legacy grouping. */
         memcpy(primary,candidate,40);memcpy(primary+40,candidate+78,9);
         if (!s->io.persist(s->io.context,primary)) return false;
+        s->recovered_settings=false;
     }
     if (changed || (kind&LR_CONTROL))
         s->io.apply(s->io.context,candidate,address,length,kind);

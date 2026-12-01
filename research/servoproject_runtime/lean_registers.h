@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { LR_BYTES=88, LR_PERSISTENT_BYTES=49, LR_EEPROM_PAYLOAD=510 };
+enum { LR_BYTES=88, LR_PERSISTENT_BYTES=49 };
 enum { LR_CONFIG=1, LR_CONTROL=2 };
 
 struct lean_register_io {
@@ -18,8 +18,10 @@ struct lean_register_io {
     /* Serialized foreground commit after validation/persistence, no fallible
      * I/O. Source output gate still independently enforces health/ownership. */
     void (*apply)(void *,const uint8_t candidate[88],unsigned address,unsigned count,unsigned kind);
-    /* Atomic verified primary49 commit; preserve factory backup49 and the
-     * remaining native payload. False must not ambiguously claim old/new. */
+    /* Verified primary49 commit in the new one-page settings journal.
+     * False leaves native RAM unchanged. Interrupted page recycling may leave
+     * no valid Flash record: the board must stay released in STS recovery.
+     * A completed marker with a lost completion indication returns true. */
     bool (*persist)(void *,const uint8_t primary[49]);
     void (*release)(void *); /* unconditional physical STOP + source inhibit */
     void (*baud_after_tx)(void *,uint8_t index);
@@ -29,15 +31,21 @@ struct lean_register_io {
 struct lean_registers {
     struct lean_register_io io;
     uint8_t regs[LR_BYTES],deferred_baud;
-    bool baud_pending;
+    bool baud_pending,recovered_settings;
 };
+struct ns_store;
 
-/* Exact legacy EEPROM byte grouping, without flash addressing/erasure.
- * Payload starts AFTER the status halfword. Only primary49 is written.
- * Invalid/blank headers are rejected, never silently factory-reset. */
-bool lean_registers_decode(uint8_t regs[88],const uint8_t payload[510]);
-void lean_registers_encode(uint8_t payload[510],const uint8_t regs[88]);
-bool lean_registers_init(struct lean_registers *,const uint8_t payload[510],struct lean_register_io);
+/* Exactly49 persistent native bytes: addresses0..39 followedby78..86.
+ * No old510-byte format, factory backup or unused tail is accepted/migrated.
+ * Invalid settings require explicit released recovery; never a silent reset. */
+bool lean_registers_decode(uint8_t regs[88],const uint8_t primary[49]);
+void lean_registers_encode(uint8_t primary[49],const uint8_t regs[88]);
+bool lean_registers_init(struct lean_registers *,const uint8_t primary[49],struct lean_register_io);
+/* Boot normally from journal, otherwise explicit released recovery settings:
+ * ID1, baud index0 (1Mbps), position range0..4095, torque off and EEPROM locked.
+ * Board source control stays inhibited after ns_store.finish(false). Standard
+ * STS unlock+WRITE can create a fresh journal; no hidden recovery protocol. */
+bool lean_registers_boot(struct lean_registers *,const struct ns_store *,struct lean_register_io);
 int lean_registers_read(void *,uint8_t address,uint8_t *,unsigned length);
 bool lean_registers_write(void *,uint8_t address,const uint8_t *,unsigned length,bool apply);
 void lean_registers_pending(void *,bool);

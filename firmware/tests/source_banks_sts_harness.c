@@ -46,7 +46,7 @@ static void native_baud(void *v,uint8_t value)
 { struct bridge *b=v;b->baud_changes++;b->baud=value; }
 static void bridge_init(struct bridge *b)
 {
-    uint8_t payload[510]={0};
+    uint8_t payload[49]={0};
     memset(b,0,sizeof(*b));prepare(&b->board);
     payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[6]=1;payload[8]=1;
     payload[11]=255;payload[12]=15;payload[16]=232;payload[17]=3;b->baud=1;

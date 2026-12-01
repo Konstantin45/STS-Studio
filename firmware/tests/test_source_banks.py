@@ -70,6 +70,7 @@ def main():
         run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
              '-fsanitize=address,undefined','-fno-omit-frame-pointer',module,native_path(parser),
              native_path(ROOT/'research/servoproject_runtime/lean_registers.c'),
+             native_path(ROOT/'research/servoproject_runtime/settings_store.c'),
              native_path(ROOT/'firmware/reference/source_banks_sts.c'),
              native_path(ROOT/'firmware/tests/source_banks_sts_harness.c'),'-o',combined])
         output=run([combined])
