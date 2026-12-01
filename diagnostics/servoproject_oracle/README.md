@@ -28,6 +28,9 @@ python3 -m diagnostics.servoproject_oracle.build_runtime \
 python -m unittest diagnostics.servoproject_oracle.test_runtime -v
 python -m diagnostics.servoproject_oracle.export_runtime build/runtime-oracle \
   --output build/upstream-runtime-vectors.json
+python -m diagnostics.servoproject_oracle.compare_port \
+  --port /path/to/research/servoproject_runtime --original build/runtime-oracle \
+  --output build/port-comparison
 ```
 
 `ORACLE_BUILD` selects another built oracle for tests. No skip means the ARM
@@ -40,3 +43,12 @@ build. `CurrentControlModel` is extracted to avoid the unrelated ADC-current-loo
 hardware dependencies. Its compiled arithmetic remains original. Visibility is
 opened only in the test trace translation unit. Thread/timer/encoder/PWM seams
 are explicitly listed in the build provenance and audit.
+
+The external-port comparison compiles both sides for Cortex-M3 soft-float and
+requires bit-identical finite values. It fails the command if a difference is
+found, saves both source/build identities, and never edits the supplied port.
+Its wrapper explicitly supplies the constructor's initial speed320 observer
+configuration, zero history, source command API events and nominal PWM limit.
+The port is responsible for matching these setup semantics in its real adapter.
+It excludes only the diagnostic pre-limit `model_u` value, which the provisional
+C state does not store; all 45 other trace values are compared.

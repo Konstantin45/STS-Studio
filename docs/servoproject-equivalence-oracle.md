@@ -192,3 +192,34 @@ interpolate an unobserved actuation transition merely to make the fit succeed.
 
 Neither the Python oracle nor its ARM test ELF opens a port, writes a profile,
 changes current software, or establishes physical stability.
+
+## Actual provisional-port differential result
+
+`compare_port.py` compiled the separately owned C budget runtime and compared it
+against the unchanged-source ARM oracle. The initial 22-history comparison found
+an actual one-ULP difference in `AInvK[0]` at inertia 1.05 for source control
+speeds 20, 50 and 255. At speed20, original bits were `1060825661`
+(`0.7301366925239563`) and the port returned `1060825662`
+(`0.7301367521286011`). All L coefficients matched.
+
+The cause was addition order in the three-term Eigen product. With the tested
+Eigen3.4 non-vectorized build, its recursive length3 reduction splits 1+2:
+`q0*k0 + (q1*k1 + q2*k2)`. The initial C translation used left association.
+Changing only those parentheses in a scratch copy removed all differences.
+The port owner then applied that source-order correction. Original ServoProject
+files were unchanged.
+
+The resulting tested set contains 44,640 bit-identical finite values: four
+240-frame histories, two signed saturation/backcalculation histories, and 16
+gain combinations (inertia1/1.05/1.8/2.5 and source speed1/20/50/255). It includes
+the full selected gain/polynomial/inverse-matrix calculation, force/friction
+maps, enabled/disabled/open-loop/PWM mode changes, signed disturbance narrowing,
+nominal-input prediction and reference clock wrap. Exactly45 fields are
+compared; the port's unstored pre-limit `model_u` diagnostic is excluded.
+
+This result is conditional on the recorded coefficient fixture, zero-start
+history, tested finite input histories, compiler/Eigen versions and nominal
+±1023 limiter. It is not yet proof of sensor/time adapters, arbitrary initial
+states, board PWM/braking, real-time execution, full-profile persistence or
+mechanical stability. The command saves source hashes and exits unsuccessfully
+on a mismatch or non-finite trace.
