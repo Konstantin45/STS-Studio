@@ -154,6 +154,26 @@ commit-timing and feedforward-delay qualification limits still apply.
 
 ## Embedding contract
 
+For a released 0.5 source device, `session.arm_sts` prepares the explicit A4
+envelope. Its caller supplies the committed generation, signed unwrapped
+MT14/AS12 limits, native current limit, physical PWM cap and 6 MHz durations.
+It checks FW1/UID/version, the valid committed SP1 profile, released torque and
+the native output cap before one addressed ARM. It then checks the AD identity,
+generation, clock, lease and STS-only capability and released readback. AD is
+not readable before the first ARM. A lost acknowledgement is terminal for the
+call; ARM is never automatically repeated. No source cycle or motion is sent.
+
+`host.servoproject_bootstrap.bootstrap_profile` provides an explicitly
+uncalibrated initial body using the checked-in, hash-pinned original
+`defaultDS3225.h` A/B/A-inverse/K literals and current-model constants `(1,0)`.
+It requires a source-counts/second maximum velocity and chain ID. The STS
+mapping uses 4096 output counts/revolution, signed AS12 scaling `1/16` and
+345:1 gearing. Force, friction, output correction and internal feedforward are
+zero; its 256-knot PWM table reproduces identity at every source duty value.
+The completed-stage mask is zero. This is a starting model from another servo,
+not a fitted STS model or hardware acceptance. Installation still uses the
+archive-first transaction and must remain separate from capture qualification.
+
 1. Create the source `DCServoCommunicator` on a capability/UID/profile-verified
    `STSReferenceBus`. One external supervisor owns the port and device lease.
    Recipe `clock_hz` must match that descriptor; `SourceSession` rejects a

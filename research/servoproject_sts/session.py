@@ -8,13 +8,80 @@ from dataclasses import asdict
 import hashlib
 import importlib.util
 from pathlib import Path
+import struct
 from types import SimpleNamespace
 
 from host import device
+from host.servoproject_endpoint import STSProfileEndpoint
 from .adapter import CAPABILITIES, CAP_STS_ONLY, DESCRIPTOR, Capabilities, DeviceClock, STSReferenceBus
 
 METHOD = 'servoproject_7a80c914_sts_banks_v1'
 SOURCE_SHA256 = 'ccdb74978a41d1d3db90cb949ce503468aa36f945e20fd1eb79d2f6526746212'
+ARM = struct.Struct('<4s12sIIiiiiIIIH')
+
+
+def arm_sts(port, node, *, expected_uid, generation, max_lease_ticks, motor_limits,
+            output_limits, current_max_native, sensor_age_ticks, current_age_ticks, pwm_max):
+    """Prepare one released 0.5 STS session; never replay an ambiguous ARM.
+
+    Position limits are unwrapped raw MT14/AS12 counts. Current is native ADC
+    units, PWM is physical 0..1000, and all durations use the board's 6 MHz
+    clock. This establishes an envelope, not motion or calibration acceptance.
+    """
+    def integer(value, low, high, name):
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f'{name} must be an integer in [{low}, {high}].')
+        return value
+
+    integer(node, 0, 253, 'node')
+    if not isinstance(expected_uid, str) or len(expected_uid) != 24:
+        raise ValueError('Supply the physical 12-byte UID as 24 hexadecimal digits.')
+    try:
+        uid = bytes.fromhex(expected_uid)
+    except ValueError as error:
+        raise ValueError('Supply the physical 12-byte UID as 24 hexadecimal digits.') from error
+    if len(uid) != 12:
+        raise ValueError('Supply the physical 12-byte UID as 24 hexadecimal digits.')
+    expected_uid = uid.hex()
+    integer(generation, 1, 0xffffffff, 'generation')
+    integer(max_lease_ticks, 1, 6_000_000, 'max_lease_ticks')
+    integer(current_max_native, 1, 4095, 'current_max_native')
+    integer(sensor_age_ticks, 1, 300_000, 'sensor_age_ticks')
+    integer(current_age_ticks, 1, 300_000, 'current_age_ticks')
+    integer(pwm_max, 1, 1000, 'pwm_max')
+    for name, bounds in (('motor_limits', motor_limits), ('output_limits', output_limits)):
+        if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+            raise ValueError(name + ' requires two unwrapped count limits.')
+        for value in bounds:
+            integer(value, -2**31, 2**31-1, name)
+        if bounds[0] >= bounds[1]:
+            raise ValueError(name + ' requires an increasing interval.')
+    payload = ARM.pack(b'ARM1', uid, generation, max_lease_ticks, *motor_limits,
+                       *output_limits, current_max_native, sensor_age_ticks, current_age_ticks, pwm_max)
+    # AD exists only after the first successful ARM. A0/A1 identify this
+    # firmware and its valid source profile without a legacy fallback.
+    identity = device.read_registers(port, node, 0xa0, 44, allow_alarm_status=True)
+    if (len(identity) != 44 or identity[:4] != b'FW1\0' or identity[4:16] != uid
+            or not identity[32:].split(b'\0', 1)[0].startswith(b'0.5.')):
+        raise ValueError('Expected the selected UID running the 0.5 source firmware.')
+    endpoint = STSProfileEndpoint(port, node, expected_uid)
+    status = endpoint.status()
+    if not status.valid or status.updating or status.generation != generation:
+        raise ValueError('ARM requires the selected valid, committed profile generation.')
+    endpoint.assert_released()
+    raw_cap = device.read_registers(port, node, 48, 2, allow_alarm_status=True)
+    if len(raw_cap) != 2 or pwm_max > int.from_bytes(raw_cap, 'little'):
+        raise ValueError('ARM PWM limit exceeds the current native output cap.')
+    # ARM constructs the source model/observer before replying; no motion lease
+    # is running yet, and a late reply must never cause a second ARM.
+    device.send_write_ack(port, node, 0xa4, payload, timeout=1.0)
+    capabilities = Capabilities.decode(device.read_registers(port, node, CAPABILITIES,
+                                                            DESCRIPTOR.size), expected_uid)
+    if (capabilities.generation != generation or capabilities.clock_hz != 6_000_000
+            or capabilities.max_lease_ticks != max_lease_ticks or not capabilities.flags & CAP_STS_ONLY):
+        raise ValueError('ARM capability readback differs from the requested source session.')
+    endpoint.assert_released()
+    return capabilities
 
 
 def source_communication():
