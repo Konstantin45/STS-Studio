@@ -1,0 +1,64 @@
+"""Compile real C dispatch with sanitizers and Cortex-M3; decode its wire output.
+
+Run from the repo: python firmware/tests/test_source_banks.py [BUILD_DIR]
+Windows uses installed WSL compilers; Linux uses cc/arm-none-eabi-gcc directly.
+This harness never imports serial, opens a port, or changes a device.
+"""
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT))
+from research.servoproject_sts.adapter import Capabilities, Receipt
+
+
+def native_path(path):
+    path=str(Path(path).resolve())
+    if os.name=='nt':
+        return '/mnt/'+path[0].lower()+path[2:].replace('\\','/')
+    return path
+
+
+def run(args):
+    if os.name=='nt':
+        args=['wsl','-e',*args]
+    return subprocess.run(args,cwd=ROOT,check=True,text=True,capture_output=True).stdout
+
+
+def main():
+    build=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'build/source-banks-test'
+    build.mkdir(parents=True,exist_ok=True)
+    module=native_path(ROOT/'firmware/reference/source_banks.c')
+    harness=native_path(ROOT/'firmware/tests/source_banks_harness.c')
+    executable=native_path(build/'source_banks_test')
+    run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
+         '-fsanitize=address,undefined','-fno-omit-frame-pointer',module,harness,'-o',executable])
+    output=run([executable])
+    vectors=dict(line.split(' ',1) for line in output.splitlines() if not line.startswith('PASS'))
+    capabilities=Capabilities.decode(bytes.fromhex(vectors['descriptor']),'000102030405060708090a0b')
+    assert capabilities==Capabilities('000102030405060708090a0b',19,6000000,3600,360000)
+    first=Receipt.decode(bytes.fromhex(vectors['first']),7,19)
+    assert not first.measurement_ready and first.ints[0]==65535
+    second=Receipt.decode(bytes.fromhex(vectors['second']),8,19)
+    assert second.measurement_ready and second.ints[0]==65535 and second.ints[2]==102
+    assert second.motor_unwrapped==-2 and second.motor_phase==16382 and second.physical_pwm==-120
+    assert second.applied_sequence==7 and second.applied_tick<second.loop_tick<second.cycle_tick
+    assert second.chars[3]==14 and second.received_tick==105999 and second.cycle_tick==106000
+    try:
+        Receipt.decode(bytes.fromhex(vectors['collision']),8,19)
+    except ValueError as error:
+        assert 'rejected' in str(error)
+    else:
+        raise AssertionError('Conflicting request was decoded as successful.')
+    obj=native_path(build/'source_banks.o')
+    run(['arm-none-eabi-gcc','-std=c11','-mcpu=cortex-m3','-mthumb','-Os','-ffreestanding',
+         '-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Werror','-c',module,'-o',obj])
+    print(output.splitlines()[-1])
+    print('PASS native sanitized C to actual Python codec; Cortex-M3 compile')
+    print(run(['arm-none-eabi-size',obj]).strip())
+
+
+if __name__=='__main__':
+    main()
