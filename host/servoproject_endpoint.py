@@ -38,8 +38,9 @@ class STSProfileEndpoint:
     def _command(self, payload, timeout=0.75):
         # Flash BEGIN can erase five 1KiB pages. Poll only status, never replay
         # a state-changing write after an ambiguous/lost acknowledgement.
-        device.send_write(self.port, self.node, 0xa2, payload)
         deadline = time.monotonic() + timeout
+        device.send_write_ack(self.port, self.node, 0xa2, payload, timeout=timeout,
+                              allow_alarm_status=True)
         while True:
             try:
                 status, result = self._status()

@@ -74,7 +74,7 @@ class TimingFixture:
             self.next_loop += 600
         self.now = now
 
-    def send_write(self, port, node, register, payload):
+    def send_write(self, port, node, register, payload, **kwargs):
         assert (port, node, register) == (None, 1, adapter.CYCLE)
         packet = adapter.REQUEST.unpack(payload)
         sequence, generation = packet[2:4]
@@ -124,7 +124,7 @@ class TimingFixture:
         self.host_start = self.now if handshake else self.host_start+self.period
         self.advance(self.host_start)
         with ExitStack() as stack:
-            stack.enter_context(patch.object(adapter.device, 'send_write', self.send_write))
+            stack.enter_context(patch.object(adapter.device, 'send_write_ack', self.send_write))
             stack.enter_context(patch.object(adapter.device, 'read_registers', self.read_registers))
             stack.enter_context(patch.object(adapter, 'time', SimpleNamespace(
                 monotonic=lambda: self.now / 1_000_000)))

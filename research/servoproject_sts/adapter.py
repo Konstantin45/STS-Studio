@@ -178,7 +178,8 @@ class STSReferenceBus:
         # Mark pending before any I/O: even a partial OS write is ambiguous.
         deadline = time.monotonic() + self.lease_ticks/self.capabilities.clock_hz
         try:
-            device.send_write(self.port, self.nodeNr, CYCLE, payload)
+            device.send_write_ack(self.port, self.nodeNr, CYCLE, payload,
+                                  timeout=self.lease_ticks/self.capabilities.clock_hz)
             for attempt in range(2):
                 try:
                     receipt = self._receive()

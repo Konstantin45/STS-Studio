@@ -56,7 +56,7 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
     s->ready=false;s->scheduled_reply=false;s->slot=s->read_size=0;
     const uint8_t *p=s->packet+3;
     unsigned n=s->packet[1]-2;uint8_t op=s->packet[2],error=0;
-    bool broadcast=s->packet[0]==254;
+    bool broadcast=s->packet[0]==254,extension_reply=false;
     switch(op){
     case 1: /* PING */
         if(n)break;
@@ -79,6 +79,7 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
         return reply(s,(unsigned)count,0);
     }
     case 3: /* WRITE */
+        extension_reply=n&&p[0]>=LS_NATIVE_BYTES;
         if(n<2)break;
         if(broadcast&&!native_range(p[0],n-1))return 0;
         if(write(s,p[0],p+1,n-1,true))goto status;
@@ -113,7 +114,7 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
     }
     error=0x40;
 status:
-    if(!broadcast&&s->io.reply_level(s->io.context))return reply(s,0,error);
+    if(!broadcast&&(extension_reply||s->io.reply_level(s->io.context)))return reply(s,0,error);
     return 0;
 }
 

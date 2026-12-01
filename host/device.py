@@ -128,6 +128,40 @@ def send_write(port, node, address, payload, *, guard_readback=False):
         port.flush()
 
 
+def send_write_ack(port, node, address, payload, *, timeout=0.065, allow_alarm_status=False):
+    """Write once and finish its half-duplex ACK before sending another frame.
+
+    Source extensions always acknowledge addressed writes, independently of the
+    native reply level. A lost ACK remains ambiguous; this helper never replays.
+    """
+    if timeout <= 0:
+        raise ValueError('A positive acknowledgement timeout is required.')
+    port.reset_input_buffer()
+    deadline = time.monotonic() + timeout
+    send_write(port, node, address, payload)
+    buffer = bytearray()
+    while time.monotonic() < deadline:
+        buffer.extend(port.read(max(1, min(512, port.in_waiting))))
+        while len(buffer) >= 4:
+            if buffer[:2] != b'\xff\xff' or buffer[3] < 2:
+                del buffer[0]
+                continue
+            size = buffer[3] + 4
+            if len(buffer) < size:
+                break
+            packet = bytes(buffer[:size])
+            if sum(packet[2:]) & 255 != 255:
+                del buffer[0]
+                continue
+            del buffer[:size]
+            if packet[2] != node or size != 6:
+                continue  # A complete adapter echo is not a write ACK.
+            if packet[4] & 0x40 or (packet[4] and not allow_alarm_status):
+                raise ValueError(f'ID {node} rejected WRITE 0x{address:02X}: STS status 0x{packet[4]:02X}.')
+            return
+    raise TimeoutError(f'No WRITE acknowledgement from ID {node} for 0x{address:02X}; do not replay the write.')
+
+
 def profile_support(description):
     size = int.from_bytes(description[32:34], "little")
     schema = description[36] if description[23] & 64 and description[36] in (2, 3, 4) else 1

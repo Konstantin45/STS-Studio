@@ -32,6 +32,7 @@ class Wire:
         self.sent = []
         self.frozen = reply()
         self.fail_read = 0
+        self.pending_ack = False
 
     def reset_input_buffer(self):
         self.rx.clear()
@@ -48,16 +49,22 @@ class Wire:
         assert packet[:2] == b'\xff\xff' and sum(packet[2:]) % 256 == 255
         assert packet[2] == 1
         if packet[4] == 2:
+            assert not self.pending_ack, 'READ collided with the half-duplex WRITE ACK'
             assert packet[5:7] == bytes((a.REPLY, a.RESPONSE.size))
             self.rx.extend(packet+status(1, b'')+status(1, self.frozen))
+        elif packet[4] == 3:
+            self.pending_ack = True
+            self.rx.extend(packet+status(1, b''))
         return len(packet)
 
     def read(self, size):
-        if self.fail_read:
+        if self.fail_read and not self.pending_ack:
             self.fail_read -= 1
             raise TimeoutError('Lost USB delivery after command accepted.')
         size = min(size, 3)  # Fragment even headers/checksums.
         result, self.rx = self.rx[:size], self.rx[size:]
+        if not self.rx:
+            self.pending_ack = False
         return bytes(result)
 
 
@@ -166,7 +173,7 @@ class AdapterTests(unittest.TestCase):
         wire, bus = self.bus()
         bus.requestReadInt(2)
         with patch.object(a.time, 'monotonic', side_effect=[0., .04, .04]):
-            with patch.object(a.device, 'read_registers', return_value=reply()):
+            with patch.object(a.device, 'read_registers', return_value=reply()), patch.object(a.device, 'send_write_ack'):
                 with self.assertRaisesRegex(TimeoutError, 'lease'):
                     bus.execute()
         self.assertEqual(bus.getLastReadInt(2), 0)

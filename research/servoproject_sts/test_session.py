@@ -24,7 +24,7 @@ class Firmware:
         self.uid, self.hz, self.tick = uid, hz, start
         self.requests = []; self.flags = 7; self.fail = False
         self.advancing = advancing; self.loops = 256
-    def send(self, port, node, bank, data):
+    def send(self, port, node, bank, data, **kwargs):
         self.requests.append(a.REQUEST.unpack(data))
     def read(self, port, node, bank, count):
         if bank == a.CAPABILITIES:
@@ -54,7 +54,7 @@ class SessionTests(unittest.TestCase):
 
     def test_selected_original_communicator_one_atomic_position_velocity_effort_bundle(self):
         firmware, recipe = Firmware(), Recipe()
-        with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write', side_effect=firmware.send):
+        with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_ack', side_effect=firmware.send):
             session = self.make(firmware, recipe)
             self.assertIsInstance(session.bus, a.STSReferenceBus)
             self.initialize(session)
@@ -79,7 +79,7 @@ class SessionTests(unittest.TestCase):
     def test_each_servo_keeps_independent_clock_origin_frequency_and_wrap(self):
         results = []
         for firmware in (Firmware(start=0xffff0000), Firmware(uid='12'*12, hz=12_000_000, start=300)):
-            with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write', side_effect=firmware.send):
+            with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_ack', side_effect=firmware.send):
                 session = self.make(firmware, Recipe())
                 self.initialize(session); session.cycle()
                 results.append(session)
@@ -90,7 +90,7 @@ class SessionTests(unittest.TestCase):
 
     def test_lost_receipt_ends_recipe_and_preserves_prior_rows_without_replay(self):
         firmware, recipe = Firmware(), Recipe()
-        with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write', side_effect=firmware.send):
+        with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_ack', side_effect=firmware.send):
             session = self.make(firmware, recipe)
             self.initialize(session); session.cycle()
             firmware.fail = True
@@ -108,7 +108,7 @@ class SessionTests(unittest.TestCase):
             for wall in (100.0, -50000.0):
                 firmware = Firmware(advancing=advancing, start=0xffff0000)
                 recipe = IdentificationRecipe(minimum_pwm=5, maximum_pwm=60, seed=7, acquisition_period_s=.006)
-                with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write', side_effect=firmware.send), patch('time.time', return_value=wall):
+                with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_ack', side_effect=firmware.send), patch('time.time', return_value=wall):
                     session = self.make(firmware, recipe)
                     self.initialize(session)
                     for i in range(10):
@@ -130,7 +130,7 @@ class SessionTests(unittest.TestCase):
 
     def test_reset_device_clock_ends_segment_before_new_fitting_row(self):
         firmware, recipe = Firmware(), Recipe()
-        with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write', side_effect=firmware.send):
+        with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_ack', side_effect=firmware.send):
             session = self.make(firmware, recipe)
             self.initialize(session); session.cycle()
             prior = len(session.observations)
