@@ -37,7 +37,7 @@ class IdentificationRecipe:
     Unlike cogging, the original read callback queues the NEXT open-PWM command.
     The final zero is also queued; the owner must release the device on exit.
     """
-    def __init__(self, *, minimum_pwm, maximum_pwm, seed, settle_time=.3,
+    def __init__(self, *, minimum_pwm, maximum_pwm, seed, acquisition_period_s, settle_time=.3,
                  start_position=None, clock_hz=6_000_000):
         for name, value in (('minimum_pwm', minimum_pwm), ('maximum_pwm', maximum_pwm),
                             ('settle_time', settle_time)):
@@ -47,6 +47,9 @@ class IdentificationRecipe:
             raise ValueError('Use source PWM limits in 0..1023 and positive settle time.')
         if type(seed) is not int:
             raise ValueError('Record an integer random seed for a repeatable command sequence.')
+        if (type(acquisition_period_s) not in (int, float)
+                or not math.isfinite(acquisition_period_s) or acquisition_period_s <= 0):
+            raise ValueError('Supply the measured acquisition period in seconds before configuring the recipe.')
         if start_position is not None and not math.isfinite(start_position):
             raise ValueError('The optional source start position must be finite.')
         self.source, self.path = identification_source()
@@ -66,7 +69,13 @@ class IdentificationRecipe:
         original_try = next(n for n in self.start.body if isinstance(n, ast.Try))
         # Compile the original sampleTime expression, not a second formula.
         _compile([n for n in original_try.body if isinstance(n, ast.Assign)], self.namespace, self.path)
-        self.period = self.namespace['sampleTime']
+        self.source_default_period = self.namespace['sampleTime']
+        # The owner measures a sustainable cadence before this experiment.
+        # One selected value feeds BOTH the original callback dt and its
+        # sampleTime dependency. Do not fit a nominal 4 ms timeline against,
+        # for example, 6 ms physical data: upstream uses both time columns.
+        self.period = float(acquisition_period_s)
+        self.namespace['sampleTime'] = self.period
         self.context = next(n for n in original_try.body if isinstance(n, ast.With))
         create = _definition(helper, 'createServoFunction')
         setup = [n for n in create.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
@@ -77,6 +86,9 @@ class IdentificationRecipe:
         _compile([configure], self.namespace, helper_path)
         self.provenance = dict(upstream_revision=REVISION, source_sha256=SYSTEM_SHA,
             recipe='system_identification', nominal_period_s=self.period,
+            source_default_period_s=self.source_default_period,
+            selected_acquisition_period_s=self.period,
+            cadence_selection='Explicit supervisor-supplied period; not inferred from clock frequency or bank timestamps.',
             minimum_pwm=minimum_pwm, maximum_pwm=maximum_pwm, motor_settle_time_s=settle_time,
             start_position=start_position, random_seed=seed,
             source_callback_lines={name: [_definition(self.start, name).lineno,
@@ -153,9 +165,51 @@ class IdentificationRecipe:
         self.cancelled = True
         self.namespace['runThread'] = False
 
+    def timing_diagnostics(self):
+        """Report timing domains separately, without rewriting or accepting rows.
+
+        source_getTime is the original communicator's fit time column. A bank
+        capture timestamp is not the acquisition time of bank-10 position.
+        Sensor-tick statistics alone do not prove that angle/time pairing.
+        """
+        rows = self.state().get('out', [])
+        records = [item['receipt'] for item in self.receipts if item['row_index'] is not None]
+
+        def summary(intervals):
+            finite = sorted(value for value in intervals if math.isfinite(value))
+            count = len(finite)
+            return dict(intervals=len(intervals), nonfinite_intervals=len(intervals)-count,
+                        zero_intervals=sum(value == 0 for value in finite),
+                        backward_intervals=sum(value < 0 for value in finite),
+                        mean_s=math.fsum(finite)/count if count else None,
+                        median_s=(finite[count//2] if count % 2 else (finite[count//2-1]+finite[count//2])/2) if count else None,
+                        min_s=finite[0] if count else None, max_s=finite[-1] if count else None)
+
+        def column(index):
+            return summary([right[index]-left[index] for left, right in zip(rows, rows[1:])])
+
+        def ticks(field):
+            intervals = []
+            for left, right in zip(records, records[1:]):
+                delta = (right[field]-left[field]) % 2**32
+                if delta >= 2**31:
+                    delta -= 2**32
+                intervals.append(delta/self.clock.hz)
+            return summary(intervals)
+
+        fit_time = column(3)
+        mean = fit_time['mean_s']
+        return dict(selected_period_s=self.period, source_default_period_s=self.source_default_period,
+                    nominal_rows=column(0), source_getTime=fit_time,
+                    bank_capture_ticks=ticks('cycle_tick'), motor_acquisition_ticks=ticks('motor_tick'),
+                    output_acquisition_ticks=ticks('output_tick'),
+                    source_getTime_to_selected_ratio=mean/self.period if mean is not None else None,
+                    qualification='Supervisor must establish cadence agreement and matching position/time frames; these statistics do not accept a model.')
+
     def result(self):
         state = self.state()
         if self.failed or self.cancelled or self.awaiting_read or not state.get('doneRunning'):
             raise ValueError('The complete uninterrupted source experiment was not recorded.')
         return dict(provenance=self.provenance, rows=[list(row) for row in state['out']],
-                    receipts=self.receipts, progress=self.progress, accepted_for_hardware=False)
+                    receipts=self.receipts, progress=self.progress, timing=self.timing_diagnostics(),
+                    accepted_for_hardware=False)

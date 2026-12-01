@@ -2,11 +2,14 @@
 
 `identification_capture.py` also extracts the complete continuous motor-model
 experiment from the pinned `SystemIdentification.py` used by the numerical
-oracle. Its send/read callbacks, sample-period expression, 30 square-root-spaced
+oracle. Its send/read callbacks, 30 square-root-spaced
 PWM amplitudes, 50 sign intervals per amplitude, position-dependent sign choice,
-and four recorded columns run unchanged. At the original 0.3-second settle
-setting the experiment lasts about 90 seconds with a nominal 4 ms callback
-period. This replaces neither the source's waveform with short released blocks
+and four recorded columns run unchanged. The original sample-period expression
+is evaluated and archived as `source_default_period_s`. At the original
+0.3-second settle setting it requests 4 ms and about 90 seconds of experiment.
+The owner must explicitly supply a measured `acquisition_period_s`; that value
+is passed to both the original `sampleTime` dependency and callback `dt`.
+This replaces neither the source's waveform with short released blocks
 nor its data with concatenated independent starts.
 
 The minimum/maximum PWM must be supplied explicitly in original 0..1023 units;
@@ -26,6 +29,40 @@ Each fit row retains the source's nominal time, motor position/scaling,
 loop and PWM timestamps remain separately attached. No host-arrival timestamp
 is substituted for a sensor timestamp, and no new time correction is hidden in
 the original fitting input.
+
+### Choosing the identification time base
+
+`IdentificationRecipe(..., acquisition_period_s=measured_period)` requires a
+period selected **before** configuring/binding the original communicator. It
+does not infer a sampling period from device clock frequency, USB arrival time
+or a nominal GUI setting. A supervisor must first establish the sustainable
+cadence for the actual transport and producer, then schedule this experiment
+at that cadence. A 6 ms measured period is only an example, not a new default.
+
+This matters even with exact device timestamps: the original analyzer computes
+velocity from column 3 (`getTime`) but converts discrete parameters using the
+mean interval of column 0 (nominal callback time). A constant 4 ms/6 ms mismatch
+produces a 50% error in the continuous damping and input gain on the regression
+plant. The original polynomial removal of timing drift hides this constant
+mismatch in `dtError`; a small `dtError` does not prove the time bases agree.
+The regression invokes the unchanged original extraction and parameter-fit
+functions and compares the mismatched and correctly matched records.
+
+`timing_diagnostics()` and the result's `timing` section report the selected and
+original default periods, nominal-row intervals, original `getTime` intervals,
+bank-capture intervals, and both physical sensor timestamp intervals separately.
+The summaries retain zero/backward/nonfinite interval counts. They neither
+rewrite rows nor declare an accepted model, and contain no new acceptance
+threshold. The raw rows/receipts remain available for the supervisor's decision.
+
+Cadence agreement is separate from pairing: bank 10 contains the main-encoder
+position used by the source control frame. The board producer must prove the
+matching acquisition timestamp for that position. `cycle_tick` is a bank
+capture clock, not automatically that timestamp; the most recent `motor_tick`
+also must not be assigned to an older bank-10 position. Variable acquisition
+age is visible in separate sensor interval statistics but is not corrected or
+interpolated here. Neither timestamp nor angle is rescaled to hide a gap, and
+independent/re-armed records are never joined.
 
 `test_identification_capture.py` executes the whole original GUI start function
 with deterministic I/O sinks independently of the extracted callback factory.
@@ -117,7 +154,8 @@ commit-timing and feedforward-delay qualification limits still apply.
    `STSReferenceBus`. One external supervisor owns the port and device lease.
 2. Call `recipe.configure(servo)` before the source initialization handshake.
    Perform the source handshake under that supervisor, then `recipe.bind(servo)`.
-3. At the original nominal callback period, call `recipe.send()`, execute the
+3. At the selected callback period (the explicit measured period for motor
+   identification), call `recipe.send()`, execute the
    unchanged `servo.run()`, retain the raw receipt, then call
    `recipe.read(bus.last_receipt)`. Sending and reading cannot overlap.
 4. On completion, call `recipe.result()`. On failure/cancellation, discard the

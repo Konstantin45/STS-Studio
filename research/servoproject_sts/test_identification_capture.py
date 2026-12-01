@@ -121,7 +121,7 @@ class IdentificationCaptureTests(unittest.TestCase):
                               settle_time=settle, start_position=start)
                 source_servo, candidate_servo = Motor(), Motor()
                 expected = whole_original(source_servo, **params)
-                candidate = extracted(candidate_servo, **params)
+                candidate = extracted(candidate_servo, acquisition_period_s=max(.004, settle*.2/15), **params)
                 actual = candidate.result()
                 self.assertEqual(source_servo.setup, candidate_servo.setup)
                 self.assertEqual(source_servo.commands, candidate_servo.commands)
@@ -140,7 +140,7 @@ class IdentificationCaptureTests(unittest.TestCase):
 
     def test_no_partial_resume_and_no_duplicate_sample(self):
         servo = Motor()
-        recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1)
+        recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1, acquisition_period_s=.004)
         with self.assertRaises(ValueError):
             recipe.bind(servo)
         recipe.configure(servo)
@@ -163,7 +163,7 @@ class IdentificationCaptureTests(unittest.TestCase):
     def test_invalid_startup_and_cancellation_cannot_produce_data(self):
         for flags, cancel in ((0, False), (7, True)):
             servo = Motor()
-            recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1)
+            recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1, acquisition_period_s=.004)
             recipe.configure(servo)
             servo.initialized = True
             recipe.bind(servo)
@@ -178,9 +178,93 @@ class IdentificationCaptureTests(unittest.TestCase):
 
     def test_original_recipe_parameters_are_explicit_and_finite(self):
         for overrides in (dict(minimum_pwm=-1), dict(maximum_pwm=1024), dict(settle_time=0),
-                          dict(start_position=float('nan')), dict(seed=None)):
+                          dict(start_position=float('nan')), dict(seed=None), dict(acquisition_period_s=0),
+                          dict(acquisition_period_s=True), dict(acquisition_period_s=float('inf'))):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
-                IdentificationRecipe(**(dict(minimum_pwm=45, maximum_pwm=60, seed=1) | overrides))
+                IdentificationRecipe(**(dict(minimum_pwm=45, maximum_pwm=60, seed=1, acquisition_period_s=.004) | overrides))
+
+    def test_measured_period_is_required_and_drives_original_timeline(self):
+        with self.assertRaises(TypeError):
+            IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1)
+        servo = Motor()
+        recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1, acquisition_period_s=.006)
+        self.assertEqual(recipe.source_default_period, .004)
+        self.assertEqual(recipe.period, .006)
+        self.assertEqual(recipe.namespace['sampleTime'], .006)
+        recipe.configure(servo); servo.initialized = True; recipe.bind(servo)
+        for _ in range(10):
+            recipe.send(); servo.advance(.006); recipe.read(receipt(servo, .006))
+        rows = recipe.state()['out']
+        for left, right in zip(rows, rows[1:]):
+            self.assertAlmostEqual(right[0]-left[0], .006)
+        self.assertEqual(recipe.provenance['source_default_period_s'], .004)
+        timing = recipe.timing_diagnostics()
+        self.assertAlmostEqual(timing['nominal_rows']['mean_s'], .006)
+        self.assertAlmostEqual(timing['bank_capture_ticks']['mean_s'], .006)
+        self.assertNotEqual(timing['source_getTime']['mean_s'], timing['bank_capture_ticks']['mean_s'])
+        self.assertIn('matching position/time frames', timing['qualification'])
+
+    def test_original_identification_primitives_expose_nominal_vs_actual_period_bias(self):
+        # Use the ORIGINAL nested extraction/fit functions, not a second fit.
+        # Physical plant: dv/dt = -5*v + 5*u, sampled at exactly 6 ms.
+        tree, path = identification_source()
+        names = {'discToContA', 'discToContB', 'calcVelFromPos', 'calcParamsAndPwmLists',
+                 'extractDataVectors', 'extractParametersVsPwm'}
+        nodes = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in names]
+        namespace = dict(np=np, math=math)
+        helper, helper_path = source_tree('Helper.py')
+        sign = next(node for node in ast.walk(helper) if isinstance(node, ast.FunctionDef) and node.name == 'sign')
+        exec(compile(ast.Module(body=[sign], type_ignores=[]), helper_path, 'exec'), namespace)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), path, 'exec'), namespace)
+        actual = np.arange(4000)*.006
+        pwm = np.where((np.arange(len(actual))//40) % 2 == 0, 100., -100.)
+        velocity = position = 0.
+        positions = []
+        decay = math.exp(-5*.006)
+        for effort in pwm:
+            positions.append(position)
+            velocity = decay*velocity + (1-decay)*effort
+            position += velocity*.006
+        for nominal, expected in ((.004, 7.5), (.006, 5.)):
+            rows = np.column_stack((np.arange(len(actual))*nominal, positions, pwm, actual))
+            dt, step, error, input_values, velocities = namespace['extractDataVectors'](rows)
+            _, damping, gain, _, _ = namespace['extractParametersVsPwm'](dt, step, input_values, velocities)
+            self.assertEqual(len(damping), 1)
+            self.assertAlmostEqual(damping[0], expected, places=8)
+            self.assertAlmostEqual(gain[0], expected, places=8)
+            # Upstream removes the linear cadence trend. A near-zero timing
+            # residual alone therefore cannot qualify a matching time base.
+            self.assertLess(float(np.max(np.abs(error))), 1e-10)
+
+    def test_diagnostics_keep_variable_sensor_age_separate_without_rewriting_rows(self):
+        servo = Motor()
+        recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1, acquisition_period_s=.006)
+        recipe.configure(servo); servo.initialized = True; recipe.bind(servo)
+        for i in range(8):
+            recipe.send(); servo.advance(.006)
+            raw = receipt(servo, .006)
+            recipe.read(replace(raw, motor_tick=(raw.cycle_tick-(100 if i % 2 else 3100)) % 2**32))
+        original = [list(row) for row in recipe.state()['out']]
+        timing = recipe.timing_diagnostics()
+        self.assertEqual(recipe.state()['out'], original)
+        self.assertAlmostEqual(timing['bank_capture_ticks']['min_s'], .006)
+        self.assertAlmostEqual(timing['bank_capture_ticks']['max_s'], .006)
+        self.assertAlmostEqual(timing['motor_acquisition_ticks']['min_s'], .0055)
+        self.assertAlmostEqual(timing['motor_acquisition_ticks']['max_s'], .0065)
+        self.assertNotEqual(timing['source_getTime'], timing['motor_acquisition_ticks'])
+
+    def test_observed_cadence_difference_is_reported_without_relabelling_or_accepting(self):
+        servo = Motor()
+        recipe = IdentificationRecipe(minimum_pwm=45, maximum_pwm=60, seed=1, acquisition_period_s=.004)
+        recipe.configure(servo); servo.initialized = True; recipe.bind(servo)
+        for _ in range(100):
+            recipe.send(); servo.advance(.006); recipe.read(receipt(servo, .006))
+        timing = recipe.timing_diagnostics()
+        self.assertAlmostEqual(timing['nominal_rows']['mean_s'], .004)
+        self.assertAlmostEqual(timing['bank_capture_ticks']['mean_s'], .006)
+        self.assertAlmostEqual(timing['source_getTime_to_selected_ratio'], 1.5, delta=.001)
+        self.assertNotIn('passed', timing)
+        self.assertFalse(recipe.provenance['accepted_for_hardware'])
 
 
 if __name__ == '__main__':

@@ -107,7 +107,7 @@ class SessionTests(unittest.TestCase):
             recorded = []
             for wall in (100.0, -50000.0):
                 firmware = Firmware(advancing=advancing, start=0xffff0000)
-                recipe = IdentificationRecipe(minimum_pwm=5, maximum_pwm=60, seed=7)
+                recipe = IdentificationRecipe(minimum_pwm=5, maximum_pwm=60, seed=7, acquisition_period_s=.006)
                 with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write', side_effect=firmware.send), patch('time.time', return_value=wall):
                     session = self.make(firmware, recipe)
                     self.initialize(session)
