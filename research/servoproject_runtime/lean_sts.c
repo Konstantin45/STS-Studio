@@ -108,7 +108,11 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
     case 6: case 8: case 11:
         if(broadcast||!s->io.command||(n&&(op!=11||n!=2)))break;
         if(s->io.command_valid&&!s->io.command_valid(s->io.context,op,p,n))break;
-        s->deferred_instruction=op;s->deferred_count=(uint8_t)n;
+        /* Persistent configuration completes before ACK. Only reset must wait
+         * for the last reply stop bit, including factory-reset completion. */
+        if(op!=8 && !s->io.command(s->io.context,op,p,n))break;
+        if(op==11)goto status;
+        s->deferred_instruction=8;s->deferred_count=0;
         if(n)memcpy(s->deferred_data,p,n);
         goto status;
     }

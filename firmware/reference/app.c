@@ -127,24 +127,22 @@ static bool command_valid(uint8_t op,const uint8_t *data,unsigned n)
     return !source_owned(0) && !parser.has_staged &&
         board_calculate_offset(n ? (int16_t)get16(data):2048,&calibrated_offset);
 }
-static void native_command(void *unused,uint8_t op,const uint8_t *data,unsigned n)
+static bool native_command(void *unused,uint8_t op,const uint8_t *data,unsigned n)
 {
     (void)unused;(void)data;(void)n;release(0);
     if(op==11){
         uint8_t primary[49];lean_registers_encode(primary,native.regs);
         primary[31]=(uint8_t)calibrated_offset;primary[32]=(uint8_t)(calibrated_offset>>8);
-        if(ns_store_write(&settings,primary)){
-            native.regs[31]=servo_regs_arr[31]=primary[31];
-            native.regs[32]=servo_regs_arr[32]=primary[32];
-        }
-        return;
+        if(!ns_store_write(&settings,primary))return false;
+        native.regs[31]=servo_regs_arr[31]=primary[31];
+        native.regs[32]=servo_regs_arr[32]=primary[32];return true;
     }
     if(op==6){
         uint8_t defaults[49]={0};
         defaults[0]=3;defaults[3]=9;defaults[4]=3;defaults[5]=1;defaults[8]=1;
         defaults[11]=255;defaults[12]=15;defaults[13]=70;defaults[14]=140;defaults[15]=60;
         defaults[16]=120;defaults[18]=12;defaults[28]=255;defaults[29]=15;
-        if(!ns_store_write(&settings,defaults))return;
+        return ns_store_write(&settings,defaults);
     }
     __asm volatile("dsb":::"memory");REG(0xe000ed0c)=0x05fa0004u;
     __asm volatile("dsb":::"memory");for(;;){}
@@ -168,7 +166,11 @@ void USART1_IRQHandler(void)
         if(!wire_busy && !(flags&0x0fu) && lean_sts_feed(&parser,byte,encoder_ticks()))wire_busy=1;
     }
     if((flags&0x40u) && (UART[0]&0x40u)){
+        /* A new READ can begin immediately after our ACK. Baud adjustment is
+         * bounded register I/O; do it before opening the receiver. */
+        lean_registers_after_tx(&native);
         UART[0]=(UART[0]&~(0x40u|8u))|4u;UART[8]=0x40u;tx_done=1;
+        if(!parser.deferred_instruction)wire_busy=0;
     }
 }
 
@@ -185,9 +187,11 @@ static void uart_init(void)
 static void uart_poll(void)
 {
     if(tx_done){
-        tx_done=0;sb_sts_after_tx(&router);wire_busy=0;
+        tx_done=0;sb_sts_after_tx(&router);
+        if(wire_busy==3)wire_busy=0;
     }
     if(wire_busy==1 && parser.ready){
+        if(tx_done)return; /* Finish the preceding reply before dispatching this packet. */
         tx_length=(uint16_t)lean_sts_dispatch(&parser);
         if(!tx_length){sb_sts_after_tx(&router);wire_busy=0;return;}
         uint32_t baud=baud_rate_config[native.regs[6]*2];

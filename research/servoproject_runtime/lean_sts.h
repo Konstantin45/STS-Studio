@@ -18,9 +18,10 @@ struct lean_sts_io {
      * Extensions are admitted only as addressed immediate writes. */
     bool (*write)(void *,uint8_t address,const uint8_t *,unsigned length,bool apply);
     void (*pending)(void *,bool);
-    /* Deferred until after the caller finishes UART TX (or immediately when
-     * no reply). Handler must release before reset/boot/factory operations. */
-    void (*command)(void *,uint8_t instruction,const uint8_t *,unsigned length);
+    /* Persistent commands6/11 execute before ACK and report failure. Reset8
+     * is deferred until UART TX completes; factory6 also schedules reset8.
+     * Handler must release before reset/boot/factory operations. */
+    bool (*command)(void *,uint8_t instruction,const uint8_t *,unsigned length);
     void *context;
     bool (*command_valid)(void *,uint8_t,const uint8_t *,unsigned);
 };
