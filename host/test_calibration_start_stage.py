@@ -989,3 +989,18 @@ class SelectedStageTests(unittest.TestCase):
                 self.assertEqual(end['state'],'failed')
                 self.assertEqual(self.calls,['preflight','interrupted_readback'])
                 self.assertIn(reason,end['message'])
+
+    def test_explicit_returns_center_request_is_validated_for_both_entry_routes(self):
+        for route in ('test_stage','start_stage'):
+            for center in (0,2527,4095):
+                args=self.args(**{route:'returns','center_counts':center,'radius_counts':12})
+                validate_request(args,UID)
+                self.assertEqual(args['center_counts'],center)
+            for center in (-1,4096,True,2527.0,'2527',None):
+                with self.subTest(route=route,center=center),self.assertRaisesRegex(ValueError,'integer native count'):
+                    validate_request(self.args(**{route:'returns','center_counts':center}),UID)
+            for stage in ('preflight','drive','controller','rotor','output_map','verify'):
+                args=self.args(**{route:stage,'center_counts':2527})
+                with self.subTest(route=route,stage=stage),self.assertRaises(ValueError):
+                    validate_request(args,UID)
+        with self.assertRaises(ValueError):validate_request(self.args(center_counts=2527),UID)

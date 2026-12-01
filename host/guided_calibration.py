@@ -257,7 +257,7 @@ def validate_request(args, uid):
     if args.get("uid") != uid or not uid:
         raise ValueError("The prepared servo identity changed. Open calibration again")
     selected = args.get("test_stage", args.get("start_stage"))
-    fixture_fields = {"fixture","radius_counts","supported_load"} if selected=="returns" else set()
+    fixture_fields = {"fixture","radius_counts","supported_load","center_counts"} if selected=="returns" else set()
     if set(args) - fixture_fields - {"guided", "id", "uid", "ready", "request_id", "max_minutes", "full_turn_output","center_bare_shaft","output_only","keep_sensor_settings","resume_drive_run","return_gap_target_deg","loaded_output","loaded_backlash","load_mass_g","pulley_radius_mm","release_supported","test_stage","start_stage","step_mode","chain_id"}:
         raise ValueError("Guided calibration selects its own fixture, stages and travel")
     if "chain_id" in args and (not isinstance(args["chain_id"],str) or len(args["chain_id"])!=32
@@ -279,6 +279,8 @@ def validate_request(args, uid):
         if first in (*PRECISION_STAGES,"rotor","output_map","returns","verify") and args.get("resume_drive_run"):
             raise ValueError("A motor recording is only used for a sequence that includes motor identification.")
     if selected=="returns":
+        if "center_counts" in args and (type(args["center_counts"]) is not int or not 0<=args["center_counts"]<=4095):
+            raise ValueError("Returns center must be an integer native count from 0 to 4095.")
         fixture=args.get("fixture","bare")
         if fixture not in ("bare","mounted") or (fixture=="bare" and "supported_load" in args):
             raise ValueError("Select a free shaft or a supported mounted joint for returns.")
