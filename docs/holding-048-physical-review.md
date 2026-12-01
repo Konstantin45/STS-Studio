@@ -136,6 +136,29 @@ and requires enough remaining device lease time. A local Returns attempt
 chain's firmware identity differed; it is not a physical validation result.
 That standalone Returns dependency is being corrected separately.
 
+### Standalone Returns and ordinary enable on Studio 0.1.16
+
+The standalone dependency correction is now installed. Explicit Returns centers
+are also honored with either an explicit or default radius; native travel and
+current-position bounds remain unchanged. These changes passed 39 focused host
+tests before application restart.
+
+Run `441b5d8c1f3f441ea9ad4e3b12f3d434` used the actual requested center2527,
+radius12 and the unchanged installed048 profile19. Three return pairs had
+encoder gaps0.17578,0.08789,0.08789 degrees. Its eight-second hold measured340 MT
+ticks of span and30 ticks of repeated travel, below the existing persistent
+motion criterion. The earlier run `042fee4916054406bef4d675660ad946` was at
+center2526; it must not be substituted for this location-specific result.
+
+A subsequent ordinary enable/move2527, without those preceding return pairs,
+is recorded in `build/holding-check-20261201-022950`. In9.935 device seconds it
+had559 MT ticks of span, net-177; the last four seconds had540 ticks of monotonic
+negative travel. AS raw codes2612/2613 and bias0..-0.9375 were observed, with no
+new encoder errors. The large earlier cycle did not recur in this observation,
+but slow movement remained. Neither short record establishes a general repair
+or externally measured shaft accuracy. Both ended released, alarm-free, with
+profile19 / CRC2493010924 and gains6/12/5 unchanged.
+
 Compare the same saved profile, goal, gains, cap, map strength and released
 initialization under ordinary holding and the existing loaded-sweep lease
 that pauses only outer bias. Retain both complete recordings and verify the
