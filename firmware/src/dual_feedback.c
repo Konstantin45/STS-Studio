@@ -52,7 +52,7 @@ static struct observer_snapshot snapshots[2];
 static volatile uint8_t published;
 static volatile uint32_t profile_epoch, published_epoch;
 _Static_assert(sizeof(struct observer_snapshot)==32,"observer diagnostic layout");
-static int velocity_effort(int error16,uint32_t elapsed);
+static int velocity_effort(int position_speed16,uint32_t elapsed);
 extern int dual_current_ceiling(void);
 static __attribute__((noinline)) int limit(int32_t x, int32_t cap)
 {
@@ -220,11 +220,14 @@ void dual_motor_sample(uint32_t now, int delta, uint32_t interval)
         observer.v=velocity16*16;
         observer.domain=qualified_sample();
     }
-    int error16=16*reference_error-motor_position/4096;
-    if(features&PLANNER_VELOCITY)
-        error16=(reference_error*65536+planner_fraction-motor_position)/4096;
-    error16+=bias_time/(CLOCK_HZ/16);
-    int effort=velocity_effort(error16,interval);
+    int error65536=reference_error*65536-motor_position;
+    if(features&PLANNER_VELOCITY)error65536+=planner_fraction;
+    /* Combine the motor reference and time-scaled bias before position gain
+     * and the final Q4 velocity quantization. 6000000/65536=46875/512;
+     * separate Q4 truncations can turn a near-zero sum into a full gain step. */
+    int64_t error=(int64_t)error65536*46875+(int64_t)bias_time*512;
+    int position_speed16=scaled_divide(error*config[1],192000000);
+    int effort=velocity_effort(position_speed16,interval);
     ++motor_controls;
     *(int16_t *)(pwm_ctrl_arr+PWM_OUTPUT)=effort;
     pwm_apply_output(timer_ctrl_arr,effort,servo_regs_arr[SR_TORQUE_ENABLE],0);
@@ -428,7 +431,7 @@ int dual_position_output(int32_t actual, int32_t goal)
     }
     if (!regulating || elapsed>MAX_GAP) elapsed=0;
     regulating=1;
-    return velocity_effort(corrected_error,elapsed);
+    return velocity_effort(corrected_error*config[1],elapsed);
 }
 
 static int effort_cap(void)
@@ -459,12 +462,12 @@ int dual_protected_effort(int effort)
     return limit(effort,effort_cap());
 }
 
-static int velocity_effort(int error16,uint32_t elapsed)
+static int velocity_effort(int position_speed16,uint32_t elapsed)
 {
     uint32_t speed=(servo_regs_arr[46] | (servo_regs_arr[47]<<8)) & 0x7fff;
     if (!(servo_regs_arr[SR_CONFIG]&4)) speed*=50;
     if (!speed || speed>4095) speed=4095;
-    target16=limit(error16*config[1]+observer.takeup16+planner_speed16,(int32_t)speed*16);
+    target16=limit(position_speed16+observer.takeup16+planner_speed16,(int32_t)speed*16);
     int polarity=servo_regs_arr[SR_CONFIG]&128 ? -1 : 1;
     int v=polarity*((features&OBSERVER)?observer.v/16:velocity16);
     int speed_error=target16-v;
