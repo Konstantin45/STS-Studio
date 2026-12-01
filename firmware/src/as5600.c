@@ -20,7 +20,7 @@ static __attribute__((section(".bss.as_state"))) uint8_t scanning,trial,dirty,st
 /* A reset of the GD32 alone can leave the sensor's volatile CONF intact. */
 #define SAVED_HYST 0xa560ab00u
 static volatile uint32_t saved_hyst __attribute__((section(".noinit")));
-uint8_t as_write_value,as_profile_hyst;
+__attribute__((section(".bss.as_state"))) uint8_t as_write_value,as_profile_hyst;
 extern uint8_t servo_regs_arr[];
 
 void as_boot(void)

@@ -110,11 +110,14 @@ MT tick of inner-anchor difference, and identical target 0/0. These are compiled
 software results under the stated synthetic history, not a physical stability
 measurement or a claim that every cold start has identical output.
 
-An explicitly named OFFLINE-OVERSIZE linker is used only for this proof. It
-produces no encrypted release package. Full flash-profile suites cannot run
-on that oversized image because the application overlaps their profile pages.
-A real partition fit, all firmware suites, independent final ELF review and
-physical holding/return comparisons are required before release acceptance.
+The initial proof used an explicitly named OFFLINE-OVERSIZE linker. Those
+earlier images remain unsuitable for installation or flash-profile tests.
+The compact 0.4.11 candidate now fits the original partition at 26592/26624
+bytes, with 32 bytes free, using the unchanged compiler flags. The full ARM
+suite, including flash-profile transactions, and all twelve companion scripts
+passed on that normal-link image. Physical holding/return comparisons remain
+necessary: partition fit and synthetic control tests do not qualify mechanical
+stability.
 
 The subsequent size-only cleanup groups private globals into existing `.bss*`
 and `.data*` linker sections without changing types, qualifiers, initialization,
@@ -125,3 +128,21 @@ Actual R31 and EEPROM callbacks are exercised. Mode/config/scale callbacks keep
 their invalidation; same-map gains still preserve observation. The rotor-map
 pointer is derived from the same immutable profile's options pointer, guarded
 against NULL, rather than storing a duplicate pointer. No feature is removed.
+
+The final 176-byte reduction from the estimator plus position-precision
+baseline shares READ/SYNC_READ response construction, the active-profile
+header getter, and EEPROM-group lookup/initialization. The callers retain
+their distinct validation, return conventions and SYNC response-delay index.
+Additional section attributes group AS public state and the EEPROM-group
+table without weakening their C alignment. A maintained differential test
+checks 606 response cases, 11538 signed/oversized EEPROM addresses, and eleven
+permission-table initialization patterns against an earlier immutable image.
+The unused native reverse-lookup wrapper is already garbage-collected; its
+masked input is verified through the compiled shared helper when available.
+
+The one-second reconciliation is an adaptation to STS's existing slow output
+correction. It is not the upstream default complementary pole. Temporal
+gating by the current raw AS cell can still rectify an alternating observation
+history; the separate old/new code-train audit reports reduced, not eliminated,
+bias drift. No deadband, integral freeze or electrical braking change is part
+of this candidate.

@@ -47,20 +47,25 @@ static struct {
     uint8_t start[MAX_EEPROM_GROUPS];     /* first register in each group */
     uint8_t size[MAX_EEPROM_GROUPS];      /* byte count per group */
     uint8_t offset[MAX_EEPROM_GROUPS];    /* cumulative byte offset in EEPROM page */
-} ee_groups;
+} ee_groups __attribute__((section(".bss.ee_groups")));
 
 /* Map register address to EEPROM page byte offset.
  * Returns the offset, or 0 if not in any group. */
+static int32_t eeprom_group_offset(uint32_t addr)
+{
+    for (uint8_t g = 0; g < ee_groups.count; g++) {
+        uint32_t s = ee_groups.start[g];
+        if (addr >= s && addr < s + ee_groups.size[g]) {
+            return addr - s + ee_groups.offset[g];
+        }
+    }
+    return -1;
+}
 uint32_t servo_apply_baud(uint8_t *param, int32_t addr)
 {
     (void)param;
-    for (uint8_t g = 0; g < ee_groups.count; g++) {
-        uint32_t s = ee_groups.start[g];
-        if ((uint32_t)addr >= s && (uint32_t)addr < s + ee_groups.size[g]) {
-            return (addr - s + ee_groups.offset[g]) & 0xFF;
-        }
-    }
-    return 0;
+    int32_t offset = eeprom_group_offset((uint32_t)addr);
+    return offset < 0 ? 0 : offset & 0xff;
 }
 
 /* Reverse mapping — from EEPROM page byte offset back to register address.
@@ -68,14 +73,7 @@ uint32_t servo_apply_baud(uint8_t *param, int32_t addr)
 int32_t servo_apply_config(uint8_t *param, int32_t addr)
 {
     (void)param;
-    uint32_t adj = addr & 0xFF;
-    for (uint8_t g = 0; g < ee_groups.count; g++) {
-        uint32_t s = ee_groups.start[g];
-        if (adj >= s && adj < s + ee_groups.size[g]) {
-            return (ee_groups.offset[g] - s) + adj;
-        }
-    }
-    return -1;
+    return eeprom_group_offset(addr & 0xff);
 }
 
 /* ================================================================
@@ -90,13 +88,7 @@ void servo_regs_load_eeprom(uint8_t *param)
     int was_eeprom = 0;
     uint8_t cumulative_offset = 0;
 
-    /* Zero the table */
-    ee_groups.count = 0;
-    for (int g = 0; g < MAX_EEPROM_GROUPS; g++) {
-        ee_groups.start[g] = 0;
-        ee_groups.size[g] = 0;
-        ee_groups.offset[g] = 0;
-    }
+    memset(&ee_groups, 0, sizeof ee_groups);
 
     for (int i = 0; i < 0x57; i++) {
         if ((reg_permissions[i] & 4) == 0) {

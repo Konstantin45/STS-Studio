@@ -146,8 +146,12 @@ static int committed(int i)
     return u16(p)==VALID && u16(p+2)==0xffff && body_ok(p);
 }
 static const uint8_t *payload(void) { return active<0 ? defaults : page(active)+BODY; }
-static uint32_t generation(void) { return active<0 ? 0 : u32(page(active)+20); }
-static uint32_t active_tx(void) { return active<0 ? 0 : u32(page(active)+24); }
+/* These immutable header fields share the same active/default selection. */
+static uint32_t active_field(unsigned offset)
+{
+    if(active>=0)return u32(page(active)+offset);
+    return offset==28 ? crc32(defaults,PROFILE_BYTES) : 0;
+}
 int profile_preview(void) { return trial; }
 void profile_end_trial(void)
 {
@@ -216,7 +220,7 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         memset(out,0,len);memcpy(out,"SC\1",3);read_uid(out+4);
         put32(out+16,*(volatile const uint32_t *)0x1ffff7e0u);
         out[20]=1;out[21]=1;out[22]=2;out[23]=127 | 128;
-        put32(out+24,generation());put32(out+28,6000000);
+        put32(out+24,active_field(20));put32(out+28,6000000);
         out[32]=size&255;out[33]=size>>8;out[34]=PROFILE_CHUNK;out[35]=servo_regs_arr[5];
         /* Studio 0.2.4 accepts v2 profiles only with the original format tag.
          * Expose the newer writer separately until a v3 profile is active. */
@@ -225,12 +229,12 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
         out[39]=1; /* Bit 0: DF42 appends the full signed rotor-map contribution. */
     }else if(address==0xa3 && len==32){
         memset(out,0,len);memcpy(out,"SP\1",3);out[3]=result;
-        put32(out+4,generation());
-        put32(out+8,active<0 ? crc32(defaults,PROFILE_BYTES) : u32(page(active)+28));
+        put32(out+4,active_field(20));
+        put32(out+8,active_field(28));
         put32(out+12,last_request);put32(out+16,transaction);
         memcpy(out+20,&received,2);
         out[22]=(stage>=0) | (verified<<1) | (previous_valid<<2) | (trial<<3);out[23]=last_op;
-        put32(out+24,active_tx());if(previous_valid)put32(out+28,u32(page(1-active)+20));
+        put32(out+24,active_field(24));if(previous_valid)put32(out+28,u32(page(1-active)+20));
     }else if(address==0xa5)return motion_status(out,len);
     else if(address==0xa6 && len==32){
         static const uint8_t identity[32]=BUILD_IDENTITY;
@@ -238,8 +242,8 @@ int profile_read(uint8_t address,uint8_t *out,unsigned len)
     }else if(address==0xa7 && len==16){
         memcpy(out,"PX\1",4);
         uint32_t staged=stage<0?0:u32(page(stage)+28);
-        put32(out+4,trial?staged:(active<0?crc32(defaults,PROFILE_BYTES):u32(page(active)+28)));
-        put32(out+8,staged);put32(out+12,generation());
+        put32(out+4,trial?staged:(active_field(28)));
+        put32(out+8,staged);put32(out+12,active_field(20));
     }else if(address==0xa8)return dual_precision_status(out,len);
     else if(address==0xa9 && (len==16 || len==sizeof route)){
         memcpy(out,&route,len);
@@ -265,13 +269,13 @@ static unsigned execute(const uint8_t *p,unsigned len)
         unsigned size=u16(p+21);
         if(size!=PROFILE_BYTES && size!=PRECISION_BYTES && size!=MODEL_BYTES && size!=OBSERVER_BYTES)return BAD_COMMAND;
         if(!same_unit(p+5))return WRONG_UNIT;
-        if(u32(p+17)!=generation() || last_request==active_tx())return STALE;
+        if(u32(p+17)!=active_field(20) || last_request==active_field(24))return STALE;
         if(stage>=0) return last_request==transaction && size==page_size(page(stage)) && u32(p+23)==u32(page(stage)+28)?OK:BUSY;
         int dest=active==0?1:0;
         uint8_t header[32];
         memcpy(header,"STP",3);
         header[3]=size==OBSERVER_BYTES?'4':size==MODEL_BYTES?'3':size==PRECISION_BYTES?'2':'1';
-        read_uid(header+4);put32(header+16,generation()+1);
+        read_uid(header+4);put32(header+16,active_field(20)+1);
         put32(header+20,last_request);put32(header+24,u32(p+23));put32(header+28,crc32(header,28));
         previous_valid=0;
         if(!erase(dest) || !program(dest,4,header,sizeof header))return FLASH_ERROR;
@@ -281,12 +285,12 @@ static unsigned execute(const uint8_t *p,unsigned len)
     if(last_op==ROLLBACK){
         if(len!=21 || !same_unit(p+5))return BAD_COMMAND;
         if(stage>=0)return BUSY;
-        if(active<0 || u32(p+17)!=generation() || !committed(1-active))return STALE;
+        if(active<0 || u32(p+17)!=active_field(20) || !committed(1-active))return STALE;
         const uint8_t revoked[2]={0,0};
         if(!program(active,2,revoked,2))return FLASH_ERROR;
         profile_boot();return OK;
     }
-    if(len==5 && (last_op==VERIFY || last_op==COMMIT) && last_request==active_tx())return OK;
+    if(len==5 && (last_op==VERIFY || last_op==COMMIT) && last_request==active_field(24))return OK;
     if(len==5 && last_op==ABORT && stage<0)return OK;
     if(stage<0 || last_request!=transaction)return STALE;
     if(last_op==CHUNK){
