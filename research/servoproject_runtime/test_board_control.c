@@ -13,10 +13,16 @@ static uint32_t test_tick,loops,version;
 static unsigned idle_calls;
 static struct {uint32_t address,value;} registers[32];
 static unsigned register_count;
+static uint32_t gate;
 static int received_mode;
 
 volatile uint32_t *board_test_register(uint32_t address)
 {
+    for(unsigned i=0;i<register_count;i++){
+        if(registers[i].address==GPIO+0x18){gate|=registers[i].value;registers[i].value=0;}
+        if(registers[i].address==GPIO+0x28){gate&=~registers[i].value;registers[i].value=0;}
+    }
+    if(address==GPIO+0x14)return &gate;
     for(unsigned i=0;i<register_count;i++)if(registers[i].address==address)return &registers[i].value;
     assert(register_count<32);
     registers[register_count].address=address;
@@ -76,6 +82,14 @@ int main(void)
     assert(current_native==100 && current_delta==3 && current_valid);
     assert(board_output_position(&test_profile,4096)==4096);
     assert(board_output_position(&test_profile,-1)==-1);
+    uint16_t encoded;
+    assert(board_calculate_offset(2048,&encoded) && encoded==(0x800|1748));
+    assert(board_calculate_offset(300,&encoded) && encoded==0);
+    assert(!board_calculate_offset(2348,&encoded));
+    assert(!board_calculate_offset(4096,&encoded));
+    measured.output_unwrapped=measured.output_raw=4090;
+    assert(board_calculate_offset(10,&encoded) && encoded==(0x800|16));
+    measured.output_unwrapped=measured.output_raw=300;
     test_profile.output[0]=test_profile.output[1]=2;
     assert(board_output_position(&test_profile,0)==-2);
     test_profile.output[0]=test_profile.output[1]=0;
@@ -97,6 +111,7 @@ int main(void)
     }
     assert(board_native_enable(true));
     int limited=board_output(0,1023,false,false);
+    assert(!board_calculate_offset(300,&encoded));
     assert(limited<1023 && limited>970 && MMIO(PWM_TIMER+0x34)<=970);
     assert(MMIO(PWM_TIMER+0x3c)==0); /* Native testedboard reverses electrical polarity. */
     board_output(0,-200,false,false);

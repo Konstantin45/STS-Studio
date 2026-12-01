@@ -14,6 +14,7 @@ bool board_native_enable(bool enabled);
 bool board_native_snapshot(void *,uint8_t status[22],uint8_t *torque);
 bool board_native_validate(void *,const uint8_t candidate[88],unsigned address,unsigned count,unsigned kind);
 void board_native_apply(void *,const uint8_t candidate[88],unsigned address,unsigned count,unsigned kind);
+bool board_calculate_offset(int desired,uint16_t *encoded);
 bool board_released(void);
 void board_release(void *,uint32_t faults);
 uint32_t board_ticks(void *);

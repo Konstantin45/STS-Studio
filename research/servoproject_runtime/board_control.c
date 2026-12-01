@@ -258,6 +258,19 @@ bool board_native_enable(bool enable)
 }
 
 static float native_scale(void){return fabsf(profile->output_scaling)*16;}
+bool board_calculate_offset(int desired,uint16_t *encoded)
+{
+    struct lean_sensor_snapshot live;
+    lean_sensor_snapshot(&live);
+    if(!encoded || !board_released() || desired<-4095 || desired>4095 ||
+       !live.output_count || live.now-live.output_tick>SENSOR_AGE)return false;
+    float current=bound ? board_output_position(profile,live.output_unwrapped)/native_scale():live.output_raw;
+    int delta=((int)current-desired+2048)&4095;
+    delta-=2048;
+    if(delta==-2048)return false; /* Bit11 is the sign; its magnitude has only11 bits. */
+    *encoded=(uint16_t)(delta<0 ? -delta|0x800:delta);
+    return true;
+}
 bool board_native_snapshot(void *unused,uint8_t status[22],uint8_t *torque)
 {
     (void)unused;
