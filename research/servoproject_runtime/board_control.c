@@ -242,7 +242,7 @@ bool board_bind(const struct sp_profile *p,uint32_t epoch)
     sp_cpp_init(p,&first,(struct sp_cpp_io){board_micros,board_output,core_fault,0});
     if(!sp_cpp_healthy()){profile=0;return false;}
     bound=1;
-    next_tick=frame.now+sp_cpp_cycle_us()*6;
+    next_tick=encoder_ticks()+sp_cpp_cycle_us()*6;
     native_origin=(int32_t)(first.output_position/(fabsf(p->output_scaling)*16));
     return true;
 }
@@ -252,8 +252,14 @@ bool board_native_enable(bool enable)
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
     if(!bound || source_bank.leased || (source_bank.ready && !source_bank.stopped) || health(live.now,&live))return false;
+    if(!native_enabled){
+        /* Faults stop observer updates; restart released from current sensors. */
+        int32_t origin=native_origin;
+        if(!board_bind(profile,generation))return false;
+        native_origin=origin;
+    }
     source_bank.ready=0;
-    faults=0;native_enabled=1;
+    native_enabled=1;servo_regs_arr[SR_TORQUE_ENABLE]=1;
     return true;
 }
 
@@ -358,6 +364,7 @@ void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsign
         sp_cpp_native_state(&native_position,&velocity,&pwm);
         native_velocity=0;
         sp_cpp_native_reference(native_position,0,0,0,true);
+        native_due=encoder_ticks()+108000;
     }
     int goal=signed_word(word(42),0x8000)+signed_word(word(31),0x800);
     if(p[33]==3)goal+=native_origin;
@@ -370,7 +377,6 @@ void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsign
         }
     }
     native_goal=goal*scale;
-    native_due=encoder_ticks()+108000;
 }
 void board_poll(void)
 {

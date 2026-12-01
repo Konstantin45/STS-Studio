@@ -10,7 +10,9 @@ static struct lean_sensor_snapshot measured;
 static struct sp_cpp_frame executed;
 static struct sp_profile test_profile;
 static uint32_t test_tick,loops,version;
-static unsigned idle_calls;
+static unsigned idle_calls,init_calls;
+static uint32_t init_ticks;
+static float reference_position;
 static struct {uint32_t address,value;} registers[32];
 static unsigned register_count;
 static uint32_t gate;
@@ -37,7 +39,7 @@ uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}
 int16_t adc_read_current(uint8_t *p){if(p[I2C_WARMUP_CTR])--p[I2C_WARMUP_CTR];return 3;}
 uint8_t adc_linearize_temp(uint8_t *p,int32_t raw){(void)p;assert(raw>=15 && raw<=592);return 40;}
 void sp_cpp_init(const struct sp_profile *p,const struct sp_cpp_frame *f,struct sp_cpp_io io)
-{(void)p;(void)io;executed=*f;loops=version=0;}
+{(void)p;(void)io;assert(board_released());executed=*f;loops=version=0;++init_calls;test_tick+=init_ticks;}
 bool sp_cpp_healthy(void){return true;}
 void sp_cpp_unbind(void){}
 void sp_cpp_step(const struct sp_cpp_frame *f){executed=*f;++loops;}
@@ -51,7 +53,7 @@ void sp_cpp_receive_bank(void *ctx,const uint16_t ints[16],const uint8_t chars[1
 void sp_cpp_idle(void *ctx){(void)ctx;++idle_calls;}
 void sp_cpp_native_state(float *p,float *v,int *u){*p=executed.output_position;*v=0;*u=0;}
 void sp_cpp_native_reference(float p,float v,int u,unsigned mode,bool enabled)
-{(void)p;(void)v;(void)u;(void)enabled;received_mode=(int)mode;}
+{(void)v;(void)u;(void)enabled;reference_position=p;received_mode=(int)mode;}
 
 static void fresh(void)
 {
@@ -63,6 +65,7 @@ static void fresh(void)
 }
 static void setup(void)
 {
+    init_ticks=0;
     memset(&source_bank,0,sizeof source_bank);memset(servo_regs_arr,0,88);
     servo_regs_arr[18]=0x0c;servo_regs_arr[13]=80;servo_regs_arr[14]=100;servo_regs_arr[15]=20;
     servo_regs_arr[11]=255;servo_regs_arr[12]=15;
@@ -74,6 +77,67 @@ static void setup(void)
     measured.motor_phase=100;measured.motor_unwrapped=100;
     measured.output_raw=300;measured.output_unwrapped=300;
     assert(board_bind(&test_profile,7));
+}
+
+static void check_native_write_cadence(void)
+{
+    setup();
+    uint8_t candidate[88];memcpy(candidate,servo_regs_arr,88);
+    candidate[40]=1;write_word(candidate+42,1800,0);write_word(candidate+46,500,0);
+    board_native_apply(0,candidate,40,10,LR_CONTROL);
+    unsigned initializations=init_calls;
+    for(unsigned i=1;i<=300;i++){
+        test_tick+=3600;fresh();
+        /* A 10.2 ms host update arrives before the 18 ms reference interval. */
+        if(i%17==0)board_native_apply(0,candidate,42,2,LR_CONTROL);
+        board_poll();
+    }
+    assert(native_enabled && native_position==390 && native_velocity==500);
+    assert(reference_position==390 && init_calls==initializations);
+}
+
+static void check_native_recovery(void)
+{
+    setup();
+    uint8_t candidate[88];memcpy(candidate,servo_regs_arr,88);
+    candidate[40]=1;write_word(candidate+42,1800,0);write_word(candidate+46,500,0);
+    board_native_apply(0,candidate,40,10,LR_CONTROL);
+    board_release(0,SB_F_CLOCK);
+    unsigned initializations=init_calls;
+    measured.output_unwrapped=measured.output_raw=720;
+    measured.motor_unwrapped=2000;
+    test_tick+=3600;fresh();board_poll();
+    assert(executed.output_position==300); /* Fault keeps the old observer idle. */
+    board_native_apply(0,candidate,40,10,LR_CONTROL);
+    assert(init_calls==initializations+1 && executed.output_position==720);
+    assert(native_enabled && servo_regs_arr[40]==1 && !faults);
+    assert(native_position==720 && native_velocity==0 && reference_position==720);
+    assert(native_origin==300 && native_goal==1800);
+
+    board_native_enable(false);
+    servo_regs_arr[33]=candidate[33]=3;
+    measured.output_unwrapped=measured.output_raw=721;
+    test_tick+=3600;fresh();
+    board_native_apply(0,candidate,40,10,LR_CONTROL);
+    assert(native_origin==300 && native_goal==2100 && native_position==721);
+
+    board_release(0,SB_F_CURRENT);
+    test_tick+=SENSOR_AGE+1;
+    initializations=init_calls;
+    assert(!board_native_enable(true) && init_calls==initializations && faults);
+    fresh();source_bank.leased=1;
+    assert(!board_native_enable(true) && init_calls==initializations && faults);
+    source_bank.leased=0;
+    board_adc_sample(3,2000,test_tick);
+    assert(!board_native_enable(true) && init_calls==initializations && faults);
+}
+
+static void check_bind_clock(void)
+{
+    setup();
+    init_ticks=7200;
+    assert(board_bind(&test_profile,8));
+    assert(next_tick==test_tick+3600);
 }
 
 int main(void)
@@ -158,6 +222,10 @@ int main(void)
     candidate[40]=0;board_native_apply(0,candidate,40,1,LR_CONTROL);assert(!native_enabled);
     memset(candidate,0,sizeof candidate); /* Recovery settings may be rewritten while released. */
     assert(board_native_validate(0,candidate,55,1,LR_CONFIG));
+
+    check_native_write_cadence();
+    check_native_recovery();
+    check_bind_clock();
 
     /* The 6 MHz counter wrap must not rewind micros() by ~716 seconds. */
     micro_tick=UINT32_MAX-12;micro_total=1234;micro_remainder=0;
