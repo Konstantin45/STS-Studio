@@ -64,6 +64,7 @@ template<class T,int Tag=0,class... A> static T* placed(A&&... a){
     assert before==after
     old=provenance['command'];includes=[x for x in old if x.startswith('-I')]
     includes=[('-I'+str(source)) if x=='-I'+str(oracle/'source') else x for x in includes]
+    (out/'include-paths.json').write_text(json.dumps(includes,indent=2)+'\n')
     flags=['-std=c++11','-Oz','-mcpu=cortex-m3','-mthumb','-mfloat-abi=soft','-flto',
         '-fno-exceptions','-fno-rtti','-fno-threadsafe-statics','-fno-strict-aliasing',
         '-ffunction-sections','-fdata-sections','-fno-ipa-sra','-fno-ipa-cp',
