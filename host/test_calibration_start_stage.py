@@ -952,3 +952,40 @@ class SelectedStageTests(unittest.TestCase):
             flow.execute(self.session,"calibrate_step",{**pending,"action":"continue"})
         self.assertEqual(self.finish_run(run)["state"],"completed")
         self.assertEqual(self.calls,["preflight","returns","verify"])
+
+    def test_fresh_returns_after_firmware_update_does_not_import_old_model_or_passes(self):
+        folder=self.complete_baseline()
+        original=(folder/'result.json').read_bytes()
+        self.basis['build']='new-firmware-048'
+        for option in ('test_stage','start_stage'):
+            with self.subTest(option=option):
+                self.calls.clear()
+                end=self.finish_run(self.launch(**{option:'returns','chain_id':folder.name,'request_id':option+'-returns'}))
+                self.assertEqual(end['state'],'completed',end['message'])
+                self.assertEqual(self.calls,['preflight','returns','verify'])
+                fresh=end['metrics']['installed_profile_assessment']
+                self.assertEqual(fresh['commissioning_basis']['build'],'new-firmware-048')
+                self.assertEqual(fresh['profile']['crc32'],PROFILE['crc32'])
+                self.assertEqual(fresh['output_sensor_configuration'],self.sensor_conf)
+                self.assertEqual(fresh['imported_stages'],[])
+                self.assertNotIn('prerequisite_source',end['metrics'])
+                self.assertNotIn('motor_model',end['metrics'])
+                self.assertEqual([s['id'] for s in end['steps']],['returns'] if option=='test_stage' else ['preflight','returns','verify'])
+                self.assertEqual((folder/'result.json').read_bytes(),original)
+        self.calls.clear()
+        dependent=self.finish_run(self.launch(start_stage='rotor',chain_id=folder.name,request_id='new-firmware-rotor'))
+        self.assertEqual(dependent['state'],'rejected')
+        self.assertEqual(self.calls,['preflight','interrupted_readback'])
+        self.assertIn('firmware',dependent['message'])
+
+    def test_fresh_returns_still_requires_current_released_profile_boundary(self):
+        folder=self.complete_baseline()
+        self.basis['build']='new-firmware-048'
+        for reason in ('Servo identity or durable profile changed','Torque or motion owner changed'):
+            with self.subTest(reason=reason):
+                self.calls.clear()
+                with patch.object(flow.step_control,'read_boundary',side_effect=ValueError(reason)):
+                    end=self.finish_run(self.launch(test_stage='returns',chain_id=folder.name,request_id=reason))
+                self.assertEqual(end['state'],'failed')
+                self.assertEqual(self.calls,['preflight','interrupted_readback'])
+                self.assertIn(reason,end['message'])

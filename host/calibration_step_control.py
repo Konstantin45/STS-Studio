@@ -449,6 +449,21 @@ def _filter_encoder_basis(run,folder,metrics,sensor):
 def require_prerequisites(run):
     """Keep related model evidence together across independently repeated tests."""
     single=run.args.get("test_stage") or ("output_map" if run.args.get("output_only") else None)
+    if ((single=="returns" or run.args.get("start_stage")=="returns")
+            and set(run.guide.steps)<={"preflight","returns","verify"}):
+        # Returns measures the installed profile afresh; no historical plant,
+        # gain proposal or map fit enters this calculation. A firmware update
+        # changes that new measurement's basis, not its ability to be measured.
+        # Keep the normal live UID/profile/owner/release boundary and preflight
+        # frame/travel checks, without promoting old stages to new passes.
+        saved=read_boundary(run)
+        sensor=run.sensor_conf() if run.session.devices[run.node].get("as5600_diagnostics") else None
+        if sensor is not None:
+            run.metrics["selected_stage_sensor_conf"]=sensor
+        run.metrics["installed_profile_assessment"]=dict(stage="returns",profile=saved,
+            commissioning_basis=copy.deepcopy(run.metrics.get("commissioning_basis",{})),
+            output_sensor_configuration=sensor,imported_stages=[])
+        return
     chain=_input_chain(run)
     order=getattr(run.guide,"sequence",SEQUENCE)
     if single=="backlash" and "backlash" not in order:
