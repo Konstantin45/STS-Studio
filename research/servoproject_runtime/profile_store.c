@@ -1,6 +1,7 @@
 /* Single-slot replacement. The host owns archives, retries and recovery.
  * Physical exclusion and marker-last integrity remain on the device. */
 #include "profile_store.h"
+#include "byte_io.h"
 #include <string.h>
 
 enum { VALID=0x5a3c,FORMAT=2 };
@@ -12,11 +13,7 @@ _Static_assert(sizeof(struct header)==SP_HEADER_BYTES,"SP2 header");
 static const struct header *head(const struct sp_store *s){return (const struct header *)s->slot;}
 static const struct sp_profile *body(const struct sp_store *s){return (const struct sp_profile *)(s->slot+SP_HEADER_BYTES);}
 uint32_t sp_store_crc(const void *bytes,unsigned count)
-{
-    const uint8_t *p=bytes;uint32_t crc=~0u;
-    while(count--){crc^=*p++;for(unsigned bit=0;bit<8;bit++)crc=(crc>>1)^((0u-(crc&1))&0xedb88320u);}
-    return ~crc;
-}
+{return bytes_crc32(bytes,count);}
 static bool complete(const struct sp_store *s)
 {
     const struct header *h=head(s);

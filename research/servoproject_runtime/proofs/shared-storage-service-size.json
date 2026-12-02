@@ -1,0 +1,54 @@
+{
+  "baseline_commit": "481bbb1",
+  "change": "Share bytewise little-endian helpers and CRC32 in byte_io.h; share app Flash program callback using each store's fixed base in its existing context.",
+  "compiler": "GNU ARM 13.2.1; unchanged oz-release-one, float6, strict FP and original Eigen defaults",
+  "measurement": "Frozen reference-candidate-sp2 core objects; all actual application C rebuilt for each variant. Core source inputs unchanged between e815c92 and 481bbb1. Same generated sensor sources, startup object, identity bytes and oversized diagnostic linker for all variants.",
+  "variants": {
+    "before": {
+      "flash": 32748,
+      "static_ram": 2660,
+      "ramfunc_bytes": 248,
+      "elf_sha256": "13376bbbe80987cf37f93f898b4d96b4db9fce61e7604804277af0d44b4d0b21"
+    },
+    "shared_primitives": {
+      "flash": 32692,
+      "static_ram": 2660,
+      "ramfunc_bytes": 248,
+      "elf_sha256": "423b391d426f2400a6d79d89a0b840b8001b452dffc29e7cf26276b5d6ef5ea0"
+    },
+    "shared_primitives_and_program_callback": {
+      "flash": 32660,
+      "static_ram": 2660,
+      "ramfunc_bytes": 248,
+      "elf_sha256": "78e49ddbe7951d093f7bf8162c39880e1bae08577fc15dcf1cfca678d91a09be"
+    }
+  },
+  "flash_saved": 88,
+  "shared_primitives_saved": 56,
+  "program_callback_additional_saved": 32,
+  "application_limit": 24576,
+  "remaining_overflow": 8084,
+  "symbol_evidence": "Before: sp_store_crc 44 B and settings crc.constprop.0 48 B. After: both bytes_crc32 aliases point to the same 44 B address. Exact full-link delta also includes inlining, call sites and alignment.",
+  "zero_savings": "Standalone -Os settings_store remains 532 B; source_banks remains 1953 B. Header reuse alone is not an independent per-object size reduction.",
+  "preserved": [
+    "SP2 header 16/body 4844/slot 5120 bytes, format 2, CRC ranges and final commit marker",
+    "Settings record 64/payload 49/page 1024 bytes, format 2, CRC and marker-last",
+    "Released ownership checks, independent erase partitions, readback, empty-record recovery and lost-marker-ACK reconciliation",
+    "A1/A2/A3 and AD/AE/AF byte layouts, lengths, commands and host validation/archive policy"
+  ],
+  "tests_passed": [
+    "ASan/UBSan profile store: 4991 interrupted erase/halfword cuts",
+    "ASan/UBSan settings/native STS: 1092 cuts; blank recovery, retry, old-ID ACK and deferred baud",
+    "Real profile wire harness and Python SP2 status decoder",
+    "Source-bank and actual native STS router harnesses with ASan/UBSan, Python AD/AE/AF codec and Cortex-M3 compile",
+    "Board ASan/UBSan/float-cast-overflow checks and Cortex-M3 compile",
+    "Physical Flash driver boundary/error/timeout/readback tests and ARM RAM-function relocation check",
+    "Actual C store equals all 5120 host slot bytes; record CRC 3359850892",
+    "Actual ARM profile codec: 33 layout fields, 53 source literals, 4844 bytes and CRC",
+    "33 host profile/endpoint/archive/preflight tests"
+  ],
+  "not_factored": "Separate erase, marker and finish paths retain their distinct state/reconciliation behavior. No generic store framework or new C module.",
+  "local_artifacts": "build/measure_shared_io.py and build/shared-io-size/{result.json,before,primitives,shared-program}; result.json records exact compile/link commands and C input hashes",
+  "nonflashable": true,
+  "hardware_tested": false
+}

@@ -17,7 +17,7 @@ ROOT=HERE.parents[1]
 def build(core,out,normal_optimization=True,variant='oz-release-one'):
     core=core.resolve();out=out.resolve();out.mkdir(parents=True,exist_ok=True)
     source=out/'source';prepare(ROOT/'firmware',source)
-    for name in ['profile_store.c','profile_store.h','settings_store.c','settings_store.h','runtime.h','lean_sts.c','lean_sts.h','lean_registers.c','lean_registers.h']:
+    for name in ['profile_store.c','profile_store.h','settings_store.c','settings_store.h','byte_io.h','runtime.h','lean_sts.c','lean_sts.h','lean_registers.c','lean_registers.h']:
         shutil.copyfile(HERE/name,source/name)
     for name in ['source_banks.c','source_banks.h','source_banks_sts.c','source_banks_sts.h','sample_check.h']:
         shutil.copyfile(ROOT/'firmware/reference'/name,source/name)

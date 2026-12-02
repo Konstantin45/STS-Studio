@@ -36,10 +36,11 @@ def main():
     build=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'build/source-banks-test'
     build.mkdir(parents=True,exist_ok=True)
     module=native_path(ROOT/'firmware/reference/source_banks.c')
+    include='-I'+native_path(ROOT/'research/servoproject_runtime')
     harness=native_path(ROOT/'firmware/tests/source_banks_harness.c')
     executable=native_path(build/'source_banks_test')
     run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
-         '-fsanitize=address,undefined','-fno-omit-frame-pointer',module,harness,'-o',executable])
+         '-fsanitize=address,undefined','-fno-omit-frame-pointer',include,module,harness,'-o',executable])
     output=run([executable])
     vectors=dict(line.split(' ',1) for line in output.splitlines() if not line.startswith('PASS'))
     capabilities=Capabilities.decode(bytes.fromhex(vectors['descriptor']),'000102030405060708090a0b')
@@ -60,7 +61,7 @@ def main():
         raise AssertionError('Conflicting request was decoded as successful.')
     obj=native_path(build/'source_banks.o')
     run(['arm-none-eabi-gcc','-std=c11','-mcpu=cortex-m3','-mthumb','-Os','-ffreestanding',
-         '-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Werror','-c',module,'-o',obj])
+         '-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Werror',include,'-c',module,'-o',obj])
     print(output.splitlines()[-1])
     print('PASS native sanitized C to actual Python codec; Cortex-M3 compile')
     print(run(['arm-none-eabi-size',obj]).strip())
@@ -68,7 +69,7 @@ def main():
     if parser.exists():
         combined=native_path(build/'source_banks_sts_test')
         run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
-             '-fsanitize=address,undefined','-fno-omit-frame-pointer',module,native_path(parser),
+             '-fsanitize=address,undefined','-fno-omit-frame-pointer',include,module,native_path(parser),
              native_path(ROOT/'research/servoproject_runtime/lean_registers.c'),
              native_path(ROOT/'research/servoproject_runtime/settings_store.c'),
              native_path(ROOT/'firmware/reference/source_banks_sts.c'),

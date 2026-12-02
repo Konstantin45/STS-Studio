@@ -1,12 +1,8 @@
 #include "source_banks.h"
 #include "sample_check.h"
+#include "byte_io.h"
 #include <string.h>
 
-/* No packed structs or unaligned loads: this is also valid on Cortex-M3. */
-static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1]<<8); }
-static uint32_t get32(const uint8_t *p) { return (uint32_t)get16(p) | (uint32_t)get16(p+2)<<16; }
-static void put16(uint8_t *p, uint16_t x) { p[0]=(uint8_t)x; p[1]=(uint8_t)(x>>8); }
-static void put32(uint8_t *p, uint32_t x) { put16(p,(uint16_t)x); put16(p+2,(uint16_t)(x>>16)); }
 static int expired(uint32_t now, uint32_t deadline) { return now-deadline < UINT32_C(0x80000000); }
 
 static void stop_with(struct sb_state *s, uint32_t fault, int idle_now)

@@ -1,10 +1,6 @@
 #include "profile_wire.h"
+#include "byte_io.h"
 #include <string.h>
-
-static uint16_t get16(const uint8_t *p){return (uint16_t)(p[0]|p[1]<<8);}
-static uint32_t get32(const uint8_t *p){return get16(p)|(uint32_t)get16(p+2)<<16;}
-static void put16(uint8_t *p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
-static void put32(uint8_t *p,uint32_t v){put16(p,v);put16(p+2,v>>16);}
 
 int profile_wire_read(struct profile_wire *w,uint8_t address,uint8_t *out,unsigned n)
 {

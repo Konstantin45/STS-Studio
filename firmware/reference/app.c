@@ -9,6 +9,7 @@
 #include "settings_store.h"
 #include "source_banks_sts.h"
 #include "build_identity.h"
+#include "byte_io.h"
 #include <string.h>
 
 #define REG(a) (*(volatile uint32_t *)(a))
@@ -38,9 +39,6 @@ static uint16_t tx_length;
 static uint32_t tx_due;
 void encoder_init(void);
 
-static uint16_t get16(const uint8_t *p){return (uint16_t)(p[0]|p[1]<<8);}
-static uint32_t get32(const uint8_t *p){return get16(p)|(uint32_t)get16(p+2)<<16;}
-
 static void release(void *unused)
 {
     (void)unused;
@@ -62,10 +60,8 @@ static bool erase_profile(void *unused)
 {(void)unused;return reference_flash_erase(PROFILE_BASE,SP_SLOT_BYTES);}
 static bool erase_settings(void *unused)
 {(void)unused;return reference_flash_erase(SETTINGS_BASE,NS_PAGE_BYTES);}
-static bool program_profile(void *unused,unsigned offset,const void *p,unsigned n)
-{(void)unused;return reference_flash_program(PROFILE_BASE+offset,p,n);}
-static bool program_settings(void *unused,unsigned offset,const void *p,unsigned n)
-{(void)unused;return reference_flash_program(SETTINGS_BASE+offset,p,n);}
+static bool program_storage(void *base,unsigned offset,const void *p,unsigned n)
+{return reference_flash_program((uintptr_t)base+offset,p,n);}
 static void finish_profile(void *unused,const struct sp_profile *p)
 {(void)unused;(void)p;storage_owned=false;profile_bound=false;}
 static void finish_settings(void *unused,bool valid)
@@ -208,13 +204,13 @@ int main(void)
     memcpy(uid,(const void *)0x1ffff7acu,12);
     encoder_bus_init();
     board_init();
-    const struct ns_store_io nio={enter_storage,quiescent,erase_settings,program_settings,finish_settings,0};
+    const struct ns_store_io nio={enter_storage,quiescent,erase_settings,program_storage,finish_settings,(void *)SETTINGS_BASE};
     ns_store_boot(&settings,(const uint8_t *)SETTINGS_BASE,nio);
     static const struct lean_register_io rio={released,source_owned,board_native_snapshot,board_native_validate,
         board_native_apply,persist,release,baud_after_tx};
     lean_registers_boot(&native,&settings,&rio,0);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
-    const struct sp_store_io pio={enter_storage,quiescent,erase_profile,program_profile,finish_profile,0};
+    const struct sp_store_io pio={enter_storage,quiescent,erase_profile,program_storage,finish_profile,(void *)PROFILE_BASE};
     sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid,pio);
     sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/baud_rate_config[native.regs[6]*2],native_command);
     router.extension_read=extension_read;router.extension_write=extension_write;

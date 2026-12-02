@@ -1,6 +1,6 @@
 """Prove Python full-profile bytes against the actual ARM C layout and literals.
 
-Requires the separately owned profile_store.h/.c and runtime.h; never copies
+Requires the separately owned profile_store.h/.c, runtime.h and byte_io.h; never copies
 their declarations into the codec. The compiled ELF cannot be flashed.
 """
 from pathlib import Path
@@ -18,7 +18,8 @@ from .runtime import Oracle
 def check(source,build):
     source=source.resolve();build=build.resolve();build.mkdir(parents=True,exist_ok=True)
     generator,args=fixture();body,sidecar=codec.from_artifacts(generator,**args)
-    for name in ['profile_store.h','profile_store.c','runtime.h']:shutil.copyfile(source/name,build/name)
+    inputs=['profile_store.h','profile_store.c','runtime.h','byte_io.h']
+    for name in inputs:shutil.copyfile(source/name,build/name)
     def floats(values):return ','.join(str(float(v))+'f'for v in values)
     def ints(values):return ','.join(str(int(round(v)))for v in values)
     def flatten(values):return [v for row in values for v in row]
@@ -82,7 +83,7 @@ SECTIONS { .text : { *(.text*) *(.rodata*) } > FLASH
     machine.call('sp_store_crc',0x20028000,codec.BODY_BYTES)
     if machine.uc.reg_read(UC_ARM_REG_R0)!=codec.crc32(body):raise AssertionError('C CRC differs')
     report=dict(passed=True,body_bytes=len(body),layout=dict((name,value)for (name,_,_),value in zip(layout,got)),source_literal_cases=len(literals),full_raw_c_initializer_matches=True,c_field_roundtrip_matches=True,crc32=codec.crc32(body),
-        source={name:hashlib.sha256((build/name).read_bytes()).hexdigest()for name in ['profile_store.h','profile_store.c','runtime.h']},compiler=subprocess.check_output(['arm-none-eabi-gcc','--version'],text=True).splitlines()[0],elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),profile=sidecar,accepted_for_hardware=False)
+        source={name:hashlib.sha256((build/name).read_bytes()).hexdigest()for name in inputs},compiler=subprocess.check_output(['arm-none-eabi-gcc','--version'],text=True).splitlines()[0],elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),profile=sidecar,accepted_for_hardware=False)
     (build/'profile.bin').write_bytes(body);(build/'profile-proof.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(dict(passed=True,layout_fields=len(layout),bytes=len(body),literal_cases=len(literals),report=str(build/'profile-proof.json'))))
 

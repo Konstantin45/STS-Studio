@@ -12,7 +12,8 @@ def main():
     build=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'build/board-control-test'
     build.mkdir(parents=True,exist_ok=True)
     native=helper.native_path
-    includes=['-I'+native(ROOT/'firmware/src'),'-I'+native(ROOT/'firmware/reference')]
+    includes=['-I'+native(ROOT/'firmware/src'),'-I'+native(ROOT/'firmware/reference'),
+              '-I'+native(ROOT/'research/servoproject_runtime')]
     test=native(Path(__file__).with_name('test_board_control.c'))
     executable=native(build/'board_control_test')
     helper.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-pedantic','-g',
