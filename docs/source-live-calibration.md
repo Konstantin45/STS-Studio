@@ -14,21 +14,16 @@ Install the numerical/provisioning requirements in Studio's own Python:
 Create `source-calibration.json` next to Studio's `session.json` (normally
 `%LOCALAPPDATA%/sts-studio/`). All paths describe reviewed local artifacts;
 there is no automatic download or first legacy-firmware migration. The
-application must fit below `0x6400`. Preservation proof must identify this
-physical UID and resident loader. Example **field layout**, not bench limits:
+application must fit below `0x6400` and support direct SP4 writes. Example
+**field layout**, not bench limits:
 
 ```json
 {
   "schema": 1,
   "uid": "<24 hexadecimal digits>",
-  "application": "<complete reviewed application .bin>",
   "build_id": "<32 hexadecimal digits>",
   "model_bytes": 4892,
   "setup_calculator": "<pinned original ARM calculator directory>",
-  "preservation": "<verified preservation.json>",
-  "helper_builder": ["<Python with Crypto and ARM GCC on PATH>",
-    "<repository>/firmware/provisioner/build.py", "{out}",
-    "--uid", "{uid}", "--slot", "{slot}"],
   "maximum_velocity": "<positive source counts per second>",
   "output_direction": "<integer +1 or -1, physically established>",
   "pwm_invert": "<boolean, physically established>",
@@ -57,29 +52,30 @@ The quoted placeholders must be replaced with actual numbers/booleans. Ticks
 are 6 MHz. Source PWM and physical PWM are different scales: the largest
 configured source level times 1000 must not exceed `pwm_max * 1023`. A lease
 must cover four periods at either configured cadence. No threshold is automatically widened.
-An explicitly configured `wsl.exe -d ... <python> ...` helper-builder prefix
-is supported; its `{out}` and `{slot}` paths are converted to `/mnt/<drive>/...`.
-No shell command interpolation is used.
+Normal profile saves do not build or install firmware.
 
 The free-shaft sequence is Preflight → Encoders → Range → Motor model → Gains
 → Rotor → Returns → Readback. Preflight archives the current state and saves
 the pinned source bootstrap with identity PWM, zero maps/feedforward and
 source Helper gains. Every changed model or gain tuple is a complete SP4
-save through the existing durable PC archive and concrete PV1 executor,
-followed by exact app/slot/native readback and reboot. There is no A5 upload.
+save through the application's STS profile commands. There is no A5 upload.
 
-SP4 writes use the resident 500 kbaud loader to install a temporary PV1 helper.
-The helper writes the complete unified model/native-settings slot, verifies it,
-then Studio reinstalls the reviewed application and verifies its readback.
-Ordinary application A2 commands only select read windows; native register
-changes remain in RAM until this explicit whole-profile save.
+Studio sends BEGIN, profile blocks and FINISH at the normal 1 Mbps application
+baud. The application releases the motor and writes only the five SP4 pages;
+the program and resident loader remain installed. The commit marker is written
+last; after the FINISH acknowledgement, the application restarts to load it. The save procedure
+does not read back or compare the written record. The existing boot path still
+loads only committed profiles. An interrupted record can be replaced through
+the same application.
+The temporary PV1 helper remains a recovery tool, outside normal calibration.
+Native register changes remain in RAM until this explicit profile save.
 
 Completed free-shaft stages are recorded in the model's revision-one
 `stage_mask`. Studio performs one terminal metadata save, including on a failed
 later experiment, after verified release and readback of the same chain's
 current profile. Verified model/controller saves and rotor restoration in that
 exclusive chain preserve earlier prerequisites. An unchanged mask does not
-cause another provisioning cycle. Stop, an uncertain install or failed temporary
+cause another profile write. Stop, an uncertain write or failed temporary
 profile restoration prevents this save; the PC recording remains evidence of
 the attempt, not a stored calibration result. A failed checkpoint is reported
 separately from whether torque release was verified.

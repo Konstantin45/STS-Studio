@@ -1,6 +1,6 @@
 # SP4 combined storage
 
-This is the selected new source-firmware format, not the installed 0.4 firmware.
+This is the source-firmware storage format.
 There is one 5120-byte record at `0x08006400..0x080077ff`. The application has
 25600 bytes; the unchanged resident loader owns `0x08007800..0x08007fff`.
 There is no old-format migration or separate ordinary-settings page.
@@ -28,17 +28,19 @@ Numerical validation and runtime health/output limits still gate motion.
 
 The A1 status remains32 bytes, magicSP4; `body_crc32` is the **model-only** CRC
 used by the existing ARM/setup binding, not the whole-record CRC. Received bytes
-are alwayszero and valid is a singleflag. A2 only selects a bounded A3 read
-window: operation6 is relative to this5120-byte record; operation7 is relative
-to the full32768-byte Flash. No BEGIN/CHUNK/COMMIT/ABORT writer remains in the
-main application. Raw reads allow exact application/slot/loader archival.
+are alwayszero and valid is a singleflag. A2 operations1/2/3 implement
+BEGIN/BLOCK/FINISH directly in the application. BEGIN erases the five profile
+pages; BLOCK writes the supplied data; FINISH writes the marker and restarts
+after its acknowledgement. Saving does not read back or compare Flash data.
+A2 operation6 selects a bounded A3 window relative to this5120-byte record;
+operation7 is relative to the full32768-byte Flash for explicit diagnostics.
 
 Native ID, limits and other configuration writes remain usable in RAM,
 subject to the usual unlock/released checks. A successful STS WRITE now means
 that RAM accepted the value; it does **not** promise EEPROM persistence. Studio
-labels that distinction. Explicit save archives the previous application, stored
-record and live native settings separately, then provisions one complete new
-record and verifies the application, UID, build, slot and native readback.
+labels that distinction. Explicit save writes the complete prepared record
+through the running application. Studio waits for its acknowledgement and
+return after restart; it does not reread the profile as part of saving.
 Factory-reset opcode6 and automatic-offset opcode11 are unsupported. Reset8,
 SYNC_WRITE, REG_WRITE/ACTION, native motion and the source banks are unchanged.
 AS5600 RAW_ANGLE and MT6701 angle acquisition remain; optional AS5600 CONF,
@@ -48,28 +50,29 @@ The application bus is fixed at 1 Mbps (register6=0); other baud indices are
 rejected without changing settings. The unchanged resident loader uses its
 own 500 kbps transfer rate. A5 temporary setup upload is unsupported: the
 controller reads its exact setup directly from the committed SP4 record.
-Changing gains requires deriving a new setup, provisioning the whole profile
+Changing gains requires deriving a new setup, writing the whole profile
 and restarting the application. Runtime equations and all tables are unchanged.
 
-## C3 deployment boundary
+## C3 recovery boundary
 
 The documented loader download range does not cover the complete new record.
 Do not widen the old updater's range and assume that profile tail writes work.
-A separate temporary provisioner can write the five profile pages with the
+A separate temporary provisioner can recover the five profile pages with the
 physical drive off and marker last, after UID and input integrity validation.
 The main application is then restored and read back. The loader must first be
 shown to preserve the new0x6400 boundary for the exact application transfer.
-Before/after Flash dumps and the actual loader hash are required evidence.
+Before/after Flash dumps and the actual loader hash established this recovery
+path. Normal calibration does not use it: the application writes its own SP4
+pages and remains installed throughout.
 
-The user has C3 only, no SWD programmer. No preservation measurement or new
-firmware installation was performed in this change. If preservation fails,
-this two-install path must stop; it cannot declare the slot saved. Interrupted
+The bench has C3 only, no SWD programmer. If preservation fails,
+the two-install recovery path must stop; it cannot declare the slot saved. Interrupted
 writes retain the untouched resident loader, but recovery requires the archived
 application and a new explicit provisioning operation from the host. A computer
 backup is not an on-device redundant copy.
 
-The complete loaded image fits with360 bytes remaining after compact memory
-operations. The real linker bounds pass; this alone does not qualify deployment.
+The release manifest records actual program and RAM usage. The real linker
+bounds must pass; this alone does not qualify deployment.
 Offline codec, ARM, parser and provisioning tests do not make it flashable. Existing
 native-mode compatibility gaps are tracked separately in
 `docs/native-compatibility-audit.md`.
