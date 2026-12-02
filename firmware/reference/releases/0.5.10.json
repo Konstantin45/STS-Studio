@@ -1,0 +1,409 @@
+{
+  "source_commit": "238cfe4126ef36a07cdc7fbf2eb07f908a4e420f",
+  "equivalent_root_firmware": "61d7d4d",
+  "complete_source_commit": "2c7e6c1b7a0354130595fcda0a0b13b97e0292c2",
+  "test_followup": "7cca5a4552958f4a7191be7ef4a38ebd8b736e49",
+  "host_followup": "5c8d19a",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.10",
+    "build_id": "47682a708d7edf972e334059ec114602",
+    "source_sha256": "47682a708d7edf972e334059ec1146026fba681748b226ef468704634dd6586b",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25232,
+    "text": 25068,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873052,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2140,
+    "available_stack_bytes": 1956,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69144,
+        "sha256": "0b030babf1d3937a367d81cfb4a9b90c47848302daa70e57e23e6dc70dda7347"
+      },
+      "sts3215-reference.bin": {
+        "size": 25232,
+        "sha256": "bc0570afb6467f598ce29d56ecaa1048f15ea65d154a2575b3062b2141c31ca2"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "9169ce01a566a91419a0707da180dd5284e56ba29a9203cee3d5ccb5e4d41d18"
+      }
+    }
+  },
+  "clean_rebuild": {
+    "elf_bin_enc_manifest_identical": true,
+    "archives": {
+      "release-0.5.10-source.zip": {
+        "sha256": "752928d487cbd2109ef501298eb36af68c31e742bab0ca5bae9370f14270df7e",
+        "bytes": 3203092,
+        "entries": 693,
+        "every_firmware_input_verified": true,
+        "licenses": [
+          "LICENSE",
+          "calibration/LICENSE-ServoProject.txt",
+          "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+          "firmware/licenses/ARM-CMSIS.txt",
+          "firmware/licenses/GCC-runtime-notices.txt",
+          "firmware/licenses/GPL-3.txt",
+          "firmware/licenses/GigaDevice.txt",
+          "firmware/licenses/firmware-base-MIT.txt",
+          "firmware/licenses/newlib.txt",
+          "research/servoproject_runtime/LICENSE.ServoProject.txt",
+          "research/servoproject_runtime/upstream/LICENSE.txt",
+          "research/servoproject_sts/upstream/LICENSE.txt"
+        ]
+      },
+      "release-0.5.10-complete-source.zip": {
+        "sha256": "79e5820b2c58aec5a52bd1d349538235fe9c975f3dfed8f938b7ddf2f6f6e1f2",
+        "bytes": 3204252,
+        "entries": 694,
+        "every_firmware_input_verified": true,
+        "licenses": [
+          "LICENSE",
+          "calibration/LICENSE-ServoProject.txt",
+          "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+          "firmware/licenses/ARM-CMSIS.txt",
+          "firmware/licenses/GCC-runtime-notices.txt",
+          "firmware/licenses/GPL-3.txt",
+          "firmware/licenses/GigaDevice.txt",
+          "firmware/licenses/firmware-base-MIT.txt",
+          "firmware/licenses/newlib.txt",
+          "research/servoproject_runtime/LICENSE.ServoProject.txt",
+          "research/servoproject_runtime/upstream/LICENSE.txt",
+          "research/servoproject_sts/upstream/LICENSE.txt"
+        ]
+      }
+    }
+  },
+  "unchanged_loaded_runtime_from_059": {
+    "all_files_identical": true,
+    "files": 35
+  },
+  "event_clocks": {
+    "elf_sha256": "0b030babf1d3937a367d81cfb4a9b90c47848302daa70e57e23e6dc70dda7347",
+    "negative_control": false,
+    "cases": [
+      {
+        "now": 2147483647,
+        "pwm_tick": 0,
+        "applied_tick": 0,
+        "sequence": 0,
+        "faults": 0
+      },
+      {
+        "now": 2147483647,
+        "pwm_tick": 42,
+        "applied_tick": 73,
+        "sequence": 9,
+        "faults": 0
+      },
+      {
+        "now": 2147483648,
+        "pwm_tick": 0,
+        "applied_tick": 0,
+        "sequence": 0,
+        "faults": 0
+      },
+      {
+        "now": 2147483648,
+        "pwm_tick": 42,
+        "applied_tick": 73,
+        "sequence": 9,
+        "faults": 0
+      },
+      {
+        "now": 2147487744,
+        "pwm_tick": 0,
+        "applied_tick": 0,
+        "sequence": 0,
+        "faults": 0
+      },
+      {
+        "now": 2147487744,
+        "pwm_tick": 42,
+        "applied_tick": 73,
+        "sequence": 9,
+        "faults": 0
+      },
+      {
+        "now": 4294967280,
+        "pwm_tick": 0,
+        "applied_tick": 0,
+        "sequence": 0,
+        "faults": 0
+      },
+      {
+        "now": 4294967280,
+        "pwm_tick": 42,
+        "applied_tick": 73,
+        "sequence": 9,
+        "faults": 0
+      },
+      {
+        "now": 32,
+        "pwm_tick": 0,
+        "applied_tick": 0,
+        "sequence": 0,
+        "faults": 0
+      },
+      {
+        "now": 32,
+        "pwm_tick": 42,
+        "applied_tick": 73,
+        "sequence": 9,
+        "faults": 0
+      }
+    ],
+    "independently_old_events": 2,
+    "freshness_rejections": 7,
+    "half_wrap_seconds": 357.91394133333336,
+    "scope": "Actual full-image ARM inspect; explicit fresh sensor/current/loop clocks and retained events; no hardware timing"
+  },
+  "long_uptime_uart": {
+    "elf_sha256": "0b030babf1d3937a367d81cfb4a9b90c47848302daa70e57e23e6dc70dda7347",
+    "arm_ack": "ffff010200fc",
+    "descriptor_reads": 5,
+    "descriptor": "53420100000102030405060708090a0b01000000808d5b00100e000060e316005400780007000000",
+    "faulted_session_descriptor_read": true,
+    "minimum_sp": "0x20000dc8",
+    "static_ram_end": "0x2000085c",
+    "modeled_stack_bytes": 568,
+    "readonly_ae_af_cycles": 2,
+    "receipts": [
+      "5352010001000000010000000000000000000000be2a0080322a0080802200808022008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a0000000a0000000000000000000000",
+      "5352010002000000010000000000000000000000be2f0080322f0080802200808022008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000003000a0000000a0000000000000000000000"
+    ],
+    "scope": "Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command"
+  },
+  "startup": {
+    "elf_sha256": "0b030babf1d3937a367d81cfb4a9b90c47848302daa70e57e23e6dc70dda7347",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456772,
+    "total_instructions": 458877,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b373547682a708d7edf972e334059ec114602302e352e3130000000000000f9",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "physical_cause_evidence": {
+    "collected_by": "root, not this build agent",
+    "diagnostic_build": "f9b966e6e81b340ccfa8a449ee096a14",
+    "captures": {
+      "dp6-arm-1796206523915496900.json": {
+        "sha256": "48d04b4fed50f8a4abcd1137be6aca7d817a3c1ed796290155989acaab3913fa",
+        "data": [
+          {
+            "arm_ack": true
+          },
+          {
+            "arm_end": 86669874,
+            "arm_start": 86667123,
+            "attempt": 1,
+            "bind_end": 86669593,
+            "bind_reason": 0,
+            "bind_start": 86667202,
+            "current_native": 0,
+            "current_state": 1,
+            "current_tick": 86664063,
+            "health_now": 86667250,
+            "init_faults": 0,
+            "invalid_bits": 0,
+            "magic": 3559492,
+            "motor_tick": 86664176,
+            "now": 86692802,
+            "output_tick": 86665018,
+            "result": 5,
+            "snapshot_alarms": 0,
+            "snapshot_current": 0,
+            "snapshot_current_tick": 86664063,
+            "snapshot_flags": 3,
+            "snapshot_inhibit": 0,
+            "snapshot_motor_tick": 86664176,
+            "snapshot_output_tick": 86665018,
+            "snapshot_pwm": 0,
+            "snapshot_released": 1,
+            "snapshot_tick": 86669817,
+            "temperature_tick": 86022055,
+            "validity_bytes": 196865,
+            "voltage_tick": 86646055
+          }
+        ]
+      },
+      "dp6-arm-1796206840744883400.json": {
+        "sha256": "8e9e91a8cf0c6e3631520d6832124910e37cf95c2946f1bc8b1f0c8776eb678a",
+        "data": [
+          {
+            "arm_ack": true
+          },
+          {
+            "arm_end": 1998110689,
+            "arm_start": 1998107890,
+            "attempt": 2,
+            "bind_end": 1998110408,
+            "bind_reason": 0,
+            "bind_start": 1998107969,
+            "current_native": 0,
+            "current_state": 1,
+            "current_tick": 1998096056,
+            "health_now": 1998108018,
+            "init_faults": 0,
+            "invalid_bits": 0,
+            "magic": 3559492,
+            "motor_tick": 1998105221,
+            "now": 1998133512,
+            "output_tick": 1998102836,
+            "result": 5,
+            "snapshot_alarms": 0,
+            "snapshot_current": 2,
+            "snapshot_current_tick": 1998108055,
+            "snapshot_flags": 3,
+            "snapshot_inhibit": 0,
+            "snapshot_motor_tick": 1998105221,
+            "snapshot_output_tick": 1998102836,
+            "snapshot_pwm": 0,
+            "snapshot_released": 1,
+            "snapshot_tick": 1998110632,
+            "temperature_tick": 1996806056,
+            "validity_bytes": 196865,
+            "voltage_tick": 1998102055
+          }
+        ]
+      },
+      "dp6-arm-1796206886930541200.json": {
+        "sha256": "3772a460583138c42cae61c3910793483596f01b02f8e3bcfe1f69ae427c0b7a",
+        "data": [
+          {
+            "arm_error": "ID 1 rejected WRITE 0xA4: STS status 0x40."
+          },
+          {
+            "arm_end": 2276773753,
+            "arm_start": 2276770953,
+            "attempt": 3,
+            "bind_end": 2276773472,
+            "bind_reason": 0,
+            "bind_start": 2276771032,
+            "current_native": 0,
+            "current_state": 0,
+            "current_tick": 2276766055,
+            "health_now": 2276771080,
+            "init_faults": 128,
+            "invalid_bits": 0,
+            "magic": 3559492,
+            "motor_tick": 2276769286,
+            "now": 2276790563,
+            "output_tick": 2276766866,
+            "result": 4,
+            "snapshot_alarms": 0,
+            "snapshot_current": 0,
+            "snapshot_current_tick": 2276772056,
+            "snapshot_flags": 3,
+            "snapshot_inhibit": 0,
+            "snapshot_motor_tick": 2276769286,
+            "snapshot_output_tick": 2276766866,
+            "snapshot_pwm": 0,
+            "snapshot_released": 1,
+            "snapshot_tick": 2276773695,
+            "temperature_tick": 2276358055,
+            "validity_bytes": 196865,
+            "voltage_tick": 2276742056
+          }
+        ]
+      },
+      "dp6-clock-boundary-summary.json": {
+        "sha256": "e38984a04f98739dc2203c21d953eac565e4967ae2b07d0b6b28fb5f846b8aae",
+        "data": {
+          "build_id": "f9b966e6e81b340ccfa8a449ee096a14",
+          "finding": "Historical unchanged PWM timestamp incorrectly treated as fresh acquisition at half wrap.",
+          "runs": [
+            {
+              "alarms": 0,
+              "current_age_ms": 0.959,
+              "faults": 0,
+              "file": "dp6-arm-1796206523915496900.json",
+              "motor_age_ms": 0.9401666666666667,
+              "output_age_ms": 0.7998333333333333,
+              "pwm": 0,
+              "released": 1,
+              "result": 5,
+              "uptime_s": 14.4445205
+            },
+            {
+              "alarms": 0,
+              "current_age_ms": 0.4295,
+              "faults": 0,
+              "file": "dp6-arm-1796206840744883400.json",
+              "motor_age_ms": 0.9018333333333334,
+              "output_age_ms": 1.2993333333333332,
+              "pwm": 0,
+              "released": 1,
+              "result": 5,
+              "uptime_s": 333.0179816666667
+            },
+            {
+              "alarms": 0,
+              "current_age_ms": 0.27316666666666667,
+              "faults": 128,
+              "file": "dp6-arm-1796206886930541200.json",
+              "motor_age_ms": 0.7348333333333333,
+              "output_age_ms": 1.1381666666666668,
+              "pwm": 0,
+              "released": 1,
+              "result": 4,
+              "uptime_s": 379.4618255
+            }
+          ],
+          "threshold_s": 357.91394133333336
+        }
+      }
+    }
+  },
+  "candidate_hardware_tested": false,
+  "negative_control": "Exact0.5.9 linked ARM rejects retained events at half-wrap; actual UART ARM returns0x40 withCLOCK128 at0x80002000.",
+  "limits": [
+    "Historical event ticks retain their original values; no freshness or causal-age claim applies to them.",
+    "Loop/acquisition/current freshness, command lease and current-clock ordering checks remain enabled.",
+    "ARM/peripheral fixtures are not electrical timing or all-path stack bounds.",
+    "The complete-source ZIP adds the matching host decoder and focused UART test; neither changes a firmware identity input."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.10",
+    "python firmware/tests/test_source_banks.py build/event-clocks-tests",
+    "python firmware/tests/test_reference_event_clocks.py RELEASE",
+    "python firmware/tests/test_reference_event_clocks.py RELEASE_059 --expect-bug",
+    "python firmware/tests/test_reference_idle_uptime.py RELEASE SLOT",
+    "python firmware/tests/test_reference_idle_uptime.py RELEASE_059 SLOT --expect-bug",
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID"
+  ]
+}
