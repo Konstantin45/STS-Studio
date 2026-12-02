@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import tempfile
+import traceback
 from typing import Protocol
 
 try:
@@ -54,6 +55,23 @@ class Provisioner(Protocol):
 
 class UnresolvedWrite(RuntimeError):
     """Preserve journal and stop; release/read-only diagnosis precedes recovery."""
+
+
+def error_record(error):
+    """Preserve the displayed cause/context chain, without capturing locals."""
+    chain=[];seen=set();current=error;relation='raised'
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        row=dict(relation=relation,type=type(current).__name__,message=str(current),
+                 repr=repr(current),notes=list(getattr(current,'__notes__',())))
+        for key in ('phase','begin_sent','erase_started','quiet_seconds','acknowledged'):
+            if hasattr(current,key):row[key]=getattr(current,key)
+        chain.append(row)
+        if current.__cause__ is not None:current=current.__cause__;relation='cause'
+        elif not current.__suppress_context__:current=current.__context__;relation='context'
+        else:break
+    summary=' <- '.join(row['repr']+(' ['+'; '.join(row['notes'])+']' if row['notes'] else '') for row in chain)
+    return dict(summary=summary,chain=chain,traceback=''.join(traceback.format_exception(error)))
 
 
 def _json_bytes(value):
@@ -253,7 +271,8 @@ def replace_profile(endpoint, body, *, native49, application, provisioner, expec
         try:
             installed = provisioner.install(bundle, expected_uid=expected_uid, archive=receipt)
         except OSError as error:
-            raise UnresolvedWrite('Install is ambiguous; inspect the saved intent, never replay automatically.') from error
+            raise UnresolvedWrite('Install is ambiguous; inspect the saved intent, never replay automatically. '+
+                                  error_record(error)['summary']) from error
         save('verifying')
         after, observed, installed_native = snapshot(installed, expected_uid)
         installed_identity = installed.identity()
@@ -271,12 +290,13 @@ def replace_profile(endpoint, body, *, native49, application, provisioner, expec
                     stored_profile_hex=slot.decode(observed)['body'].hex(),
                     stored_slot_hex=observed.hex(), stored_native49_hex=installed_native.hex(),
                     application_build_id=application.build_id, image_sha256=bundle.sha256)
-    except Exception:
+    except Exception as error:
         # The pre-operation intent remains durable even if this update fails.
+        intent['error']=error_record(error)
         try:
             save('interrupted_' + intent['phase'])
-        except OSError:
-            pass
+        except Exception as journal_error:
+            error.add_note('Could not record interrupted profile intent: '+repr(journal_error))
         raise
 
 

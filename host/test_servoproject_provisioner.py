@@ -145,6 +145,48 @@ class ProvisionerTests(unittest.TestCase):
             self.assertEqual(self.install()['status']['generation'],20)
             self.assertEqual(len(self.calls),2)
 
+    def test_nested_loader_cause_and_restoration_notes_survive_both_journals_and_visible_wrapper(self):
+        def failed_transfer(port,node,encoded,progress=None):
+            self.calls.append(node)
+            self.assertIsNone(progress)  # Source Runtime does not attach Session.update_progress.
+            try:raise TimeoutError("Loader acknowledgement lost: b'\\x15'")
+            except TimeoutError as cause:
+                cause.add_note('Adapter bus-speed restoration was not confirmed.')
+                raise p.servo_update.LoaderEntryFailed(cause,quiet=False) from cause
+        self.transfer=failed_transfer
+        with self.assertRaises(archive.UnresolvedWrite) as caught:self.install()
+        message=str(caught.exception)
+        self.assertIn('LoaderEntryFailed',message);self.assertIn('TimeoutError',message)
+        self.assertIn(repr(caught.exception.__cause__.__cause__),message)
+        self.assertIn('restoration was not confirmed',message)
+        self.assertEqual(len(self.calls),1)
+        pv1=json.loads(next(self.directory.glob('*.pv1.json')).read_bytes())
+        intent=json.loads(next(self.directory.glob('*.intent.json')).read_bytes())
+        self.assertEqual(pv1['phase'],'interrupted_helper_pending')
+        self.assertEqual(intent['phase'],'interrupted_install_pending')
+        self.assertEqual([r['type'] for r in pv1['error']['chain']],['LoaderEntryFailed','TimeoutError'])
+        self.assertEqual([r['type'] for r in intent['error']['chain']],['UnresolvedWrite','LoaderEntryFailed','TimeoutError'])
+        self.assertFalse(pv1['error']['chain'][0]['begin_sent'])
+        self.assertEqual(pv1['error']['chain'][0]['quiet_seconds'],0)
+        self.assertEqual(intent['error']['chain'][-1]['notes'],['Adapter bus-speed restoration was not confirmed.'])
+        for value in (pv1,intent):
+            self.assertIn('failed_transfer',value['error']['traceback'])
+            self.assertIn('TimeoutError',value['error']['traceback'])
+
+    def test_interrupted_journal_failure_cannot_replace_primary_install_error(self):
+        self.drop='before';write=archive.durable_json
+        def writer(path,value):
+            if value.get('phase','').startswith('interrupted_'):raise ValueError('journal encoding failed')
+            return write(path,value)
+        self.store.writer=writer
+        with patch.object(p.transactions,'durable_json',side_effect=writer):
+            with self.assertRaises(archive.UnresolvedWrite) as caught:self.install()
+        self.assertIsInstance(caught.exception.__cause__,OSError)
+        self.assertIn('ambiguous early write',str(caught.exception))
+        self.assertIn('journal encoding failed',' '.join(caught.exception.__notes__))
+        self.assertIn('PV1 install',' '.join(caught.exception.__cause__.__notes__))
+        self.assertEqual(len(self.calls),1)
+
     def test_loader_destroying_slot_on_final_install_cannot_report_success(self):
         self.erase_slot=True
         with self.assertRaisesRegex(ValueError,'readback'):self.install()

@@ -173,6 +173,18 @@ class ArchiveTests(unittest.TestCase):
         for path in Path(self.temp.name).glob('*.intent.json'):
             self.assertEqual(json.loads(path.read_text())['phase'],'interrupted_install_pending')
 
+    def test_error_record_keeps_implicit_context_repr_and_notes(self):
+        try:
+            try:raise TimeoutError('original read failed')
+            except TimeoutError:
+                error=ValueError('secondary verification failed');error.add_note('Native state remains unknown.')
+                raise error
+        except ValueError as error:record=a.error_record(error)
+        self.assertEqual([r['relation'] for r in record['chain']],['raised','context'])
+        self.assertEqual(record['chain'][1]['repr'],"TimeoutError('original read failed')")
+        self.assertIn('Native state remains unknown.',record['summary'])
+        self.assertIn('During handling',record['traceback'])
+
     def test_wrong_uid_release_and_changed_app_native_or_slot_block_install(self):
         self.endpoint.released=False
         with self.assertRaises(ValueError):self.replace()

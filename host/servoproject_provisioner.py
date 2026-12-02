@@ -234,9 +234,11 @@ class PV1Provisioner:
                 raise ValueError('Final application/slot/boot readback differs; no install was replayed.')
             installed.assert_released();save('verified_complete')
             return installed
-        except Exception:
+        except Exception as error:
+            state['error']=transactions.error_record(error)
             try:save('interrupted_'+state['phase'])
-            except OSError:pass
+            except Exception as journal_error:
+                error.add_note('Could not record interrupted PV1 install: '+repr(journal_error))
             raise
 
 
