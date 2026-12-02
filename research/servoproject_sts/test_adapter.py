@@ -320,8 +320,11 @@ class AdapterTests(unittest.TestCase):
             wire, bus = self.bus()
             bus.requestReadInt(2)
             wire.frozen = wrong
-            with self.assertRaisesRegex(ValueError, 'another command or profile'):
+            with self.assertRaisesRegex(a.ReceiptMismatch, 'another command or profile') as error:
                 bus.execute()
+            self.assertEqual(error.exception.diagnostic['raw_hex'],wrong.hex())
+            self.assertEqual(error.exception.diagnostic['expected_sequence'],7)
+            self.assertEqual(error.exception.diagnostic['expected_generation'],19)
             self.assertEqual(bus.getLastReadInt(2), 0)
             wire.frozen = reply()
             self.assertEqual(bus.recover().ints[2], 2)

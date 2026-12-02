@@ -247,6 +247,19 @@ class RunnerTests(unittest.TestCase):
 
 
 class CleanupTests(unittest.TestCase):
+    def test_receipt_mismatch_evidence_survives_release_and_later_cleanup(self):
+        from research.servoproject_sts.adapter import ReceiptMismatch,RESPONSE
+        import struct
+        raw=b'SR\1\0'+struct.pack('<II',6,19)+bytes(RESPONSE.size-12)
+        failure=ReceiptMismatch(raw,7,19,6000000)
+        with tempfile.TemporaryDirectory() as folder:
+            rt=self.runtime(folder)
+            rt.released.side_effect=OSError('release reply lost')
+            rt._cleanup('range',failure)
+            rt._cleanup('range',TimeoutError('later cleanup'))
+            self.assertEqual(rt.run.metrics['failure']['diagnostic']['raw_hex'],raw.hex())
+            self.assertEqual(rt.run.metrics['failure']['diagnostic']['expected_sequence'],7)
+
     def runtime(self,folder):
         rt=object.__new__(runner.Runtime)
         rt.run=SimpleNamespace(directory=Path(folder),metrics={},id='test-run',progress=Mock())

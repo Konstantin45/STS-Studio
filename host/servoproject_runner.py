@@ -150,6 +150,10 @@ class Runtime:
         self.source=None
 
     def _cleanup(self,stage,failure,*artifacts):
+        diagnostic=getattr(failure,'diagnostic',None)
+        if diagnostic is not None:
+            self.run.metrics.setdefault('failure',dict(stage=stage,run_id=self.run.id,
+                error_type=type(failure).__name__,message=str(failure),diagnostic=diagnostic))
         first_error=None
         for operation,action in (('release',self.released),*artifacts):
             try:action()

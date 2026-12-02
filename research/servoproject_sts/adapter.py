@@ -101,6 +101,18 @@ class Capabilities:
         return cls(uid.hex(), gen, hz, period, lease, flags)
 
 
+class ReceiptMismatch(ValueError):
+    def __init__(self,raw,sequence,generation,clock_hz):
+        actual_sequence,actual_generation=struct.unpack_from('<II',raw,4)
+        self.diagnostic=dict(kind='receipt_identity_mismatch',expected_sequence=sequence,
+            expected_generation=generation,received_sequence=actual_sequence,
+            received_generation=actual_generation,result=raw[3],raw_hex=raw.hex(),
+            first_fault=first_fault(raw,clock_hz))
+        super().__init__('Reference receipt belongs to another command or profile. '
+            f'Expected command {sequence}, profile {generation}; '
+            f'received command {actual_sequence}, profile {actual_generation}, result {raw[3]}.')
+
+
 @dataclass(frozen=True)
 class Receipt:
     sequence: int
@@ -134,7 +146,7 @@ class Receipt:
         if magic[:3] != b'SR\1':
             raise ValueError('Unsupported reference cycle receipt.')
         if fields[1:3] != (sequence, generation):
-            raise ValueError('Reference receipt belongs to another command or profile.')
+            raise ReceiptMismatch(raw,sequence,generation,clock_hz)
         if magic[3]:
             raise SourceCycleRejected(magic[3],fields[3],first_fault(raw,clock_hz))
         values = fields[1:11]
