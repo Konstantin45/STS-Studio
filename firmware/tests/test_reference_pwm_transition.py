@@ -68,7 +68,9 @@ for label,nominal,enabled in [('enable70',70,1),('same70',70,1),('reverse70',-70
     if enabled:result=call('board_output',0,nominal,0,0)
     else:result=call('board_release',0,0)
     writes=list(t)
-    call('encoder_pwm_update')
+    w(0x4002200c,1) # Actual timer IRQ publishes PWM; explicitly skip unrelated ADC.
+    call('TIMER0_BRK_UP_TRG_COM_IRQHandler')
+    w(0x4002200c,0)
     physical=struct.unpack('<h',m.mem_read(s['applied_pwm'],2))[0]
     cases.append({'case':label,'returned':result,'writes':writes,'published_pwm':physical})
 report['reference']={'elf_sha256':sha,'cases':cases}
