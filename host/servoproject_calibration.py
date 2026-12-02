@@ -285,10 +285,16 @@ class Run:
                 self.metrics['rotor_qualification']=qualification
                 self.parameters(key,parameters.record(key,calculated=candidate))
                 rt.save(before,'rotor-baseline-controller')
-                baseline=[rt.returns('rotor-baseline-'+str(i)) for i in range(3)]
+                baseline=[]
+                for i in range(3):
+                    self.progress(key,None,message=f'Checking returns without the new rotor map: {i+1} of 3.')
+                    baseline.append(rt.returns('rotor-baseline-'+str(i)))
                 receipt=rt.save(candidate,'rotor-candidate')
                 if receipt:self.parameters(key,parameters.record_transaction(key,receipt))
-                measured=[rt.returns('rotor-candidate-'+str(i)) for i in range(3)]
+                measured=[]
+                for i in range(3):
+                    self.progress(key,None,message=f'Checking returns with the new rotor map: {i+1} of 3.')
+                    measured.append(rt.returns('rotor-candidate-'+str(i)))
                 self.metrics['rotor_returns']=compare_returns(baseline,measured)
                 accepted=True
             except BaseException as error:
