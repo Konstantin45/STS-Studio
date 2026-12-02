@@ -59,3 +59,25 @@ ordinary observation period 0.020 s and rest window 1.5 s. It does not prove
 that the next moving capture or model will pass. The old 450-second capture
 must remain unchanged, and any resumed chain must explicitly record and
 validate its configuration change rather than bypassing its hash check.
+
+The saved PWM receipts also retain causal evidence. All accepted sequences are
+consecutive, and every applied sequence after startup equals the previous
+receipt's accepted sequence. This is the firmware's snapshot-before-next-load
+contract. All 929 observed physical PWM edges advance `pwm_sequence`. The
+original three-element host feedforward queue and MCU reference interpolator
+remain active; an applied sequence identifies a reference load, not an
+electrical PWM edge.
+
+After applying the archived profile's exact PWM table and integer conversions,
+the row PWM agrees with physical PWM at all 10,888 centers used by the original
+fit. Across the entire recording, 458 transition rows differ. No single
+additional shift of one to three rows improves total agreement. In 221 fitted
+response intervals, an observed physical edge falls between the two motor
+acquisitions despite the original constant-PWM window passing: the remaining
+time after that edge has a 3.51 ms median and 11.53 ms maximum. This establishes
+transition timing uncertainty in this recording, not a proved sole cause of
+the rejected poles. Source `findPwmChangeDelay` returns 14; it estimates a low
+quantile of constant-run lengths and does not align PWM for the initial fit.
+One observed cycle interval also exceeds 65.535 ms, the range of the original
+interpolator's unsigned 16-bit microsecond period subtraction. No column was
+shifted, rewritten or accepted to compensate for these observations.
