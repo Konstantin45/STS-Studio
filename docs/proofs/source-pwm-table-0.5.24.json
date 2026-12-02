@@ -1,0 +1,230 @@
+{
+  "version": "0.5.24",
+  "implementation_commits": [
+    "3450d99",
+    "c4e93ff"
+  ],
+  "build_id": "47fad58054af79341779ae6896179012",
+  "source_sha256": "47fad58054af79341779ae6896179012c49ba40946c4bd0858815e234d96be0a",
+  "flash_bytes": 25592,
+  "application_limit": 25600,
+  "free_flash": 8,
+  "static_ram_bytes": 2064,
+  "available_stack_bytes": 2032,
+  "artifact_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-pwm-table-admission\\build\\release-0.5.24-final",
+  "artifacts": {
+    "sts3215-reference.elf": {
+      "size": 62284,
+      "sha256": "f73c436e310f638eb4f44e6bdbcf53000d4d290cb44a7db083bbb77c8f5a908a"
+    },
+    "sts3215-reference.bin": {
+      "size": 25592,
+      "sha256": "8c8cfe3328955e0a2064117b67bfd028a9d311e5162a2bcc0a2fc899607a1621"
+    },
+    "sts3215-reference.enc": {
+      "size": 25600,
+      "sha256": "3ee4d93bf6d420c38324252fe35b08b0d2d19cca439423f8dde5f9183c7f6074"
+    }
+  },
+  "changed_build_inputs": [
+    "firmware/reference/VERSION",
+    "research/servoproject_runtime/profile_validate.c",
+    "research/servoproject_runtime/test_board_control.c",
+    "research/servoproject_runtime/test_profile_validate.c"
+  ],
+  "reproduction_pending": true,
+  "hardware_qualified": false,
+  "checks": {
+    "sanitized_board": "PASS ASan/UBSan/float-cast-overflow; full nominal/sign/cap sweep for endpoint1025, linear65535, step65535, real native/source/R16 paths",
+    "arm_board_compile": "PASS Cortex-M3 -Os -Wall -Wextra -Werror",
+    "actual_023_negative": {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "original_body_sha256": "29360e710377856b7eb05508c3aa6294da0559bd5145730767c4a6ceaec210c8",
+      "negative_control": true,
+      "cases": [
+        {
+          "table": "original_f161",
+          "endpoint": 1025,
+          "bound": false,
+          "cases": []
+        },
+        {
+          "table": "uint16_linear",
+          "endpoint": 65535,
+          "bound": false,
+          "cases": []
+        },
+        {
+          "table": "uint16_step",
+          "endpoint": 65535,
+          "bound": false,
+          "cases": []
+        }
+      ],
+      "scope": "Actual final ARM bind, interpolation and physical output. Explicit sensor/MMIO inputs; no electrical qualification."
+    },
+    "actual_024_positive": {
+      "elf_sha256": "f73c436e310f638eb4f44e6bdbcf53000d4d290cb44a7db083bbb77c8f5a908a",
+      "original_body_sha256": "29360e710377856b7eb05508c3aa6294da0559bd5145730767c4a6ceaec210c8",
+      "negative_control": false,
+      "cases": [
+        {
+          "table": "original_f161",
+          "endpoint": 1025,
+          "bound": true,
+          "cases": [
+            {
+              "cap": 300,
+              "saved": 1000,
+              "nominal": -1023,
+              "limited": -272,
+              "physical": 300
+            },
+            {
+              "cap": 300,
+              "saved": 1000,
+              "nominal": 1023,
+              "limited": 272,
+              "physical": 300
+            },
+            {
+              "cap": 1000,
+              "saved": 1000,
+              "nominal": -1023,
+              "limited": -990,
+              "physical": 970
+            },
+            {
+              "cap": 1000,
+              "saved": 1000,
+              "nominal": 1023,
+              "limited": 990,
+              "physical": 970
+            },
+            {
+              "cap": 1000,
+              "saved": 20,
+              "nominal": -1023,
+              "limited": -1,
+              "physical": 11
+            },
+            {
+              "cap": 1000,
+              "saved": 20,
+              "nominal": 1023,
+              "limited": 1,
+              "physical": 11
+            }
+          ]
+        },
+        {
+          "table": "uint16_linear",
+          "endpoint": 65535,
+          "bound": true,
+          "cases": [
+            {
+              "cap": 300,
+              "saved": 1000,
+              "nominal": -1023,
+              "limited": -4,
+              "physical": 250
+            },
+            {
+              "cap": 300,
+              "saved": 1000,
+              "nominal": 1023,
+              "limited": 4,
+              "physical": 250
+            },
+            {
+              "cap": 1000,
+              "saved": 1000,
+              "nominal": -1023,
+              "limited": -15,
+              "physical": 939
+            },
+            {
+              "cap": 1000,
+              "saved": 1000,
+              "nominal": 1023,
+              "limited": 15,
+              "physical": 939
+            },
+            {
+              "cap": 1000,
+              "saved": 20,
+              "nominal": -1023,
+              "limited": 0,
+              "physical": 0
+            },
+            {
+              "cap": 1000,
+              "saved": 20,
+              "nominal": 1023,
+              "limited": 0,
+              "physical": 0
+            }
+          ]
+        },
+        {
+          "table": "uint16_step",
+          "endpoint": 65535,
+          "bound": true,
+          "cases": [
+            {
+              "cap": 300,
+              "saved": 1000,
+              "nominal": -1023,
+              "limited": 0,
+              "physical": 0
+            },
+            {
+              "cap": 300,
+              "saved": 1000,
+              "nominal": 1023,
+              "limited": 0,
+              "physical": 0
+            },
+            {
+              "cap": 1000,
+              "saved": 1000,
+              "nominal": -1023,
+              "limited": 0,
+              "physical": 0
+            },
+            {
+              "cap": 1000,
+              "saved": 1000,
+              "nominal": 1023,
+              "limited": 0,
+              "physical": 0
+            },
+            {
+              "cap": 1000,
+              "saved": 20,
+              "nominal": -1023,
+              "limited": 0,
+              "physical": 0
+            },
+            {
+              "cap": 1000,
+              "saved": 20,
+              "nominal": 1023,
+              "limited": 0,
+              "physical": 0
+            }
+          ]
+        }
+      ],
+      "scope": "Actual final ARM bind, interpolation and physical output. Explicit sensor/MMIO inputs; no electrical qualification."
+    }
+  },
+  "arithmetic": {
+    "maximum_interpolation_numerator": 67042816,
+    "maximum_scaling_numerator": 65535511,
+    "limited_nominal_absolute_maximum": 1023,
+    "hardware_drive_maximum": 970,
+    "table_requirements": "uint16, first0, monotonic nondecreasing"
+  },
+  "unchanged": "I2C400kHz, MT2k/AS1k IRQ scheduling,9000tick window,ADC/NTC/current protection,600us source loop,original runtime math,full tables,4892 profile ABI and48B setup unchanged. No source LUT clipping."
+}
