@@ -32,10 +32,15 @@ still available. It does not recover dropped bytes: hardware overrun still
 clears the partial frame, and length/checksum validation is unchanged. Sensor
 deadlines, source leases, control timing and measurement thresholds are unchanged.
 
-`test_reference_rx_gap.py` executes the real final UART ISR/parser. It checks
-50us service jitter,120us idle resynchronization, bad checksum, hardware overrun,
-the next valid packet and32-bit tick wrap. Exact0.5.7 fails the first case; the
-app-only diagnostic relink passes. This fixture is not a hardware timing proof.
+The original regression exercised50us jitter and120us idle resynchronization;
+exact0.5.7 failed the first case. Since0.5.17, transparent USB/UART forwarding
+requires a10ms inter-byte timeout instead. `test_reference_rx_gap.py` now
+executes the actual final UART ISR/parser with2/5/9ms fragment gaps,11ms idle
+resynchronization, bad checksum, truncation, hardware overrun and32-bit wrap.
+Its91-byte read-only AE is split64+27; inline equals subsequent AF and native
+STOP remains available. A complete checksummed packet dispatches immediately.
+Exact0.5.16 rejects the fragmented valid frame. These are modeled ARM tests,
+not electrical timing or a dropped-byte recovery claim.
 
 The next snapshot adaptation removes the source-bank outer IRQ lock. Sensor
 publication and controller fields have one foreground owner; only the PWM triple

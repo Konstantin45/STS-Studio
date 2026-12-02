@@ -1,0 +1,294 @@
+{
+  "source_commit": "12af471",
+  "focused_test_commit": "0e92fd2",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.17",
+    "build_id": "08f44d73c7cbbac687c845a55f70d359",
+    "source_sha256": "08f44d73c7cbbac687c845a55f70d359f6bb15b12892f8fd672398aec2671c5d",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25592,
+    "text": 25428,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3012,
+    "static_ram_end": 536873064,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2152,
+    "available_stack_bytes": 1944,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69348,
+        "sha256": "1ad4841501ed5a8a13fddbfdcb79986fca45a7ea3c0640488e02b55df687362e"
+      },
+      "sts3215-reference.bin": {
+        "size": 25592,
+        "sha256": "c8b26249ea3c85730e321314721beda43cd12f35c5c6d11bae7ca5e747a3c75a"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "be02dda6a5c7a51ea61df395d01a7f99d78616ded42c7eb47c7a8b2114ad6390"
+      }
+    }
+  },
+  "clean_rebuild": {
+    "elf_bin_enc_manifest_identical": true,
+    "source_archive": {
+      "commit": "0e92fd2",
+      "sha256": "c5ef71739fc455fb8180937edf7228e81481d207965b477a0196854426d142e4",
+      "bytes": 3268197,
+      "entries": 711,
+      "every_firmware_input_verified": true,
+      "licenses": [
+        "LICENSE",
+        "calibration/LICENSE-ServoProject.txt",
+        "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+        "firmware/licenses/ARM-CMSIS.txt",
+        "firmware/licenses/GCC-runtime-notices.txt",
+        "firmware/licenses/GPL-3.txt",
+        "firmware/licenses/GigaDevice.txt",
+        "firmware/licenses/firmware-base-MIT.txt",
+        "firmware/licenses/newlib.txt",
+        "research/servoproject_runtime/LICENSE.ServoProject.txt",
+        "research/servoproject_runtime/upstream/LICENSE.txt",
+        "research/servoproject_sts/upstream/LICENSE.txt"
+      ]
+    }
+  },
+  "unchanged_loaded_runtime_from_0516": {
+    "files": 35,
+    "all_files_identical": true
+  },
+  "controller_source_identity_changes": [
+    "firmware/reference/VERSION",
+    "firmware/reference/app.c"
+  ],
+  "parser": {
+    "gap_ticks": 60000,
+    "clock_hz": 6000000,
+    "interbyte_ms": 10,
+    "complete_packet_dispatch": "Immediate after length/checksum; no new delay",
+    "unchanged": [
+      "UART overrun rejection",
+      "packet bounds/checksum",
+      "source lease/current/sensor limits",
+      "all controller equations and tables"
+    ]
+  },
+  "actual_arm": {
+    "elf_sha256": "1ad4841501ed5a8a13fddbfdcb79986fca45a7ea3c0640488e02b55df687362e",
+    "gap_ticks": 60000,
+    "clock_hz": 6000000,
+    "passed": [
+      "50us_2ms_5ms_9ms_fragments",
+      "11ms_idle_resync",
+      "bad_checksum_rejected",
+      "truncated_frame_no_dispatch",
+      "hardware_overrun_rejected",
+      "fresh_packet_after_error",
+      "uint32_wrap",
+      "91byte_readonly_AE_split64_27",
+      "inline_equals_AF",
+      "native_STOP",
+      "complete_packet_no_gap_wait"
+    ],
+    "scope": "Actual ARM RX/parser with explicit service-time gaps and UART ORE; no electrical-timing or dropped-byte recovery claim"
+  },
+  "negative_control": {
+    "version": "0.5.16",
+    "elf_sha256": "daf4564763a1d673c915f42c5dd71d5ee6e637f18c6f079898deca7e9492422d",
+    "same_checker_rejects_fragmented_valid_frame": true,
+    "log": "build/baseline-rx-gap.log"
+  },
+  "provisioner": {
+    "previous_gap_ticks": 12000,
+    "gap_ticks": 60000,
+    "clock_hz": 6000000,
+    "native_cut_point_checks": 2567,
+    "variant_proofs": [
+      {
+        "result": 5,
+        "erase_pages": 5,
+        "program_halfwords": 2491,
+        "boot_unchanged": true,
+        "early_gate_off": true,
+        "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+        "gap_ticks": 60000,
+        "fragment_gaps_ms": [
+          2,
+          5,
+          9
+        ],
+        "over_gap_ms": 11,
+        "truncated_no_dispatch": true
+      },
+      {
+        "result": 4,
+        "erase_pages": 0,
+        "program_halfwords": 0,
+        "boot_unchanged": true,
+        "early_gate_off": true,
+        "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+        "gap_ticks": 60000,
+        "fragment_gaps_ms": [
+          2,
+          5,
+          9
+        ],
+        "over_gap_ms": 11,
+        "truncated_no_dispatch": true
+      },
+      {
+        "result": 2,
+        "erase_pages": 0,
+        "program_halfwords": 0,
+        "boot_unchanged": true,
+        "early_gate_off": true,
+        "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+        "gap_ticks": 60000,
+        "fragment_gaps_ms": [
+          2,
+          5,
+          9
+        ],
+        "over_gap_ms": 11,
+        "truncated_no_dispatch": true
+      },
+      {
+        "result": 3,
+        "erase_pages": 0,
+        "program_halfwords": 0,
+        "boot_unchanged": true,
+        "early_gate_off": true,
+        "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+        "gap_ticks": 60000,
+        "fragment_gaps_ms": [
+          2,
+          5,
+          9
+        ],
+        "over_gap_ms": 11,
+        "truncated_no_dispatch": true
+      },
+      {
+        "result": 1,
+        "erase_pages": 0,
+        "program_halfwords": 0,
+        "boot_unchanged": true,
+        "early_gate_off": true,
+        "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+        "gap_ticks": 60000,
+        "fragment_gaps_ms": [
+          2,
+          5,
+          9
+        ],
+        "over_gap_ms": 11,
+        "truncated_no_dispatch": true
+      },
+      {
+        "result": 1,
+        "erase_pages": 0,
+        "program_halfwords": 0,
+        "boot_unchanged": true,
+        "early_gate_off": true,
+        "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+        "gap_ticks": 60000,
+        "fragment_gaps_ms": [
+          2,
+          5,
+          9
+        ],
+        "over_gap_ms": 11,
+        "truncated_no_dispatch": true
+      }
+    ],
+    "readonly_manifest": {
+      "sources": {
+        "firmware/provisioner/app.c": "7749eac0e189080962ca1dca2c6e85f51dbe11108901e2d6db48fe87673756a2",
+        "firmware/provisioner/provisioner.c": "41a061faffe24045dc662402f43e720ffd2b93827b1b1e6f2343f05e5b900b2e",
+        "firmware/provisioner/provisioner.h": "dd3b1305aa7db3d234fac3ff4928785dff40a2d5c593012d60dca1eac21e3787",
+        "firmware/provisioner/startup.s": "e5160acc073ae87ac0bd9318682791355cab787211527b12ea1a9659e7aeb749",
+        "firmware/provisioner/application.ld": "50ee986d15583cc2b2efb5ac50c866982876abe590f289f73210b76fe6ef75ea",
+        "firmware/reference/flash_store.c": "809f8f8b634b7e49fd51364f813c99c38e2c6590b41d2a2dd68238d43ebf1882",
+        "research/servoproject_runtime/lean_sts.c": "e04a07eba51aae94c2ab1caaaa8fbdf0b4ba88c7e2aeb4d12d07498104bfc986",
+        "research/servoproject_runtime/lean_sts.h": "a08bac8ecd0202dcf69a9fb836d383790fec0e6fbf26b9c689c1d8c4a18a869f",
+        "firmware/provisioner/build.py": "41c96fdba96f6e4619416e67b8f8c82f7bad33f66adb8d7b41dd355b5b3dc6fd"
+      },
+      "expected_uid": "564a574c30343107484b3735",
+      "slot_sha256": "dec46103d51c7f72655de13d150415c284d97003363a65ddb2b126319fc105ba",
+      "read_only": true,
+      "preservation_probe": false,
+      "build_id": "115e03880a62c39264bed7e2e6b71ba7",
+      "compiler": "13.2.1",
+      "flash": 2932,
+      "padded_bytes": 2944,
+      "static_ram": 472,
+      "ramfunc_bytes": 0,
+      "destination": [
+        134243328,
+        134248448
+      ],
+      "bootloader_preserved": [
+        134248448,
+        134250496
+      ],
+      "deployment_qualified": false,
+      "blocker": "Exact loader preservation of 0x6400..0x77ff has not been established",
+      "artifacts": {
+        "provisioner.elf": "28f6720788b93f0a737305bdc52f9a74f24f53547eb8c3fade3c031b780ac458",
+        "provisioner.bin": "d9045a7b20c4fd0e94d39948b5186be370ffb5b7635105e6b29fccb585982190",
+        "provisioner.enc": "61389146e3b44c077cce9bbe4d1b0deec3d13f0d257df79f1750a5fe179558a2"
+      }
+    },
+    "readonly_arm": {
+      "result": 1,
+      "erase_pages": 0,
+      "program_halfwords": 0,
+      "boot_unchanged": true,
+      "early_gate_off": true,
+      "uart": "identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC",
+      "gap_ticks": 60000,
+      "fragment_gaps_ms": [
+        2,
+        5,
+        9
+      ],
+      "over_gap_ms": 11,
+      "truncated_no_dispatch": true
+    }
+  },
+  "limitations": [
+    "Only8 application Flash bytes remain; no functionality or tables were removed.",
+    "CPU/MMIO peripheral timing and sensor publication in tests are modeled; no hardware traffic or motion was performed.",
+    "Stock bootloader is unchanged and its transparent-bridge compatibility requires separate physical confirmation.",
+    "The unchanged broad controller/oracle corpus was not rerun; all35 generated loaded-runtime files match0.5.16 byte-for-byte.",
+    "Existing native_command no-return warning is unchanged: the function ends in an unconditional reset wait loop."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --out build/release-0.5.17 --eigen EIGEN_ROOT",
+    "python firmware/reference/build.py --out build/release-0.5.17-repro --eigen EIGEN_ROOT",
+    "python firmware/tests/test_reference_rx_gap.py build/release-0.5.17 SP4_SLOT",
+    "python firmware/provisioner/test_provisioner.py build/pv1-gap-proof",
+    "python firmware/provisioner/build.py build/pv1-readonly --uid 564a574c30343107484b3735"
+  ]
+}

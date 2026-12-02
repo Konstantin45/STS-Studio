@@ -10,6 +10,11 @@ notices remain in `LICENSE`, `NOTICE` and `THIRD_PARTY.md` at repository root.
 
 With the project's ARM GCC 13.2.1, Python encryption dependencies and Unicorn:
 
+The helper allows10ms between bytes for transparent USB/UART fragments, matching
+the0.5.17 controller. Length/checksum completion dispatches immediately; there
+is no whole-packet wait. The ARM proof covers2/5/9ms gaps,11ms resynchronization
+and truncated frames. This changes neither loader timing nor Flash admission.
+
 ```sh
 python firmware/provisioner/build.py build/provisioner-read --uid 00112233445566778899aabb
 python firmware/provisioner/build.py build/provisioner-probe --uid 00112233445566778899aabb --preservation-probe
