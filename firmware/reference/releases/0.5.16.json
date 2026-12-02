@@ -1,0 +1,261 @@
+{
+  "source_commit": "1cc3e4a",
+  "focused_test_commit": "6137ce0",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.16",
+    "build_id": "29d717ef787133419b27ce0140ef431c",
+    "source_sha256": "29d717ef787133419b27ce0140ef431c4c942b4b31c0389c8ebfafc8775d379e",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25592,
+    "text": 25428,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3012,
+    "static_ram_end": 536873064,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2152,
+    "available_stack_bytes": 1944,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69348,
+        "sha256": "daf4564763a1d673c915f42c5dd71d5ee6e637f18c6f079898deca7e9492422d"
+      },
+      "sts3215-reference.bin": {
+        "size": 25592,
+        "sha256": "7927a33bbc33a6010b8082b4aa5d2e49375a88194751c21b9bfbda1a654020ac"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "4c2b36342601680bddcc426e50259eb9fb9c38c0050fd8b4f68163a7a495361c"
+      }
+    }
+  },
+  "clean_rebuild": {
+    "elf_bin_enc_manifest_identical": true,
+    "source_archive": {
+      "sha256": "06f4168cca9105123ce3c21d676e5c290daf310426d109ff0921c08261cf75d0",
+      "bytes": 3254637,
+      "entries": 708,
+      "every_firmware_input_verified": true,
+      "licenses": [
+        "LICENSE",
+        "calibration/LICENSE-ServoProject.txt",
+        "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+        "firmware/licenses/ARM-CMSIS.txt",
+        "firmware/licenses/GCC-runtime-notices.txt",
+        "firmware/licenses/GPL-3.txt",
+        "firmware/licenses/GigaDevice.txt",
+        "firmware/licenses/firmware-base-MIT.txt",
+        "firmware/licenses/newlib.txt",
+        "research/servoproject_runtime/LICENSE.ServoProject.txt",
+        "research/servoproject_runtime/upstream/LICENSE.txt",
+        "research/servoproject_sts/upstream/LICENSE.txt"
+      ]
+    }
+  },
+  "unchanged_loaded_runtime_from_0515": {
+    "files": 35,
+    "all_files_identical": true
+  },
+  "acquisition": {
+    "elf_sha256": "daf4564763a1d673c915f42c5dd71d5ee6e637f18c6f079898deca7e9492422d",
+    "sampt1": "0x1238",
+    "adc_source": "IRC14M",
+    "pwm_hz": 24000,
+    "adc_irq_hz": 1000,
+    "ntc_hz": 3.90625,
+    "cases": [
+      {
+        "eoc_delay_minimum_cycles": 864,
+        "total_instructions": 1105,
+        "post_trigger_instructions": 1054,
+        "eoc_published": true
+      },
+      {
+        "eoc_delay_minimum_cycles": 882,
+        "total_instructions": 1120,
+        "post_trigger_instructions": 1069,
+        "eoc_published": true
+      },
+      {
+        "eoc_delay_minimum_cycles": null,
+        "total_instructions": 1056,
+        "post_trigger_instructions": 1005,
+        "eoc_published": false
+      }
+    ],
+    "scope": "Real startup/ISR with delayed EOC; instruction counts are conservative bounds.\n\nUsage: python test_reference_ntc_acquisition.py RELEASE SLOT OUT [--sample-code 7]\nEach executed instruction is charged only one48MHz cycle. Actual instruction,\nFlash/APB and interrupt costs can only increase the available conversion time.\nNo electrical settling or measured MCU latency is claimed.\n"
+  },
+  "thermal": {
+    "elf_sha256": "daf4564763a1d673c915f42c5dd71d5ee6e637f18c6f079898deca7e9492422d",
+    "cases": [
+      {
+        "sustained_c": 70,
+        "hot_median_updates_to_trip": null,
+        "q8": 17913
+      },
+      {
+        "sustained_c": 71,
+        "hot_median_updates_to_trip": 33,
+        "q8": 18052
+      },
+      {
+        "sustained_c": 80,
+        "hot_median_updates_to_trip": 13,
+        "q8": 18312
+      },
+      {
+        "sustained_c": 100,
+        "hot_median_updates_to_trip": 7,
+        "q8": 18762
+      },
+      {
+        "sustained_c": 150,
+        "hot_median_updates_to_trip": 3,
+        "q8": 18163
+      },
+      {
+        "two_hot_raw_c": 80,
+        "peak_published_c": 43
+      },
+      {
+        "two_hot_raw_c": 100,
+        "peak_published_c": 48
+      },
+      {
+        "two_hot_raw_c": 150,
+        "peak_published_c": 60
+      }
+    ],
+    "scope": "Actual IRQ Q8 EMA, median rails, hot startup, STOP continuity; supplied ADC inputs"
+  },
+  "observation": {
+    "elf_sha256": "daf4564763a1d673c915f42c5dd71d5ee6e637f18c6f079898deca7e9492422d",
+    "cases": [
+      {
+        "raw": 1060,
+        "median": 1060,
+        "temperature": 32,
+        "alarm": 0,
+        "word": 541213732
+      },
+      {
+        "raw": 4095,
+        "median": 1060,
+        "temperature": 32,
+        "alarm": 0,
+        "word": 553645092
+      },
+      {
+        "raw": 4095,
+        "median": 4095,
+        "temperature": 0,
+        "alarm": 4,
+        "word": 16777215
+      },
+      {
+        "raw": 0,
+        "median": 0,
+        "temperature": 150,
+        "alarm": 4,
+        "word": 2516582400
+      },
+      {
+        "raw": 360,
+        "median": 360,
+        "temperature": 71,
+        "alarm": 4,
+        "word": 1192657256
+      }
+    ],
+    "scope": "Actual ADC IRQ and board snapshot; supplied ADC input/EOC, no electrical timing"
+  },
+  "design": {
+    "ntc_sample_code": 7,
+    "current_and_voltage_sample_code": 1,
+    "adc_clock_hz": 14000000,
+    "ntc_sample_cycles": 239.5,
+    "conversion_cycles": 252,
+    "nominal_conversion_us": 18,
+    "ntc_period_ms": 256,
+    "filter": "Q8 unsigned floor: q=(7*q+256*T)/8; native temperature=(q+128)/256, integer divisions",
+    "initialization": "Third completed fresh NTC sample initializes directly from the median; ARM and STOP retain history.",
+    "alarm": "Existing native temperature threshold and hysteresis use the published filtered temperature; median0/4095 bypasses thermal smoothing and retains immediate fault.",
+    "diagnostic": "FD2 retains the raw conversion and raw median; its temperature byte equals native R63 after smoothing.",
+    "sustained_from_32_c": {
+      "71": {
+        "hot_median_updates": 33,
+        "seconds_including_median_phase": [
+          8.448,
+          8.704
+        ]
+      },
+      "80": {
+        "hot_median_updates": 13,
+        "seconds_including_median_phase": [
+          3.3280000000000003,
+          3.584
+        ]
+      },
+      "100": {
+        "hot_median_updates": 7,
+        "seconds_including_median_phase": [
+          1.792,
+          2.048
+        ]
+      },
+      "150": {
+        "hot_median_updates": 3,
+        "seconds_including_median_phase": [
+          0.768,
+          1.024
+        ]
+      }
+    },
+    "manufacturer_sources": [
+      "https://www.gd32mcu.com/data/documents/userManual/GD32F1x0_User_Manual_Rev4.1.pdf",
+      "https://www.gd32mcu.com/data/documents/applicationNote/AN108%20%20GD32F1x0%20Hardware%20Development%20Guide_Rev1.2.pdf"
+    ]
+  },
+  "validation": {
+    "board_control": "ASan/UBSan/float-cast checks and ARM compile passed, including sample-code selection and unchanged current/voltage channels.",
+    "original_lookup": "Unchanged from0.5.15; previously exhaustive actual-ARM arithmetic remains applicable.",
+    "startup_uart": "Actual Reset_Handler and enabled interrupt bindings exercised by NTC acquisition proof before delayed EOC tests."
+  },
+  "limitations": [
+    "Only8 Flash bytes remain; no additional functionality was removed to fit.",
+    "Long acquisition is manufacturer-supported settling mitigation; actual divider impedance and waveform were not measured.",
+    "Delayed-EOC instruction counts are conservative modeled CPU bounds, not measured electrical timing or full-temperature oscillator qualification.",
+    "Temperature lag is deliberate: sustained71C after32C can require8.448-8.704s to cross the unchanged70C limit.",
+    "No new physical tests were run by this agent. Parent owns installation and full range/wizard qualification.",
+    "Unchanged controller/oracle corpus was not rerun; all35 generated loaded-runtime files were compared byte-for-byte.",
+    "Existing native_command no-return warning is unchanged: the function ends in an unconditional reset wait loop, not a returning path."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --out build/release-0.5.16 --eigen EIGEN_ROOT",
+    "python research/servoproject_runtime/test_board_control.py build/board-proof",
+    "python firmware/tests/test_reference_ntc_acquisition.py build/release-0.5.16 SP4_SLOT build/ntc-016-poll-proof.json",
+    "python firmware/tests/test_reference_temperature.py build/release-0.5.16 --filter-only",
+    "python firmware/tests/test_reference_temperature.py build/release-0.5.16 --observation-only"
+  ]
+}
