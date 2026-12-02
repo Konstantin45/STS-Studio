@@ -1,11 +1,22 @@
 """Explicit source-firmware discovery, separate from the old SC/DS features."""
 from dataclasses import asdict
 import re
+import struct
 
 try:
-    from .servoproject_endpoint import STATUS, decode_status, APPLICATION_BAUD, require_source_baud
+    from .servoproject_endpoint import STATUS, decode_status, APPLICATION_BAUD, require_source_baud, STSProfileEndpoint
 except ImportError:
-    from servoproject_endpoint import STATUS, decode_status, APPLICATION_BAUD, require_source_baud
+    from servoproject_endpoint import STATUS, decode_status, APPLICATION_BAUD, require_source_baud, STSProfileEndpoint
+
+
+def stage_metadata(raw):
+    """Revision-one provenance/flags tail, identical in 4844/4892-byte models."""
+    if len(raw)!=36:raise ValueError('Incomplete saved stage metadata.')
+    mask,revision,chain,reserved,flags,padding=struct.unpack('<II16s8sB3s',raw)
+    if revision!=1 or mask&~255 or any(reserved+padding) or flags&~3:
+        raise ValueError('Unsupported saved stage metadata.')
+    return dict(stage_metadata_valid=True,completed_stage_mask=mask,method_revision=revision,
+                chain_id=chain.hex(),internal_feedforward=bool(flags&1))
 
 
 def decode_identity(raw):
@@ -58,4 +69,18 @@ def discover(read,port,node):
         identity=decode_identity(raw)
     except (OSError,ValueError):
         return None
-    return _describe(read,port,node,identity)
+    result=_describe(read,port,node,identity)
+    saved=result['source_profile']
+    if saved.get('valid'):
+        try:
+            # A2 only selects a read window. A1 binds this compact read to the
+            # CRC/marker-validated boot profile; no capture or Flash write occurs.
+            endpoint=STSProfileEndpoint(port,node,identity['uid'])
+            raw=endpoint.read(16+4808,36)
+            after,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
+            if last_result or any(saved[k]!=v for k,v in asdict(after).items()):
+                raise ValueError('Profile changed while reading saved stages.')
+            saved.update(stage_metadata(raw))
+        except (OSError,ValueError) as error:
+            saved.update(stage_metadata_valid=False,stage_metadata_error=str(error))
+    return result

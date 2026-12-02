@@ -5,6 +5,7 @@ from unittest.mock import patch
 from host import device
 from host.servoproject_endpoint import STATUS
 from host.servoproject_discovery import decode_identity
+from host.servoproject_discovery import stage_metadata
 
 UID='564a574c30343107484b3735'
 IDENTITY=b'FW1\0'+bytes.fromhex(UID)+b'\x12'*16+b'0.5.0'+bytes(7)
@@ -15,6 +16,8 @@ class DiscoveryTests(unittest.TestCase):
         self.calls=[]
         self.identity=IDENTITY
         self.status=STATUS.pack(b'SP4\0',bytes.fromhex(UID),19,123,0,1,0,4844,64)
+        self.tail=struct.pack('<II16s8sB3s',7,1,bytes.fromhex('ab'*16),bytes(8),1,bytes(3))
+        self.write=self.enterContext(patch.object(device,'send_write_ack'))
 
     def read(self,port,node,address,count,**kwargs):
         self.calls.append((address,count))
@@ -25,6 +28,7 @@ class DiscoveryTests(unittest.TestCase):
             if count!=32:raise ValueError('No old DS snapshot.')
             return self.status
         if address==56:return (2048).to_bytes(2,'little')
+        if address==0xa3:return self.tail
         raise AssertionError((address,count))
 
     def test_source_discovery_is_read_only_and_does_not_spoof_old_capabilities(self):
@@ -36,6 +40,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(info['source_profile']['generation'],19)
         self.assertTrue(info['source_profile']['available'])
         self.assertEqual(info['source_profile']['protocol'],'SP4')
+        self.assertEqual(info['source_profile']['completed_stage_mask'],7)
+        self.assertTrue(info['source_profile']['stage_metadata_valid'])
+        self.assertEqual(info['source_profile']['chain_id'],'ab'*16)
+        self.assertTrue(info['source_profile']['internal_feedforward'])
         self.assertFalse(info['source_profile']['runtime_upload'])
         self.assertEqual(info['native_settings_persistence'],'ram_until_explicit_save')
         self.assertEqual(info['source_transport'],dict(application_baud=1000000,fixed_baud=True,loader_baud=500000))
@@ -51,7 +59,8 @@ class DiscoveryTests(unittest.TestCase):
         for field in ('caps','max_profile_schema','board','motor','output'):
             self.assertNotIn(field,info)
         self.assertEqual((sample,details),(None,dict(position_counts=2048)))
-        self.assertEqual(self.calls,[(3,3),(0xa2,40),(0xa0,44),(0xa1,32),(56,2)])
+        self.assertEqual(self.calls,[(3,3),(0xa2,40),(0xa0,44),(0xa1,32),(0xa1,32),(0xa3,36),(0xa1,32),(56,2)])
+        self.assertEqual(self.write.call_args.args[2:],(0xa2,b'SP4\6'+struct.pack('<HB',4824,36)))
         write.assert_not_called()
 
     def test_empty_slot_is_discovered_without_claiming_calibration(self):
@@ -91,6 +100,27 @@ class DiscoveryTests(unittest.TestCase):
         for raw in (b'BAD!'+IDENTITY[4:],IDENTITY[:-1],IDENTITY[:32]+b'0.4.10'+bytes(6),
                     IDENTITY[:32]+b'0.5.x'+bytes(7),IDENTITY[:-1]+b'X'):
             with self.subTest(raw=raw),self.assertRaises(ValueError):decode_identity(raw)
+
+    def test_unknown_or_malformed_metadata_never_restores_green_stages(self):
+        for offset,value in ((0,0x100),(4,2),(24,1),(32,4)):
+            raw=bytearray(self.tail);struct.pack_into('<I',raw,offset,value)
+            with self.subTest(offset=offset),self.assertRaises(ValueError):stage_metadata(raw)
+        self.tail=self.tail[:-1]
+        with patch.object(device,'read_registers',side_effect=self.read):info=device.probe(object(),1)
+        self.assertTrue(info['source_profile']['available'])
+        self.assertFalse(info['source_profile']['stage_metadata_valid'])
+        self.assertNotIn('completed_stage_mask',info['source_profile'])
+
+    def test_profile_change_during_metadata_read_is_not_accepted(self):
+        def read(*args,**kwargs):
+            value=self.read(*args,**kwargs)
+            if args[2]==0xa3:
+                self.status=STATUS.pack(b'SP4\0',bytes.fromhex(UID),20,321,0,1,0,4844,64)
+            return value
+        with patch.object(device,'read_registers',side_effect=read):info=device.probe(object(),1)
+        self.assertFalse(info['source_profile']['stage_metadata_valid'])
+        self.assertIn('changed',info['source_profile']['stage_metadata_error'])
+        self.assertNotIn('completed_stage_mask',info['source_profile'])
 
 
 if __name__=='__main__':unittest.main()

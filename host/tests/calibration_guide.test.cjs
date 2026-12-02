@@ -462,6 +462,45 @@ function fixture(storage=new Map(), delayReset=false, fetchPlots=undefined) {
     complete:value=>complete(value),fail:message=>fail(new Error(message))};
 }
 
+test('source reconnect restores only device stage bits despite a newer complete archive and browser cache',()=>{
+  const storage=new Map(), first=fixture(storage), uid=first.device.uid;
+  const method='servoproject_7a80c914_sts_banks_v1', chain='a'.repeat(32);
+  const order=['preflight','encoders','range','drive','controller','rotor','returns','verify'];
+  const saved=mask=>({uid,method,guided:true,saved_profile:true,state:'idle',chain_id:chain,
+    profile_generation:9,profile_body_crc32:123,sequence:order,
+    steps:[...order.map((id,i)=>({id,state:mask&(1<<i)?'completed':'pending',
+      criterion:'Original source criterion',detail:'Read from servo profile 9.'})),
+      ...['output_filter','observer','trajectory_feedforward','output_map','backlash','fixed_output'].map(id=>({id,state:'unavailable'}))]});
+  const archive={guided:true,method,chain_id:chain,archive:{uid,run_id:chain,outcome:'completed'},steps:saved(255).steps};
+  first.render({...saved(255),run_id:chain});
+  for (const f of [first,fixture(storage)]) {
+    f.device.source_calibration={sequence:order};f.state.analysis=archive;
+    const cal={persisted_profile:saved(7)};
+    f.render(cal);f.guide.renderResult(archive,cal,uid);
+    for (const name of ['Preflight','Encoders','PWM range']) assert.equal(f.stageButton(name).dataset.tone,'green');
+    for (const name of ['Motor model','Gains','Rotor map','Readback','Output map','Backlash'])
+      assert.notEqual(f.stageButton(name).dataset.tone,'green');
+    f.selectStage('Encoders');
+    const tasks=f.el('wizard-tasks').children.map(row=>row.children.map(c=>c.textContent).join(' ')).join('|');
+    assert.match(tasks,/Source stage criterion/);assert.match(tasks,/Read from servo profile 9/);
+    assert.doesNotMatch(tasks,/Small reversals|AS5600 at rest/);
+    f.render({persisted_profile:saved(0)});
+    assert.notEqual(f.stageButton('Preflight').dataset.tone,'green');
+  }
+});
+
+test('active original source stages use their own completed criteria without legacy check fabrication',()=>{
+  const f=fixture(), method='servoproject_7a80c914_sts_banks_v1';
+  f.device.source_calibration={sequence:['preflight','encoders','range']};
+  f.render({method,guided:true,uid:f.device.uid,run_id:'source-active',state:'running',current_stage:'range',
+    steps:[{id:'preflight',state:'completed',criterion:'Verified SP4 identity and bootstrap'},
+      {id:'encoders',state:'completed',criterion:'Released paired acquisitions'},
+      {id:'range',state:'running'}]},true);
+  assert.equal(f.stageButton('Encoders').dataset.tone,'green');
+  f.selectStage('Encoders');assert.match(f.el('wizard-explanation').textContent,/Released paired acquisitions/);
+  assert.doesNotMatch(f.el('wizard-explanation').textContent,/turns the shaft a short distance/);
+});
+
 test('source plot artifacts are fetched once outside API and cached for their stage',async()=>{
   const pending=[];
   const {device,render,selectStage,guide,calls,el}=fixture(new Map([['sts-key','local-key']]),false,

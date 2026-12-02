@@ -68,6 +68,30 @@ source Helper gains. Every changed model or gain tuple is a complete SP4
 save through the existing durable PC archive and concrete PV1 executor,
 followed by exact app/slot/native readback and reboot. There is no A5 upload.
 
+SP4 writes use the resident 500 kbaud loader to install a temporary PV1 helper.
+The helper writes the complete unified model/native-settings slot, verifies it,
+then Studio reinstalls the reviewed application and verifies its readback.
+Ordinary application A2 commands only select read windows; native register
+changes remain in RAM until this explicit whole-profile save.
+
+Completed free-shaft stages are recorded in the model's revision-one
+`stage_mask`. Studio performs one terminal metadata save, including on a failed
+later experiment, after verified release and readback of the same chain's
+current profile. Verified model/controller saves and rotor restoration in that
+exclusive chain preserve earlier prerequisites. An unchanged mask does not
+cause another provisioning cycle. Stop, an uncertain install or failed temporary
+profile restoration prevents this save; the PC recording remains evidence of
+the attempt, not a stored calibration result. A failed checkpoint is reported
+separately from whether torque release was verified.
+
+Discovery reads the 36-byte provenance/flags window and verifies unchanged SP4
+UID/generation/model CRC around it. Reconnection restores checkmarks only from
+those stored bits, not the most recent run or browser cache. Unknown metadata
+does not pass a stage. Unsupported/manual stages remain unavailable. This
+readback restores recorded outcomes; it does not repeat physical qualification.
+Source-stage criteria are displayed directly instead of the legacy workflow's
+different subchecks. Archives remain available for explicit historical review.
+
 Encoders verifies paired fresh acquisitions and device cadence with PWM
 released; it does not claim AS5600 magnet diagnostics. Range measures rest
 noise, then three starts at every configured level in each direction. Motion

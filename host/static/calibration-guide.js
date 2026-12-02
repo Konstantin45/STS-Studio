@@ -4,6 +4,7 @@ const CalibrationGuide = (() => {
   let available = false, basicAvailable=false, launchContext=null, submitting=false, resumable=null;
   let launchDevice=null, launchIdentity=null, launchUid=null, request=null;
   let tracker=null, inspected=null, railNodes=[], redrawScope=null;
+  let persistedProfile=null;
   let observedRun=null, lastActive=null, selectedArchive=null, latestArchive=null;
   let resetView=null,lastRunId=null,resetPending=false,resetAvailable=false,resetRequest=null;
   let chain=null;
@@ -196,7 +197,8 @@ const CalibrationGuide = (() => {
     }
     if (current && waitingOperator && ['output_map','backlash'].includes(s.id)) setup='';
     if (unavailable) setup=[setup,unavailable].filter(Boolean).join(' ');
-    const description=descriptions[s.id] || s.description || [s.what,s.how].filter(Boolean).join(' ') || s.benefit || '';
+    const description=tracker.item.method==='servoproject_7a80c914_sts_banks_v1' ? s.criterion || s.detail :
+      descriptions[s.id] || s.description || [s.what,s.how].filter(Boolean).join(' ') || s.benefit || '';
     text('wizard-explanation',[description,setup].filter(Boolean).join(' '));
   }
   const operations={
@@ -259,7 +261,9 @@ const CalibrationGuide = (() => {
   }
   function drawOperations(s,item,live) {
     const box=el('wizard-tasks');
-    const evidence=['outside','not_run','pending'].includes(s.state)?{}:{...s.tasks};
+    const sourceMethod=item.method==='servoproject_7a80c914_sts_banks_v1';
+    const evidence=sourceMethod?{source:[s.state,s.detail || s.criterion]}:
+      ['outside','not_run','pending'].includes(s.state)?{}:{...s.tasks};
     if (live && s.state==='running' && !item.waiting_step) {
       const m=item.message || '', phase=item.phase;
       let key;
@@ -281,7 +285,7 @@ const CalibrationGuide = (() => {
     }
     let pending=tracker.preview || s.state==='pending' || live ? 'pending' : 'unknown';
     if (s.state==='not_run' || s.state==='outside' || s.state==='skipped') pending=s.detail?.includes('No verified')?'unknown':'not_run';
-    const rows=Object.entries({...operations[s.id],...(evidence.holding?{holding:'Observe extended holding'}:{})}).sort(([a],[b])=>Number(b==='rest')-Number(a==='rest')).filter(([k])=>
+    const rows=sourceMethod?[['source','Source stage criterion']]:Object.entries({...operations[s.id],...(evidence.holding?{holding:'Observe extended holding'}:{})}).sort(([a],[b])=>Number(b==='rest')-Number(a==='rest')).filter(([k])=>
       !['output_map','backlash'].includes(s.id) || !['positive','negative','remove'].includes(k) ||
       (s.id==='output_map'?item.loaded_output:item.loaded_backlash) || evidence[k]);
     const measurements=[];
@@ -606,6 +610,7 @@ const CalibrationGuide = (() => {
   }
 
   function paintTracker(raw, key, active=false, preview=false) {
+    const sourceMethod=raw.method==='servoproject_7a80c914_sts_banks_v1';
     const uid=raw.archive?.uid || raw.uid || launchDevice?.uid;
     const same=tracker?.key===key && tracker.uid===uid;
     if (!same) { inspected=null; lastActive=null; }
@@ -614,8 +619,8 @@ const CalibrationGuide = (() => {
     const reviewing=archived && (selectedArchive===key ||
       (key!==latestArchive && (key!==observedRun?.id || uid!==observedRun?.uid)));
     const inSession=!preview && !reviewing && uid && uid===launchDevice?.uid;
-    const localStage=raw.local_stage || raw.test_stage || (raw.stage==='output_map' && !raw.start_stage?'output_map':null);
-    const recorded=new Map((raw.steps || []).filter(s=>s.id && (!localStage || s.id===localStage)).map(s=>[s.id,evidencedStep(s)]));
+    const localStage=sourceMethod?null:raw.local_stage || raw.test_stage || (raw.stage==='output_map' && !raw.start_stage?'output_map':null);
+    const recorded=new Map((raw.steps || []).filter(s=>s.id && (!localStage || s.id===localStage)).map(s=>[s.id,sourceMethod?s:evidencedStep(s)]));
     const oldCompare=recorded.get('compare');
     const selectedStage=raw.start_stage || localStage;
     const continuing=selectedStage && selectedStage!=='preflight';
@@ -633,7 +638,7 @@ const CalibrationGuide = (() => {
         tasks:{...parent.tasks,[task]:parent.tasks?.[task] || [oldCompare.state,oldCompare.detail || '']}});
       if (currentId==='compare') currentId=owner;
     }
-    if (inSession && !archived) {
+    if (inSession && !archived && !sourceMethod) {
       if (!observedRun || observedRun.id!==key || observedRun.uid!==uid)
         observedRun={id:key,uid,rows:new Map()};
       for (const [id,row] of recorded) {
@@ -656,7 +661,7 @@ const CalibrationGuide = (() => {
         chain.planned=chain.order.filter(id=>!manualStages.has(id) && (id!=='output_map' || el('guided-full-turn').checked));
     }
     const inChain=Boolean(currentChainView && chain && chainId===chain.id);
-    if (inChain) {
+    if (inChain && !sourceMethod) {
       // Archives can arrive after the first status snapshot following a restart.
       // Refresh cached stages from the newest measured attempt in this chain.
       for (const rec of archivesByUnit.get(uid) || []) {
@@ -693,7 +698,7 @@ const CalibrationGuide = (() => {
         }
       }
     }
-    if (inChain) {
+    if (inChain && !sourceMethod) {
       for (const [id,row] of Object.entries(chain.rows)) {
         if (recorded.has(id) || manualStages.has(id)) continue;
         // A firmware update cannot erase a measurement already made in this
@@ -703,6 +708,11 @@ const CalibrationGuide = (() => {
       }
       for (const id of manualStages) if (localStage!==id) recorded.delete(id);
       saveChain();
+    }
+    if (inChain && sourceMethod) {
+      // Source stages already have their own criteria. Device readback replaces
+      // cached rows; legacy history cannot grant a source-stage completion.
+      chain.rows=Object.fromEntries(recorded);saveChain();
     }
     const sequence=raw.sequence || (!archived && sequenceForUnit && sequenceForUnit.uid===uid ? sequenceForUnit.order : null);
     const order=new Map((sequence || []).map((id,i)=>[id,i]));
@@ -1162,6 +1172,7 @@ const CalibrationGuide = (() => {
   }
 
   function render(session, device, cal, active, supported, basic=supported) {
+    persistedProfile=device?.source_calibration && cal.persisted_profile?.uid===device.uid ? cal.persisted_profile : null;
     if (cal.wizard_plan?.length) catalogue=Object.fromEntries(cal.wizard_plan.map(s=>[s.id,s]));
     const current = identity(session, device);
     const free=Boolean(current && !active && !session.scanning && session.view==='calibration');
@@ -1199,7 +1210,7 @@ const CalibrationGuide = (() => {
     if (fullTurnPreference===null) el('guided-full-turn').checked=Boolean(device?.output_correction && device?.as5600_diagnostics);
     if (cal.run_id && cal.uid===device?.uid) lastRunId=cal.run_id;
     if (resetView && (active || (lastRunId && lastRunId!==resetView.run))) setResetView(null);
-    const restoring=!active && session.analysis?.archive &&
+    const restoring=!active && session.analysis?.archive && (!persistedProfile || selectedArchive===session.analysis.archive.run_id) &&
       (!device || session.analysis.archive.uid===device.uid) &&
       (session.analysis.state==='running' || session.analysis.restoring && session.analysis.state==='failed') && !resetView;
     el('wizard-report-status').hidden=!restoring;
@@ -1231,7 +1242,9 @@ const CalibrationGuide = (() => {
     if (!active && archiveReady && archive?.run_id===awaitingArchive) awaitingArchive=null;
     const showArchive=!active && archiveReady && archive && (!device?.uid || archive.uid===device.uid) &&
       (!awaitingArchive || cal.run_id!==awaitingArchive || cal.run_id===archive.run_id);
-    if (resetView && !active) {
+    if (!active && persistedProfile && (!showArchive || selectedArchive!==archive.run_id)) {
+      paintTracker(persistedProfile,'profile:'+persistedProfile.profile_generation+':'+persistedProfile.profile_body_crc32);
+    } else if (resetView && !active) {
       paintTracker({},current || 'offline',false,true);
     } else if (active || (cal.run_id && (!device?.uid || cal.uid===device.uid) && !showArchive)) {
       const progress=cal.guided && cal.steps?.length ? cal : individual(cal);
@@ -1289,7 +1302,8 @@ const CalibrationGuide = (() => {
     const panel = el('guided-result');
     panel.hidden = !result;
     if (!result) return;
-    if (result.steps?.length && (!awaitingArchive || cal.run_id!==awaitingArchive || cal.run_id===record?.run_id))
+    if (result.steps?.length && (!persistedProfile || selectedArchive===record?.run_id) &&
+        (!awaitingArchive || cal.run_id!==awaitingArchive || cal.run_id===record?.run_id))
       paintTracker(result,record?.run_id || cal.run_id);
     const outcome = record?.outcome || cal.state;
     const steps = result.steps || [];
