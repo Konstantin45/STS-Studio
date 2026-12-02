@@ -33,6 +33,7 @@ def arm(out,slot,uid,expected,corrupt=False,gate=64):
     if corrupt:m.mem_write(symbols['pv_image']+123,b'\x71')
     status=0;writes=[];erases=[];ready=False;gate_off=False
     rx=[];tx=[];sent=False;reset=False;tc_seen=False;withhold_tc=False
+    fragment_remaining=-1;fragment_ticks=0
     def read(m,access,a,size,value,user):
         nonlocal status,tc_seen
         if a==0x4002200c:word(a,status)
@@ -43,7 +44,9 @@ def arm(out,slot,uid,expected,corrupt=False,gate=64):
             if sent and not rx:m.emu_stop()
             word(a,0x80|(0 if withhold_tc else 0x40)|(0x20 if rx else 0))
             if tx and not withhold_tc:tc_seen=True
-        if a==0x40004424:word(a,rx.pop(0) if rx else 0)
+        if a==0x40004424:
+            if len(rx)==fragment_remaining:word(0xe000e018,(read32(0xe000e018)-fragment_ticks)&0xffffff)
+            word(a,rx.pop(0) if rx else 0)
     def write(m,access,a,size,value,user):
         nonlocal status,ready,gate_off,sent,reset
         if a==0x48000028 and value&64:word(0x48000014,read32(0x48000014)&~64);gate_off=True
@@ -82,8 +85,10 @@ def arm(out,slot,uid,expected,corrupt=False,gate=64):
     def frame(op,data=b'',node=1):
         body=bytes([node,len(data)+2,op])+data
         return b'\xff\xff'+body+bytes([~sum(body)&255])
-    def exchange(request,want=None,allow_reset=False):
-        nonlocal sent,tc_seen
+    def exchange(request,want=None,allow_reset=False,fragment_at=-1,gap_ticks=0):
+        nonlocal sent,tc_seen,fragment_remaining,fragment_ticks
+        fragment_remaining=len(request)-fragment_at if fragment_at>=0 else -1
+        fragment_ticks=gap_ticks
         assert not rx;rx.extend(request);tx.clear();sent=False;tc_seen=False
         m.emu_start(m.reg_read(UC_ARM_REG_PC)|1,0,count=2000000)
         assert not rx
@@ -94,6 +99,11 @@ def arm(out,slot,uid,expected,corrupt=False,gate=64):
     def reply(payload=b'',error=0):return frame(error,payload)
     exchange(frame(1),reply())
     exchange(frame(2,b'\xa0\x40'),reply(identity))
+    for gap in (12000,30000,54000):
+        exchange(frame(2,b'\xa0\x40'),reply(identity),fragment_at=4,gap_ticks=gap)
+    exchange(frame(2,b'\xa0\x40'),fragment_at=4,gap_ticks=66000)
+    exchange(frame(2,b'\xa0\x40')[:-1])
+    exchange(frame(2,b'\xa0\x40'),reply(identity),fragment_at=0,gap_ticks=66000)
     for offset,count in ((0,120),(0x6400,120),(0x7788,120),(0x7800,120),(0x7fff,1)):
         exchange(frame(3,b'\xa1'+struct.pack('<HB',offset,count)),reply())
         exchange(frame(2,bytes([0xa2,count])),reply(bytes(m.mem_read(0x08000000+offset,count))))
@@ -114,7 +124,8 @@ def arm(out,slot,uid,expected,corrupt=False,gate=64):
     exchange(frame(8),reply(),allow_reset=True)
     assert not read32(0x48000014)&64
     return dict(result=expected,erase_pages=len(erases),program_halfwords=len(writes),boot_unchanged=True,early_gate_off=True,
-                uart='identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC')
+                uart='identity/full-flash windows/bounds/checksum/foreign/broadcast/torque-off/tick-wrap/reset-after-TC',
+                gap_ticks=60000,fragment_gaps_ms=[2,5,9],over_gap_ms=11,truncated_no_dispatch=True)
 
 
 if __name__=='__main__':
