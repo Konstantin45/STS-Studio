@@ -1,0 +1,146 @@
+{
+  "source_commit": "0946c24e483e32e5d7ed4727c76fa97aad1ff2a2",
+  "focused_test_followup": "1040839",
+  "main_source_inputs_verified": true,
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.7",
+    "build_id": "8318d35b3a443ddeb1aa136ba5ce886f",
+    "source_sha256": "8318d35b3a443ddeb1aa136ba5ce886f8eee27abc4a78ead3f199fe72a0b2086",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25568,
+    "text": 25404,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873052,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2140,
+    "available_stack_bytes": 1956,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69144,
+        "sha256": "d6f53e32a676af9c562612e2197726964bc527f56f7aedff7cde7d859ea85d0a"
+      },
+      "sts3215-reference.bin": {
+        "size": 25568,
+        "sha256": "6d99717d3581fb73f015892d107387dc5c1e09b082e2b17572d2338c8e001c41"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "2c3e3a5b6f5515f6c75418eea954d66e645bf1df0ee6bfd273d660def157c576"
+      }
+    }
+  },
+  "clean_source_rebuild": {
+    "elf_bin_enc_and_manifest_identical": true,
+    "archive_sha256": "b3ff76e1cbddd4497b26c03cdea485cd0acd65a7131194d927d62088e827e8a4",
+    "archive_bytes": 3175360,
+    "archive_entries": 685,
+    "every_source_hash_verified": true,
+    "licenses": [
+      "LICENSE",
+      "calibration/LICENSE-ServoProject.txt",
+      "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+      "firmware/licenses/ARM-CMSIS.txt",
+      "firmware/licenses/GCC-runtime-notices.txt",
+      "firmware/licenses/GPL-3.txt",
+      "firmware/licenses/GigaDevice.txt",
+      "firmware/licenses/firmware-base-MIT.txt",
+      "firmware/licenses/newlib.txt",
+      "research/servoproject_runtime/LICENSE.ServoProject.txt",
+      "research/servoproject_runtime/upstream/LICENSE.txt",
+      "research/servoproject_sts/upstream/LICENSE.txt"
+    ]
+  },
+  "unchanged_loaded_runtime_from_056": {
+    "all_files_identical": true,
+    "files": 35
+  },
+  "hardware_tested": false,
+  "startup": {
+    "elf_sha256": "d6f53e32a676af9c562612e2197726964bc527f56f7aedff7cde7d859ea85d0a",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456772,
+    "total_instructions": 458876,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b37358318d35b3a443ddeb1aa136ba5ce886f302e352e370000000000000087",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "tx_order": {
+    "elf_sha256": "d6f53e32a676af9c562612e2197726964bc527f56f7aedff7cde7d859ea85d0a",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456772,
+    "total_instructions": 458844,
+    "minimum_stack": "0x20000eb0",
+    "uart_dma_reply": "ffff012e0046573100000102030405060708090a0b8318d35b3a443ddeb1aa136ba5ce886f302e352e370000000000000023",
+    "early_tc_injected": false,
+    "scope": "TE activation sets TC in peripheral model; Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "tx_timeout": {
+    "elf_sha256": "d6f53e32a676af9c562612e2197726964bc527f56f7aedff7cde7d859ea85d0a",
+    "passed": [
+      "stalled_dma_late_dispatch",
+      "missing_final_tc_late_dispatch",
+      "clock_wrap_recovery",
+      "failed_write_ack_no_replay",
+      "pending_reset_after_failed_ack"
+    ],
+    "timeout_ticks": 18000,
+    "clock_hz": 6000000,
+    "scope": "Actual linked ARM plus modeled peripheral readiness, DMA count, TC and device time; no hardware claim"
+  },
+  "uart_arm": {
+    "elf_sha256": "d6f53e32a676af9c562612e2197726964bc527f56f7aedff7cde7d859ea85d0a",
+    "arm_ack": "ffff010200fc",
+    "descriptor_reads": 5,
+    "descriptor": "53420100000102030405060708090a0b01000000808d5b00100e000060e316005400780007000000",
+    "faulted_session_descriptor_read": true,
+    "minimum_sp": "0x20000df0",
+    "static_ram_end": "0x2000085c",
+    "modeled_stack_bytes": 528,
+    "scope": "Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command"
+  },
+  "negative_control": "Exact0.5.6 ELF fails assert_recovered in test_reference_tx_timeout.py",
+  "limits": [
+    "Peripheral readiness, DMA count, TC and fresh sensor/ADC fields modeled; no electrical timing claim.",
+    "1956B available stack is capacity;528B sampled ARM1 path is not a bound for all runtime paths.",
+    "Hardware validation and installation are separate from this build receipt."
+  ],
+  "build_command": "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.7",
+  "focused_commands": [
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID",
+    "python firmware/tests/test_reference_tx_start.py RELEASE SLOT",
+    "python firmware/tests/test_reference_tx_timeout.py RELEASE SLOT",
+    "python firmware/tests/test_reference_uart_arm.py RELEASE SLOT"
+  ]
+}
