@@ -1,0 +1,150 @@
+{
+  "suites": [
+    {
+      "name": "ordinary",
+      "compared_values": 10800,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "inertia",
+      "compared_values": 10800,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "outer_disabled",
+      "compared_values": 10800,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "force_friction_maps",
+      "compared_values": 10800,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "saturation_backcalc_-1",
+      "compared_values": 360,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "saturation_backcalc_1",
+      "compared_values": 360,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1_1",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1_20",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1_50",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1_255",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.05_1",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.05_20",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.05_50",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.05_255",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.8_1",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.8_20",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.8_50",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_1.8_255",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_2.5_1",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_2.5_20",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_2.5_50",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    },
+    {
+      "name": "gain_2.5_255",
+      "compared_values": 45,
+      "first_differences": [],
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "excluded": [
+    "model_u: prototype does not store this diagnostic state"
+  ],
+  "scope": "same zero-start input history, finite states, nominal limiter +/-1023; no board electrical parity",
+  "values": 44640,
+  "different_values": 0,
+  "nonfinite": [],
+  "all_field_differences": {},
+  "bitwise_equal": true,
+  "interpretation": "Numerical difference measurement, NOT acceptance or physical equivalence",
+  "original_elf_sha256": "aab9dab4d6f4246eda7b99e8dd6325efe1163079d73cade937197e624f90fe51",
+  "candidate_elf_sha256": "1feb4adef82e58b25240a85a2eade2e725d6291ec0cc9cd9a5e68791d14e65e3",
+  "history_source_elf_sha256": "559402167da7cea21af8a4ba5ad293437ed5921d8081443a6b6ae64b5752abc1"
+}
