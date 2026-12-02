@@ -268,10 +268,10 @@
     },
     "loaded": {
       "trace": {
-        "text": 13048,
+        "text": 12628,
         "data": 8,
-        "bss": 940,
-        "elf_sha256": "ef525e6c6102eccad81f2b993b629cf636c2c59752c95988e337befd0b29ed61",
+        "bss": 820,
+        "elf_sha256": "994cf642d80578bf2a34682e5889f4d015fae36e33632fccfb15d202bfc5ca4b",
         "roots": [
           "sp_cpp_init",
           "sp_cpp_step",
@@ -299,10 +299,10 @@
         ]
       },
       "measure": {
-        "text": 11476,
+        "text": 11072,
         "data": 8,
-        "bss": 940,
-        "elf_sha256": "e4f95f485854740239ade9ef0e98be0c04b0d0d14d08b06bbca9deeb53073ba1",
+        "bss": 820,
+        "elf_sha256": "4cdec9a68f22bf216b34c7358e45a242e70ad6999acc7f8be09f6bd5488a71a9",
         "roots": [
           "sp_cpp_init",
           "sp_cpp_step",
@@ -325,10 +325,10 @@
         ]
       },
       "measure-native-sqrt": {
-        "text": 11768,
+        "text": 11364,
         "data": 88,
-        "bss": 940,
-        "elf_sha256": "cb0fae8266be199a772633004f852660b4d98ffaa48ccd654c43ec34fd803092",
+        "bss": 820,
+        "elf_sha256": "47928217e26d7d903df10340e66046ac816fa67d6a9d626547f5c8eb9701a5ca",
         "roots": [
           "sp_cpp_init",
           "sp_cpp_step",
@@ -364,11 +364,11 @@
     },
     "eigen_unrolling": "original defaults",
     "compiler": "13.2.1",
-    "saved_flash": 3468,
-    "saved_flash_with_native_sqrt": 3096
+    "saved_flash": 3872,
+    "saved_flash_with_native_sqrt": 3500
   },
   "scope": "Current guarded source seam; unchanged maintained 22 input histories plus actual gain transitions. No hardware qualification.",
   "setup_tuple_count": 1806,
   "setup_export_sha256": "c493d1b593d2db85fc1fcee6e6a1860bcd61c6959cd0fd762d6ab32bc472c5a1",
-  "full_comparison_sha256": "3ba34c4e764e2408f201b85884aa44e26587d07f4a3ed72e854a0690d313a06a"
+  "full_comparison_sha256": "4139c3867684ebb6ebc74de367e84994dfed67cc0cee7a6789872c04df2668da"
 }

@@ -40,10 +40,21 @@ int test_slot(const uint8_t *slot){struct sp_store s;uint8_t uid[12]={0};
         wrong=bytearray(slot);wrong[16+4844]^=1
         m.uc.mem_write(0x08100000,bytes(wrong));m.call('test_slot',0x08100000);assert not r0(m)
         m.uc.mem_write(0x08100000,slot)
-        m.uc.mem_write(0x2003d000,struct.pack('<ffH2x',2048.,2048.,0))
+        position=2048. if direction=='positive' else -2048.
+        m.uc.mem_write(0x2003d000,struct.pack('<ffH2x',position,position,0))
         units=struct.unpack('<I',struct.pack('<f',4096./345))[0]
         m.call('core_test_init_units',0x08100010,0x2003d000,units);assert healthy(m)
         m.call('core_test_step',600,0x2003d000);assert healthy(m)
+        # A CRC-valid persisted payload still cannot contain invalid setup math.
+        for offset,value in ((4844,0x7fc00000),(4844+40,199)):
+            bad=bytearray(body);struct.pack_into('<I',bad,offset,value)
+            bad_header=struct.pack('<HHII',0x5a3c,3,19,zlib.crc32(bad))
+            bad_header+=struct.pack('<I',zlib.crc32(bad_header[2:]))
+            m.uc.mem_write(0x08100000,bad_header+bad+bytes([255])*212)
+            m.call('test_slot',0x08100000);assert r0(m)==1
+            m.call('core_test_init_units',0x08100010,0x2003d000,units);assert not healthy(m)
+        m.uc.mem_write(0x08100000,slot)
+        m.call('core_test_init_units',0x08100010,0x2003d000,units);assert healthy(m)
         m.uc.mem_write(0x2003d100,changed)
         m.call('sp_setup_prepare',0x08100010,0x2003d100,0x2003d10c,crc);assert r0(m)==1
         # An ordinary original source gain packet followed by a reference enable.
@@ -71,7 +82,7 @@ int test_slot(const uint8_t *slot){struct sp_store s;uint8_t uid[12]={0};
         full.uc.mem_write(0x48000014,struct.pack('<I',64));assert not stage()
         full.uc.mem_write(0x48000014,bytes(4));assert stage()==1
         cases.append(dict(direction=direction,body_sha256=hashlib.sha256(body).hexdigest(),body_crc=crc,
-                          verified=['schema3-only','CRC covers initial48','native initial core construction','deferred source gain enable','actual full-ELF A5 route','UID/generation/CRC/build mismatch reject','energized gate reject']))
+                          verified=['schema3-only','CRC covers initial48','native initial core construction','CRC-valid invalid initial setup rejected','deferred source gain enable','actual full-ELF A5 route','UID/generation/CRC/build mismatch reject','energized gate reject']))
     manifest=json.loads((data/'manifest.json').read_text())
     result=dict(passed=True,cases=cases,full_elf_sha256=proof['elf_sha256'],fixture_elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),
         payload_directory=str(data),payload_manifest_sha256=hashlib.sha256((data/'manifest.json').read_bytes()).hexdigest(),

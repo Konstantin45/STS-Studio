@@ -19,6 +19,58 @@ def body(text,signature,replacement=None):
     return text[:start]+replacement+text[end:]
 
 
+def prepare_loaded(source, *, persisted=False):
+    """One generated MCU adaptation shared by component and complete links."""
+    core=source/'cpp_core.cpp';text=core.read_text()
+    anchor='static uint32_t reference_version;';assert text.count(anchor)==1
+    text=text.replace(anchor,anchor+'\n#include "loader.inc"')
+    text=body(text,'static bool qualify(','''{
+    sp_gains g{inertia,static_cast<uint16_t>(velocity),static_cast<uint16_t>(filter),
+        static_cast<uint8_t>(position),static_cast<uint8_t>(outer),
+        static_cast<uint8_t>(outer_velocity),static_cast<uint8_t>(backlash)};
+    if(!setup_matches(g))return false;
+    servo->setControlSpeed(position,velocity,filter,inertia);
+    servo->setBacklashControlSpeed(outer,outer_velocity,backlash);
+    return sp_setup_apply(servo);
+}''')
+    start=text.index('    // Positive roundf bins')
+    end=text.index('\n    servo=placed<DCServo>',start)
+    prepare='sp_setup_prepare(p,&p->initial_gains,&p->initial_setup,sp_store_crc(p,sizeof(*p))) && ' if persisted else ''
+    text=text[:start]+'    if(!('+prepare+'setup_bind(p))){trip();return;}'+text[end:]
+    replacements={
+        'Eigen::Matrix3f a,ai;Eigen::Vector3f b;Eigen::Matrix<float,3,7> poly;':'Eigen::Matrix3f a;Eigen::Vector3f b;',
+        'for(int j=0;j<3;j++){a(i,j)=p->plant.a[i*3+j];ai(i,j)=p->plant.a_inverse[i*3+j];}\n        for(int j=0;j<7;j++)poly(i,j)=p->plant.poly_k[i*7+j];':'for(int j=0;j<3;j++)a(i,j)=p->plant.a[i*3+j];',
+        'placed<CheckedObserver>(a,b,ai,poly)':'placed<CheckedObserver>(a,b)',
+    }
+    for old,new in replacements.items():
+        assert text.count(old)==1,old;text=text.replace(old,new)
+    core.write_text(text)
+    (source/'loader.inc').write_text((HERE/'loader.inc').read_text())
+    servo=source/'Control/DCServo.cpp';text=servo.read_text()
+    text='extern bool sp_setup_apply(class DCServo*);\nextern unsigned int sp_setup_cycle();\n'+text
+    text=body(text,'void DCServo::calculateAndUpdateLVector()', '{ sp_setup_apply(this); }')
+    text=body(text,'float ControlConfigurationInterface::getCycleTime()', '{ __builtin_trap(); }')
+    text=body(text,'uint32_t ControlConfigurationInterface::getCycleTimeUs()', '{ return sp_setup_cycle(); }')
+    servo.write_text(text)
+    # These model matrices only feed setup; A/B and all runtime equations stay.
+    header=source/'Control/KalmanFilter.h';text=header.read_text()
+    for old in ('    const Eigen::Matrix3f AInv;\n','    const Eigen::Matrix<float, 3, 7> polyK;\n',
+                '    auto AInv = T::getAInvMatrix();\n','    auto polyK = translateKVecToPolyK(T::getKVector());\n'):
+        assert text.count(old)==1,old;text=text.replace(old,'')
+    parameters='const Eigen::Vector3f& B,\n            const Eigen::Matrix3f& AInv,\n            const Eigen::Matrix<float, 3, 7>& polyK'
+    assert text.count(parameters)==2
+    text=text.replace(parameters,'const Eigen::Vector3f& B').replace('(A, B, AInv, polyK)','(A, B)')
+    header.write_text(text)
+    observer=source/'Control/KalmanFilter.cpp';text=observer.read_text()
+    assert text.count(parameters)==1
+    text=text.replace(parameters,'const Eigen::Vector3f& B').replace('A(A), B(B), AInv(AInv), polyK(polyK)','A(A), B(B)')
+    text=body(text,'KalmanFilter::KalmanFilter(', '{\n    // Exact AInvXK loads before the first observer update.\n}')
+    for signature in ('void KalmanFilter::setFilterSpeed(', 'Eigen::Vector3f KalmanFilter::calculateNewKVector(',
+                      'void KalmanFilter::setNewKVector('):
+        text=body(text,signature,'{ __builtin_trap(); }')
+    observer.write_text(text)
+
+
 def build(base,include_file,out):
     base=base.resolve();out=out.resolve();out.mkdir(parents=True,exist_ok=True)
     original=json.loads((base/'core-proof.json').read_text())
@@ -31,33 +83,8 @@ def build(base,include_file,out):
         target=out/mode;source=target/'source'
         shutil.copytree(base,target,dirs_exist_ok=True)
         for name in ('setup_values.h','loader.inc','probe.inc'):shutil.copyfile(HERE/name,source/name)
-        core=source/'cpp_core.cpp';text=core.read_text()
-        if mode=='loaded':
-            anchor='static uint32_t reference_version;'
-            assert text.count(anchor)==1
-            text=text.replace(anchor,anchor+'\n#include "loader.inc"')
-            text=body(text,'static bool qualify(','''{
-    sp_gains g{inertia,static_cast<uint16_t>(velocity),static_cast<uint16_t>(filter),
-        static_cast<uint8_t>(position),static_cast<uint8_t>(outer),
-        static_cast<uint8_t>(outer_velocity),static_cast<uint8_t>(backlash)};
-    if(!setup_matches(g))return false;
-    servo->setControlSpeed(position,velocity,filter,inertia);
-    servo->setBacklashControlSpeed(outer,outer_velocity,backlash);
-    return sp_setup_apply(servo);
-}''')
-            start=text.index('    // Positive roundf bins')
-            end=text.index('\n    servo=placed<DCServo>',start)
-            text=text[:start]+'    if(!setup_bind(p)){trip();return;}'+text[end:]
-            servo=source/'Control/DCServo.cpp';s=servo.read_text()
-            s='extern bool sp_setup_apply(class DCServo*);\nextern unsigned int sp_setup_cycle();\n'+s
-            s=body(s,'void DCServo::calculateAndUpdateLVector()', '{ sp_setup_apply(this); }')
-            s=body(s,'float ControlConfigurationInterface::getCycleTime()', '{ __builtin_trap(); }')
-            s=body(s,'uint32_t ControlConfigurationInterface::getCycleTimeUs()', '{ return sp_setup_cycle(); }')
-            servo.write_text(s)
-            observer=source/'Control/KalmanFilter.cpp';s=observer.read_text()
-            needle='    setFilterSpeed(20 * 4 * 4);';assert s.count(needle)==1
-            observer.write_text(s.replace(needle,'    // Loaded before the first observer update.'))
-        core.write_text(text+'\n#include "probe.inc"\n')
+        if mode=='loaded':prepare_loaded(source)
+        core=source/'cpp_core.cpp';core.write_text(core.read_text()+'\n#include "probe.inc"\n')
         include_flags=['-I'+str(source),*includes[1:]]
         objects=[]
         cpp=[core,*sorted((source/'Control').glob('*.cpp')),source/'Communication/CommunicationHandlers.cpp']

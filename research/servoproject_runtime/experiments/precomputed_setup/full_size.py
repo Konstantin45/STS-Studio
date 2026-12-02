@@ -45,31 +45,10 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     for directory in (runtime,core):
         h=directory/'cpp_core.h';replace(h,'struct sp_profile;','struct sp_profile;\nstruct sp_gains;\nstruct SetupValues;')
         replace(h,'bool sp_cpp_healthy(void);','bool sp_cpp_healthy(void);\n'+declaration)
-    text=(core/'cpp_core.cpp').read_text();anchor='static uint32_t reference_version;'
-    assert text.count(anchor)==1;text=text.replace(anchor,anchor+'\n#include "loader.inc"')
-    text=setup.body(text,'static bool qualify(','''{
-    sp_gains g{inertia,static_cast<uint16_t>(velocity),static_cast<uint16_t>(filter),
-        static_cast<uint8_t>(position),static_cast<uint8_t>(outer),
-        static_cast<uint8_t>(outer_velocity),static_cast<uint8_t>(backlash)};
-    if(!setup_matches(g))return false;
-    servo->setControlSpeed(position,velocity,filter,inertia);
-    servo->setBacklashControlSpeed(outer,outer_velocity,backlash);
-    return sp_setup_apply(servo);
-}''')
-    start=text.index('    // Positive roundf bins');end=text.index('\n    servo=placed<DCServo>',start)
-    text=text[:start]+'''    if(!sp_setup_prepare(p,&p->initial_gains,&p->initial_setup,sp_store_crc(p,sizeof(*p))) ||
-       !setup_bind(p)){trip();return;}'''+text[end:]
-    (core/'cpp_core.cpp').write_text(text)
+    setup.prepare_loaded(core,persisted=True)
     (core/'loader.inc').write_text((HERE/'loader.inc').read_text().replace(
         'Generated experiment only: no profile or wire-format change.',
         'Generated FORMAT3 prototype: exact setup values, unchanged runtime.'))
-    servo=core/'Control/DCServo.cpp';text=servo.read_text()
-    text='extern bool sp_setup_apply(class DCServo*);\nextern unsigned int sp_setup_cycle();\n'+text
-    text=setup.body(text,'void DCServo::calculateAndUpdateLVector()','{ sp_setup_apply(this); }')
-    text=setup.body(text,'float ControlConfigurationInterface::getCycleTime()','{ __builtin_trap(); }')
-    text=setup.body(text,'uint32_t ControlConfigurationInterface::getCycleTimeUs()','{ return sp_setup_cycle(); }')
-    servo.write_text(text)
-    replace(core/'Control/KalmanFilter.cpp','    setFilterSpeed(20 * 4 * 4);','    // Exact initial AInvXK loads before the first observer update.')
     app=reference/'app.c'
     staging='''static bool stage_setup(const uint8_t *p,unsigned n)
 {
@@ -110,9 +89,11 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     result=dict(nonflashable=True,full_application_route_linked=True,experimental_schema=3,profile_body=4892,initial_setup_bytes=48,
         profile_header=16,profile_slot=5120,profile_tail=212,temporary_stage_bytes=100,
         flash=sym['__application_end']-0x08000000,static_ram=sym['_ebss']-0x20000000,
-        baseline_flash=32764,elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),link=list(map(str,link)),
+        base_artifact_flash=original['flash_span'],base_artifact_elf_sha256=original['elf_sha256'],
+        elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),link=list(map(str,link)),
         limits='Generated MCU-path size prototype only: schema/host codec/wire integration not approved or installed; no electrical, timing, power-loss or complete-path numerical qualification.')
-    result['saved']=result['baseline_flash']-result['flash'];result['overflow']=result['flash']-24576
+    # Current copied sources may differ from the base artifact; compare matched builds.
+    result['overflow']=result['flash']-24576
     (out/'proof.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps({k:v for k,v in result.items() if k!='link'},indent=2))
 
 if __name__=='__main__':

@@ -1,5 +1,44 @@
 # Full application setup-loading size experiment
 
+## Unused setup matrices
+
+The current shared generated adaptation removes AInv/polyK construction and
+retention only from the loaded MCU observer. The complete profile still stores
+every original coefficient. The host original-setup ELF is unchanged, including
+its exact SHA-256 `1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92`.
+
+Both measurements below use the same frozen `481bbb1` application inputs and
+`reference-candidate-sp2` base. The before build uses that revision's unmodified
+`full_size.py`; the after build uses the shared `prepare_loaded()` adaptation.
+This isolates the removal from later main-branch edits and the older table below.
+
+| Complete GCC loaded application | Flash span | Static SRAM |
+|---|---:|---:|
+| Before removing setup-only matrices | 29,796 | 2,736 |
+| After removal | **29,540** | **2,616** |
+| Saving | **256** | **120** |
+
+The remaining Flash overflow is **4,964 bytes**. The observer's static allocation
+shrinks from 196 to 76 bytes. Component parity again passes all 27 histories,
+788,554 words, 1,806 exact setup tuples and 15 invalid/stale-cache cases.
+The complete image's actual staging route and its compiled core/store objects
+pass both signed bootstrap cases, initial construction, source gain enable,
+CRC-valid invalid initial setup rejection and all existing binding/released gates.
+`unused-model-proof.json` records these hashes and results; `proof.json` records
+the new component traces. The historical full-image artifacts below are retained.
+
+Generate the reproducible diagnostic payloads before the full-path check:
+
+```text
+python research/servoproject_runtime/experiments/precomputed_setup/bootstrap_payloads.py \
+  build/precomputed-setup build/bootstrap-payloads
+```
+
+No firmware/profile/wire installation, host packaging, arithmetic reordering,
+Eigen unrolling change or physical qualification is included.
+
+## Initial full-route measurement
+
 **NONFLASHABLE**, frozen from `626a7d3`. The later `ac0a39d` telemetry correction
 is not included. Production sources, profile codec and active wire contract are
 unchanged; the script edits only generated copies.

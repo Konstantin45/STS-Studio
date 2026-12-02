@@ -18,6 +18,10 @@ traps instead of returning an approximation. The initial Kalman constructor's
 temporary speed-320 calculation is omitted: the final selected AInvXK is loaded
 before the first observer update. The control loop, observer update/postUpdate,
 current model, complementary update and interpolator bodies are unchanged.
+The MCU observer also omits AInv/polyK members, constructor arguments and the
+profile-to-Eigen copies used only by setup. Their complete profile coefficients
+remain in Flash; the original-setup host calculator remains byte-identical.
+Both component and full builders call `prepare_loaded()` for this adaptation.
 
 Preparing a cache does not apply gains. Running settings changes remain pending
 until the same source enable transition. The cache checks finite coefficients,
@@ -36,11 +40,13 @@ CRC code remain rooted, preventing a misleading dead-code size reduction.
 | Component | Text | Data | BSS | Flash saving |
 | --- | ---: | ---: | ---: | ---: |
 | Original selected setup/runtime | 14864 | 88 | 864 | - |
-| Loaded setup/runtime | 11476 | 8 | 940 | 3468 |
-| Loaded, retaining sqrtf for native braking | 11768 | 88 | 940 | **3096** |
+| Loaded setup/runtime | 11072 | 8 | 820 | 3872 |
+| Loaded, retaining sqrtf for native braking | 11364 | 88 | 820 | **3500** |
 
 The last row is the relevant library-retention comparison for the full app. It
-adds 76 bytes of static RAM. It is still a component link: persistent payload,
+uses 44 fewer bytes of static RAM than the original setup. Removing unused
+matrices saved a further 404 Flash bytes and 120 RAM bytes in this component.
+It is still a component link: persistent payload,
 wire staging and full-application changes must be linked and measured before
 claiming a complete image fits.
 
@@ -72,7 +78,15 @@ python research/servoproject_runtime/experiments/precomputed_setup/build.py \
   build/precomputed-setup
 python research/servoproject_runtime/experiments/precomputed_setup/compare.py \
   build/precomputed-setup ../STS-Studio/build/reference-candidate/oracle
+python research/servoproject_runtime/experiments/precomputed_setup/bootstrap_payloads.py \
+  build/precomputed-setup build/bootstrap-payloads
 ```
+
+`bootstrap_payloads.py` generates both signed bootstrap bodies and one changed
+gain tuple from the original ARM calculator for `check_full_path.py`. These are
+diagnostic inputs, not embedded firmware presets. The complete same-source
+before/after measurement is recorded in `unused-model-proof.json` and
+[FULL_APP_SIZE.md](FULL_APP_SIZE.md#unused-setup-matrices).
 
 ## Production integration shape, not implemented here
 

@@ -1,0 +1,93 @@
+{
+  "nonflashable": true,
+  "frozen_application_inputs": "481bbb1",
+  "base_artifact": "reference-candidate-sp2",
+  "before": {
+    "flash": 29796,
+    "static_ram": 2736,
+    "elf_sha256": "1d0b87d0dadb6730c09e9e0396316f1fb7cf0fe8f206df1077fd4937ca7e12a5"
+  },
+  "after": {
+    "flash": 29540,
+    "static_ram": 2616,
+    "elf_sha256": "80ca7298e55837aa6e1b485df1ec69d1a8e4f36a13a1faa966e2b1d7cd1976a7"
+  },
+  "saved_flash": 256,
+  "saved_static_ram": 120,
+  "remaining_flash_overflow": 4964,
+  "observer_storage_before": 196,
+  "observer_storage_after": 76,
+  "original_calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+  "bitwise_equal": true,
+  "histories": 27,
+  "compared_words": 788554,
+  "setup_tuple_count": 1806,
+  "rejected_cache_cases": [
+    "invalid_source_gain_velocity_speed",
+    "invalid_source_gain_filter_speed",
+    "invalid_source_gain_inertia",
+    "nan_gain",
+    "negative_gain",
+    "bad_period_low",
+    "bad_period_high",
+    "bad_filter_negative",
+    "bad_filter_high",
+    "backlash_tuple_mismatch",
+    "missing_cache",
+    "old_payload_envelope_with_new_profile",
+    "changed_profile_same_address",
+    "stale_gain_tuple_on_enable",
+    "changed_clock_after_construction"
+  ],
+  "setup_export_sha256": "c493d1b593d2db85fc1fcee6e6a1860bcd61c6959cd0fd762d6ab32bc472c5a1",
+  "unchanged_runtime": {
+    "CurrentControlLoop.cpp": "9f43690a80f9dabc14d2490c8392259e32933a66cb6cc16a98f9d895ddc4a5fb",
+    "ComplementaryFilter.cpp": "b4af28bbb5ae1bbfbf524b4fdc27b2cbd3cdad1134cf1e320e6ac4684933c1b4",
+    "ReferenceInterpolator.cpp": "9f35d0f122ea90c415182c7b6c47a00295d17a3ee82895866d4c9676149f38a9",
+    "void DCServo::controlLoop()": "925687d28a61e5de5995b8838c31890a730d76e9044781bd2ec46ff8bfb9146c",
+    "auto KalmanFilter::update(float y)": "fa582c06f037ede32ca8bac6c383665b866d69f9cb9f3b686cbca52b60022fa7",
+    "void KalmanFilter::postUpdate(int32_t u)": "737db43141ba0e9b4af6758757e7f6d15db37781c9bc25fe634bbb0158fb5130"
+  },
+  "full_path": {
+    "passed": true,
+    "cases": [
+      {
+        "direction": "positive",
+        "body_sha256": "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+        "body_crc": 1497606954,
+        "verified": [
+          "schema3-only",
+          "CRC covers initial48",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "deferred source gain enable",
+          "actual full-ELF A5 route",
+          "UID/generation/CRC/build mismatch reject",
+          "energized gate reject"
+        ]
+      },
+      {
+        "direction": "negative",
+        "body_sha256": "8e39219656af848ba282f9b4e6058b455a3d5c7dcdfeaf8fe589ecfaa63ad37d",
+        "body_crc": 918613451,
+        "verified": [
+          "schema3-only",
+          "CRC covers initial48",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "deferred source gain enable",
+          "actual full-ELF A5 route",
+          "UID/generation/CRC/build mismatch reject",
+          "energized gate reject"
+        ]
+      }
+    ],
+    "full_elf_sha256": "80ca7298e55837aa6e1b485df1ec69d1a8e4f36a13a1faa966e2b1d7cd1976a7",
+    "fixture_elf_sha256": "b2a99dd4453cdae792660cfb4dd9d12ad1c8c9bf70cf33d57198c61b5d4ddafb",
+    "payload_directory": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-precomputed-unused-model/build/bootstrap-payloads",
+    "payload_manifest_sha256": "7152d850b378dbd97bffba45743d9e358f6d9c6dc1875ee3337d8d938f9922e7",
+    "calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+    "scope": "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test."
+  },
+  "scope": "Generated loaded MCU only. Profile matrices remain in Flash. Original-setup calculator and runtime equations unchanged. No hardware or installable-image claim."
+}
