@@ -1,5 +1,6 @@
 import copy
 from dataclasses import replace
+import json
 import math
 import os
 from pathlib import Path
@@ -80,7 +81,7 @@ class ControlTests(unittest.TestCase):
 
     def motion(self,ratio=1,direction=1,scale=.001):
         return [dict(commanded_velocity_rad_s=direction,matched_reference_velocity_rad_s=direction,
-            velocity_rad_s=direction,physical_pwm=120,output_raw=(4095+round(i*direction*ratio))%4096,
+            velocity_rad_s=direction,output_control_error_rad=.002,physical_pwm=120,output_raw=(4095+round(i*direction*ratio))%4096,
             receipt=dict(motor_tick=60000*i,output_tick=60000*i,
                          motor_unwrapped=round(i*.01*direction*ratio/scale))) for i in range(30)]
 
@@ -150,20 +151,60 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(rt.save.call_count,1)
             self.assertIn('restoration_required',run.metrics)
 
-    def test_real_original_move_runner_records_quantized_targets_and_all_twelve_holds(self):
+    def test_measured_seed_requires_three_complete_starts_each_way_and_options_have_no_ignored_speeds(self):
+        selected=control.options()
+        self.assertEqual(selected['speed_mode'],'measured');self.assertNotIn('speeds_deg_s',selected)
+        trials=[dict(level=60,sign=sign,moved=True,complete=True,speed_evidence_complete=True,
+                     motion=dict(tail_motor_speed_deg_s=sign*(12+repeat))) for repeat in range(3) for sign in (-1,1)]
+        self.assertEqual(control.range_seed(dict(trials=trials)),(13,60))
+        with self.assertRaisesRegex(ValueError,'bidirectional'):control.range_seed(dict(trials=trials[:-1]))
+        for value in (dict(max_position_span_deg=20),dict(max_position_span_deg=361),dict(speed_mode='guess')):
+            with self.assertRaises(ValueError):control.options(value)
+
+    def test_original_move_geometry_and_bounded_search_keep_upper_miss_as_boundary(self):
+        selected=control.options()
+        slow=control.sweep_plan(.2,selected,360/4096)
+        self.assertEqual(len(slow),3);self.assertAlmostEqual(max(b-a for a,b in slow),.4)
+        fast=control.sweep_plan(200,selected,360/4096)
+        self.assertGreater((fast[0][1]-fast[0][0])*math.pi/.8,200)
+        self.assertGreater(fast[0][1]-fast[0][0],30)
+        tested=[]
+        while (speed:=control.next_speed(tested,60,285)) is not None:
+            tested.append(dict(requested_speed_deg_s=speed,attained=speed<=80))
+        self.assertLessEqual(len(tested),8)
+        self.assertTrue(any(x['requested_speed_deg_s']>80 for x in tested))
+        self.assertTrue(any(60<x['requested_speed_deg_s']<=80 for x in tested))
+
+    def test_higher_unattained_speed_keeps_stable_dual_feedback_and_reports_limited_envelope(self):
+        run,rt=self.runtime()
+        measured=dict(passed=True,assessment='qualified_limited',legs=[],envelope=dict(
+            attained_requested_speeds_deg_s=[.2,1,20],measured_speed_range_deg_s=[.19,20.2],
+            boundaries=[dict(requested_speed_deg_s=50,kind='tracking',reason='Limited speed')],
+            full_physical_range_verified=False))
+        with patch.object(control,'measure',return_value=measured) as mock:
+            self.assertIs(control.qualify(run),measured);self.assertEqual(mock.call_count,1)
+        self.assertEqual(rt.save.call_count,1)
+        self.assertEqual(profile.decode(rt.current['body'])['initial_gains']['outer_speed'],2)
+        self.assertTrue(run.metrics['source_control_qualification']['qualified'])
+
+    def simulate(self,selected,limit=None):
         from research.servoproject_sts.session import source_communication
         with tempfile.TemporaryDirectory() as folder:
             p=profile.decode(body());p['output']=[0]*1025;p['initial_gains']['outer_speed']=2
             rt=SimpleNamespace(current={'body':profile.encode(p)},native=bytes(49),period=.01,
-                config=dict(acquisition_period_s=.02,drive_acquisition_period_s=.01,settle_time_s=.1,cadence_tolerance=.1,
+                config=dict(acquisition_period_s=.02,drive_acquisition_period_s=.01,settle_time_s=1.5,cadence_tolerance=.1,
                             arm=dict(motor_limits=[-20000000,20000000],output_limits=[-8192,12288],pwm_max=120)),
-                run=SimpleNamespace(args={},directory=Path(folder),progress=Mock()))
+                identity={'build_id':control.GUARDED_BUILD},
+                run=SimpleNamespace(args={},directory=Path(folder),progress=Mock(),metrics={}))
+            rt.run.metrics['source_range']=dict(trials=[dict(level=60,sign=sign,moved=True,complete=True,
+                speed_evidence_complete=True,motion=dict(tail_motor_speed_deg_s=sign*13)) for _ in range(3) for sign in (-1,1)])
             s=source_communication().DCServoCommunicator(1,Mock());s.setOffsetAndScaling(2*math.pi/4096,0,0)
-            position=.5;velocity=0;count=100;commands=[];physical=.5
+            position=.5;velocity=0;count=71500;commands=[];physical=.5
             dummy=Servo();dummy.scale=1;base=receipt(dummy,.01)
             def reading():
-                return replace(base,sequence=count,applied_sequence=count-1,cycle_tick=count*60000,
-                    motor_tick=count*60000,output_tick=count*60000,motor_count=count,output_count=count,
+                tick=count*60000%2**32
+                return replace(base,sequence=count,applied_sequence=count-1,cycle_tick=tick,
+                    motor_tick=tick,output_tick=tick,motor_count=count,output_count=count,
                     motor_unwrapped=round(physical/(2*math.pi/(16384*345))),output_raw=round(physical/s.scale)%4096)
             s.getPosition=lambda withBacklash=True:physical if withBacklash else physical+.2
             s.getVelocity=lambda:velocity;s.getControlError=lambda withBacklash=True:0
@@ -173,20 +214,51 @@ class ControlTests(unittest.TestCase):
                 nonlocal count,physical,velocity,position
                 count+=1
                 target=s.refPos/32*s.scale
-                velocity=(target-position)/.01;physical=position;position=target
+                advance=position-physical
+                if limit is not None:advance=max(-math.radians(limit)*.01,min(math.radians(limit)*.01,advance))
+                velocity=advance/.01;physical+=advance;position=target
                 r=reading();commands.append((target,s.refVel/s.velocityUpscaling*s.scale));return r
             rt.cycle=cycle
             def cleanup(name,failure,*artifacts):
                 for _,save in artifacts:save()
             rt._cleanup=cleanup
-            result=control.measure(rt,control.options(),'matrix')
-            self.assertEqual(len(result['legs']),12)
-            self.assertTrue(result['passed'])
-            self.assertTrue(all(x['hold_end_s']-x['hold_begin_s']>=6 for x in result['legs']))
-            self.assertEqual({round(x['motion']['requested_peak_speed_deg_s']) for x in result['legs']},{5,20,50})
-            self.assertTrue(all(x['hold']['original_motor_control_rms_rad']==0 for x in result['legs']))
-            self.assertTrue((Path(folder)/'matrix-capture.json').is_file())
+            result=control.measure(rt,selected,'matrix')
+            saved=json.loads((Path(folder)/'matrix-capture.json').read_bytes())
+            self.assertEqual(saved['result'],result)
+            times=[s['time_s'] for s in saved['samples']]
+            self.assertTrue(all(b>a for a,b in zip(times,times[1:])))
             self.assertTrue(any(v>0 for _,v in commands));self.assertTrue(any(v<0 for _,v in commands))
+            return result
+
+    def test_real_original_move_runner_short_slow_wide_fast_and_positioning_exclusion(self):
+        result=self.simulate(control.options(dict(speed_mode='requested',speeds_deg_s=[.2,150])))
+        self.assertEqual(len(result['legs']),14)
+        self.assertTrue(result['passed'])
+        self.assertTrue(all(x['hold_end_s']-x['hold_begin_s']>=6 for x in result['legs']))
+        qualifying=[x for x in result['legs'] if x['qualifying_motion']]
+        self.assertEqual(len(qualifying),8)
+        self.assertEqual({round(x['motion']['requested_peak_speed_deg_s'],1) for x in qualifying},{.2,150})
+        self.assertTrue(all(x['motion']['attained'] for x in qualifying))
+        self.assertLess(qualifying[0]['motion']['quantized_requested_peak_speed_deg_s'],.2)
+        self.assertGreater(result['envelope']['tested_position_span_deg'],30)
+        self.assertEqual(result['envelope']['acquisition_guard']['ticks'],9000)
+        self.assertIsNone(result['envelope']['acquisition_guard']['measured_max_gap_s'])
+        self.assertFalse(result['envelope']['full_physical_range_verified'])
+        self.assertTrue(all(x['hold']['original_motor_control_rms_rad']==0 for x in result['legs']))
+        charts=control.plots(result)
+        self.assertEqual(len(charts['plots']),3)
+        self.assertTrue(all(p['series'][0]['style']=='.' for p in charts['plots']))
+        self.assertEqual(len(charts['plots'][0]['series'][0]['x']),8)
+
+    def test_measured_search_with_physical_speed_limit_retains_passed_lower_speeds(self):
+        result=self.simulate(control.options(),limit=20)
+        self.assertTrue(result['passed']);self.assertEqual(result['assessment'],'qualified_limited')
+        self.assertLessEqual(len(result['speed_points']),8)
+        envelope=result['envelope']
+        self.assertGreaterEqual(len(envelope['attained_requested_speeds_deg_s']),2)
+        self.assertTrue(any(b['kind']=='tracking' for b in envelope['boundaries']))
+        self.assertTrue(all(x['hold']['passed'] for x in result['legs']))
+        self.assertLessEqual(envelope['measured_speed_range_deg_s'][1],20.01)
 
 
 if __name__=='__main__':unittest.main()

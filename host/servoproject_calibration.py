@@ -386,6 +386,7 @@ class Run:
             self.steps['verify']['trial_report']=report(evidence)
             self.view['final_control']={k:evidence[k] for k in ('gains','outer_coefficient','complementary_a','loaded_verification')}
             self.view['final_control']['qualification_scope']='Measured bare-shaft envelope only'
+            self.view['final_control']['envelope']=evidence['measurements']['envelope']
         elif key=='verify':
             rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
 

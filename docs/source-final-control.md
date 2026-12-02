@@ -13,8 +13,9 @@ The request field is `control_qualification`:
   "inertia_margin": 2.0,
   "outer_speed": 2,
   "automatic": true,
+  "speed_mode": "measured",
   "position_span_deg": 30,
-  "speeds_deg_s": [5, 20, 50]
+  "max_position_span_deg": 120
 }
 ```
 
@@ -36,14 +37,28 @@ or controller implementation changes here. Temporary earlier identification
 and rotor-capture gains remain separately recorded in their own provenance;
 the final gains do not describe those earlier acquisitions.
 
-The initial bounded protocol uses the original SmoothMoveHandler, endpoints
-at center +/- half the requested span and the center, both directions at
-each requested speed, the configured settling interval, then six-second
-holds. Targets are checked against the configured raw ARM travel bounds
-before commands. This is **not** a mechanical travel qualification or a
-claim to have measured the entire usable speed/angle range. The .4-second
-move parameter and finite travel can limit attained peak speed. A wider
-adaptive envelope needs separate travel and acquisition-gap qualification.
+The adaptive protocol keeps the original SmoothMoveHandler and its .4-second
+parameter. It starts at 0.2 and 1 degree/s, then uses the lower median of the
+two directional Range tails as a search seed. Each direction needs three
+completed moving probes. The seed is a short-burst observation, not a
+sustainable maximum. At most eight requested speeds are tested per candidate,
+expanding by 1.5 and refining the first upper miss within the remaining budget.
+The source model, signed velocity wire range and acquisition-window bound
+limit requests. Explicit `speed_mode: "requested"` instead accepts two to
+eight increasing `speeds_deg_s`; this is not the default adaptive mode.
+
+At speeds up to 5 degrees/s, short reciprocal moves are measured near three
+positions separated by `position_span_deg`. Their span is at least four AS
+counts and normally two seconds of travel at the requested speed. Faster
+full reciprocal legs expand enough to reach the requested peak under the
+unchanged .4-second move parameter. The initial/final positioning movements
+use a lower speed and are excluded from speed attainment. All endpoints,
+including positioning, retain settling and six-second hold assessment.
+`max_position_span_deg` is the maximum adaptive window (default120, between
+the position span and360). Insufficient ARM headroom or window is reported
+without issuing that wider move; the already measured envelope remains usable.
+This is not a mechanical travel qualification, every continuous intermediate
+speed, all angles, or the whole physical speed range.
 
 During holds the acceptance references are two AS5600 counts for absolute
 median output error, two counts peak-to-peak output span, and two raw AS
@@ -58,11 +73,32 @@ Speed uses signed raw MT displacement and motor acquisition timestamps in
 the high-speed part of each trajectory. Its reference is the quantized
 velocity associated with `receipt.applied_sequence`. The 88..112% ratio is
 compared in that matched window, not against the whole-traverse mean.
-Observer velocity and raw AS speed are additional diagnostics. PWM peaks
-and saturation fractions are recorded. Failure to attain the requested
-speed is an operating-envelope result; it does not trigger a gain retry.
-Hold-quality rejection can advance to the next fixed candidate. Transport,
-sensor, current, temperature and lease failures terminate the attempt.
+Requested and original wire-quantized peak velocities are recorded separately;
+the peak test uses the quantized value, so a low-speed command is not rejected
+for its representational rounding. Observer velocity and raw AS speed are
+additional diagnostics. PWM peaks and saturation fractions are recorded.
+Moving output error is original `getControlError(True)`, using its delayed
+reference; it is not the difference from a newly queued command. Returns
+scatter plots retain signed speed/error pairs from independent reciprocal
+legs. Verify presents the same report, not a mismatched Returns plot reference.
+
+The 88..112% target is an explicit Studio supervisory reference, not an original
+ServoProject automatic acceptance rule. A stable candidate with at least two
+bidirectionally attained speeds is saved with outer feedback active. A higher
+unattained speed is retained as a boundary and does not erase those results.
+Fewer than two attained speeds cannot qualify an envelope. Hold-quality
+rejection can advance to the next fixed candidate. Transport, sensor, current,
+temperature and lease failures terminate the attempt. Every candidate's
+original requested/attained points and boundaries remain available; no claim
+that a failed higher point passed is made.
+
+The exact 0.5.20 build `31463ae3a6115827264d133361b0e0e4` is identified as
+enforcing the 9000-tick previous-MT-start to current-completion limit before
+unwrapping. This conservative 1.5ms window is not a measured maximum gap.
+Unknown identities receive no such claim; requests are capped using the
+configured sensor age. This cap is not proof of all hidden acquisitions.
+Device time is accumulated per receipt and can cross clock wraps during a
+long candidate; ambiguous intervals still reject.
 
 Exhausted or failed attempts restore the previous profile if the write state
 is known and Stop was not requested. Stop releases without a new Flash write;
@@ -85,8 +121,9 @@ of identical electrical actuation.
 
 Offline tests: `host/test_servoproject_control.py` covers actual pinned ARM
 setup on both encoder signs, candidate preservation/order, quantized targets,
-signed raw-speed evidence, all twelve original moves/holds, output settling,
-restoration and Stop. Workflow tests cover optional Output Skip, immutable
+signed raw-speed evidence, low-speed quantization, adaptive full-leg geometry,
+clock wrap, physical speed saturation with retained lower-speed evidence,
+output settling, restoration and Stop. Workflow tests cover optional Output Skip, immutable
 request identity, native-ceiling preparation and no-save manual dispatch.
 No physical qualification is established by these tests.
 
@@ -112,7 +149,13 @@ physical coasting-distance guarantee. Existing device travel/current/thermal
 guards remain active. The unqualified neutral controller never recenters the
 shaft automatically.
 
-The archive includes actual pulse duration, stop reason, zero-PWM receipts,
+The current limit is native raw ADC units, not an independently calibrated
+ampere measurement. It is unchanged here. A current trip on a direct high-PWM
+start or reversal does not establish a steady-speed ceiling; final speed
+measurement uses the smooth closed-loop trajectories and records its own
+achieved speed and boundary separately.
+
+The archive includes the recorded receipt window, stop reason, zero-PWM receipts,
 signed raw-MT tail speed and spread, AS travel, their displacement difference,
 physical PWM and mean acquisition rate. Latest receipt timestamps and counts
 cannot reveal maximum hidden intervals between every MT acquisition. That

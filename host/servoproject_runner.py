@@ -170,7 +170,8 @@ class Runtime:
         self.current=slot.decode(raw) if status.valid else None
         if self.current:image.validate_model(self.current['body'],self.setup)
         if not self.identity_checked:
-            if self.endpoint.identity()['build_id']!=self.application.build_id:
+            self.identity=self.endpoint.identity()
+            if self.identity['build_id']!=self.application.build_id:
                 raise ValueError('Calibration application differs from the deployment configuration.')
             self.identity_checked=True
         if status.model_bytes!=self.application.model_bytes:
