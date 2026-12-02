@@ -91,6 +91,18 @@ and the untouched bootloader. A window crossing the end is rejected. Window
 selection has no Flash effect. A failed transmit does not execute deferred
 RESET; the host may explicitly request RESET again.
 
+The host updater drains an optional RESET ACK/echo for at most25 ms, waits
+until30 ms after the reset frame is flushed, changes to500 kbaud, then settles
+10 ms before sending `1fBVA`. Silent old applications remain supported. No
+`0x01` or program block is sent without the preamble ACK, and missing replies
+never trigger an automatic reset/restart of the transfer. On2026-12-02 the
+isolated physical helper accepted a preamble sent31 ms after RESET (ACK at47 ms);
+the former200 ms handoff failed. That probe sent no `0x01` or program blocks.
+The dumped loader (SHA256 `9b3d38389fe653356e08c6a323a0343cab666e2263d368afd58415eec53d6baf`)
+configures UART divisor96 and timer PSC47999/ARR800 at `0x08007cfc`.
+Those nominal settings alone do not explain the observed handoff limit; no
+firmware reset-path change or claim of measured MCU timing follows from them.
+
 A0 layout: `PV1\0` at0, actual UID12 at4, build ID16 at16, expected UID12 at32,
 result byte44, read-only byte45, reserved zero bytes46..47, expected record CRC32
 at48, observed CRC32 over slot bytes0..5111 at52, valid slot generation at56

@@ -98,12 +98,17 @@ def transfer(port, node, image, progress=None):
         raise OSError("The loader rejected a firmware frame four times.")
 
     try:
-        port.timeout = .7
+        port.timeout = .025
         body = bytes((node, 2, 8))
         send(b'\xff\xff' + body + bytes((~sum(body) & 255,)))
-        time.sleep(.05)
+        reset_sent = time.monotonic()
+        # New images ACK RESET; old images reset silently. Drain either ACK/echo
+        # without spending the old 200 ms delay before this loader's preamble.
+        port.read(12)
+        time.sleep(max(0, .030 - (time.monotonic() - reset_sent)))
         port.baudrate = 500000
-        time.sleep(.15)
+        time.sleep(.010)
+        port.timeout = .7
         ack(b'1fBVA')
         ack(b'\x01')
         for index, packet in enumerate(packets,1):

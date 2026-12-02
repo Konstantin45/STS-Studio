@@ -150,6 +150,47 @@ class MaintenanceTests(unittest.TestCase):
                 self.assertEqual(wire.blocks[-1],3)
                 self.assertEqual(wire.blocks.count(3),1)
 
+    def test_loader_early_handoff_with_optional_reset_ack(self):
+        for reset_ack in (False, True):
+            for echo in (False, True):
+                now=[0.0]
+                class TimedLoader(Loader):
+                    def __init__(self):
+                        super().__init__(echo);self.sent=[]
+                    def write(self,data):
+                        self.sent.append((now[0],self.baudrate,data))
+                        if self.baudrate==1_000_000:
+                            if echo:self.data.extend(data)
+                            if reset_ack:self.data.extend(b'\xff\xff\x11\x02\x00\xec')
+                        return super().write(data)
+                    def read(self,size):
+                        if self.baudrate==1_000_000:
+                            self.asserted_timeout=self.timeout
+                            now[0]+=self.timeout if len(self.data)<size else .002
+                        return super().read(size)
+                wire=TimedLoader()
+                with self.subTest(reset_ack=reset_ack,echo=echo), \
+                     patch.object(servo_update.time,'monotonic',side_effect=lambda:now[0]), \
+                     patch.object(servo_update.time,'sleep',side_effect=lambda n:now.__setitem__(0,now[0]+n)):
+                    self.assertEqual(servo_update.transfer(wire,17,bytes(64)),1)
+                self.assertEqual(wire.asserted_timeout,.025)
+                self.assertEqual(wire.sent[0][1:],(1_000_000,b'\xff\xff\x11\x02\x08\xe4'))
+                self.assertEqual(wire.sent[1][1:],(500000,b'1fBVA'))
+                self.assertAlmostEqual(wire.sent[1][0],.040)
+                self.assertEqual([data for _,baud,data in wire.sent if baud==1_000_000],
+                                 [b'\xff\xff\x11\x02\x08\xe4'])
+                self.assertEqual((wire.baudrate,wire.timeout),(1_000_000,.008))
+
+    def test_missing_preamble_ack_never_starts_programming_or_replays_reset(self):
+        wire=Loader(False);sent=[]
+        def silent_write(data):sent.append((wire.baudrate,data));return len(data)
+        wire.write=silent_write
+        with patch.object(servo_update.time,'sleep'):
+            with self.assertRaisesRegex(OSError,'acknowledgement lost'):
+                servo_update.transfer(wire,1,bytes(64))
+        self.assertEqual(sent,[(1_000_000,b'\xff\xff\x01\x02\x08\xf4'),(500000,b'1fBVA')])
+        self.assertEqual((wire.baudrate,wire.timeout),(1_000_000,.008))
+
     def test_adapter_empty_bus_and_seen_devices(self):
         image = bytes(range(256))*9
         args = dict(target='usb-ttl-v1',version='0.2',image_base64=base64.b64encode(image).decode(),
