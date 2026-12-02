@@ -116,9 +116,12 @@ void USART1_IRQHandler(void)
         if(!wire_busy && !(flags&0x0fu) && lean_sts_feed(&parser,byte,encoder_ticks()))wire_busy=1;
     }
     if((flags&0x40u) && (UART[0]&0x40u)){
-        /* A new READ can begin immediately after our ACK. */
-        UART[0]=(UART[0]&~(0x40u|8u))|4u;UART[8]=0x40u;tx_done=1;
-        if(!parser.reset_after_tx)wire_busy=0;
+        UART[8]=0x40u;
+        /* Ignore a delayed TE-idle TC while DMA still has bytes to send. */
+        if(!TXDMA[1]){
+            UART[0]=(UART[0]&~(0x40u|8u))|4u;tx_done=1;
+            if(!parser.reset_after_tx)wire_busy=0;
+        }
     }
 }
 
