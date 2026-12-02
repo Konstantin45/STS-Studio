@@ -1,0 +1,168 @@
+{
+  "source_commit": "738dd0136638184b7db7f4dddbb6bd282bd66505",
+  "equivalent_main_commit": "d890be7",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.6",
+    "build_id": "e81a6b61d0c5dc5d55d92355e56d2b7e",
+    "source_sha256": "e81a6b61d0c5dc5d55d92355e56d2b7e6fd5f90363843e38740064df5549d537",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25472,
+    "text": 25308,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873056,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2144,
+    "available_stack_bytes": 1952,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69124,
+        "sha256": "71da620165bfbd0a2817bb3f2f783a920819e40e2788412f110298bf129ffd1a"
+      },
+      "sts3215-reference.bin": {
+        "size": 25472,
+        "sha256": "1bf7ac4d2cda947ed47728b3ff0ed29a04aa67523fb3a28ffad3f49486edec9a"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "2a5dccb2f74cff6fa3bd6a269c8088bad6d0452983dc0d37835bf3ccf887d753"
+      }
+    }
+  },
+  "clean_source_rebuild": {
+    "elf_bin_enc_and_manifest_identical": true,
+    "archive_sha256": "b16641ee77eae28cb3fdf657092239b8fe003495acc4a79944bae57b930e8951",
+    "archive_bytes": 3171680,
+    "archive_entries": 683,
+    "every_source_hash_verified": true,
+    "licenses": [
+      "LICENSE",
+      "calibration/LICENSE-ServoProject.txt",
+      "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+      "firmware/licenses/ARM-CMSIS.txt",
+      "firmware/licenses/GCC-runtime-notices.txt",
+      "firmware/licenses/GPL-3.txt",
+      "firmware/licenses/GigaDevice.txt",
+      "firmware/licenses/firmware-base-MIT.txt",
+      "firmware/licenses/newlib.txt",
+      "research/servoproject_runtime/LICENSE.ServoProject.txt",
+      "research/servoproject_runtime/upstream/LICENSE.txt",
+      "research/servoproject_sts/upstream/LICENSE.txt"
+    ]
+  },
+  "unchanged_loaded_runtime_from_055": {
+    "all_files_identical": true,
+    "files": 35
+  },
+  "hardware_tested": false,
+  "startup": {
+    "elf_sha256": "71da620165bfbd0a2817bb3f2f783a920819e40e2788412f110298bf129ffd1a",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456778,
+    "total_instructions": 458866,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b3735e81a6b61d0c5dc5d55d92355e56d2b7e302e352e3600000000000000f0",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "tx_order": {
+    "elf_sha256": "71da620165bfbd0a2817bb3f2f783a920819e40e2788412f110298bf129ffd1a",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456778,
+    "total_instructions": 458834,
+    "minimum_stack": "0x20000eb0",
+    "uart_dma_reply": "ffff012e0046573100000102030405060708090a0be81a6b61d0c5dc5d55d92355e56d2b7e302e352e36000000000000008c",
+    "early_tc_injected": false,
+    "scope": "TE activation sets TC in peripheral model; Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "tx_completion": {
+    "elf_sha256": "71da620165bfbd0a2817bb3f2f783a920819e40e2788412f110298bf129ffd1a",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "response_bytes": [
+      50,
+      6,
+      38,
+      126,
+      50
+    ],
+    "delayed_tc_events": 10,
+    "final_tc_events": 5,
+    "full_flash_payload_matches": true,
+    "scope": "Actual ARM reset/parser/UART IRQ; modeled readiness, DMA count and delayed/final TC; no electrical timing"
+  },
+  "i2c_component": {
+    "fault_cases": 16,
+    "successful_retries": 16,
+    "invalid_raw_angle_cases": 2,
+    "final_publication_deadline_cases": 2,
+    "atomic_sample_publication": true,
+    "adjacent_address_clear_phases": 2,
+    "normal_wrap_sign_sequences": true,
+    "normal_2k_1k_cadence": true,
+    "repeated_as_fault_fairness": true,
+    "enabled_i2c_irq": 23,
+    "irq_vector_routes_to_service": true,
+    "optional_as_diagnostics": "unsupported",
+    "conf_reads_writes": false,
+    "removed_symbols": [
+      "encoder_as_read",
+      "encoder_as_complete",
+      "as_boot",
+      "as_next",
+      "as_complete",
+      "as_command",
+      "as_profile_hyst",
+      "as_write_value",
+      "saved_hyst",
+      "last_diagnostic"
+    ],
+    "raw_angle_only_cases": 6,
+    "after": {
+      "flash": 2539,
+      "bss": 260,
+      "elf_sha256": "4a24317aeb1d2459260b6503620788b430e8a2b7beeb47435c95117112c1dd01"
+    }
+  },
+  "limits": [
+    "Clock/ADC readiness, DMA count, UART TC and I2C address-clear peripheral events modeled; no electrical timing claim.",
+    "1952B available stack is capacity, not measured full runtime maximum.",
+    "Hardware validation and installation are separate from this build receipt."
+  ],
+  "build_command": "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.6",
+  "focused_commands": [
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID --out PROOF",
+    "python firmware/tests/test_reference_tx_start.py RELEASE SLOT",
+    "python firmware/tests/test_reference_tx_completion.py RELEASE SLOT",
+    "python research/servoproject_runtime/test_reference_i2c.py OUT"
+  ]
+}
