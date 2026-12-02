@@ -210,6 +210,54 @@ static void source_session(void)
     source_snapshots=0;
 }
 
+static void check_uint16_pwm_table(void)
+{
+    const unsigned caps[]={0,20,300,970,1000};
+    for(unsigned shape=0;shape<3;shape++){
+        setup();
+        for(unsigned i=0;i<256;i++)test_profile.pwm[i]=(uint16_t)(
+            shape==0 ? (i==255 ? 1025:(i*1023+127)/255):
+            shape==1 ? (i*65535u+127)/255:(i ? 65535:0));
+        unsigned previous=0;
+        for(unsigned u=0;u<=1023;u++){
+            unsigned t=u*255,i=t/1023;if(i>254)i=254;t-=i*1023;
+            uint64_t value=((uint64_t)test_profile.pwm[i]*(1023-t)+
+                (uint64_t)test_profile.pwm[i+1]*t+511)/1023;
+            unsigned expected=(unsigned)((value*1000+511)/1023);
+            assert(board_pwm_value(test_profile.pwm,u)==expected && expected>=previous);
+            previous=expected;
+            for(unsigned c=0;c<sizeof(caps)/sizeof(caps[0]);c++)for(int sign=-1;sign<=1;sign+=2){
+                int limited=board_pwm_limit(test_profile.pwm,sign*(int)u,caps[c]);
+                unsigned magnitude=(unsigned)(limited<0 ? -limited:limited);
+                assert(magnitude<=u && magnitude<=1023);
+                assert(board_pwm_value(test_profile.pwm,magnitude)<=caps[c]);
+                if(magnitude<u)assert(board_pwm_value(test_profile.pwm,magnitude+1)>caps[c]);
+                assert(!limited || (limited<0)==(sign<0));
+            }
+        }
+        assert(previous==(shape ? 64062u:1002u));
+        for(unsigned source=0;source<2;source++)for(unsigned saved=0;saved<2;saved++){
+            uint16_t table[256];memcpy(table,test_profile.pwm,sizeof table);
+            if(source)source_session();else setup();
+            memcpy(test_profile.pwm,table,sizeof table);
+            if(source)source_bank.limits.pwm_max=saved ? 1000:300;
+            else {write_word(servo_regs_arr+48,saved ? 1000:300,0);assert(board_native_enable(true));}
+            write_word(servo_regs_arr+16,saved ? 20:1000,0);
+            unsigned cap=saved ? 20:300;
+            assert(board_output(0,1023,false,false)==0); /* Symmetric bootstrap charge. */
+            for(int sign=-1;sign<=1;sign+=2){
+                int limited=board_output(0,sign*1023,false,false);
+                unsigned a=MMIO(PWM_TIMER+0x34),b=MMIO(PWM_TIMER+0x3c);
+                assert(!faults && !source_bank.stopped && !board_released());
+                assert(a<=cap && b<=cap && (!a || !b));
+                assert(a+b==board_pwm_value(test_profile.pwm,(unsigned)(limited<0 ? -limited:limited)));
+                assert(limited>=-1023 && limited<=1023);
+            }
+        }
+    }
+    puts("PASS uint16 PWM interpolation, inverse and actual native/source physical caps");
+}
+
 static void check_control_cadence(void)
 {
     source_session();
@@ -371,6 +419,7 @@ static void check_native_compatibility(void)
 
 int main(void)
 {
+    check_uint16_pwm_table();
     setup();
     assert(current_native==100 && current_delta==3 && current_valid);
     assert(board_output_position(&test_profile,4096)==4096);
