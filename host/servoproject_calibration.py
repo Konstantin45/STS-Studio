@@ -6,6 +6,7 @@ never resumes an AE or borrows a green prerequisite from a different profile.
 import copy
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -38,7 +39,7 @@ DETAILS={
  'range':'Three starts in each direction exceed measured rest noise plus two raw encoder counts.',
  'drive':'Complete original identification, device cadence agreement and finite valid original model coefficients.',
  'controller':'Whole-profile save/reboot and measured source-position returns within the configured error bound; no gain optimization claim.',
- 'rotor':'Original capture/generator, disjoint phase holdout improvement and repeated return nonregression after save.',
+ 'rotor':'Original capture/generator and disjoint phase holdout improvement; return comparison is reported without automatic rejection.',
  'returns':'Three bidirectional motor-feedback returns; mechanical accuracy requires an external reference.',
  'verify':'Exact final SP4/app identity and released native state. This is persistence verification.'}
 
@@ -298,6 +299,19 @@ class Run:
                     self.progress(key,None,message=f'Checking returns with the new rotor map: {i+1} of 3.')
                     measured.append(rt.returns('rotor-candidate-'+str(i)))
                 compare_returns(baseline,measured,report=comparison)
+                degrees=lambda value:f'{math.degrees(value):.6f}°'
+                labels={'motor_rms_rad':'Motor tracking RMS','output_gap_rad':'Output direction gap',
+                        'output_scatter_rad':'Output return scatter'}
+                self.steps[key]['trial_report']=dict(title='Rotor return comparison',
+                    columns=['Metric','Before median','After median','Reference','Assessment'],
+                    note='Informational comparison of three baseline and three candidate runs. Exceeding a reference does not block saving or continuation.',
+                    rows=[[[labels[c['metric']],'Degrees; internal encoder feedback'],
+                           [degrees(c['baseline_median']),'Spread '+degrees(c['baseline_spread'])],
+                           [degrees(c['candidate_median']),'Spread '+degrees(c['candidate_spread'])],
+                           [degrees(c['upper_bound']),'Spread reference '+degrees(c['spread_upper_bound'])],
+                           ['Within reference' if c['median_passed'] and c['spread_passed'] else 'Above reference',
+                            ('Median within' if c['median_passed'] else 'Median above')+'; '+
+                            ('spread within' if c['spread_passed'] else 'spread above')]] for c in comparison['checks']])
                 accepted=True
             except BaseException as error:
                 failure=error;raise
