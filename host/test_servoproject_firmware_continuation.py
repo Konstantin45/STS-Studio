@@ -8,6 +8,7 @@ from unittest.mock import patch
 import servoproject_calibration as workflow
 import servoproject_profile as profile
 import servoproject_slot as slot
+import servoproject_setup as setup
 import test_servoproject_calibration as fixtures
 
 
@@ -80,6 +81,56 @@ class FirmwareContinuationTests(unittest.TestCase):
         retry=self.run_job(request_id='changed-slot-again',chain_id=before['chain_id'],start_stage='controller')
         self.assertEqual(retry['state'],'failed');self.assertIn('Committed profile changed',retry['message'])
         self.assertEqual(self.performed,[]);self.runtime.save.assert_not_called()
+
+    def prepare_drive_failure(self):
+        transitions=[(pair,proof) for pair,proof in workflow.REVIEWED_FIRMWARE_CONTINUATIONS.items()
+                     if pair[0]==self.new_build and proof.get('calculators')]
+        self.assertEqual(len(transitions),1)
+        pair,proof=transitions[0]
+        self.configuration(model_bytes=4892,setup_calculator='old-pinned')
+        self.reconfigure(build_id=pair[0])
+        def fail_model(run,key):
+            self.perform(run,key)
+            if key=='drive':raise ValueError('Original PWM table endpoint 1025 was rejected')
+        with patch.object(workflow.Run,'perform',fail_model):before=self.run_job()
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],7)
+        self.performed=[];self.runtime.snapshot.reset_mock();self.runtime.save.reset_mock()
+        return before,pair,proof
+
+    def test_reviewed_pwm_domain_and_pinned_calculator_repeat_drive_only_after_saved_prerequisites(self):
+        before,pair,proof=self.prepare_drive_failure();previous=Path(before['directory'])
+        original={name:(previous/name).read_bytes() for name in ('result.json','configuration.json')}
+        self.reconfigure(build_id=pair[1],setup_calculator='uint16-pinned')
+        identities={'old-pinned':proof['calculators']['before'],'uint16-pinned':proof['calculators']['after']}
+        with patch.object(setup,'artifact_identity',side_effect=identities.__getitem__) as identify:
+            after=self.run_job(request_id='continue-024',chain_id=before['chain_id'],start_stage='drive')
+        self.assertEqual(after['state'],'completed')
+        self.assertEqual(self.performed,['drive','controller','rotor','output_map','returns','verify'])
+        self.assertEqual([c.args[0] for c in identify.call_args_list],['old-pinned','uint16-pinned'])
+        change=after['metrics']['configuration_changes'][-1]
+        self.assertEqual(set(change['changes']),{'build_id','setup_calculator'})
+        self.assertEqual(change['acquisition_firmware']['calculators'],proof['calculators'])
+        self.assertEqual(change['acquisition_firmware']['verified_slot_sha256'],before['committed_slot_sha256'])
+        for name,data in original.items():self.assertEqual((previous/name).read_bytes(),data)
+
+    def test_calculator_migration_rejects_unpinned_or_wrong_variant_and_other_settings_before_io(self):
+        before,pair,proof=self.prepare_drive_failure();old=copy.deepcopy(self.config)
+        identities={'old-pinned':proof['calculators']['before'],'uint16-pinned':proof['calculators']['after'],
+                    'wrong-variant':proof['calculators']['before']}
+        cases=[(dict(build_id=pair[1],setup_calculator='wrong-variant'),'calculator'),
+               (dict(build_id=pair[1]),'completed prerequisites'),
+               (dict(build_id='99'*16,setup_calculator='uint16-pinned'),'completed prerequisites'),
+               (dict(build_id=pair[1],setup_calculator='uint16-pinned',drive_acquisition_period_s=.02),'completed prerequisites')]
+        for index,(changes,message) in enumerate(cases):
+            self.config.clear();self.config.update(copy.deepcopy(old));self.reconfigure(**changes)
+            with self.subTest(changes=changes),patch.object(setup,'artifact_identity',side_effect=identities.__getitem__),\
+                    self.assertRaisesRegex(ValueError,message):
+                self.run_job(request_id='invalid-calculator-'+str(index),chain_id=before['chain_id'],start_stage='drive')
+        self.config.clear();self.config.update(copy.deepcopy(old));self.reconfigure(build_id=pair[1],setup_calculator='unpinned')
+        with patch.object(setup,'artifact_identity',side_effect=ValueError('Unpinned calculator artifact')),\
+                self.assertRaisesRegex(ValueError,'Unpinned'):
+            self.run_job(request_id='unpinned',chain_id=before['chain_id'],start_stage='drive')
+        self.runtime.snapshot.assert_not_called();self.runtime.save.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

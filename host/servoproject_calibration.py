@@ -26,11 +26,20 @@ from guided_calibration import STAGES
 from research.servoproject_sts.adapter import SourceCycleRejected
 
 METHOD='servoproject_7a80c914_sts_banks_v1'
-ACQUISITION_FIRMWARE_CONTINUATIONS={
+REVIEWED_FIRMWARE_CONTINUATIONS={
     ('370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c'):dict(
         before_version='0.5.22',after_version='0.5.23',implementation_commits=['779d2b7','c7cc296'],
         proof='docs/reference-motor-irq.md',
-        scope='Acquisition scheduling/ownership only; unchanged 400 kHz I2C, MT 2 kHz, AS 1 kHz, 600 us control, model4892 and source math.')}
+        scope='Acquisition scheduling/ownership only; unchanged 400 kHz I2C, MT 2 kHz, AS 1 kHz, 600 us control, model4892 and source math.'),
+    ('6146dab727867fb1eccca1ddb629e80c','47fad58054af79341779ae6896179012'):dict(
+        before_version='0.5.23',after_version='0.5.24',implementation_commits=['3450d99','c4e93ff'],
+        proof='docs/proofs/source-pwm-table-0.5.24.json',
+        scope='Accept original monotonic uint16 PWM tables without clipping; unchanged setup math, model4892, controller and acquisition.',
+        calculators=dict(
+            before=dict(elf_sha256='1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92',
+                        symbols_sha256='e372a205d70fe4f176ea31333a206fd394366160814764d9201b594706311dbc'),
+            after=dict(elf_sha256='c25845e94852ade09adccaba5a688dcf0345d7ce678533082b12d4ac1dd5ae16',
+                       symbols_sha256='86c5a82373063686e4dce819f534082594459a42a769f3ccca406aedc7db9b3d')))}
 PLAN=('preflight','encoders','range','drive','controller','rotor','returns','verify')
 STAGE_BITS={name:1<<index for index,name in enumerate(PLAN)}
 STAGE_BITS['output_map']=1<<8
@@ -84,12 +93,18 @@ def configuration_change(previous,path,config,first):
     changes={key:dict(before=old.get(key),after=new.get(key)) for key in old.keys()|new.keys()
              if old.get(key)!=new.get(key) or (key in old)!=(key in new)}
     allowed={'drive_acquisition_period_s','drive_motor_settle_time_s'} if first in PLAN and PLAN.index(first)<=PLAN.index('drive') else set()
-    migration=ACQUISITION_FIRMWARE_CONTINUATIONS.get((old.get('build_id'),new.get('build_id')))
-    if migration and set(changes)=={'build_id'} and old.get('model_bytes')==new.get('model_bytes')==4892:
+    migration=REVIEWED_FIRMWARE_CONTINUATIONS.get((old.get('build_id'),new.get('build_id')))
+    migration_fields={'build_id','setup_calculator'} if migration and migration.get('calculators') else {'build_id'}
+    if migration and set(changes)==migration_fields and old.get('model_bytes')==new.get('model_bytes')==4892:
+        if migration.get('calculators'):
+            from servoproject_setup import artifact_identity
+            for side,settings in (('before',old),('after',new)):
+                if artifact_identity(settings['setup_calculator'])!=migration['calculators'][side]:
+                    raise ValueError('Setup calculator does not match the reviewed firmware continuation: '+side)
         expected=previous.get('committed_slot_sha256')
         if not isinstance(expected,str) or len(expected)!=64 or any(c not in '0123456789abcdef' for c in expected):
-            raise ValueError('Acquisition firmware continuation requires the previous exact committed profile hash.')
-        allowed={'build_id'}
+            raise ValueError('Reviewed firmware continuation requires the previous exact committed profile hash.')
+        allowed=migration_fields
     else:migration=None
     if set(changes)-allowed:
         raise ValueError('Changed settings affect completed prerequisites; start a new chain: '+', '.join(sorted(set(changes)-allowed)))
