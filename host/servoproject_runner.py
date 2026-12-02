@@ -193,8 +193,15 @@ class Runtime:
         observed_only=getattr(self.run,'observation_only',False)
         if not allow_invalid and not observed_only and int.from_bytes(native[16:18],'little')!=self.config['arm']['pwm_max']:
             raise ValueError('Saved native PWM ceiling differs from the recorded effective ARM environment; select its calibration chain.')
-        if not allow_invalid and device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)!=b'\0':
-            raise ValueError('Native alarm is active; source calibration is not permitted.')
+        if not allow_invalid:
+            alarm=device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)[0]
+            if alarm:
+                reasons=[name for bit,name in ((1,'voltage'),(2,'encoder/I2C acquisition'),
+                    (4,'temperature'),(32,'current')) if alarm&bit]
+                unknown=alarm&~0x27
+                if unknown:reasons.append(f'unrecognized bits 0x{unknown:02X}')
+                raise ValueError(f'Servo reports native alarm 0x{alarm:02X} ({", ".join(reasons)}); '
+                                 'source calibration cannot start while the alarm is active.')
         self.native=native
         return raw,native
 

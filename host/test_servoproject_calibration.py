@@ -49,6 +49,28 @@ class RunnerTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError,'effective ARM'):rt.snapshot()
             self.assertEqual(rt.config['arm']['pwm_max'],300)
+    def test_snapshot_reports_exact_firmware_alarm_flags_without_extra_reads(self):
+        for alarm,description in ((0,None),(2,'encoder/I2C acquisition'),
+                                  (0x27,'voltage, encoder/I2C acquisition, temperature, current'),
+                                  (8,'unrecognized bits 0x08')):
+            with self.subTest(alarm=alarm):
+                rt=object.__new__(runner.Runtime)
+                rt.run=SimpleNamespace(uid=UID,node=1,start_port=object())
+                rt.endpoint=Mock();rt.identity_checked=True;rt.setup=None
+                rt.config=dict(arm=dict(pwm_max=300));rt.application=SimpleNamespace(model_bytes=4844)
+                native=bytearray(49);native[16:18]=(300).to_bytes(2,'little')
+                status=SimpleNamespace(valid=True,model_bytes=4844)
+                with patch.object(runner.archive,'snapshot',return_value=(status,b'slot',bytes(native))),\
+                     patch.object(runner.slot,'decode',return_value={'body':b'model'}),\
+                     patch.object(runner.image,'validate_model'),\
+                     patch.object(runner.device,'read_registers',return_value=bytes([alarm])) as read:
+                    if alarm:
+                        with self.assertRaises(ValueError) as caught:rt.snapshot()
+                        self.assertEqual(str(caught.exception),f'Servo reports native alarm 0x{alarm:02X} ({description}); '
+                                         'source calibration cannot start while the alarm is active.')
+                    else:self.assertEqual(rt.snapshot(),(b'slot',bytes(native)))
+                    read.assert_called_once_with(rt.run.start_port,1,65,1,allow_alarm_status=True)
+
     def test_pacing_sleeps_without_event_wait_and_checks_stop_before_next_command(self):
         for cancel in (False,True):
             port=object();stop=threading.Event();closed=threading.Event();clock=[0.0]
