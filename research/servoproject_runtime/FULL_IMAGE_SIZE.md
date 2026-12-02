@@ -14,7 +14,18 @@ file. This prevents accidental recursive libc calls. All control math, tables,
 wire commands, error handling and storage checks remain. Both complete-app
 builders apply these flags; the provisioner and resident loader are unchanged.
 
-See `proofs/compact-memory-size.json` for size and exact source/ELF identities.
+Actual linked ARM checks cover zero counts, alignments, unsigned comparisons,
+canaries and guard boundaries: 448 copies, 448 fills, 1,748 comparisons and 336
+boundary checks per ELF. A short two-sign control sequence preserves all 912
+bank/diagnostic bytes. Compact operations cost more instructions: frozen AF
+reads rise from 127 to 639; no-receipt AF from 139 to 537; an unbound released
+`board_snapshot` under an outer interrupt lock from 239 to 534. Two such
+snapshots therefore add 590 instructions before other work in an AE transaction.
+These are emulator instruction counts, not hardware cycles or microseconds;
+the complete accepted-AE interrupt-off span still needs real timing checks.
+
+See `proofs/compact-memory-size.json` for size and exact source/ELF identities,
+and `proofs/compact-memory-arm.json` for correctness and instruction counts.
 This is still a diagnostic image with the size baseline's fixed identity. It is
 not a packaged release or a hardware qualification. C3 preservation of the new
 profile boundary, real timing and stack high-water remain unverified.
