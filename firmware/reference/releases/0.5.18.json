@@ -1,0 +1,157 @@
+{
+  "source_commit": "5164566",
+  "writer_commits": [
+    "0993156",
+    "ca7f894"
+  ],
+  "focused_test_commit": "c8e8bf1",
+  "reuse_commit": "b44d99a",
+  "duplicate_check_commits": [
+    "4c27e0b",
+    "5164566"
+  ],
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.18",
+    "build_id": "7499c110b8467bc6152dd3192da09483",
+    "source_sha256": "7499c110b8467bc6152dd3192da09483ef4afe00fa21a246b436826bd7e26fe6",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25560,
+    "text": 25476,
+    "data": 84,
+    "bss_including_heap_stack_reservation": 3012,
+    "static_ram_end": 536872984,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2072,
+    "available_stack_bytes": 2024,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 62288,
+        "sha256": "532b0fa30106ad35601f0040d81f4776f1e7449860b212722f26add5455545ef"
+      },
+      "sts3215-reference.bin": {
+        "size": 25560,
+        "sha256": "e06cf9f4386e38d0decc83f8b87445e9cf140fa9f62673f750b63ef2fcea48ff"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "57f41750a9646348423c4fac9a7b576559f8060fed0db3e312aeaa30bc02cb79"
+      }
+    }
+  },
+  "clean_source_build": {
+    "from_git_archive": true,
+    "fresh_generated_sources_and_all_objects": true,
+    "source_archive": {
+      "commit": "5164566",
+      "sha256": "6bf4b2be153f73af87b49c5461bf59ac61ea35f4210f5bb25111fe33977c9afc",
+      "bytes": 3292164,
+      "entries": 722,
+      "every_firmware_input_verified": true,
+      "licenses": [
+        "LICENSE",
+        "calibration/LICENSE-ServoProject.txt",
+        "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+        "firmware/licenses/ARM-CMSIS.txt",
+        "firmware/licenses/GCC-runtime-notices.txt",
+        "firmware/licenses/GPL-3.txt",
+        "firmware/licenses/GigaDevice.txt",
+        "firmware/licenses/firmware-base-MIT.txt",
+        "firmware/licenses/newlib.txt",
+        "research/servoproject_runtime/LICENSE.ServoProject.txt",
+        "research/servoproject_runtime/upstream/LICENSE.txt",
+        "research/servoproject_sts/upstream/LICENSE.txt"
+      ]
+    }
+  },
+  "prior_writer_reproduction": {
+    "scope": "Before the two final duplicate-check removals, source c8e8bf1.",
+    "build_id": "ebce0538a57e5a3250be58e8525271ec",
+    "elf_bin_enc_manifest_identical": true
+  },
+  "firmware_input_changes_from_0517": [
+    "firmware/reference/VERSION",
+    "firmware/reference/app.c",
+    "firmware/reference/profile_flash.c",
+    "firmware/reference/profile_flash.h",
+    "firmware/reference/profile_wire.c",
+    "firmware/reference/profile_wire.h",
+    "research/servoproject_runtime/board_control.c",
+    "research/servoproject_runtime/profile_store.h",
+    "research/servoproject_runtime/profile_validate.c",
+    "research/servoproject_runtime/test_lean_registers.c",
+    "research/servoproject_runtime/test_profile_validate.c"
+  ],
+  "direct_write": {
+    "command": "A2: SP4+BEGIN1/BLOCK2/FINISH3",
+    "erase_pages": 5,
+    "block_bytes": 64,
+    "blocks": 80,
+    "last_block_bytes": 62,
+    "programmed_slot_bytes": 5120,
+    "marker_offset": 5118,
+    "marker_last": true,
+    "save_readback": false,
+    "save_crc": false,
+    "apply": "Automatic normal reset after FINISH ACK stop bit; existing coldboot CRC/shape checks.",
+    "safety": "Every write releases/unbinds, clears staged native ACTION, and bounds writes to the single SP4 slot."
+  },
+  "actual_arm": {
+    "elf_sha256": "532b0fa30106ad35601f0040d81f4776f1e7449860b212722f26add5455545ef",
+    "passed": [
+      "BEGIN_gate_off_unbind",
+      "five_fixed_pages",
+      "80_blocks_then_last_marker",
+      "no_save_flash_reads",
+      "bounds_staged_broadcast_no_write",
+      "staged_command_cleared",
+      "STOP_available",
+      "partial_reset_invalid_recoverable",
+      "FINISH_auto_reset_after_ACK_even_R8zero",
+      "unchanged_coldboot_CRC_accepts_exact_slot"
+    ],
+    "scope": "Actual linked ARM with modeled FMC BUSY/END and UART; no hardware or electrical timing proof"
+  },
+  "native_sqrt": {
+    "scope": "Actual ARM native sqrt wrapper/core parity; no hardware.",
+    "cases": 4109,
+    "mismatches": 0,
+    "baseline_elf_sha256": "1ad4841501ed5a8a13fddbfdcb79986fca45a7ea3c0640488e02b55df687362e",
+    "candidate_elf_sha256": "532b0fa30106ad35601f0040d81f4776f1e7449860b212722f26add5455545ef",
+    "domain": "2*accel*fabsf(remaining), accel=uint8*100*fabsf(output_scaling)*16: nonnegative or NaN.",
+    "limitation": "Pinned newlib internal symbol; negative finite inputs are outside this call domain."
+  },
+  "limits": [
+    "No hardware, electrical timing or Flash endurance qualification by this review.",
+    "Save intentionally does not compare Flash with the submitted bytes; interrupted single-slot data may be lost.",
+    "Existing coldboot CRC/marker admission and actual runtime sensor/current/temperature guards remain.",
+    "The final image was built once from a clean source archive after the two bounded removals; prior writer variant was independently rebuilt byte-identically.",
+    "All controller equations and full profile tables are retained; the broad calibration corpus was not rerun."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --out OUTPUT --eigen EIGEN_ROOT",
+    "python firmware/tests/test_profile_wire.py",
+    "python firmware/tests/test_reference_profile_write.py RELEASE SP4_SLOT",
+    "python firmware/tests/test_reference_native_sqrt.py BASELINE_0517 RELEASE OUT"
+  ]
+}
