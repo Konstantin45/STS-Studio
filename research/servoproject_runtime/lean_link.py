@@ -54,6 +54,7 @@ void lean_deadline_irq(uint32_t now){
 }
 void lean_deadline_poll(void){if(interrupt_fault)sb_stop(&source_bank);else if(source_bank.ready)sb_check(&source_bank);}
 void lean_profile_poll(void){ /* The main application reads the SP4 slot only. */ }
+void lean_motor_gap(void){interrupt_fault=SB_F_SENSOR;*(volatile uint32_t *)(GPIOA_BASE+0x28)=1u<<6;}
 int motion_exclusive(void){return source_bank.leased;}
 ''')
     proof=json.loads((core/'core-proof.json').read_text())

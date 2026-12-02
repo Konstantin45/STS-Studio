@@ -121,6 +121,7 @@ void lean_deadline_irq(uint32_t now)
         board_release(0,SB_F_LEASE);
 }
 void lean_profile_poll(void){}
+void lean_motor_gap(void){board_release(0,SB_F_SENSOR);}
 int motion_exclusive(void){return source_owned(0);}
 
 void USART1_IRQHandler(void)

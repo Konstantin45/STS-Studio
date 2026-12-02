@@ -83,7 +83,9 @@ def reset(*,pending=True,due=8,stale=False):
     g['regs'].clear();g['regs'].update(base_regs)
     put('cycles',now);put('profile_bound',1,size=1)
     put('next_tick',now+due);put('loop_tick',now-3592)
-    put('motor',44555);put('motor',34,4);put('motor',now-18047,8)
+    # Retain the recorded old CORE frame below. The pending acquisition's
+    # preceding publication/start is explicit and within the new unwrap bound.
+    put('motor',44555);put('motor',34,4);put('motor',now-7000,8);put('motor',now-8000,12)
     put('stock',30000);put('stock',0,4);put('stock',now-5996,8)
     put('current_tick',now-1318);put('voltage_tick',now);put('temperature_tick',now)
     put('current_native',0,size=2);put('current_valid',1,size=1)
@@ -107,7 +109,7 @@ def reset(*,pending=True,due=8,stale=False):
         put('started',now-1000)
     else:
         put('phase',0,size=1)
-        if not stale:put('motor',now-100,8)
+        put('motor',now-(18047 if stale else 100),8)
 
 def iteration():
     global checks

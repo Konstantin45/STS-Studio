@@ -82,6 +82,21 @@ def prepare(firmware,out):
         }
 '''+text[end:]
     text=text.replace('    ++motor.errors;', '    encoder_i2c_arr[0]=0;\n    ++motor.errors;')
+    # Bound both acquisition instants, not just the interval between publications.
+    text=text.replace('latest, max_gap;', 'latest, previous_start;')
+    text=text.replace('''    uint32_t gap = now - sensor->latest;
+    if (sensor->count && gap > sensor->max_gap) sensor->max_gap = gap;
+''','')
+    text=text.replace('''            uint32_t interval=now-motor.latest;
+            encoder_capture_drive(now,interval);''','''            uint32_t interval=now-motor.latest;
+            if(motor.count && now-motor.previous_start>9000){
+                lean_motor_gap();
+                motor.count=0;
+                __asm volatile ("msr primask,%0"::"r"(mask):"memory");
+                abandon(now);return 0;
+            }
+            motor.previous_start=started;
+            encoder_capture_drive(now,interval);''')
     text+='''
 void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
 {

@@ -34,6 +34,8 @@ uint8_t encoder_i2c_arr[28],servo_regs_arr[88],encoder_ctrl_arr[36];
 volatile uint8_t *const servo_regs=servo_regs_arr;
 void lean_deadline_irq(uint32_t now){(void)now;}
 void lean_deadline_poll(void){} void lean_profile_poll(void){}
+volatile uint32_t gap_faults;
+void lean_motor_gap(void){++gap_faults;}
 int motion_exclusive(void){return 0;}
 int main(void){for(;;){}}
 ''')
@@ -196,8 +198,8 @@ def checks(elf):
     address.event(4,(0x02,0xbc),irq=True)
     address.call('encoder_read_complete',address.s['encoder_ctrl_arr'])
     assert address.snapshot()[12]==700
-    d=Device(elf);d.output(4095);assert d.snapshot()[4]==1
     for start in (1001500,0xfffffff0):
+        d=Device(elf);d.output(4095);assert d.snapshot()[4]==1
         d.clock(start);d.word(d.s['motor_due'],start);d.word(d.s['stock_due'],start+6000)
         d.motor(16383);a=d.snapshot();assert a[11]==16383 and a[1]==start
         d.clock(start+3000);d.motor(1);b=d.snapshot();assert b[7]-a[7]==2 and b[1]==(start+3000)&0xffffffff
@@ -306,6 +308,39 @@ def checks(elf):
             'normal_wrap_sign_sequences':True,'normal_2k_1k_cadence':True,'repeated_as_fault_fairness':True}
 
 
+def motor_gap_checks(elf):
+    # Previous START to current completion encloses both actual angle reads.
+    # The prior transfer deliberately takes 5999ticks: completion-only checking
+    # would accept the unsafe 9001tick window (only3002ticks since publication).
+    cases=[]
+    for origin in (2000000,0xffffe000):
+        for window in (8999,9000,9001):
+            d=Device(elf);d.output(700)
+            d.clock(origin);d.word(d.s['motor_due'],origin)
+            d.word(d.s['stock_due'],origin+30000)
+            d.motor(16383,finish=False);d.clock(origin+5999);d.tick()
+            before=d.snapshot();assert before[3]==1 and before[7]==16383
+            assert d.value('gap_faults')==0
+            d.clock(origin+window-1);d.motor(1,finish=False)
+            d.clock(origin+window);d.tick();after=d.snapshot()
+            if window<=9000:
+                assert after[3]==2 and after[7]==16385 and after[1]==d.now
+                assert d.value('gap_faults')==0
+            else:
+                assert after[3]==0 and after[7]==before[7] and after[1]==before[1]
+                assert after[5]==before[5]+1 and d.value('gap_faults')==1
+                assert d.m.reg_read(UC_ARM_REG_PRIMASK)==0
+                # A new epoch seeds the observed angle; it never guesses turns.
+                d.clock(d.value('motor_due'));d.motor(23)
+                resumed=d.snapshot()
+                assert resumed[3]==1 and resumed[7]==23 and resumed[1]==d.now
+                assert d.value('gap_faults')==1
+            cases.append(dict(origin=origin,window=window,rejected=window>9000))
+    return dict(motor_gap_cases=cases,prior_transfer_duration=5999,
+                first_sample_exempt=True,rejected_sample_not_published=True,
+                recovery_reseeds=True,completion_timestamp_unchanged=True)
+
+
 def angle_only_checks(elf):
     removed=('encoder_as_read','encoder_as_complete','as_boot','as_next','as_complete',
              'as_command','as_profile_hyst','as_write_value','saved_hyst','last_diagnostic')
@@ -332,6 +367,7 @@ if __name__=='__main__':
         assert checks(images['before'])==result
         result['same_scenarios_pass_baseline']=True
     result.update(angle_only_checks(elf))
+    result.update(motor_gap_checks(elf))
     for name,path in images.items():
         fields=subprocess.check_output(['arm-none-eabi-size',str(path)],text=True).splitlines()[1].split()
         result[name]={'flash':int(fields[0])+int(fields[1]),'bss':int(fields[2]),
