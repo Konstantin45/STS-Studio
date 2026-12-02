@@ -391,8 +391,9 @@ class Runtime:
                         r=self.cycle();rows.append(r);count+=1
                         if pos==target and abs(vel)<1e-12:break
                         if count*self.period>120:raise ValueError('Source return trajectory did not finish.')
-                    checks=[];settling.append(dict(target_rad=target,windows=checks))
-                    settled=self.settled_window(lambda s:s.setReference(target,0,0),rows,checks,target=target)
+                    commanded=servo.refPos/servo.positionUpscaling*servo.getScaling()+servo.getOffset()
+                    checks=[];settling.append(dict(target_rad=target,commanded_target_rad=commanded,windows=checks))
+                    settled=self.settled_window(lambda s:s.setReference(target,0,0),rows,checks,target=commanded)
                     errors.append(checks[-1]['median_error_rad'])
                     if target==center:
                         # Average only the settled AS phases, unwrapped around the first observation.

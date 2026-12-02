@@ -148,8 +148,19 @@ the original intermediate filtered-branch labels can swap locally. The full
 original generator produces the candidate. Before
 and after saving it, three independent return runs must stay inside the
 configured error bound. Motor RMS, AS12 directional gap and AS12 scatter are
-compared against the measured baseline repeatability plus the corresponding
-encoder quantum. Candidate variability cannot enlarge this acceptance bound.
+reported against baseline median plus baseline spread and a Studio guideline:
+two source wire-position quanta for motor RMS, one AS12 quantum for output
+metrics. Spread is reported against baseline spread plus two corresponding
+quanta. These relative comparisons are informational: an exceedance retains
+the real measured increase and its numerical bound in the report, without
+rejecting the candidate or undoing completed stages. They are not original
+ServoProject acceptance thresholds (the original GUI offers plots and manual
+acceptance), nor evidence that an increase is merely quantization noise.
+Missing or nonfinite statistics, the configured absolute settling error bound,
+and hardware/communication errors still stop the run. Return errors use the
+actual quantized source command; each settling record preserves both the
+requested `target_rad` and transmitted `commanded_target_rad`. Movement commands
+are unchanged.
 Rotor uses the shorter of the two configured, measured acquisition periods.
 If any phase has fewer than sixteen samples, it collects another complete
 level-zero experiment with the same gains, speed and prepared profile, up to

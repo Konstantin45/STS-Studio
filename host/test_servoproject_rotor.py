@@ -29,9 +29,12 @@ class RotorTests(unittest.TestCase):
         proof=compare_returns(baseline,candidate)
         self.assertEqual(len(proof['checks']),3)
         candidate[2]['motor_rms_rad']=.1
-        with self.assertRaisesRegex(ValueError,'variability'):compare_returns(baseline,candidate)
+        proof=compare_returns(baseline,candidate)
+        self.assertFalse(proof['passed']);self.assertIn('variability',proof['reason'])
         candidate=[dict(row,motor_rms_rad=.1) for row in baseline]
-        with self.assertRaisesRegex(ValueError,'regresses'):compare_returns(baseline,candidate)
+        proof=compare_returns(baseline,candidate)
+        self.assertFalse(proof['passed']);self.assertEqual(proof['assessment'],'exceeded')
+        self.assertIn('motor_rms_rad guideline',proof['reason'])
 
 
 if __name__=='__main__':unittest.main()
