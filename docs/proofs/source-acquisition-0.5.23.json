@@ -15,18 +15,21 @@
   "artifacts": {
     "sts3215-reference.elf": {
       "size": 62284,
-      "sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44"
+      "sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "reproduced": true
     },
     "sts3215-reference.bin": {
       "size": 25596,
-      "sha256": "50e66ff5709bf962a387c2654a902797ffa87a0dfc1a7ae4e5dafb4858c22463"
+      "sha256": "50e66ff5709bf962a387c2654a902797ffa87a0dfc1a7ae4e5dafb4858c22463",
+      "reproduced": true
     },
     "sts3215-reference.enc": {
       "size": 25600,
-      "sha256": "c8c6b0ab70aa55f6bfc79c509ad32f532b7afdf4e38629e8c29e0aa37832658b"
+      "sha256": "c8c6b0ab70aa55f6bfc79c509ad32f532b7afdf4e38629e8c29e0aa37832658b",
+      "reproduced": true
     }
   },
-  "reproduction_pending": true,
+  "reproduction_pending": false,
   "configuration": {
     "i2c_hz": 400000,
     "motor_due_hz": 2000,
@@ -1598,5 +1601,6 @@
     "python firmware/tests/test_reference_bind_fault.py RELEASE SP4_SLOT",
     "python firmware/tests/test_reference_tx_completion.py RELEASE SP4_SLOT"
   ],
-  "hardware_qualified": false
+  "hardware_qualified": false,
+  "reproduction_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-acquisition-scheduler\\build\\release-0.5.23-repro"
 }
