@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "host_codec_commit": "ea13dfa4839a8c6646dcae8ec1ed40374c1f7b52",
+  "source_head": "74cab63f3f34c97976bb9e70ee142ec23c2ec9e6",
+  "source_state": "Main working tree included root's uncommitted SP4 store/application changes; exact reviewed sources and ELF identities recorded below.",
+  "codec": [
+    {
+      "bytes_matched": 5120,
+      "actual_c_header_offsets": [
+        16,
+        4844,
+        5048,
+        49,
+        5112,
+        5118
+      ],
+      "model_sha256": "5237b9ce09dedcf07fd5b1135d30aacda347fea1a07d9e81e37f84d105c3417d",
+      "record_sha256": "cefa9568b79d6fc6dd1f58f77439874acdb0ca8f82e7b2fbe08ad18c70be1807",
+      "hardware_validation": false
+    },
+    {
+      "bytes_matched": 5120,
+      "actual_c_header_offsets": [
+        16,
+        4892,
+        5048,
+        49,
+        5112,
+        5118
+      ],
+      "model_sha256": "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+      "record_sha256": "7c9938eb72220188797495c38f8ebf26a04e962987dd70efdee66b6d44aa89ed",
+      "hardware_validation": false
+    }
+  ],
+  "full_path": {
+    "passed": true,
+    "cases": [
+      {
+        "direction": "positive",
+        "body_sha256": "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+        "body_crc": 1497606954,
+        "verified": [
+          "SP4-only",
+          "CRC covers initial48 and native49",
+          "commit marker required",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "deferred source gain enable",
+          "actual full-ELF A5 route",
+          "UID/generation/CRC/build mismatch reject",
+          "energized gate reject"
+        ]
+      },
+      {
+        "direction": "negative",
+        "body_sha256": "8e39219656af848ba282f9b4e6058b455a3d5c7dcdfeaf8fe589ecfaa63ad37d",
+        "body_crc": 918613451,
+        "verified": [
+          "SP4-only",
+          "CRC covers initial48 and native49",
+          "commit marker required",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "deferred source gain enable",
+          "actual full-ELF A5 route",
+          "UID/generation/CRC/build mismatch reject",
+          "energized gate reject"
+        ]
+      }
+    ],
+    "full_elf_sha256": "46001b6fde83627d84ab67f11afda6fada479f707822d0dde93dbd73aa4ff86a",
+    "fixture_elf_sha256": "5a5534fc6230b85cfbfd4c14fa77891736f2ef1250604300cdcc0fe9cd8810b5",
+    "payload_directory": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-precomputed-unused-model/build/bootstrap-payloads",
+    "payload_manifest_sha256": "7152d850b378dbd97bffba45743d9e358f6d9c6dc1875ee3337d8d938f9922e7",
+    "calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+    "scope": "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test."
+  },
+  "source_sha256": {
+    "research/servoproject_runtime/profile_store.c": "e12b3562939aeaaaf9b6665c9fed57f85b81ab39c7d08c865a6d6cdedf2b8d77",
+    "research/servoproject_runtime/profile_store.h": "2b2c719df2d3d14547cd1dace3c5c17564333c0f9ff4f2a1006197b805dab696",
+    "research/servoproject_runtime/board_control.c": "2f90b900595ae31d300746309f648c36f05669dc55b37547f96bb9c19f151b50",
+    "research/servoproject_runtime/test_board_control.c": "81ef099041a725e5e88aa297012f6f7b1727ef5d73e3e4f6a8b0528d3251d4e3",
+    "research/servoproject_runtime/lean_platform_sources.py": "f91208c95e12bd6d000075fd9ee6d675efd25281ca4b4b4e50702daceee87042",
+    "research/servoproject_runtime/reference_i2c.c": "dfb7379da168894990d29d3b1af0cd99787fe02480b774779cfdad892e0b442c",
+    "research/servoproject_runtime/test_reference_i2c.py": "3304bac1daf0718fadfece7d1298ef65c190e4eaf70a208fbf4d11486371b601",
+    "build/selected-cuts/loaded/runtime/profile_store.h": "f977e760b40becace702e48a9bda7510f263d46fd5f8a0edd4637eb7bccdb0ba",
+    "build/selected-cuts/loaded/runtime/profile_store.c": "e12b3562939aeaaaf9b6665c9fed57f85b81ab39c7d08c865a6d6cdedf2b8d77"
+  },
+  "acquisition": {
+    "fault_cases": 16,
+    "successful_retries": 16,
+    "invalid_raw_angle_cases": 2,
+    "final_publication_deadline_cases": 2,
+    "atomic_sample_publication": true,
+    "normal_wrap_sign_sequences": true,
+    "normal_2k_1k_cadence": true,
+    "repeated_as_fault_fairness": true,
+    "optional_as_diagnostics": "unsupported",
+    "conf_reads_writes": false,
+    "removed_symbols": [
+      "encoder_as_read",
+      "encoder_as_complete",
+      "as_boot",
+      "as_next",
+      "as_complete",
+      "as_command",
+      "as_profile_hyst",
+      "as_write_value",
+      "saved_hyst",
+      "last_diagnostic"
+    ],
+    "raw_angle_only_cases": 6,
+    "after": {
+      "flash": 2157,
+      "bss": 260,
+      "elf_sha256": "e9c39db4edaf78f1aa226189150bd09e44eb3256dec72cf68dea5d76b3d9e500"
+    }
+  },
+  "board": {
+    "passed": true,
+    "sanitizers": [
+      "address",
+      "undefined",
+      "float-cast-overflow"
+    ],
+    "actual_arm_compile": true,
+    "assertions": [
+      "Executed frame motor_tick/motor_unwrapped are not relabeled by a later acquisition",
+      "applied_sequence advances only after source loop",
+      "Gain-only packet does not invent LOAD",
+      "6MHz counter wrap preserves micros monotonicity"
+    ]
+  },
+  "commands": [
+    "PYTHONPATH=<host-SP4-checkout> python diagnostics/servoproject_oracle/check_single_slot_codec.py --store <main>/research/servoproject_runtime --body <payloads>/positive-body4844.bin",
+    "PYTHONPATH=<host-SP4-checkout> python diagnostics/servoproject_oracle/check_single_slot_codec.py --store <main>/build/selected-cuts/loaded/runtime --body <payloads>/positive-extended4892.bin",
+    "python research/servoproject_runtime/experiments/precomputed_setup/check_full_path.py <main>/build/selected-cuts/loaded <payloads> <main>/build/reference-candidate-sp2",
+    "python research/servoproject_runtime/test_board_control.py build/selected-cuts/sp4-board",
+    "python research/servoproject_runtime/test_reference_i2c.py build/selected-cuts/sp4-acquisition"
+  ],
+  "hardware_validation": false
+}
