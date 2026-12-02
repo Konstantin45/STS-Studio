@@ -37,6 +37,22 @@ Any uncertain nonfinal transfer stops. A missing final ACK is reconciled only
 by the complete expected readback; nothing is retransmitted automatically.
 Explicit NAK handling remains the existing low-level transport behavior. A
 failure keeps both journals and does not install another recovery image.
+If RESET or the preamble fails before BEGIN is sent, the shared transfer owner
+keeps the port for another 10.1 seconds without any host traffic before restoring
+its baud and reporting `LoaderEntryFailed`. Studio remains busy during this
+handoff; its final error explicitly reports that BEGIN was not sent and MCU
+identity is still unverified. No automatic RESET, discovery or install retry is
+performed. Once BEGIN is attempted, errors retain their existing uncertain-write
+semantics, including complete readback after a missing final ACK.
+
+This is a documented adapter handoff applied to all ports, not C3 auto-detection.
+The C3 source (`STS-Bench-Adapter`, commit `7ea2d9f`, `src/main.cpp`, `transmit`
+and `loop`) changes to 500 kbaud/Magic after RESET and leaves that mode only
+after more than ten seconds without host bytes. Restoring the host baud alone
+does not restore bridge framing. Adapter maintenance `STS-ADAPTER-INFO` can
+identify target/version/hash before a transfer; it must not be queried during
+this quiet interval. No installed adapter binary is inferred from USB identity.
+
 The application/helper `--baud` accepts only 1000000; native49 R6 must be zero.
 These checks run before serial I/O. Loader speed remains 500000 and its transfer
 limit/framing are unchanged.

@@ -182,14 +182,61 @@ class MaintenanceTests(unittest.TestCase):
                 self.assertEqual((wire.baudrate,wire.timeout),(1_000_000,.008))
 
     def test_missing_preamble_ack_never_starts_programming_or_replays_reset(self):
-        wire=Loader(False);sent=[]
-        def silent_write(data):sent.append((wire.baudrate,data));return len(data)
+        wire=Loader(False);sent=[];now=[0.0]
+        def silent_write(data):sent.append((now[0],wire.baudrate,data));return len(data)
         wire.write=silent_write
-        with patch.object(servo_update.time,'sleep'):
-            with self.assertRaisesRegex(OSError,'acknowledgement lost'):
+        def sleep(duration):
+            if duration>1:
+                self.assertEqual((wire.baudrate,wire.timeout),(500000,.7))
+                self.assertEqual(len(sent),2)
+            now[0]+=duration
+        with patch.object(servo_update.time,'sleep',side_effect=sleep),patch.object(servo_update.time,'monotonic',side_effect=lambda:now[0]):
+            with self.assertRaises(servo_update.LoaderEntryFailed) as failed:
                 servo_update.transfer(wire,1,bytes(64))
-        self.assertEqual(sent,[(1_000_000,b'\xff\xff\x01\x02\x08\xf4'),(500000,b'1fBVA')])
+        self.assertGreaterEqual(now[0]-sent[-1][0],10.1)
+        self.assertEqual([(baud,data) for _,baud,data in sent],[(1_000_000,b'\xff\xff\x01\x02\x08\xf4'),(500000,b'1fBVA')])
         self.assertEqual((wire.baudrate,wire.timeout),(1_000_000,.008))
+        self.assertEqual(failed.exception.phase,'loader_entry')
+        self.assertFalse(failed.exception.begin_sent or failed.exception.erase_started)
+        self.assertIn('before BEGIN',str(failed.exception))
+        self.assertIn('MCU identity remains unverified',str(failed.exception))
+        self.assertIsInstance(failed.exception.__cause__,OSError)
+
+    def test_quiet_handoff_finishes_even_if_sleep_is_interrupted(self):
+        now=[0.0];sleeps=[]
+        def sleep(duration):
+            sleeps.append(duration)
+            if len(sleeps)==1:
+                now[0]+=3
+                raise KeyboardInterrupt()
+            now[0]+=duration
+        with patch.object(servo_update.time,'sleep',side_effect=sleep),patch.object(servo_update.time,'monotonic',side_effect=lambda:now[0]):
+            servo_update._quiet_handoff()
+        self.assertEqual(now[0],10.1);self.assertEqual(sleeps,[10.1,7.1])
+
+    def test_reset_write_failure_is_quiet_but_invalid_image_sends_nothing(self):
+        wire=Loader(False);sent=[];now=[0.0]
+        def short_write(data):sent.append(data);return len(data)-1
+        wire.write=short_write
+        with patch.object(servo_update.time,'sleep',side_effect=lambda duration:now.__setitem__(0,now[0]+duration)),patch.object(servo_update.time,'monotonic',side_effect=lambda:now[0]):
+            with self.assertRaises(ValueError):servo_update.transfer(wire,1,b'')
+            self.assertEqual(sent,[]);self.assertEqual(now[0],0)
+            with self.assertRaises(servo_update.LoaderEntryFailed):servo_update.transfer(wire,1,bytes(64))
+        self.assertEqual(now[0],10.1);self.assertEqual(len(sent),1)
+        self.assertEqual((wire.baudrate,wire.timeout),(1_000_000,.008))
+
+    def test_begin_ack_failure_is_not_relabelled_as_safe_entry_failure(self):
+        wire=Loader(False);sent=[];original_write=wire.write
+        def write(data):
+            sent.append(data)
+            return len(data) if data==b'\x01' else original_write(data)
+        wire.write=write
+        with patch.object(servo_update.time,'sleep') as sleep:
+            with self.assertRaises(OSError) as failed:servo_update.transfer(wire,1,bytes(64))
+        self.assertNotIsInstance(failed.exception,servo_update.LoaderEntryFailed)
+        self.assertEqual(sent,[b'\xff\xff\x01\x02\x08\xf4',b'1fBVA',b'\x01'])
+        self.assertTrue(all(call.args[0]<1 for call in sleep.call_args_list))
+        self.assertEqual(wire.blocks,[])
 
     def test_adapter_empty_bus_and_seen_devices(self):
         image = bytes(range(256))*9

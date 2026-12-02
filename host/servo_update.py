@@ -19,6 +19,27 @@ class MissingFinalAck(OSError):
         self.acknowledged = acknowledged
 
 
+class LoaderEntryFailed(OSError):
+    """RESET/preamble failed; BEGIN was never sent and the handoff is quiet."""
+    phase = 'loader_entry'
+    begin_sent = False
+    erase_started = False
+    quiet_seconds = 10.1
+
+    def __init__(self, cause):
+        super().__init__('Loader entry failed before BEGIN; no erase or programming command was sent. '
+                         'Completed 10.1 seconds without host traffic for the adapter handoff. '
+                         'MCU identity remains unverified; no RESET or install was replayed. '+str(cause))
+
+
+def _quiet_handoff():
+    # C3 Magic mode exits only after 10 s without host bytes, not after restoring the PC baud.
+    deadline = time.monotonic()+LoaderEntryFailed.quiet_seconds
+    while (remaining := deadline-time.monotonic()) > 0:
+        try:time.sleep(remaining)
+        except KeyboardInterrupt:pass  # Complete port cleanup before propagating the failure.
+
+
 def _persistent(port, node):
     return {start+i: value for start, size in ((4, 36), (78, 9))
             for i, value in enumerate(read_registers(port, node, start, size))}
@@ -64,8 +85,14 @@ def frames(image):
 
 
 def transfer(port, node, image, progress=None):
+    """Exclusive port owner until success or completed pre-BEGIN quiet handoff.
+
+    The quiet interval applies to every adapter; no adapter auto-detection or
+    extra request is made after RESET. A sent BEGIN remains an uncertain write.
+    """
     packets = list(frames(image))
     old_baud, old_timeout = port.baudrate, port.timeout
+    reset_attempted = begin_sent = False
 
     def send(data):
         if port.write(data) != len(data):
@@ -100,6 +127,7 @@ def transfer(port, node, image, progress=None):
     try:
         port.timeout = .025
         body = bytes((node, 2, 8))
+        reset_attempted = True
         send(b'\xff\xff' + body + bytes((~sum(body) & 255,)))
         reset_sent = time.monotonic()
         # New images ACK RESET; old images reset silently. Drain either ACK/echo
@@ -110,12 +138,19 @@ def transfer(port, node, image, progress=None):
         time.sleep(.010)
         port.timeout = .7
         ack(b'1fBVA')
+        begin_sent = True
         ack(b'\x01')
         for index, packet in enumerate(packets,1):
             ack(packet, final=index==len(packets))
             if progress:
                 progress(index,len(packets))
             time.sleep(.002)
+    except BaseException as error:
+        if reset_attempted and not begin_sent:
+            _quiet_handoff()
+            if isinstance(error, Exception):
+                raise LoaderEntryFailed(error) from error
+        raise
     finally:
         port.baudrate, port.timeout = old_baud, old_timeout
     return len(packets)
