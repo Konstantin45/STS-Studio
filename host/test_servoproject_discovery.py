@@ -109,7 +109,7 @@ class DiscoveryTests(unittest.TestCase):
             with self.subTest(raw=raw),self.assertRaises(ValueError):decode_identity(raw)
 
     def test_unknown_or_malformed_metadata_never_restores_green_stages(self):
-        for offset,value in ((0,0x100),(4,2),(24,1),(32,4)):
+        for offset,value in ((0,0x200),(4,2),(24,1),(32,4)):
             raw=bytearray(self.tail);struct.pack_into('<I',raw,offset,value)
             with self.subTest(offset=offset),self.assertRaises(ValueError):stage_metadata(raw)
         self.tail=self.tail[:-1]

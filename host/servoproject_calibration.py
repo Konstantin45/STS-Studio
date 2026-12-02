@@ -27,8 +27,9 @@ from research.servoproject_sts.adapter import SourceCycleRejected
 METHOD='servoproject_7a80c914_sts_banks_v1'
 PLAN=('preflight','encoders','range','drive','controller','rotor','returns','verify')
 STAGE_BITS={name:1<<index for index,name in enumerate(PLAN)}
+STAGE_BITS['output_map']=1<<8
+TESTS=(*PLAN[:6],'output_map',*PLAN[6:])
 MANUAL={'output_filter':'AS5600 diagnostics/configuration are not exposed by this firmware.',
-        'output_map':'The original output recipe requires external opposing torque; no fixture is configured.',
         'backlash':'Opposing calibrated loads are required; no source backlash experiment is connected.',
         'fixed_output':'A secured-shaft fixture is required; free-shaft motion cannot qualify this stage.',
         'observer':'Included source observer coefficients are shown under Motor model; no independent observer experiment.',
@@ -40,6 +41,7 @@ DETAILS={
  'drive':'Complete original identification, device cadence agreement and finite valid original model coefficients.',
  'controller':'Whole-profile save/reboot and measured source-position returns within the configured error bound; no gain optimization claim.',
  'rotor':'Original capture/generator and disjoint phase holdout improvement; return comparison is reported without automatic rejection.',
+ 'output_map':'Original full-turn output map with external CW/CCW torque, released Ready gates and explicit plot acceptance.',
  'returns':'Three bidirectional motor-feedback returns; mechanical accuracy requires an external reference.',
  'verify':'Exact final SP4/app identity and released native state. This is persistence verification.'}
 
@@ -51,7 +53,7 @@ def root_directory():
 
 def plan():
     return [dict(id=k,short=STAGES[k][0],title=STAGES[k][1],criterion=DETAILS.get(k,MANUAL.get(k)),
-                 state='pending' if k in PLAN else 'unavailable',detail=MANUAL.get(k,'')) for k in STAGES]
+                 state='pending' if k in TESTS else 'unavailable',detail=MANUAL.get(k,'')) for k in STAGES]
 
 
 def is_source(session):
@@ -71,7 +73,7 @@ def configuration_change(previous,path,config,first):
     if not isinstance(old,dict) or not isinstance(new,dict):raise ValueError('Configuration snapshots must contain JSON objects.')
     changes={key:dict(before=old.get(key),after=new.get(key)) for key in old.keys()|new.keys()
              if old.get(key)!=new.get(key) or (key in old)!=(key in new)}
-    allowed={'drive_acquisition_period_s','drive_motor_settle_time_s'} if PLAN.index(first)<=PLAN.index('drive') else set()
+    allowed={'drive_acquisition_period_s','drive_motor_settle_time_s'} if first in PLAN and PLAN.index(first)<=PLAN.index('drive') else set()
     if set(changes)-allowed:
         raise ValueError('Changed settings affect completed prerequisites; start a new chain: '+', '.join(sorted(set(changes)-allowed)))
     return dict(previous_run_id=previous['run_id'],start_stage=first,
@@ -96,7 +98,7 @@ def status(session):
         saved_profile=True)
     if (not isinstance(run,Run) or run.uid!=dev.get('uid') or run.node!=session.selected
             or run.start_port is not session.serial):
-        return dict(state='idle',method=METHOD,wizard_plan=plan(),test_plans={k:[k] for k in PLAN},persisted_profile=persisted)
+        return dict(state='idle',method=METHOD,wizard_plan=plan(),test_plans={k:[k] for k in TESTS},persisted_profile=persisted)
     with session.lock:
         # Never copy/encode full recordings while a worker renews a motion lease.
         result=copy.deepcopy({k:v for k,v in run.view.items() if k!='metrics'})
@@ -127,7 +129,8 @@ def execute(session,command,args):
             if not pending or any(args.get(k)!=pending[k] for k in ('id','uid','run_id','stage','token')):
                 raise ValueError('This action does not identify the pending source stage.')
             action=args.get('action')
-            if action not in ('continue','repeat') or not pending['can_'+action]:raise ValueError('Unavailable stage action.')
+            if action not in ('continue','repeat','skip','cancel') or not pending.get('can_'+action,False):raise ValueError('Unavailable stage action.')
+            if action=='cancel':run.stop.set()
             run.action=action;run.view.pop('waiting_step');run.wake.set()
             return dict(accepted=True,action=action)
     if command=='calibration_reset':
@@ -136,8 +139,13 @@ def execute(session,command,args):
     if (type(args.get('id')) is not int or args['id']!=session.selected or session.serial is None
             or args.get('uid')!=session.devices[session.selected].get('uid') or args.get('ready') is not True
             or args.get('guided') is not True):
-        raise ValueError('Select the source servo, UID and explicitly prepared free shaft.')
-    if args.get('fixture','bare')!='bare' or any(args.get(k) for k in ('loaded_output','loaded_backlash','output_only','resume_drive_run')):
+        raise ValueError('Select the source servo, UID and explicitly prepared experiment.')
+    if args.get('test_stage')=='output_map':
+        from servoproject_output import fixture
+        fixture(args)
+        if not session.devices[session.selected].get('source_paired_snapshot'):
+            raise ValueError('Released output pauses require the source paired snapshot in firmware 0.5.19 or newer.')
+    elif args.get('fixture','bare')!='bare' or any(args.get(k) for k in ('loaded_output','loaded_backlash','output_only','resume_drive_run')):
         raise ValueError('This source workflow supports the free shaft only; loaded/manual tests remain unavailable.')
     request=args.get('request_id')
     if not isinstance(request,str) or not 1<=len(request)<=120:raise ValueError('A request ID is required.')
@@ -149,7 +157,8 @@ def execute(session,command,args):
     if ((run and run.thread.is_alive()) or session.scanning or session.maintenance.get('state')=='running'
             or session.closed.is_set()):raise ValueError('Another device operation owns this connection.')
     first=args.get('test_stage') or args.get('start_stage') or 'preflight'
-    if first not in PLAN:raise ValueError(MANUAL.get(first,'Unsupported source stage.'))
+    if first not in TESTS:raise ValueError(MANUAL.get(first,'Unsupported source stage.'))
+    if first=='output_map' and args.get('test_stage')!='output_map':raise ValueError('Start Output map as a separate fixture experiment.')
     if args.get('step_mode','automatic') not in ('automatic','manual'):raise ValueError('Invalid stage mode.')
     c,app,setup=runner.load_config(root_directory()/'source-calibration.json',args['uid'])
     run=Run(session,args,c,app,setup)
@@ -188,13 +197,13 @@ class Run:
         if type(minutes) not in (int,float) or not 0<minutes<=180:raise ValueError('Select a run limit of at most 180 minutes.')
         self.deadline=time.monotonic()+minutes*60
         self.config=config;self.runtime=runner.Runtime(self,config,application,setup)
-        self.view=dict(state='running',method=METHOD,guided=True,stage='sequence',fixture='bare',
+        self.view=dict(state='running',method=METHOD,guided=True,stage='sequence',fixture=args.get('fixture','bare'),
             id=self.node,uid=self.uid,run_id=self.id,chain_id=self.chain_id,directory=str(self.directory),
             phase=self.first,current_stage=self.first,steps=list(self.steps.values()),wizard_plan=plan(),
             step_mode=args.get('step_mode','automatic'),test_stage=args.get('test_stage'),start_stage=args.get('start_stage'),
             sequence=list(PLAN),
             configuration_sha256=config['sha256'],metrics=self.metrics,progress=0,message='Preparing source acquisition.',
-            test_plans={k:[k] for k in PLAN},accepted_for_hardware=False)
+            test_plans={k:[k] for k in TESTS},accepted_for_hardware=False)
         self.thread=threading.Thread(target=self.worker,daemon=False)
         self.last_progress=0
 
@@ -329,6 +338,9 @@ class Run:
                         if failure is None:raise
                 elif not accepted:
                     self.metrics['restoration_required']='Stopped or uncertain profile write; reconnect before an explicit profile save.'
+        elif key=='output_map':
+            from servoproject_output import perform
+            perform(self)
         elif key=='returns':self.metrics['source_returns']=rt.returns()
         elif key=='verify':
             rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
@@ -368,6 +380,7 @@ class Run:
         if completed:mask|=STAGE_BITS[completed]
         if completed=='drive':mask&=15
         elif completed=='rotor':mask&=63
+        elif completed=='output_map':mask&=~(STAGE_BITS['returns']|STAGE_BITS['verify'])
         if reset:mask=0
         receipt=None
         current['provenance']['stage_mask']=mask
@@ -426,7 +439,7 @@ class Run:
                 for stage,bit in STAGE_BITS.items():
                     self.steps[stage]['state']='completed' if saved['stage_mask']&bit else 'pending'
                 if self.first!='verify':
-                    for stage in PLAN[:PLAN.index(self.first)]:
+                    for stage in (PLAN[:6] if self.first=='output_map' else PLAN[:PLAN.index(self.first)]):
                         if not saved['stage_mask']&STAGE_BITS[stage]:raise ValueError('Save source prerequisite '+stage+' first.')
             chain_verified=True
             keys=[self.first] if self.args.get('test_stage') else PLAN[PLAN.index(self.first):]
@@ -457,12 +470,13 @@ class Run:
                     break
             outcome='completed'
             message=('Calibration reset: neutral coefficients, zero maps and zero completed-stage bits read back from the servo.'
-                if self.args.get('reset') else 'Requested source experiments and completed-stage profile readback finished. Fixture stages and external mechanical accuracy remain unqualified.')
+                if self.args.get('reset') else 'Requested source experiments and completed-stage profile readback finished. External mechanical accuracy remains unqualified.')
         except Exception as error:
             if isinstance(error,SourceCycleRejected):
                 self.metrics['failure']=copy.deepcopy(dict(stage=key,run_id=self.id,
                     result=error.result,faults=error.faults,diagnostic=error.diagnostic))
-            outcome='stopped' if isinstance(error,runner.Stopped) else 'failed'
+            from servoproject_output import Skipped
+            outcome='skipped' if isinstance(error,Skipped) else 'stopped' if isinstance(error,runner.Stopped) else 'failed'
             self.steps[key].update(state=outcome,detail=str(error))
             message=str(error);self.view.update(message=message,final_phase=key)
             if accepted is not None and not experiment_complete:
@@ -496,5 +510,5 @@ class Run:
 def report(result):
     return dict(summary=dict(run_outcome=result['state'],decision=result['message']),plots=[],
                 guided=True,steps=result['steps'],metrics=result['metrics'],wizard_plan=plan(),
-                chain_id=result['chain_id'],method=METHOD,fixture='bare',test_stage=result.get('test_stage'),
+                chain_id=result['chain_id'],method=METHOD,fixture=result.get('fixture','bare'),test_stage=result.get('test_stage'),
                 start_stage=result.get('start_stage'),sequence=list(PLAN),prerequisite_steps=[])

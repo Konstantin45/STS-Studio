@@ -14,7 +14,7 @@ def stage_metadata(raw):
     """Revision-one provenance/flags tail, identical in 4844/4892-byte models."""
     if len(raw)!=36:raise ValueError('Incomplete saved stage metadata.')
     mask,revision,chain,reserved,flags,padding=struct.unpack('<II16s8sB3s',raw)
-    if revision!=1 or mask&~255 or any(reserved+padding) or flags&~3:
+    if revision!=1 or mask&~511 or any(reserved+padding) or flags&~3:
         raise ValueError('Unsupported saved stage metadata.')
     return dict(stage_metadata_valid=True,completed_stage_mask=mask,method_revision=revision,
                 chain_id=chain.hex(),internal_feedforward=bool(flags&1))
@@ -39,7 +39,8 @@ def capabilities(available):
         as5600_diagnostics=False,hysteresis_trial=False,hysteresis_persistence=False,
         reason='Source recipes require the expected firmware identity, source calculator and explicit physical limits before motion.',
         sequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'],
-        unavailable_stages=['output_filter','observer','trajectory_feedforward','output_map','backlash','fixed_output'])
+        output_map_fixture_required=True,
+        unavailable_stages=['output_filter','observer','trajectory_feedforward','backlash','fixed_output'])
 
 
 def raw_output_matches_native(output_map,scaling):

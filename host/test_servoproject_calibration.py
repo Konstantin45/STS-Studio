@@ -405,7 +405,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result['metrics']['completed_stage_mask'],255)
         self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],255)
         for step in result['steps']:
-            self.assertEqual(step['state'],'completed' if step['id'] in workflow.PLAN else 'unavailable')
+            self.assertEqual(step['state'],'completed' if step['id'] in workflow.PLAN else 'pending' if step['id']=='output_map' else 'unavailable')
         saved=json.loads((Path(result['directory'])/'result.json').read_bytes())
         self.assertEqual(saved['committed_slot_sha256'],hashlib.sha256(self.raw).hexdigest())
         self.runtime.released.assert_called_once()
@@ -438,6 +438,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result['state'],'completed')
         self.assertEqual(events,[(action,key) for key in workflow.PLAN for action in ('write','read')])
         self.assertEqual(self.runtime.snapshot.call_count,9)
+
+    def test_single_output_adds_bit256_without_reassigning_free_stages(self):
+        before=self.run_job()
+        self.session.devices[1]['source_paired_snapshot']=True
+        self.performed=[]
+        mapped=self.run_job(request_id='output-map',chain_id=before['chain_id'],test_stage='output_map',
+                            fixture='drum',load_mass_g=200,pulley_radius_mm=20,release_supported=True)
+        self.assertEqual(mapped['state'],'completed');self.assertEqual(self.performed,['output_map'])
+        self.assertEqual(mapped['metrics']['completed_stage_mask'],319)
+        steps={row['id']:row['state'] for row in mapped['steps']}
+        self.assertEqual(steps['output_map'],'completed')
+        self.assertEqual((steps['returns'],steps['verify']),('pending','pending'))
+        final=self.run_job(request_id='output-returns',chain_id=before['chain_id'],start_stage='returns')
+        self.assertEqual(final['state'],'completed')
+        self.assertEqual(final['metrics']['completed_stage_mask'],511)
 
     def test_same_bits_but_wrong_saved_parameters_fail_before_green_and_next_stage(self):
         save=self.runtime.save.side_effect
@@ -678,7 +693,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('run_id',current)
         rows={r['id']:r['state'] for r in current['persisted_profile']['steps']}
         self.assertEqual(rows['preflight'],'completed');self.assertEqual(rows['drive'],'pending')
-        self.assertEqual(rows['output_map'],'unavailable')
+        self.assertEqual(rows['output_map'],'pending')
         self.assertFalse(current['persisted_profile']['output_map_present'])
         self.assertFalse(current['persisted_profile']['internal_feedforward'])
         saved=self.session.devices[1]['source_profile'];saved['completed_stage_mask']=0

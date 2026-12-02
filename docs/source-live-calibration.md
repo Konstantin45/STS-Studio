@@ -173,13 +173,17 @@ qualification restores the known pre-attempt profile; an ambiguous save never
 triggers another save or replay. Interruption may leave a known preparation
 profile; the archived final readback identifies it.
 
-Output map/backlash/fixed shaft are unavailable without their fixture; AS5600
+Output map is an optional single-stage full-turn fixture experiment with
+released operator gates and explicit original-plot acceptance; see
+[Source output map](source-output-map.md). Backlash/fixed shaft remain unavailable; AS5600
 filter diagnostics/persistence and separate observer/feedforward experiments
 remain unavailable. Returns qualify encoder feedback, not external mechanical
 accuracy. At successful run completion a final whole-profile save persists
 only completed stages: stage_mask bits 0..7 are respectively Preflight,
 Encoders, Range, Motor model, Gains, Rotor, Returns and Readback. Preparation
-profiles have mask zero. Fixture/independent experiments have no pass bits.
+profiles have mask zero. Output appends bit 8 without shifting the old bits;
+applying its map invalidates only subsequent Returns and Readback. Other
+unimplemented fixture/independent experiments have no pass bits.
 Verify-only reads the existing mask without replacing it. Reset starts a new
 Preflight worker and installs the actual neutral profile; the UI does not
 declare completion until verified readback.
