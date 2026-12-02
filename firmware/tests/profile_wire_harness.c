@@ -1,38 +1,38 @@
+#include "../reference/profile_wire.h"
 #define main existing_store_test_main
 #include "../../research/servoproject_runtime/test_profile_store.c"
 #undef main
-#include "../reference/profile_wire.h"
-static void put16(uint8_t *p,unsigned x){p[0]=(uint8_t)x;p[1]=(uint8_t)(x>>8);}
-static void put32(uint8_t *p,uint32_t x){put16(p,x);put16(p+2,x>>16);}
 int main(void)
 {
-    memset(flash,255,sizeof flash);boot();
-    memset(&a,0,sizeof a);a.provenance.method_revision=0x12345678;
-    struct profile_wire wire={.store=&s};
-    uint8_t command[70]={'S','P','2',PW_BEGIN},out[120];
-    struct sp_store_request r=request(&a,1);
-    memcpy(command+4,r.uid,12);put32(command+16,r.generation);put32(command+20,r.body_crc);
-    unsigned initial_erases=erases;
-    for(unsigned n=0;n<24;n++)assert(!profile_wire_write(&wire,command,n));
-    assert(erases==initial_erases);
-    assert(profile_wire_write(&wire,command,24));
-    assert(!profile_wire_write(&wire,command,24)); /* Never replays BEGIN. */
-    command[3]=PW_CHUNK;
-    for(unsigned off=0;off<SP_BODY_BYTES;off+=64){
-        unsigned n=SP_BODY_BYTES-off;if(n>64)n=64;
-        put16(command+4,off);memcpy(command+6,(const uint8_t *)&a+off,n);
-        assert(profile_wire_write(&wire,command,n+6));
-    }
-    command[3]=3;assert(!profile_wire_write(&wire,command,4)); /* No VERIFY opcode. */
-    command[3]=PW_COMMIT;assert(profile_wire_write(&wire,command,4));
-    assert(view && !memcmp(view,&a,sizeof a));
+    make_slot();struct profile_wire wire={.store=&s};
+    uint8_t command[24]={'S','P','4',PW_WINDOW},out[120];
     assert(profile_wire_read(&wire,PW_STATUS,out,32)==32);
-    assert(!memcmp(out,"SP2\0",4) && out[26]==1 && out[27]==0);
+    assert(!memcmp(out,"SP4\0",4)&&out[26]==1&&out[27]==0);
     printf("status ");for(unsigned i=0;i<32;i++)printf("%02x",out[i]);puts("");
-    command[3]=PW_WINDOW;put16(command+4,SP_HEADER_BYTES);command[6]=64;
+    put16(command+4,SP_HEADER_BYTES);command[6]=64;
+    for(unsigned n=0;n<7;n++)assert(!profile_wire_write(&wire,command,n));
     assert(profile_wire_write(&wire,command,7));
-    assert(profile_wire_read(&wire,PW_DATA,out,64)==64 && !memcmp(out,&a,64));
-    put16(command+4,5119);assert(!profile_wire_write(&wire,command,7));
+    assert(profile_wire_read(&wire,PW_DATA,out,64)==64&&!memcmp(out,slot+SP_HEADER_BYTES,64));
     assert(profile_wire_read(&wire,PW_DATA,out,63)==-1);
-    puts("PASS real store via profile wire: bounded commands, full body, commit, readback");
+    assert(profile_wire_read(&wire,PW_STATUS,out,31)==-1);
+    for(unsigned op=0;op<6;op++){
+        command[3]=(uint8_t)op;
+        for(unsigned n=0;n<=sizeof command;n++)assert(!profile_wire_write(&wire,command,n));
+    }
+    assert(!memcmp(slot,baseline,sizeof baseline));
+    command[3]=PW_WINDOW;put16(command+4,SP_SLOT_BYTES-1);command[6]=2;
+    assert(!profile_wire_write(&wire,command,7));
+    command[6]=1;assert(profile_wire_write(&wire,command,7));
+    assert(profile_wire_read(&wire,PW_DATA,out,1)==1&&out[0]==0x5a);
+    command[6]=0;assert(!profile_wire_write(&wire,command,7));
+    command[6]=121;assert(!profile_wire_write(&wire,command,7));
+    command[3]=PW_FLASH_WINDOW;put16(command+4,SP_FLASH_BYTES-1);command[6]=1;
+    flash[SP_FLASH_BYTES-1]=0x69;assert(profile_wire_write(&wire,command,7));
+    assert(profile_wire_read(&wire,PW_DATA,out,1)==1&&out[0]==0x69);
+    put16(command+4,SP_FLASH_BYTES);assert(!profile_wire_write(&wire,command,7));
+    put16(command+4,0);assert(profile_wire_write(&wire,command,7));
+    assert(profile_wire_read(&wire,PW_DATA,out,1)==1&&out[0]==flash[0]);
+    command[2]='2';assert(!profile_wire_write(&wire,command,7));
+    assert(!memcmp(slot,baseline,sizeof baseline));
+    puts("PASS SP4 wire: read-only slot/application/boot windows, malformed commands and removed writes rejected");
 }

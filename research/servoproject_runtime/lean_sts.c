@@ -104,12 +104,9 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
         if(ours&&!write(s,p[0],ours,p[1],true))break;
         goto status;
     }
-    case 6: case 8: case 11:
-        if(broadcast||!s->io->command||(n&&(op!=11||n!=2)))break;
-        /* Persistent configuration completes before ACK. Only reset must wait
-         * for the last reply stop bit, including factory-reset completion. */
-        if(op!=8 && !s->io->command(s->context,op,p,n))break;
-        if(op==11)goto status;
+    case 8:
+        if(broadcast||!s->io->command||n)break;
+        /* Reboot only after the last reply stop bit. */
         s->reset_after_tx=true;
         goto status;
     }

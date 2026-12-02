@@ -38,9 +38,8 @@ struct sb_sts_router source_router;
 struct lean_sts serial_parser;
 struct lean_registers native_registers;
 struct sp_store profile_store;
-struct ns_store native_settings_store;
 bool lean_settings_persist(void *unused,const uint8_t primary[49]){
-    (void)unused;return ns_store_write(&native_settings_store,primary);
+    (void)unused;(void)primary;return true; /* SP4 runtime edits are RAM-only. */
 }
 uint8_t servo_regs_arr[88],encoder_i2c_arr[28],encoder_ctrl_arr[36],i2c_ctrl_arr[48];
 volatile uint8_t *const servo_regs=servo_regs_arr;
@@ -55,7 +54,7 @@ void lean_deadline_irq(uint32_t now){
     }
 }
 void lean_deadline_poll(void){if(interrupt_fault)sb_stop(&source_bank);else if(source_bank.ready)sb_check(&source_bank);}
-void lean_profile_poll(void){ /* Single-slot updates require exclusive released ownership. */ }
+void lean_profile_poll(void){ /* The main application reads the SP4 slot only. */ }
 int motion_exclusive(void){return source_bank.leased;}
 ''')
     proof=json.loads((core/'core-proof.json').read_text())
@@ -67,7 +66,7 @@ int motion_exclusive(void){return source_bank.leased;}
     flags=c_flags(apply(flags,variant))
     inc=['-I'+str(source),'-I'+str(ROOT/'firmware/lib/CMSIS'),'-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[Path(p) for p in proof['objects']]
-    cfiles=['sensor_bus','sensor_i2c','sensor_output','hardware_init','adc','profile_store','settings_store','lean_sts','lean_registers','source_banks','source_banks_sts','link_support']
+    cfiles=['sensor_bus','sensor_i2c','sensor_output','hardware_init','adc','profile_store','lean_sts','lean_registers','source_banks','source_banks_sts','link_support']
     for name in cfiles:
         obj=out/(name+'.o');objects.append(obj)
         subprocess.run(['arm-none-eabi-gcc',*flags,*inc,'-Wall','-Wextra','-c',str(source/(name+'.c')),'-o',str(obj)],check=True)
@@ -75,8 +74,8 @@ int motion_exclusive(void){return source_bank.leased;}
         'sb_init','sb_write','sb_read','sb_check','sb_stop','sb_output_cap_now',
         'sb_sts_init','sb_sts_after_tx','source_router',
         'lean_sts_init','lean_sts_feed','lean_sts_dispatch','lean_sts_after_tx',
-        'sp_store_boot','sp_store_generation','sp_store_active','sp_store_status','sp_store_begin','sp_store_chunk','sp_store_commit','sp_store_abort','sp_store_read',
-        'ns_store_boot','ns_store_read','ns_store_write','native_settings_store','lean_settings_persist','lean_registers_boot',
+        'sp_store_boot','sp_store_generation','sp_store_active','sp_store_native','sp_store_status','sp_store_read','sp_store_read_flash',
+        'lean_settings_persist','lean_registers_load',
         'encoder_bus_init','encoder_bus_tick','encoder_read_complete','encoder_start_read','lean_sensor_snapshot','encoder_pwm_update',
         'SystemInit','timer0_hw_init','encoder_init','usart1_dma_init','i2c_hw_init','update_temperature','adc_read_voltage','adc_read_current',
         'serial_parser','profile_store','source_bank',
@@ -88,10 +87,10 @@ int motion_exclusive(void){return source_bank.leased;}
     (out/'symbols.txt').write_text(subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True))
     size=subprocess.check_output(['arm-none-eabi-size',str(elf)],text=True);print(size)
     text,data,bss=map(int,size.splitlines()[-1].split()[:3])
-    missing=['native register/ordinary-settings board side effects','physical PWM mapping/cap and ADC ISR','scheduler/boot/interrupt vectors','profile STS transport and physical Flash driver (no legacy schema migration)','production numerical validator']
+    missing=['native register/ordinary-settings board side effects','physical PWM mapping/cap and ADC ISR','scheduler/boot/interrupt vectors','read-only profile STS transport (provisioner is separate)','production numerical validator']
     symbols=(out/'symbols.txt').read_text()
     assert 'sp_native_' not in symbols and 'Communication3run' not in symbols
-    result={'nonflashable':True,'complete_application':False,'wire_protocol':'STS-only','profile_slots':1,'profile_format':'SP2','ordinary_settings_bytes':1024,'settings_journal_linked':False,'settings_single_record_linked':True,'settings_board_integrated':False,'bootloader_bytes':2048,'variant':variant,'normal_optimization':normal_optimization,'strict_fp':True,'obsolete_controller_linked':False,'text':text,'data':data,'bss_without_stack':bss,'flash':text+data,'application_budget':24576,'missing':missing,'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
+    result={'nonflashable':True,'complete_application':False,'wire_protocol':'STS-only','profile_slots':1,'profile_format':'SP4','ordinary_settings_bytes':64,'settings_journal_linked':False,'settings_single_record_linked':False,'settings_board_integrated':False,'bootloader_bytes':2048,'variant':variant,'normal_optimization':normal_optimization,'strict_fp':True,'obsolete_controller_linked':False,'text':text,'data':data,'bss_without_stack':bss,'flash':text+data,'application_budget':25600,'missing':missing,'roots':roots,'command':command,'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest()}
     (out/'lean-proof.json').write_text(json.dumps(result,indent=2)+'\n')
 
 

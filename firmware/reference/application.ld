@@ -1,14 +1,12 @@
 /* STS-only source-runtime candidate. Existing bootloader is never linked. */
 ENTRY(Reset_Handler)
 _estack = 0x20001000;
-__profile_start = 0x08006000;
-__profile_end = 0x08007400;
-__settings_start = 0x08007400;
-__settings_end = 0x08007800;
+__profile_start = 0x08006400;
+__profile_end = 0x08007800;
 __bootloader_start = 0x08007800;
 
 MEMORY {
-    FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 0x6000
+    FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 0x6400
     RAM (xrw) : ORIGIN = 0x20000000, LENGTH = 4K
 }
 

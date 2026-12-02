@@ -19,8 +19,8 @@ struct lean_sts_io {
     bool (*write)(void *,uint8_t address,const uint8_t *,unsigned length,bool apply);
     void (*pending)(void *,bool);
     /* Persistent commands6/11 execute before ACK and report failure. Reset8
-     * is deferred until UART TX completes; factory6 also schedules reset8.
-     * Handler must release before reset/boot/factory operations. */
+     * is deferred until UART TX completes. Factory6 and offset11 are absent.
+     * Handler must release before reset. */
     bool (*command)(void *,uint8_t instruction,const uint8_t *,unsigned length);
 };
 struct lean_sts {

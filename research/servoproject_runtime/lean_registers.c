@@ -37,7 +37,13 @@ bool lean_registers_init(struct lean_registers *s,const uint8_t payload[49],cons
 bool lean_registers_boot(struct lean_registers *s,const struct ns_store *store,const struct lean_register_io *io,void *context)
 {
     uint8_t payload[LR_PERSISTENT_BYTES];
-    if(ns_store_read(store,payload)&&lean_registers_init(s,payload,io,context))return true;
+    return lean_registers_load(s,ns_store_read(store,payload)?payload:0,io,context);
+}
+
+bool lean_registers_load(struct lean_registers *s,const uint8_t *primary,const struct lean_register_io *io,void *context)
+{
+    if(primary && lean_registers_init(s,primary,io,context))return true;
+    uint8_t payload[LR_PERSISTENT_BYTES];
     /* These are explicit recovery values, not recovered or factory settings.
      * Reading/rewriting native settings remains possible without any profile. */
     memset(payload,0,sizeof payload);

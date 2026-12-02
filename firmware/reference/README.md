@@ -1,8 +1,8 @@
 # Source-bank STS dispatch
 
 `source_banks.c` is a standalone C AD/AE/AF dispatcher for the literal
-ServoProject C++ core. It is not in the existing firmware build, does not call
-the legacy native planner, and is not an installed firmware capability.
+ServoProject C++ core. It is linked by the new reference application, does not call the legacy
+native planner, and is not an installed firmware capability.
 The wire layout is the one in
 [`research/servoproject_sts/adapter.py`](../../research/servoproject_sts/adapter.py):
 40-byte AD descriptor, 84-byte AE request, 120-byte AF reply. All serialization
@@ -12,8 +12,9 @@ is explicit little-endian byte access, including unaligned request buffers.
 actual `lean_sts` parser, unchanged `lean_registers` ordinary table and this
 dispatcher. It keeps only four pointers (16 bytes on ARM), with no extra queue
 or request copy. AC protocol switching and the raw source parser are not
-reachable. Native EEPROM callbacks retain their existing durable contract;
-the abandoned combined-record/volatile-settings policy is not implemented.
+reachable. The SP4 application accepts native configuration changes in RAM; persistence
+is an explicit whole-image host save. Factory reset6 and automatic offset11
+are unsupported; ordinary reset8 remains. See [SP4 storage](SP4_STORAGE.md).
 
 AD flags are: 1 atomic masked bank transaction, 2 distinct device clocks,
 4 STS-only transport. Flags 8 timed reference and 16 grouped reference are

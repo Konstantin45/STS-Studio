@@ -1,5 +1,14 @@
 # Full application setup-loading size experiment
 
+## Current SP4 selection
+
+After the selected 7/1/3/6 reductions, the full loaded link is **26,248 bytes
+Flash / 2,212 static SRAM** against a **25,600-byte application region**. It is
+still 648 bytes over and NONFLASHABLE. The current builder emits SP4 with a
+4892-byte model and native49 plus reserved15 inside the existing 5120-byte slot.
+Runtime math and all tables are retained. See `../../FULL_IMAGE_SIZE.md` and
+`../../proofs/selected-cuts-sp4-size.json` for the complete combined result.
+
 ## Combined reuse changes (88d6cae)
 
 The current complete loaded application measures **29,260 bytes Flash** and

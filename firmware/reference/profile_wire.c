@@ -5,40 +5,23 @@
 int profile_wire_read(struct profile_wire *w,uint8_t address,uint8_t *out,unsigned n)
 {
     if(address==PW_DATA && n==w->count && n)
-        return sp_store_read(w->store,w->offset,out,n);
+        return w->flash ? sp_store_read_flash(w->store,w->offset,out,n) : sp_store_read(w->store,w->offset,out,n);
     if(address!=PW_STATUS || n!=PW_STATUS_SIZE)return -1;
     struct sp_store_status s;sp_store_status(w->store,&s);
-    memcpy(out,"SP2\0",4);memcpy(out+4,s.uid,12);
-    put32(out+16,s.generation);put32(out+20,s.body_crc);put16(out+24,s.received);
-    out[26]=s.valid|(s.updating<<1);out[27]=w->result;
+    memcpy(out,"SP4\0",4);memcpy(out+4,s.uid,12);
+    put32(out+16,s.generation);put32(out+20,s.body_crc);put16(out+24,0);
+    out[26]=s.valid;out[27]=w->result;
     put16(out+28,SP_BODY_BYTES);put16(out+30,SP_CHUNK_BYTES);
     return (int)n;
 }
-
 bool profile_wire_write(struct profile_wire *w,const uint8_t *p,unsigned n)
 {
     unsigned result=SP_BAD_COMMAND;
-    if(n<4 || memcmp(p,"SP2",3))goto done;
-    switch(p[3]){
-    case PW_BEGIN:
-        if(n==24){
-            struct sp_store_request r;
-            memcpy(r.uid,p+4,12);r.generation=get32(p+16);r.body_crc=get32(p+20);
-            result=sp_store_begin(w->store,&r);
+    if(n==7 && !memcmp(p,"SP4",3) && (p[3]==PW_WINDOW || p[3]==PW_FLASH_WINDOW) && p[6] && p[6]<=120){
+        unsigned limit=p[3]==PW_FLASH_WINDOW ? SP_FLASH_BYTES:SP_SLOT_BYTES;
+        if(get16(p+4)<=limit-p[6]){
+            w->offset=get16(p+4);w->count=p[6];w->flash=p[3]==PW_FLASH_WINDOW;result=SP_OK;
         }
-        break;
-    case PW_CHUNK:
-        if(n>6 && n<=6+SP_CHUNK_BYTES)
-            result=sp_store_chunk(w->store,get16(p+4),p+6,n-6);
-        break;
-    case PW_COMMIT: if(n==4)result=sp_store_commit(w->store);break;
-    case PW_ABORT: if(n==4)result=sp_store_abort(w->store);break;
-    case PW_WINDOW:
-        if(n==7 && p[6] && p[6]<=120 && get16(p+4)<=SP_SLOT_BYTES-p[6]){
-            w->offset=get16(p+4);w->count=p[6];result=SP_OK;
-        }
-        break;
     }
-done:
     w->result=(uint8_t)result;return result==SP_OK;
 }

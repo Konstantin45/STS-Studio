@@ -1,5 +1,36 @@
 # Full application size checkpoints
 
+
+## Selected feature reductions: 7, 1, 3, 6 (SP4)
+
+The complete setup-loading application is **26,248 bytes Flash**, with **2,212
+bytes static SRAM**. The previous complete loaded link was 29,260 / 2,564;
+these changes save 3,012 Flash bytes and 352 SRAM bytes. Combining ordinary
+settings with the existing 5 KiB profile increases the application allocation
+from 24,576 to **25,600 bytes**. The image still exceeds it by **648 bytes**.
+It remains NONFLASHABLE and has not replaced the installed firmware.
+
+The selected changes remove native factory-reset opcode6 and automatic-offset
+opcode11, optional AS5600 configuration/diagnostics, and runtime profile upload.
+Reset8, native motion, group commands, both angle acquisitions, full tables and
+runtime control arithmetic remain. The main application reads one SP4 record
+at 0x6400..0x77ff; ordinary settings occupy 64 previously unused bytes inside
+that record. Native writes are RAM-only until the host explicitly saves the
+whole record using the separate temporary provisioner. The resident loader at
+0x7800..0x7fff is unchanged.
+
+The C and host codecs match all 5120 bytes for both 4844-byte normal and
+4892-byte loaded models. Actual ARM initial/deferred setup and A5 admission
+checks pass for both encoder signs. Source timestamps, acquisition cadence and
+I2C recovery checks pass. Complete recording/CRC/marker and malformed-command
+tests pass. These are offline checks, not electrical or physical qualification.
+
+See `proofs/selected-cuts-sp4-size.json`, `proofs/sp4-readonly-integration.json`
+and `../../firmware/reference/SP4_STORAGE.md`. A C3-only save also requires
+measured loader preservation at the new 0x6400 boundary; it is not inferred
+from the older 0x6800 profile layout. No compatibility with earlier profile
+formats is provided.
+
 ## Latest measured integration: six reuse changes (88d6cae)
 
 All six changes are present: one reference I2C transaction engine, removal of

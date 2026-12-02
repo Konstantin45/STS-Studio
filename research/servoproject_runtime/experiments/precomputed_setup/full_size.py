@@ -41,8 +41,6 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     replace(header,'SP_BODY_BYTES=4844','SP_BODY_BYTES=4892')
     replace(header,'    uint8_t flags,reserved[3];','    uint8_t flags,reserved[3];\n    struct SetupValues initial_setup;')
     (core/'profile_store.h').write_text(header.read_text().replace('_Static_assert','static_assert'))
-    replace(runtime/'profile_store.c','FORMAT=2','FORMAT=3')
-    wire=reference/'profile_wire.c';wire.write_text(wire.read_text().replace('SP2','SP3'))
     declaration='bool sp_setup_prepare(const struct sp_profile *,const struct sp_gains *,const struct SetupValues *,uint32_t);'
     for directory in (runtime,core):
         h=directory/'cpp_core.h';replace(h,'struct sp_profile;','struct sp_profile;\nstruct sp_gains;\nstruct SetupValues;')
@@ -50,12 +48,12 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     setup.prepare_loaded(core,persisted=True)
     (core/'loader.inc').write_text((HERE/'loader.inc').read_text().replace(
         'Generated experiment only: no profile or wire-format change.',
-        'Generated FORMAT3 prototype: exact setup values, unchanged runtime.'))
+        'Generated SP4 prototype: exact setup values, unchanged runtime.'))
     app=reference/'app.c'
     staging='''static bool stage_setup(const uint8_t *p,unsigned n)
 {
     if(n!=100 || memcmp(p,"SV01",4) || memcmp(p+4,uid,12) || memcmp(p+24,build_id,16) ||
-       storage_owned || parser.has_staged || !profile_bound || !board_released() ||
+       parser.has_staged || !profile_bound || !board_released() ||
        !profiles.valid || get32(p+16)!=sp_store_generation(&profiles))return false;
     struct sp_gains gains;struct SetupValues values;
     memcpy(&gains,p+40,sizeof gains);memcpy(&values,p+52,sizeof values);
@@ -74,13 +72,13 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
         obj=out/(source.stem+'.o');run(['arm-none-eabi-g++',*flags,*includes,'-c',source,'-o',obj]);objects.append(obj)
     cflags=setup.c_flags(flags)+['-DGD32F130_150']
     includes=['-I'+str(reference),'-I'+str(runtime),'-I'+str(out/'source'),'-I'+str(ROOT/'firmware/lib/CMSIS'),'-I'+str(ROOT/'firmware/lib/SPL/Include')]
-    cfiles=[out/'source'/(x+'.c') for x in ('sensor_bus','sensor_i2c','sensor_output','hardware_init','as5600','adc')]
-    cfiles += [runtime/(x+'.c') for x in ('profile_store','settings_store','lean_sts','lean_registers','board_control','profile_validate')]
-    cfiles += sorted(reference.glob('*.c'))
+    cfiles=[out/'source'/(x+'.c') for x in ('sensor_bus','sensor_i2c','sensor_output','hardware_init','adc')]
+    cfiles += [runtime/(x+'.c') for x in ('profile_store','lean_sts','lean_registers','board_control','profile_validate')]
+    cfiles += [p for p in sorted(reference.glob('*.c')) if p.name!='flash_store.c']
     for i,source in enumerate(cfiles):
         obj=out/(str(i)+'-'+source.stem+'.o');run(['arm-none-eabi-gcc',*cflags,*includes,'-Wall','-Wextra','-c',source,'-o',obj]);objects.append(obj)
     objects.append(base/'startup.o')
-    linker=out/'NONFLASHABLE.ld';linker.write_text((ROOT/'firmware/reference/application.ld').read_text().replace('LENGTH = 0x6000','LENGTH = 0x10000').replace('ASSERT(__application_end <= __profile_start, "Application overlaps calibration")',''))
+    linker=out/'NONFLASHABLE.ld';linker.write_text((ROOT/'firmware/reference/application.ld').read_text().replace('LENGTH = 0x6400','LENGTH = 0x10000').replace('ASSERT(__application_end <= __profile_start, "Application overlaps calibration")',''))
     elf=out/'NONFLASHABLE-full-setup.elf'
     link=['arm-none-eabi-gcc',*cflags,*objects,'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(linker),'-Wl,-Map,'+str(out/'NONFLASHABLE-full-setup.map'),'-lm','-lnosys','-o',elf]
     run(link)
@@ -88,14 +86,14 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     sym={r.split()[-1]:int(r.split()[0],16) for r in nm.splitlines() if len(r.split())>=3}
     assert not any(x in nm for x in ('__ieee754_expf','__ieee754_logf','calculateNewKVector','setFilterSpeed'))
     assert '__ieee754_sqrtf' in nm
-    result=dict(nonflashable=True,full_application_route_linked=True,experimental_schema=3,profile_body=4892,initial_setup_bytes=48,
-        profile_header=16,profile_slot=5120,profile_tail=212,temporary_stage_bytes=100,
+    result=dict(nonflashable=True,full_application_route_linked=True,experimental_schema=4,profile_body=4892,initial_setup_bytes=48,
+        profile_header=16,profile_slot=5120,native_settings_bytes=64,profile_tail=140,temporary_stage_bytes=100,
         flash=sym['__application_end']-0x08000000,static_ram=sym['_ebss']-0x20000000,
         base_artifact_flash=original['flash_span'],base_artifact_elf_sha256=original['elf_sha256'],
         elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),link=list(map(str,link)),
         limits='Generated MCU-path size prototype only: schema/host codec/wire integration not approved or installed; no electrical, timing, power-loss or complete-path numerical qualification.')
     # Current copied sources may differ from the base artifact; compare matched builds.
-    result['overflow']=result['flash']-24576
+    result['overflow']=result['flash']-25600
     (out/'proof.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps({k:v for k,v in result.items() if k!='link'},indent=2))
 
 if __name__=='__main__':

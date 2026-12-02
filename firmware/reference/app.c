@@ -5,8 +5,6 @@
 #include "board_control.h"
 #include "cpp_core.h"
 #include "profile_wire.h"
-#include "flash_store.h"
-#include "settings_store.h"
 #include "source_banks_sts.h"
 #include "build_identity.h"
 #include "byte_io.h"
@@ -15,8 +13,7 @@
 #define REG(a) (*(volatile uint32_t *)(a))
 #define UART ((volatile uint32_t *)0x40004400u)
 #define TXDMA ((volatile uint32_t *)0x40020044u)
-#define PROFILE_BASE 0x08006000u
-#define SETTINGS_BASE 0x08007400u
+#define PROFILE_BASE (0x08000000u+SP_SLOT_OFFSET)
 #define ALIGNED __attribute__((aligned(4)))
 
 ALIGNED uint8_t servo_regs_arr[88],encoder_i2c_arr[28],encoder_ctrl_arr[36],i2c_ctrl_arr[48];
@@ -29,11 +26,10 @@ static struct lean_sts parser;
 static struct lean_registers native;
 static struct sb_sts_router router;
 static struct sp_store profiles;
-static struct ns_store settings;
 static struct profile_wire profile_endpoint={.store=&profiles};
 static const uint8_t build_id[16]=REFERENCE_BUILD_ID;
 static uint8_t uid[12];
-static bool storage_owned,profile_bound;
+static bool profile_bound;
 static volatile uint8_t wire_busy,tx_done;
 static uint16_t tx_length;
 static uint32_t tx_due;
@@ -46,28 +42,10 @@ static void release(void *unused)
     board_release(0,SB_F_RELEASE);servo_regs_arr[40]=native.regs[40]=0;
 }
 static bool source_owned(void *unused)
-{(void)unused;return storage_owned || (source_bank.ready&&!source_bank.stopped);}
+{(void)unused;return source_bank.ready&&!source_bank.stopped;}
 static bool released(void *unused){(void)unused;return board_released();}
-static bool enter_storage(void *unused)
-{
-    (void)unused;
-    if(storage_owned || !board_released() || source_owned(0) || parser.has_staged)return false;
-    storage_owned=true;source_bank.ready=0;board_unbind();profile_bound=false;return true;
-}
-static bool quiescent(void *unused)
-{(void)unused;return storage_owned && board_released() && !source_bank.ready;}
-static bool erase_profile(void *unused)
-{(void)unused;return reference_flash_erase(PROFILE_BASE,SP_SLOT_BYTES);}
-static bool erase_settings(void *unused)
-{(void)unused;return reference_flash_erase(SETTINGS_BASE,NS_PAGE_BYTES);}
-static bool program_storage(void *base,unsigned offset,const void *p,unsigned n)
-{return reference_flash_program((uintptr_t)base+offset,p,n);}
-static void finish_profile(void *unused,const struct sp_profile *p)
-{(void)unused;(void)p;storage_owned=false;profile_bound=false;}
-static void finish_settings(void *unused,bool valid)
-{(void)unused;(void)valid;storage_owned=false;profile_bound=false;}
-static bool persist(void *unused,const uint8_t p[49])
-{(void)unused;return ns_store_write(&settings,p);}
+/* Native configuration writes are RAM-only; Studio saves the complete SP4 image. */
+static bool persist(void *unused,const uint8_t p[49]){(void)unused;(void)p;return true;}
 
 static void baud_after_tx(void *unused,uint8_t index)
 {
@@ -79,7 +57,7 @@ static void baud_after_tx(void *unused,uint8_t index)
  * Its physical envelope is independent of renewable command leases. */
 static bool arm_source(const uint8_t *p,unsigned n)
 {
-    if(n!=54 || memcmp(p,"ARM1",4) || memcmp(p+4,uid,12) || storage_owned ||
+    if(n!=54 || memcmp(p,"ARM1",4) || memcmp(p+4,uid,12) ||
        parser.has_staged || !board_released() || !profiles.valid ||
        get32(p+16)!=sp_store_generation(&profiles))return false;
     uint32_t lease=get32(p+20);
@@ -116,24 +94,7 @@ static bool extension_write(uint8_t address,const uint8_t *p,unsigned n)
 static bool native_command(void *unused,uint8_t op,const uint8_t *data,unsigned n)
 {
     (void)unused;
-    uint16_t calibrated_offset;
-    if(op==11 && (source_owned(0) || parser.has_staged ||
-       !board_calculate_offset(n ? (int16_t)get16(data):2048,&calibrated_offset)))return false;
-    release(0);
-    if(op==11){
-        uint8_t primary[49];lean_registers_encode(primary,native.regs);
-        primary[31]=(uint8_t)calibrated_offset;primary[32]=(uint8_t)(calibrated_offset>>8);
-        if(!ns_store_write(&settings,primary))return false;
-        native.regs[31]=servo_regs_arr[31]=primary[31];
-        native.regs[32]=servo_regs_arr[32]=primary[32];return true;
-    }
-    if(op==6){
-        uint8_t defaults[49]={0};
-        defaults[0]=3;defaults[3]=9;defaults[4]=3;defaults[5]=1;defaults[8]=1;
-        defaults[11]=255;defaults[12]=15;defaults[13]=70;defaults[14]=140;defaults[15]=60;
-        defaults[16]=120;defaults[18]=12;defaults[28]=255;defaults[29]=15;
-        return ns_store_write(&settings,defaults);
-    }
+    (void)op;(void)data;(void)n;release(0);
     __asm volatile("dsb":::"memory");REG(0xe000ed0c)=0x05fa0004u;
     __asm volatile("dsb":::"memory");for(;;){}
 }
@@ -204,14 +165,11 @@ int main(void)
     memcpy(uid,(const void *)0x1ffff7acu,12);
     encoder_bus_init();
     board_init();
-    const struct ns_store_io nio={enter_storage,quiescent,erase_settings,program_storage,finish_settings,(void *)SETTINGS_BASE};
-    ns_store_boot(&settings,(const uint8_t *)SETTINGS_BASE,nio);
+    sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid);
     static const struct lean_register_io rio={released,source_owned,board_native_snapshot,board_native_validate,
         board_native_apply,persist,release,baud_after_tx};
-    lean_registers_boot(&native,&settings,&rio,0);memcpy(servo_regs_arr,native.regs,88);
+    lean_registers_load(&native,sp_store_native(&profiles),&rio,0);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
-    const struct sp_store_io pio={enter_storage,quiescent,erase_profile,program_storage,finish_profile,(void *)PROFILE_BASE};
-    sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid,pio);
     sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/baud_rate_config[native.regs[6]*2],native_command);
     router.extension_read=extension_read;router.extension_write=extension_write;
     uart_init();
@@ -223,7 +181,7 @@ int main(void)
         if(encoder_bus_tick())encoder_start_read(encoder_ctrl_arr);
         encoder_read_complete(encoder_ctrl_arr);
         board_poll();uart_poll();
-        if(!storage_owned && !profile_bound && profiles.valid && board_released())
+        if(!profile_bound && profiles.valid && board_released())
             profile_bound=board_bind(sp_store_active(&profiles),sp_store_generation(&profiles));
     }
 }

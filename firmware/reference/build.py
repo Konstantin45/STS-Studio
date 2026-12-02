@@ -94,11 +94,11 @@ def build(out, eigen):
     include=['-I'+str(HERE), '-I'+str(RUNTIME), '-I'+str(source),
              '-I'+str(ROOT/'firmware/lib/CMSIS'), '-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[Path(p) for p in proof['objects']]
-    generated=['sensor_bus','sensor_i2c','sensor_output','hardware_init','as5600','adc']
-    runtime=['profile_store','settings_store','lean_sts','lean_registers','board_control']
+    generated=['sensor_bus','sensor_i2c','sensor_output','hardware_init','adc']
+    runtime=['profile_store','lean_sts','lean_registers','board_control']
     cfiles=[source/(name+'.c') for name in generated]
     cfiles += [RUNTIME/(name+'.c') for name in runtime]
-    cfiles += sorted(HERE.glob('*.c'))
+    cfiles += [p for p in sorted(HERE.glob('*.c')) if p.name!='flash_store.c']
     for index, path in enumerate(cfiles):
         obj=out/(str(index)+'-'+path.stem+'.o');objects.append(obj)
         subprocess.run(['arm-none-eabi-gcc', *flags, *include, '-Wall', '-Wextra',
@@ -121,7 +121,7 @@ def build(out, eigen):
     binary=out/'sts3215-reference.bin'
     subprocess.run(['arm-none-eabi-objcopy', '-O', 'binary', str(elf), str(binary)], check=True)
     image=binary.read_bytes()
-    if len(image) != sym['__application_end']-0x08000000 or len(image)>24576:
+    if len(image) != sym['__application_end']-0x08000000 or len(image)>25600:
         raise ValueError('Binary exceeds or disagrees with the application region')
     if int.from_bytes(image[:4],'little') != 0x20001000 or int.from_bytes(image[4:8],'little') != 0x08007801:
         raise ValueError('Bootloader vector contract changed')
@@ -131,9 +131,9 @@ def build(out, eigen):
     result=dict(schema=1,target='sts3215-gd32f130f6p6',version=version,build_id=build_id.hex(),
                 source_sha256=source_hash,compiler=provenance['compiler'],application_linked=True,
                 hardware_qualified=False,math='float6; one L2 ULP differs in recorded source corpus',
-                app_limit=24576,flash=len(image),text=text,data=data,bss_including_heap_stack_reservation=bss,
+                app_limit=25600,flash=len(image),text=text,data=data,bss_including_heap_stack_reservation=bss,
                 static_ram_end=sym['_ebss'],ramfunc_bytes=sym['__ramfunc_end']-sym['__ramfunc_start'],
-                profile_region=[0x08006000,0x08007400],settings_region=[0x08007400,0x08007800],
+                profile_region=[0x08006400,0x08007800],settings_region=None,
                 bootloader_region=[0x08007800,0x08008000],artifacts={})
     for path in (elf,binary):
         result['artifacts'][path.name]=dict(size=path.stat().st_size,sha256=digest(path))

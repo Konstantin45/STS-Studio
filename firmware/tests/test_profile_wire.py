@@ -15,8 +15,8 @@ def main():
     run(['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',
          '-I'+native_path(runtime),*[native_path(p) for p in files],'-o',executable])
     output=run([executable]);values=STATUS.unpack(bytes.fromhex(output.splitlines()[0].split()[1]))
-    assert values[:2]==(b'SP2\0',b'offline\1\2\3\4\5')
-    assert (values[2],values[4],values[5],values[6],values[7],values[8])==(1,4844,1,0,4844,64)
+    assert values[:2]==(b'SP4\0',b'offline\1\2\3\4\5')
+    assert (values[2],values[4],values[5],values[6],values[7],values[8])==(1,0,1,0,4844,64)
     print(output)
 
 if __name__=='__main__':main()

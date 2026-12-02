@@ -18,10 +18,9 @@ struct lean_register_io {
     /* Serialized foreground commit after validation/persistence, no fallible
      * I/O. Source output gate still independently enforces health/ownership. */
     void (*apply)(void *,const uint8_t candidate[88],unsigned address,unsigned count,unsigned kind);
-    /* Verified primary49 commit in the new one-page settings journal.
-     * False leaves native RAM unchanged. Interrupted page recycling may leave
-     * no valid Flash record: the board must stay released in STS recovery.
-     * A completed marker with a lost completion indication returns true. */
+    /* Board storage policy for primary49. SP4 accepts these edits in RAM;
+     * persistence requires an explicit host save of the combined image.
+     * False leaves native RAM unchanged. */
     bool (*persist)(void *,const uint8_t primary[49]);
     void (*release)(void *); /* unconditional physical STOP + source inhibit */
     void (*baud_after_tx)(void *,uint8_t index);
@@ -56,3 +55,6 @@ uint8_t lean_registers_reply_level(void *);
 /* Call AFTER UART transmission-complete, not DMA-empty; also call when no ACK
  * was requested. The parser must not dispatch another frame before this. */
 void lean_registers_after_tx(struct lean_registers *);
+
+/* SP4 configuration loads from the combined image; absent data starts released. */
+bool lean_registers_load(struct lean_registers *,const uint8_t *primary,const struct lean_register_io *,void *context);

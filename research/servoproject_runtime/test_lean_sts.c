@@ -28,8 +28,6 @@ static bool write_regs(void *v,uint8_t a,const uint8_t *p,unsigned n,bool apply)
 static void pending(void *v,bool p){((struct fixture *)v)->pending=p;}
 static bool command(void *v,uint8_t op,const uint8_t *p,unsigned n)
 {(void)p;(void)n;((struct fixture *)v)->command=op;return !((struct fixture *)v)->fail_write;}
-static bool reject_command(void *v,uint8_t op,const uint8_t *p,unsigned n)
-{(void)v;(void)op;(void)p;(void)n;return false;}
 static void init(struct lean_sts *s,struct fixture *f)
 {
     memset(f,0,sizeof *f);f->id=1;f->level=1;
@@ -131,22 +129,11 @@ int main(void)
     lean_sts_after_tx(&s);assert(f.command==8);
     init(&s,&f);f.level=0;assert(!request(&s,1,8,p,0)&&!f.command);
     lean_sts_after_tx(&s);assert(f.command==8);
-    init(&s,&f);check_reply(&s,request(&s,1,6,p,0),1,0,0);
-    assert(f.command==6&&s.reset_after_tx);
-    n=frame(wire,1,1,p,0);assert(!feed(&s,wire,n,3000));
-    lean_sts_after_tx(&s);assert(f.command==8&&!s.reset_after_tx);
-    init(&s,&f);f.fail_write=true;check_reply(&s,request(&s,1,6,p,0),1,0,0x40);
-    assert(!s.reset_after_tx);lean_sts_after_tx(&s);assert(f.command==6);
     init(&s,&f);assert(!request(&s,254,8,p,0)&&!f.command&&!s.reset_after_tx);
-    init(&s,&f);
-    const struct lean_sts_io rejected={id,status,level,read_regs,write_regs,pending,reject_command};
-    s.io=&rejected;
-    check_reply(&s,request(&s,1,11,p,0),1,0,0x40);
-    lean_sts_after_tx(&s);assert(!f.command&&!s.reset_after_tx);
-    init(&s,&f);check_reply(&s,request(&s,1,11,p,0),1,0,0);
-    assert(f.command==11&&!s.reset_after_tx);
-    init(&s,&f);f.fail_write=true;check_reply(&s,request(&s,1,11,p,0),1,0,0x40);
-    assert(!s.reset_after_tx);
+    for(unsigned op=6;op<=11;op+=5){
+        init(&s,&f);check_reply(&s,request(&s,1,(uint8_t)op,p,0),1,0,0x40);
+        lean_sts_after_tx(&s);assert(!f.command&&!s.reset_after_tx);
+    }
     /* 32-bit RX timestamp wrap is not a gap or a fresh timestamp rewrite. */
     init(&s,&f);n=frame(wire,1,1,p,0);assert(feed(&s,wire,n,0xfffffff0u));
     assert(s.received_tick==(uint32_t)(0xfffffff0u+(n-1)*60));

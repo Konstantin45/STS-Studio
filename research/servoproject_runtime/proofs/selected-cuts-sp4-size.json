@@ -1,0 +1,135 @@
+{
+  "nonflashable": true,
+  "full_application_route_linked": true,
+  "experimental_schema": 4,
+  "profile_body": 4892,
+  "initial_setup_bytes": 48,
+  "profile_header": 16,
+  "profile_slot": 5120,
+  "native_settings_bytes": 64,
+  "profile_tail": 140,
+  "temporary_stage_bytes": 100,
+  "flash": 26248,
+  "static_ram": 2212,
+  "base_artifact_flash": 32772,
+  "base_artifact_elf_sha256": "2c27eece8bb4b4625b0da0552277db5047ef13cec5b214fcbd1a9eeda58c12c1",
+  "elf_sha256": "3370185e4a18f04e6e5ef8351b2c7f98f0ffbebf5a3c6db2f7b4dc6256ae1ef0",
+  "link": [
+    "arm-none-eabi-gcc",
+    "-mcpu=cortex-m3",
+    "-mthumb",
+    "-mfloat-abi=soft",
+    "-flto",
+    "-fno-exceptions",
+    "-fno-strict-aliasing",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-DEIGEN_DONT_VECTORIZE",
+    "-DEIGEN_DONT_ALIGN",
+    "-DEIGEN_NO_DEBUG",
+    "-DNDEBUG",
+    "-fno-unwind-tables",
+    "-fno-asynchronous-unwind-tables",
+    "-flto-partition=one",
+    "-Oz",
+    "-DGD32F130_150",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/cpp_core.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/ComplementaryFilter.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/CurrentControlLoop.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/DCServo.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/KalmanFilter.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/ReferenceInterpolator.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/CommunicationHandlers.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/0-sensor_bus.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/1-sensor_i2c.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/2-sensor_output.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/3-hardware_init.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/4-adc.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/5-profile_store.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/6-lean_sts.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/7-lean_registers.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/8-board_control.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/9-profile_validate.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/10-app.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/11-profile_wire.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/12-source_banks.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/13-source_banks_sts.o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/reference-candidate-sp2/startup.o",
+    "-nostartfiles",
+    "-specs=nano.specs",
+    "-Wl,--gc-sections",
+    "-Wl,-T,/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/NONFLASHABLE.ld",
+    "-Wl,-Map,/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/NONFLASHABLE-full-setup.map",
+    "-lm",
+    "-lnosys",
+    "-o",
+    "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio/build/selected-cuts/loaded-v2/NONFLASHABLE-full-setup.elf"
+  ],
+  "limits": "Oversized diagnostic ELF; no flashable artifact or hardware qualification. C3 loader preservation at0x6400 remains unverified; host is responsible for archived whole-image provisioning. Native writes are RAM-only.",
+  "overflow": 648,
+  "baseline_flash": 29260,
+  "baseline_static_ram": 2564,
+  "application_budget": 25600,
+  "selected_items": [
+    7,
+    1,
+    3,
+    6
+  ],
+  "installed": false,
+  "changed_runtime_math": false,
+  "tables": {
+    "force": 512,
+    "friction": 512,
+    "output": 1025,
+    "pwm": 256
+  },
+  "link_flag_experiments": [
+    {
+      "name": "no-inline-once",
+      "flash": 26244,
+      "ram": 3232,
+      "flags": [
+        "-fno-inline-functions-called-once"
+      ],
+      "ram_note": "includes1024-byte linker stack reservation"
+    },
+    {
+      "name": "no-small-inline",
+      "flash": 26244,
+      "ram": 3232,
+      "flags": [
+        "-fno-inline-small-functions"
+      ],
+      "ram_note": "includes1024-byte linker stack reservation"
+    },
+    {
+      "name": "no-partial",
+      "flash": 26244,
+      "ram": 3232,
+      "flags": [
+        "-fno-partial-inlining"
+      ],
+      "ram_note": "includes1024-byte linker stack reservation"
+    },
+    {
+      "name": "no-inline-once-partial",
+      "flash": 26244,
+      "ram": 3232,
+      "flags": [
+        "-fno-inline-functions-called-once",
+        "-fno-partial-inlining"
+      ],
+      "ram_note": "includes1024-byte linker stack reservation"
+    }
+  ],
+  "sources": {
+    "research\\servoproject_runtime\\profile_store.c": "3b21786bcedb4cf850de689ce6c342e4bac7edcb8caa977693cd7d53a4683564",
+    "research\\servoproject_runtime\\profile_store.h": "c55e676a4a22dc10737092280a227a269482dd1a313206fb18fc64968b8423a6",
+    "firmware\\reference\\app.c": "5bc3ba903f7f254b32870d72ff4b23ae72fc5131af09870d47e85db67662643a",
+    "firmware\\reference\\profile_wire.c": "2b35a9ca7832e261034784f927c071f0a909706af71fb78aee641b81291316d3",
+    "firmware\\reference\\application.ld": "12a2d159155c90b9fcce2847d34c75fd3c3998935fd5da27fc5ff53ba1b36c65",
+    "research\\servoproject_runtime\\lean_sts.c": "f9a2ba4f2c2f7f784aabdd54aff2d378d48ee4f9a63f8aef3def34da5a181889"
+  },
+  "status_crc": "Computed once at boot and cached; A1 read88 ARM instructions versus220237 before review fix."
+}
