@@ -88,6 +88,9 @@ void i2c_configure(uint8_t *p)
 }
 uint8_t i2c_get_state(uint8_t *p)
 {
+    /* Only the AS consumer may retire an AS completion or error. MT can
+     * finish in IRQ between encoder_bus_tick and encoder_read_complete. */
+    if(p[3]!=2)return 0;
     uint8_t state=p[0];
     if(state==6 || state==7){
         p[0]=p[EI2C_DATA_IDX]=0;

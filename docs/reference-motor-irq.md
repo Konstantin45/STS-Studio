@@ -28,3 +28,19 @@ absent, checks no-event/late-IRQ/error behavior, and rejects the old image as a
 negative control. Existing address-clear, retry, deadline, wrap, AS fairness and
 gap-boundary cases remain. Time/peripheral events are modeled inputs; this is
 not a physical latency or full-speed qualification claim.
+
+## Completion ownership follow-up (0.5.22)
+
+The 0.5.21 IRQ change exposed a second foreground consumer: main calls
+`encoder_read_complete` after each bus tick. An MT IRQ can complete between
+these calls. Its AS-only `i2c_get_state` previously consumed any terminal state,
+clearing the MT byte/error and potentially interpreting MT data as an AS angle.
+The actual 0.5.21 ARM engine reproduces state6/alarm0 becoming state0/alarm2
+when the AS consumer sees a completed MT high byte.
+
+The AS state accessor now returns0 without changing state/data unless the
+current transfer length is two (AS). MT's foreground consumer remains the only
+owner allowed to retire its one-byte completion/error. Tests inject the AS
+consumer between IRQ completion and foreground MT handling for both angle
+bytes and for a terminal error. The transfer, publication and gap limits are
+unchanged.

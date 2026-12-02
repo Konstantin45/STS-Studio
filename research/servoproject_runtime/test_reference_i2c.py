@@ -369,6 +369,12 @@ def motor_irq_checks(elf,negative=False):
         d.clock(d.now+50);d.event(0x40,(byte,),irq=True)
         assert d.value('encoder_i2c_arr',1)==6 and ien()==0
         assert d.snapshot()[1:4]==before[1:4]
+        # Main calls this AS consumer every iteration. An MT IRQ can complete
+        # after its foreground step but before this call, for either byte.
+        pending=bytes(d.m.mem_read(d.s['encoder_i2c_arr'],28))
+        d.call('encoder_read_complete',d.s['encoder_ctrl_arr'])
+        assert bytes(d.m.mem_read(d.s['encoder_i2c_arr'],28))==pending
+        assert d.snapshot()[1:]==before[1:] and d.m.mem_read(d.s['servo_regs_arr']+65,1)==b'\0'
         d.event(0x40,(255,),irq=True)  # Old pending IRQ cannot reread a finished byte.
         assert d.value('encoder_i2c_arr',1)==6
         d.clear();d.tick();d.tick()
@@ -380,11 +386,14 @@ def motor_irq_checks(elf,negative=False):
     before=d.snapshot();d.event(0x400,irq=True)
     assert d.value('encoder_i2c_arr',1)==7 and ien()==0
     assert d.snapshot()==before
+    d.call('encoder_read_complete',d.s['encoder_ctrl_arr'])
+    assert d.value('encoder_i2c_arr',1)==7 and d.snapshot()==before
+    assert d.m.mem_read(d.s['servo_regs_arr']+65,1)==b'\0'
     d.tick();after=d.snapshot()
     assert after[3]==before[3] and after[1]==before[1] and after[5]==before[5]+1
     return dict(irq_vector=23,irq_only_motor_bytes=2,foreground_only_publication=True,
                 no_event_preserves_irq=True,buffer_irq_enabled_only_for_single_rx=True,
-                terminal_irq_error_accounted_once=True)
+                terminal_irq_error_accounted_once=True,as_consumer_preserves_mt_bytes_and_error=True)
 
 
 def angle_only_checks(elf):
