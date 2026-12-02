@@ -1,0 +1,148 @@
+{
+  "firmware": "0.5.22",
+  "studio": "0.1.43",
+  "run_id": "cbeaf1a950394f488f15ac19a2e81272",
+  "uid": "564a574c30343107484b3735",
+  "fixture": "bare",
+  "install": {
+    "before_identity": {
+      "build_id": "5aaac48cadf345845365db5659f12b36",
+      "uid": "564a574c30343107484b3735",
+      "version": "0.5.21"
+    },
+    "blocks": 400,
+    "build_id": "370657d0d3d3ca9eec9b6b7e37e49e8f",
+    "generation": 45,
+    "identity": {
+      "build_id": "370657d0d3d3ca9eec9b6b7e37e49e8f",
+      "uid": "564a574c30343107484b3735",
+      "version": "0.5.22"
+    },
+    "phase": "verified",
+    "profile_and_loader_unchanged": true,
+    "profile_sha256": "9d09bb9408b8ab9aa01eb20e5c3c583bd3565542fdb375a020f0dd03f86251c7",
+    "version": "0.5.22"
+  },
+  "completed_stages": [
+    "preflight",
+    "encoders",
+    "range",
+    "drive",
+    "controller"
+  ],
+  "range": {
+    "minimum_pwm": 45,
+    "maximum_pwm": 300,
+    "working_levels": [
+      45,
+      50,
+      55,
+      60,
+      70,
+      80,
+      100,
+      120,
+      160,
+      200,
+      240,
+      300
+    ]
+  },
+  "model_cadence": {
+    "maximum_s": 0.04899916666666667,
+    "mean_device_period_s": 0.010443206740740741,
+    "mean_relative_error": 0.04432067407407403,
+    "minimum_s": 0.0075896666666666664,
+    "samples": 9001,
+    "selected_period_s": 0.01,
+    "tolerance": 0.1
+  },
+  "controller": {
+    "maximum_error_rad": 0.00033555829735010256,
+    "motor_rms_rad": 4.151457285088026e-05,
+    "output_gap_rad": 0.0013859650978265616,
+    "output_scatter_rad": 0.0004440470701765413,
+    "settling_feedback": "motor"
+  },
+  "rotor": {
+    "capture_complete": true,
+    "rows": 11594,
+    "minimum_phase_samples": 21,
+    "held_out_branches": [
+      {
+        "baseline_rms": 21.943954049850024,
+        "branch": "lower",
+        "candidate_rms": 9.629405460146849,
+        "samples": 1446
+      },
+      {
+        "baseline_rms": 21.250379898583294,
+        "branch": "upper",
+        "candidate_rms": 9.682833335898557,
+        "samples": 1446
+      }
+    ],
+    "baseline_returns_completed": 0,
+    "accepted": false
+  },
+  "failure": {
+    "diagnostic": {
+      "age_ms": {
+        "current": 0.46166666666666667,
+        "motor": 1.4458333333333333,
+        "output": 0.19433333333333333
+      },
+      "age_ticks": {
+        "current": 2770,
+        "motor": 8675,
+        "output": 1166
+      },
+      "clock_hz": 6000000,
+      "first_faults": 2,
+      "inspection_tick": 9742108,
+      "snapshot": {
+        "alarms": 0,
+        "applied_sequence": 3240649694,
+        "applied_tick": 9737688,
+        "board_faults": 2,
+        "current_native": 2,
+        "current_tick": 9739338,
+        "current_valid": 1,
+        "cycle_tick": 9742082,
+        "flags": 6,
+        "generation": 54,
+        "loop_number": 1085,
+        "loop_tick": 9738424,
+        "motor_count": 0,
+        "motor_errors": 1,
+        "motor_phase": 9171,
+        "motor_tick": 9733433,
+        "motor_unwrapped": 9171,
+        "output_count": 1611,
+        "output_errors": 0,
+        "output_raw": 3298,
+        "output_tick": 9740942,
+        "output_unwrapped": 3298,
+        "physical_pwm": 39,
+        "pwm_sequence": 85,
+        "pwm_tick": 9727319,
+        "released": 1
+      },
+      "temperature": {
+        "computed_temperature_c": 33,
+        "conversion_tick": null,
+        "initialized": true,
+        "last_ntc_raw": 1040,
+        "median_ntc_adc": 1041,
+        "packed": 557909009
+      }
+    },
+    "faults": 2,
+    "result": 6,
+    "run_id": "cbeaf1a950394f488f15ac19a2e81272",
+    "stage": "rotor"
+  },
+  "release_verified": true,
+  "committed_slot_sha256": "01f87839253c49314a4cffeb64f135b7e1980afec4a97f1fcdae496e1550d613",
+  "scope": "Physical start/encoder/identification/controller proof. Rotor acquisition and fit passed, but its first baseline return hit the local motor acquisition gap guard. No final dual-feedback or loaded qualification is claimed."
+}
