@@ -52,8 +52,8 @@ struct sb_snapshot {
 
 struct sb_ops {
     uint32_t (*ticks)(void *ctx);
-    uint32_t (*lock_snapshot)(void *ctx);
-    void (*unlock_snapshot)(void *ctx, uint32_t key);
+    /* Internally capture each IRQ-owned value/timestamp pair atomically.
+     * Foreground-only core/frame assembly must not hold the IRQ lock. */
     void (*physical_snapshot)(void *ctx, struct sb_snapshot *out);
     /* Foreground-only core owner; no snapshot IRQ lock covers this callback.
      * false: copy initialized bank. true: original onComCycleEvent, then copy. */
@@ -88,7 +88,7 @@ int sb_init(struct sb_state *, const struct sb_config *, const struct sb_limits 
  * steps. UART ISR only queues a completely checked native packet and its
  * receive tick; it must NOT directly copy AF while this call is running.
  * No broadcast/REG_WRITE/ACTION.
- * Lock only individual physical snapshots, never bank math or serialization. */
+ * Board snapshots own their short IRQ data copies; bank math stays unmasked. */
 enum sb_result sb_write(struct sb_state *, unsigned address, const uint8_t *,
                         size_t size, uint32_t received_tick, int direct_unicast);
 int sb_read(const struct sb_state *, unsigned address, uint8_t *, size_t size);

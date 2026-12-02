@@ -21,8 +21,9 @@ static uint32_t lock(void *ctx) { struct board *b=ctx; assert(!b->lock);b->lock=
 static void unlock(void *ctx,uint32_t key) { struct board *b=ctx; assert(b->lock && key==17);b->lock=0; }
 static void snapshot(void *ctx,struct sb_snapshot *p)
 {
-    struct board *b=ctx;assert(b->lock);b->snapshots++;
+    struct board *b=ctx;uint32_t key=lock(ctx);b->snapshots++;
     *p=b->physical;p->cycle_tick=b->now;
+    unlock(ctx,key);
 }
 static void capture(void *ctx,uint16_t ints[16],uint8_t chars[16],bool cycle)
 {
@@ -57,7 +58,7 @@ static void release(void *ctx,uint32_t faults)
     struct board *b=ctx;assert(!b->lock && faults);b->releases++;
     b->physical.physical_pwm=0;b->physical.released=1;
 }
-static const struct sb_ops ops={ticks,lock,unlock,snapshot,capture,receive,idle,release};
+static const struct sb_ops ops={ticks,snapshot,capture,receive,idle,release};
 static struct sb_limits limits={-10000,10000,-4096,8192,500,60000,60000,120};
 static struct sb_config config={{0,1,2,3,4,5,6,7,8,9,10,11},19,6000000,3600,360000};
 

@@ -168,16 +168,37 @@ void board_release(void *unused,uint32_t reason)
     servo_regs_arr[SR_TORQUE_ENABLE]=0;
     board_unlock(0,key);
 }
-static uint32_t health(uint32_t now,const struct lean_sensor_snapshot *s)
+struct board_async_snapshot {
+    uint32_t now,current_tick,voltage_tick,temperature_tick,faults;
+    int16_t current;
+    uint8_t current_valid,voltage_valid,temperature_samples,alarms,released;
+};
+static void async_snapshot(struct board_async_snapshot *s)
 {
+    uint32_t key=board_lock(0);
+    s->current_tick=current_tick;s->current=current_native;s->current_valid=current_valid;
+    s->voltage_tick=voltage_tick;s->voltage_valid=voltage_valid;
+    s->temperature_tick=temperature_tick;s->temperature_samples=temperature_samples;
+    s->alarms=servo_regs_arr[SR_ERROR_FLAGS];s->faults=faults;s->released=board_released();
+    s->now=encoder_ticks(); /* No captured ADC tick may lie after this time. */
+    board_unlock(0,key);
+}
+static bool adc_alarm(const struct board_async_snapshot *s)
+{
+    return !s->voltage_valid || s->temperature_samples<3 ||
+        s->now-s->voltage_tick>VOLTAGE_AGE || s->now-s->temperature_tick>TEMPERATURE_AGE || s->alarms;
+}
+static uint32_t health(const struct lean_sensor_snapshot *s)
+{
+    struct board_async_snapshot a;async_snapshot(&a);
+    uint32_t now=a.now;
     uint32_t result=0;
     if(!sample_fresh(now,s->motor_tick,SENSOR_AGE,s->motor_count) ||
        !sample_fresh(now,s->output_tick,SENSOR_AGE,s->output_count))result|=SB_F_SENSOR;
     unsigned current_limit=word(SR_MAX_CURRENT_LO);
-    if(!sample_fresh(now,current_tick,CURRENT_AGE,current_valid) || !current_limit ||
-       sample_magnitude(current_native)>current_limit)result|=SB_F_CURRENT;
-    if(!voltage_valid || temperature_samples<3 || now-voltage_tick>VOLTAGE_AGE ||
-       now-temperature_tick>TEMPERATURE_AGE || servo_regs_arr[SR_ERROR_FLAGS])result|=SB_F_ALARM;
+    if(!sample_fresh(now,a.current_tick,CURRENT_AGE,a.current_valid) || !current_limit ||
+       sample_magnitude(a.current)>current_limit)result|=SB_F_CURRENT;
+    if(adc_alarm(&a))result|=SB_F_ALARM;
     if((servo_regs_arr[SR_CONFIG]&0x60)!=0)result|=SB_F_PROFILE;
     return result;
 }
@@ -205,7 +226,10 @@ LOCAL int board_output(void *unused,int nominal,bool damping,bool brake)
     if(!(servo_regs_arr[SR_CONFIG]&1))direction=-direction;
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
-    uint32_t key=board_lock(0),reason=health(encoder_ticks(),&live);
+    uint32_t reason=health(&live);
+    uint32_t key=board_lock(0);
+    /* ADC/deadline IRQs latch faults; voltage/temperature IRQs update alarms. */
+    if(servo_regs_arr[SR_ERROR_FLAGS])reason|=SB_F_ALARM;
     if(reason || faults){board_release(0,reason);board_unlock(0,key);return 0;}
     MMIO(PWM_TIMER+0x34)=direction<0 ? duty:0;
     MMIO(PWM_TIMER+0x3c)=direction<0 ? 0:duty;
@@ -220,9 +244,10 @@ void board_snapshot(void *unused,struct sb_snapshot *s)
     (void)unused;
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
+    struct board_async_snapshot a;async_snapshot(&a);
     /* Every member is assigned below; clearing padding needlessly masks UART. */
     s->loop_number=bound ? sp_cpp_loop_count():0;
-    s->loop_tick=loop_tick;s->cycle_tick=live.now;
+    s->loop_tick=loop_tick;s->cycle_tick=a.now;
     /* Bank10/rawMainPos belongs to this executed frame, never newer I2C data. */
     s->motor_tick=frame.motor_tick;s->output_tick=frame.output_tick;
     s->motor_unwrapped=frame.motor_unwrapped;s->output_unwrapped=frame.output_unwrapped;
@@ -232,10 +257,9 @@ void board_snapshot(void *unused,struct sb_snapshot *s)
     s->flags=(frame.motor_count ? 1:0)|(frame.output_count ? 2:0)|(s->loop_number ? 4:0);
     s->pwm_tick=live.pwm_tick;s->pwm_sequence=live.pwm_sequence;s->physical_pwm=live.physical_pwm;
     s->generation=generation;s->applied_tick=applied_tick;s->applied_sequence=applied_sequence;
-    s->current_tick=current_tick;s->current_native=current_native;s->current_valid=current_valid;
-    s->alarms=servo_regs_arr[SR_ERROR_FLAGS];
-    if(health(live.now,&live)&SB_F_ALARM)s->alarms|=128;
-    s->released=board_released();s->board_inhibit=!bound || faults!=0;
+    s->current_tick=a.current_tick;s->current_native=a.current;s->current_valid=a.current_valid;
+    s->alarms=a.alarms;if(adc_alarm(&a))s->alarms|=128;
+    s->released=a.released;s->board_inhibit=!bound || a.faults!=0;
 }
 void board_capture_bank(void *unused,uint16_t ints[16],uint8_t chars[16],bool cycle)
 {sp_cpp_capture_bank(unused,ints,chars,cycle);}
@@ -259,7 +283,7 @@ bool board_bind(const struct sp_profile *p,uint32_t epoch)
 {
     board_unbind();
     lean_sensor_snapshot(&frame);
-    if(!p || health(frame.now,&frame))return false;
+    if(!p || health(&frame))return false;
     profile=p;generation=epoch;faults=0;loop_tick=0;
     applied_tick=applied_sequence=pending_tick=pending_sequence=0;
     struct sp_cpp_frame first=board_frame(p,&frame,(servo_regs_arr[SR_CONFIG]&128)!=0);
@@ -279,7 +303,7 @@ bool board_native_enable(bool enable)
     if(!enable){board_release(0,0);board_idle(0);return true;}
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
-    if(!bound || source_bank.leased || (source_bank.ready && !source_bank.stopped) || health(live.now,&live))return false;
+    if(!bound || source_bank.leased || (source_bank.ready && !source_bank.stopped) || health(&live))return false;
     if(!native_enabled){
         /* Faults stop observer updates; restart released from current sensors. */
         if(!board_bind(profile,generation))return false;
@@ -356,7 +380,7 @@ bool board_native_validate(void *unused,const uint8_t p[88],unsigned address,uns
     if(p[40]){
         struct lean_sensor_snapshot live;
         lean_sensor_snapshot(&live);
-        if(!bound || (source_bank.ready && !source_bank.stopped) || health(live.now,&live))return false;
+        if(!bound || (source_bank.ready && !source_bank.stopped) || health(&live))return false;
     }
     return true;
 }
@@ -439,7 +463,7 @@ void board_poll(void)
         next_tick=next.now+period;
         if(native_enabled || source_bank.leased){board_release(0,SB_F_CLOCK);board_idle(0);return;}
     }else next_tick+=period;
-    uint32_t reason=health(next.now,&next);
+    uint32_t reason=health(&next);
     if((native_enabled || source_bank.leased) && reason){board_release(0,reason);board_idle(0);return;}
     if(faults)return;
     frame=next;

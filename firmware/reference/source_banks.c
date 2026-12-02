@@ -46,9 +46,7 @@ static uint32_t inspect(const struct sb_state *s, const struct sb_snapshot *p, u
 
 static void physical(struct sb_state *s, struct sb_snapshot *p)
 {
-    uint32_t key=s->ops->lock_snapshot(s->ctx);
     s->ops->physical_snapshot(s->ctx,p);
-    s->ops->unlock_snapshot(s->ctx,key);
 }
 
 int sb_init(struct sb_state *s, const struct sb_config *c, const struct sb_limits *l,
@@ -63,7 +61,7 @@ int sb_init(struct sb_state *s, const struct sb_config *c, const struct sb_limit
         !l->current_max_native || !l->pwm_max || l->pwm_max>1000 ||
         !l->sensor_age_ticks || l->sensor_age_ticks>=UINT32_C(0x80000000) ||
         !l->current_age_ticks || l->current_age_ticks>=UINT32_C(0x80000000) ||
-        !ops->ticks || !ops->lock_snapshot || !ops->unlock_snapshot || !ops->physical_snapshot ||
+        !ops->ticks || !ops->physical_snapshot ||
         !ops->capture_bank || !ops->receive_bank || !ops->idle || !ops->release) return 0;
     s->config=*c; s->limits=*l; s->ops=ops; s->ctx=ctx;
     physical(s,&p);

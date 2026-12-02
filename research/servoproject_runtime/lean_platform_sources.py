@@ -85,10 +85,15 @@ def prepare(firmware,out):
     text+='''
 void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
 {
+    /* Sensor/frame publication has this foreground owner. Only PWM is IRQ-owned. */
+    s->motor_tick=motor.latest;s->output_tick=stock.latest;
+    s->motor_count=motor.count;s->output_count=stock.count;
+    s->motor_errors=motor.errors;s->output_errors=stock.errors;
+    s->motor_unwrapped=(int32_t)total_motor;s->output_unwrapped=(int32_t)total_output;
+    s->motor_phase=previous_motor;s->output_raw=paired_output;
     uint32_t mask;asm volatile("mrs %0,primask\\n\\tcpsid i":"=r"(mask)::"memory");
-    *s=(struct lean_sensor_snapshot){clock_sample(),motor.latest,stock.latest,motor.count,stock.count,
-        motor.errors,stock.errors,(int32_t)total_motor,(int32_t)total_output,pwm_changed_at,pwm_sequence,
-        previous_motor,paired_output,applied_pwm};
+    s->pwm_tick=pwm_changed_at;s->pwm_sequence=pwm_sequence;s->physical_pwm=applied_pwm;
+    s->now=clock_sample();
     asm volatile("msr primask,%0"::"r"(mask):"memory");
 }
 '''

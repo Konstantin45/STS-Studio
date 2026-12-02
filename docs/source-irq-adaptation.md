@@ -37,6 +37,20 @@ deadlines, source leases, control timing and measurement thresholds are unchange
 the next valid packet and32-bit tick wrap. Exact0.5.7 fails the first case; the
 app-only diagnostic relink passes. This fixture is not a hardware timing proof.
 
+The next snapshot adaptation removes the source-bank outer IRQ lock. Sensor
+publication and controller fields have one foreground owner; only the PWM triple
+and ADC/alarm/release fields need short atomic copies. The capture clock is read
+after those copies. Health checks use that coherent ADC capture, and the final
+PWM gate rechecks IRQ-latched faults and live alarms after unmasked calculations.
+
+`test_irq_spans.py` compares the complete 0.5.8 ARM image with the adapted image.
+Source checks fall from239 to51 consecutive masked instructions; warm AE and
+capped PWM paths fall from240 to51. Snapshot members and four frozen AF replies
+remain byte-identical. An ADC update between sensor and ADC capture reproduces
+the old false stale-time alarm and passes with the new capture. Fault and
+alarm-only IRQ injections after health calculation both leave the gate off.
+These are instruction counts, not microseconds or hardware RX qualification.
+
 Reference file SHA256 as inspected (raw checkout bytes):
 
 - ThreadHandler.cpp: `6cef7c86df28842da5faeda9aace4d0bdb8a5f6c8f273b437bf83b0157cc6239`
