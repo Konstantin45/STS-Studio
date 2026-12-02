@@ -98,7 +98,7 @@ static bool arm_source(const uint8_t *p,unsigned n)
     struct sb_config c={.generation=sp_store_generation(&profiles),.clock_hz=LEAN_CLOCK_HZ,
         .loop_ticks=sp_cpp_cycle_us()*6u,.max_lease_ticks=lease};
     memcpy(c.uid,uid,12);
-    const struct sb_ops ops={board_ticks,board_lock,board_unlock,board_snapshot,
+    static const struct sb_ops ops={board_ticks,board_lock,board_unlock,board_snapshot,
         board_capture_bank,board_receive_bank,board_idle,board_release};
     return sb_init(&source_bank,&c,&l,&ops,0)!=0;
 }

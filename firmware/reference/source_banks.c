@@ -18,11 +18,11 @@ static void stop_with(struct sb_state *s, uint32_t fault, int idle_now)
         s->leased=0;
         s->pending_idle=1;
         /* Release first, before any source-side operation can take time. */
-        s->ops.release(s->ctx,s->faults);
+        s->ops->release(s->ctx,s->faults);
     }
     if (idle_now && s->pending_idle) {
         s->pending_idle=0;
-        s->ops.idle(s->ctx);
+        s->ops->idle(s->ctx);
     }
 }
 
@@ -51,9 +51,9 @@ static uint32_t inspect(const struct sb_state *s, const struct sb_snapshot *p, u
 
 static void physical(struct sb_state *s, struct sb_snapshot *p)
 {
-    uint32_t key=s->ops.lock_snapshot(s->ctx);
-    s->ops.physical_snapshot(s->ctx,p);
-    s->ops.unlock_snapshot(s->ctx,key);
+    uint32_t key=s->ops->lock_snapshot(s->ctx);
+    s->ops->physical_snapshot(s->ctx,p);
+    s->ops->unlock_snapshot(s->ctx,key);
 }
 
 int sb_init(struct sb_state *s, const struct sb_config *c, const struct sb_limits *l,
@@ -70,9 +70,9 @@ int sb_init(struct sb_state *s, const struct sb_config *c, const struct sb_limit
         !l->current_age_ticks || l->current_age_ticks>=UINT32_C(0x80000000) ||
         !ops->ticks || !ops->lock_snapshot || !ops->unlock_snapshot || !ops->physical_snapshot ||
         !ops->capture_bank || !ops->receive_bank || !ops->idle || !ops->release) return 0;
-    s->config=*c; s->limits=*l; s->ops=*ops; s->ctx=ctx;
+    s->config=*c; s->limits=*l; s->ops=ops; s->ctx=ctx;
     physical(s,&p);
-    now=s->ops.ticks(ctx); s->last_tick=now;
+    now=s->ops->ticks(ctx); s->last_tick=now;
     s->motor_errors=p.motor_errors; s->output_errors=p.output_errors;
     s->faults=inspect(s,&p,now);
     if (!p.released || p.physical_pwm) s->faults|=SB_F_RELEASE;
@@ -88,7 +88,7 @@ int sb_check(struct sb_state *s)
     if (!s->ready) return 0;
     if (s->stopped) { stop_with(s,0,1); return 0; }
     physical(s,&p);
-    now=s->ops.ticks(s->ctx);
+    now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     s->motor_errors=p.motor_errors; s->output_errors=p.output_errors;
     if (s->leased && expired(now,s->deadline)) faults|=SB_F_LEASE;
@@ -103,7 +103,7 @@ uint16_t sb_output_cap_now(struct sb_state *s)
     uint32_t now,faults;
     if (!s->ready || s->stopped || !s->leased) return 0;
     physical(s,&p);
-    now=s->ops.ticks(s->ctx);
+    now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     s->motor_errors=p.motor_errors; s->output_errors=p.output_errors;
     if (expired(now,s->deadline)) faults|=SB_F_LEASE;
@@ -168,29 +168,29 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     lease=get32(data+24);
     if (lease<s->config.loop_ticks || lease>s->config.max_lease_ticks)
         return reject(s,SB_LEASE,sequence);
-    now=s->ops.ticks(s->ctx);
+    now=s->ops->ticks(s->ctx);
     if (now-received>=lease) return reject(s,SB_LEASE,sequence);
     if (!sb_check(s)) return reject(s,SB_SAFETY,sequence);
-    key=s->ops.lock_snapshot(s->ctx);
-    s->ops.physical_snapshot(s->ctx,&p);
-    now=s->ops.ticks(s->ctx);
+    key=s->ops->lock_snapshot(s->ctx);
+    s->ops->physical_snapshot(s->ctx,&p);
+    now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (faults) {
-        s->ops.unlock_snapshot(s->ctx,key);
+        s->ops->unlock_snapshot(s->ctx,key);
         stop_with(s,faults,1);
         return reject(s,SB_SAFETY,sequence);
     }
-    s->ops.capture_bank(s->ctx,ints,chars,s->seen);
-    s->ops.physical_snapshot(s->ctx,&p);
-    now=s->ops.ticks(s->ctx);
+    s->ops->capture_bank(s->ctx,ints,chars,s->seen);
+    s->ops->physical_snapshot(s->ctx,&p);
+    now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     /* Receipt clocks are in the device clock domain, not host/dispatch time. */
     if (s->seen && (p.flags&4) && chars[11]!=(uint8_t)p.loop_number) faults|=SB_F_CLOCK;
     if (p.cycle_tick-received>=UINT32_C(0x80000000)) faults|=SB_F_CLOCK;
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (!faults) freeze(s,&p,sequence,received,ints,chars);
-    s->ops.unlock_snapshot(s->ctx,key);
+    s->ops->unlock_snapshot(s->ctx,key);
     if (faults) { stop_with(s,faults,1); return reject(s,SB_SAFETY,sequence); }
     s->sequence=sequence; s->seen=1; s->reply_error=0;
     s->deadline=received+lease; s->leased=1; s->last_tick=now;
@@ -198,7 +198,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     memcpy(chars,data+68,16);
     /* Immutable reply was copied before writes. Core gain calculations occur
      * after unlocking; core steps cannot interleave in this foreground owner. */
-    s->ops.receive_bank(s->ctx,ints,chars,get16(data+32),get16(data+34));
+    s->ops->receive_bank(s->ctx,ints,chars,get16(data+32),get16(data+34));
     if (!sb_check(s)) {
         return reject(s,SB_SAFETY,sequence);
     }

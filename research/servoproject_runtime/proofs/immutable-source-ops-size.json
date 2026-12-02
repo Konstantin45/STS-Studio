@@ -1,0 +1,24 @@
+{
+  "baseline_commit": "e815c92388a4b722c57bac5f7c70fa415ba6214e",
+  "change": "Share one immutable sb_ops table by pointer instead of copying eight callbacks into every source state; production table has static storage duration.",
+  "compiler": "GNU ARM 13.2.1, unchanged oz-release-one/float6 and original Eigen defaults",
+  "full_application_flash_before": 32772,
+  "full_application_flash_after": 32764,
+  "flash_saved": 8,
+  "static_sram_before": 2688,
+  "static_sram_after": 2660,
+  "sram_saved": 28,
+  "application_limit": 24576,
+  "remaining_overflow": 8188,
+  "elf_sha256": "296b26a2c554a7fa67d596df40630ae0e6e3ef730ab0f13db17731da2f173bca",
+  "measurement": "Actual full application link, same proven core/sensor/store objects. Recompiled app, source_banks, router and board_control because sb_state layout changed. Baseline identity bytes retained in this size-only diagnostic.",
+  "tests_passed": [
+    "python firmware/tests/test_source_banks.py build/immutable-ops-tests: ASan/UBSan, real STS parser/router, actual Python AE/AF codec, ARM compile",
+    "python research/servoproject_runtime/test_board_control.py build/immutable-ops-board: ASan/UBSan/float-cast-overflow, frames, LUT limiting, clocks, native refs and release, ARM compile"
+  ],
+  "lifetime_contract": "The const callback table must outlive sb_state. All production/test sb_init callers audited; app now static const, existing harness already static const. Context remains per-state.",
+  "semantics_preserved": "No STS command, register layout, arithmetic, bounds, lease, snapshot lock or callback validation removed.",
+  "local_artifacts": "build/immutable-ops/measure.py, result.json, NONFLASHABLE-immutable-ops.elf/.map, build.log",
+  "nonflashable": true,
+  "hardware_tested": false
+}

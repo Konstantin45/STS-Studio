@@ -70,7 +70,7 @@ struct sb_ops {
 struct sb_state {
     struct sb_config config;
     struct sb_limits limits;
-    struct sb_ops ops;
+    const struct sb_ops *ops;
     void *ctx;
     uint8_t frozen[SB_REPLY_SIZE];
     uint32_t sequence, deadline, motor_errors, output_errors, faults;
@@ -80,7 +80,8 @@ struct sb_state {
 };
 
 /* Initialize only after constructing/resetting the source handler and board
- * verified release. Does not move, enable, reset a profile or open a port. */
+ * verified release. Does not move, enable, reset a profile or open a port.
+ * The immutable callback table must outlive the initialized state. */
 int sb_init(struct sb_state *, const struct sb_config *, const struct sb_limits *,
             const struct sb_ops *, void *ctx);
 /* All reads/writes/stops are foreground, serialized in packet order with core
