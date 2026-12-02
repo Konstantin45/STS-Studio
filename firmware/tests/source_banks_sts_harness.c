@@ -12,6 +12,12 @@ struct bridge {
     unsigned native_reads,native_applies,native_saves;
     bool fail_native_read;
 };
+static unsigned arm_calls;
+static bool arm_extension(uint8_t address,const uint8_t *data,unsigned size)
+{
+    if(address!=0xa4 || size!=54 || memcmp(data,"ARM1",4))return false;
+    ++arm_calls;return true;
+}
 static bool native_released(void *v) { return ((struct bridge *)v)->board.physical.released; }
 static bool native_owned(void *v)
 {
@@ -51,6 +57,7 @@ static void bridge_init(struct bridge *b)
         native_apply,native_persist,native_release};
     assert(lean_registers_init(&b->native,payload,&io,b));
     sb_sts_init(&b->router,&b->board.state,&b->native,&b->parser,6000,0);
+    b->router.extension_write=arm_extension;
 }
 static unsigned wire_packet(uint8_t *out,uint8_t node,uint8_t op,const uint8_t *p,unsigned size)
 {
@@ -76,7 +83,7 @@ static unsigned wire_request(struct bridge *b,uint8_t node,uint8_t op,const uint
 static void native_reply(struct bridge *b,unsigned length,unsigned bytes,uint8_t error)
 {
     unsigned sum=0,i;
-    assert(length==bytes+6 && b->parser.tx[0]==255 && b->parser.tx[1]==255);
+    assert(length==bytes+6 && length<=sizeof b->parser.tx && b->parser.tx[0]==255 && b->parser.tx[1]==255);
     assert(b->parser.tx[2]==1 && b->parser.tx[3]==bytes+2 && b->parser.tx[4]==error);
     for(i=2;i<length;i++)sum+=b->parser.tx[i];
     assert((sum&255)==255);
@@ -85,32 +92,48 @@ static void native_reply(struct bridge *b,unsigned length,unsigned bytes,uint8_t
 int main(void)
 {
     struct bridge b;uint8_t params[88],q[84],packet[128],old[120];unsigned size,calls;
-    uint32_t deadline;
+    uint32_t deadline;unsigned receives,cycles;
     source_bank_unit_tests();
     bridge_init(&b);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AD,40},2),40,0);
-    assert(b.parser.tx[5+36]==(SB_CAP_ATOMIC_BANK|SB_CAP_DEVICE_CLOCKS|SB_CAP_STS_ONLY));
+    assert(b.parser.tx[5+36]==39 && b.parser.tx[5+37]==0 && b.parser.tx[5+38]==0 && b.parser.tx[5+39]==0);
     assert(!(b.parser.tx[5+36]&(SB_CAP_TIMED_REFERENCE|SB_CAP_GROUP_REFERENCE)));
     hex("wire_descriptor",b.parser.tx,46);
+    memset(params,0,55);params[0]=0xa4;memcpy(params+1,"ARM1",4);
+    native_reply(&b,wire_request(&b,1,3,params,55),0,0);
+    assert(arm_calls==1 && b.parser.read_size==0);
+    native_reply(&b,wire_request(&b,1,1,params,0),0,0);
     request(q,7);p16(q+34,1u<<3);q[71]=14;
     params[0]=SB_AE;memcpy(params+1,q,84);
     size=wire_packet(packet,1,3,params,85);assert(size==91);
     hex("wire_request",packet,size);
-    native_reply(&b,wire_feed(&b,packet,size),0,0);
+    b.parser.tx[126]=0xa5;b.parser.tx[127]=0x5a;
+    native_reply(&b,wire_feed(&b,packet,size),120,0);
+    assert(b.parser.read_size==120 && !b.parser.scheduled_reply);
+    assert(b.parser.tx[126]==0xa5 && b.parser.tx[127]==0x5a);
+    hex("wire_inline_first",b.parser.tx,126);memcpy(old,b.parser.tx+5,120);
+    deadline=b.board.state.deadline;calls=b.board.captures;
     assert(b.board.receives==1 && b.board.cycles==0);
+    assert(!lean_sts_dispatch(&b.parser)); /* There is no second standalone ACK. */
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
+    assert(!memcmp(old,b.parser.tx+5,120) && b.board.state.deadline==deadline && b.board.captures==calls);
+    assert(b.board.receives==1 && b.board.cycles==0);
     hex("wire_first",b.parser.tx,126);
     assert(b.parser.tx[5+102]==0);
     request(q,8);p16(q+32,5);p16(q+36,0x8000);p16(q+40,0xffff);
     b.board.physical.applied_sequence=7;
     params[0]=SB_AE;memcpy(params+1,q,84);
-    native_reply(&b,wire_request(&b,1,3,params,85),0,0);
+    native_reply(&b,wire_request(&b,1,3,params,85),120,0);
+    hex("wire_inline_second",b.parser.tx,126);memcpy(old,b.parser.tx+5,120);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
+    assert(!memcmp(old,b.parser.tx+5,120));
     hex("wire_second",b.parser.tx,126);memcpy(old,b.parser.tx+5,120);
     assert(b.parser.tx[5+102]==7 && b.board.receives==2 && b.board.cycles==1);
     deadline=b.board.state.deadline;calls=b.board.captures;
+    receives=b.board.receives;cycles=b.board.cycles;
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
     assert(!memcmp(old,b.parser.tx+5,120) && b.board.state.deadline==deadline && b.board.captures==calls);
+    assert(b.board.receives==receives && b.board.cycles==cycles);
     native_reply(&b,wire_request(&b,1,3,params,85),0,0x40);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
     assert(b.parser.tx[8]==SB_SEQUENCE&&b.board.captures==calls&&b.board.state.deadline==deadline);
@@ -122,6 +145,11 @@ int main(void)
     assert(!wire_request(&b,254,0x83,params,87));
     assert(!wire_request(&b,254,0x82,(uint8_t[]){SB_AF,120,1},3));
     assert(b.board.captures==calls && b.board.receives==2 && b.board.state.deadline==deadline);
+    /* Invalid lengths reset the previous inline reply size and cannot reapply. */
+    request(q,9);params[0]=SB_AE;memcpy(params+1,q,84);
+    native_reply(&b,wire_request(&b,1,3,params,84),0,0x40);
+    assert(b.parser.read_size==0 && b.board.receives==2 && b.board.captures==calls);
+    native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,121},2),0,0x40);
     /* Wrong UID reaches AE validation but never reaches the source. */
     request(q,9);q[4]^=1;params[0]=SB_AE;memcpy(params+1,q,84);
     native_reply(&b,wire_request(&b,1,3,params,85),0,0x40);
@@ -145,7 +173,7 @@ int main(void)
     /* One parser transaction loads all three signed reference words. */
     request(q,9);p16(q+32,7);p16(q+36,0x8000);p16(q+38,0x7fff);p16(q+40,0xffff);
     params[0]=SB_AE;memcpy(params+1,q,84);
-    native_reply(&b,wire_request(&b,1,3,params,85),0,0);
+    native_reply(&b,wire_request(&b,1,3,params,85),120,0);
     assert(b.board.receives==3&&b.board.write_int==7);
     assert(b.board.ints[0]==0x8000&&b.board.ints[1]==0x7fff&&b.board.ints[2]==0xffff);
     assert(!b.native_applies&&!b.native_saves);
@@ -168,6 +196,6 @@ int main(void)
     sb_sts_after_tx(&b.router);assert(!b.native_saves&&!b.native.regs[6]);
     native_reply(&b,wire_request(&b,1,3,(uint8_t[]){6,0},2),0,0);
     assert(!b.native_saves);
-    puts("PASS actual native STS parser to source-bank dispatcher, AE84/AF120, admission, duplicate, checksum, read count and scheduled error slot");
+    puts("PASS actual native STS parser/router: AD39, one AE84/receipt120 reply, identical archival AF, native/ARM ACK, admission and packet bounds");
     return 0;
 }

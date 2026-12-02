@@ -12,7 +12,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
 from research.servoproject_sts.adapter import (
-    Capabilities, Receipt, REQUEST, CAP_ATOMIC_BANK, CAP_DEVICE_CLOCKS, CAP_STS_ONLY,
+    Capabilities, Receipt, REQUEST, CAP_ATOMIC_BANK, CAP_DEVICE_CLOCKS, CAP_STS_ONLY, CAP_INLINE_RECEIPT,
 )
 
 
@@ -45,7 +45,7 @@ def main():
     vectors=dict(line.split(' ',1) for line in output.splitlines() if not line.startswith('PASS'))
     capabilities=Capabilities.decode(bytes.fromhex(vectors['descriptor']),'000102030405060708090a0b')
     assert capabilities==Capabilities('000102030405060708090a0b',19,6000000,3600,360000,
-                                     CAP_ATOMIC_BANK | CAP_DEVICE_CLOCKS | CAP_STS_ONLY)
+                                     CAP_ATOMIC_BANK | CAP_DEVICE_CLOCKS | CAP_STS_ONLY | CAP_INLINE_RECEIPT)
     first=Receipt.decode(bytes.fromhex(vectors['first']),7,19)
     assert not first.measurement_ready and first.ints[0]==65535
     second=Receipt.decode(bytes.fromhex(vectors['second']),8,19)
@@ -87,6 +87,8 @@ def main():
             return wire[5:-1]
         assert Capabilities.decode(payload('wire_descriptor'),capabilities.uid)==capabilities
         assert not Receipt.decode(payload('wire_first'),7,19).measurement_ready
+        assert payload('wire_inline_first')==payload('wire_first')
+        assert payload('wire_inline_second')==payload('wire_second')
         actual=Receipt.decode(payload('wire_second'),8,19)
         assert actual.measurement_ready and actual.applied_sequence==7
         assert actual.chars[11]==actual.loop_number%256

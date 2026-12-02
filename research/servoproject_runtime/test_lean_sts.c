@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-struct fixture {uint8_t id,level,regs[88],writes,validations,pending,command;bool fail_write,fail_read;};
+struct fixture {uint8_t id,level,regs[88],writes,validations,pending,command,reply_bytes;bool fail_write,fail_read;struct lean_sts *parser;};
 static uint8_t id(void *v){return ((struct fixture *)v)->id;}
 static uint8_t status(void *v){(void)v;return 0;}
 static uint8_t level(void *v){return ((struct fixture *)v)->level;}
@@ -19,7 +19,15 @@ static bool write_regs(void *v,uint8_t a,const uint8_t *p,unsigned n,bool apply)
 {
     struct fixture *f=v;
     if(f->fail_write)return false;
-    if(a==0xae){assert(n==84);if(apply)f->writes++;return true;}
+    if(a==0xae){
+        if(n!=84 || !apply)return false;
+        f->writes++;
+        if(f->reply_bytes<=LS_REPLY_DATA)
+            for(unsigned i=0;i<f->reply_bytes;i++)f->parser->tx[5+i]=(uint8_t)i;
+        f->parser->read_size=f->reply_bytes;
+        return true;
+    }
+    if(a==0xa4)return apply&&n==54; /* ARM extension keeps its empty status ACK. */
     if(a+n>88)return false;
     if(apply){f->writes++;memcpy(f->regs+a,p,n);if(a==5)f->id=p[0];}
     else f->validations++;
@@ -30,7 +38,7 @@ static bool command(void *v,uint8_t op,const uint8_t *p,unsigned n)
 {(void)p;(void)n;((struct fixture *)v)->command=op;return !((struct fixture *)v)->fail_write;}
 static void init(struct lean_sts *s,struct fixture *f)
 {
-    memset(f,0,sizeof *f);f->id=1;f->level=1;
+    memset(f,0,sizeof *f);f->id=1;f->level=1;f->reply_bytes=120;f->parser=s;
     static const struct lean_sts_io io={id,status,level,read_regs,write_regs,pending,command};
     lean_sts_init(s,&io,f,300000);
 }
@@ -55,7 +63,7 @@ static unsigned request(struct lean_sts *s,uint8_t node,uint8_t op,const uint8_t
 }
 static void check_reply(struct lean_sts *s,unsigned length,uint8_t node,unsigned data,uint8_t error)
 {
-    assert(length==data+6);assert(s->tx[0]==255&&s->tx[1]==255&&s->tx[2]==node);
+    assert(length==data+6 && length<=sizeof s->tx);assert(s->tx[0]==255&&s->tx[1]==255&&s->tx[2]==node);
     assert(s->tx[3]==data+2&&s->tx[4]==error);
     unsigned sum=0;for(unsigned i=2;i<length;i++)sum+=s->tx[i];assert((sum&255)==255);
 }
@@ -89,18 +97,28 @@ int main(void)
     }
     /* A full binary source request is only legal as addressed immediate WRITE. */
     init(&s,&f);p[0]=0xae;memset(p+1,255,84);
-    check_reply(&s,request(&s,1,3,p,85),1,0,0);assert(f.writes==1);
+    s.tx[126]=0xa5;s.tx[127]=0x5a;
+    check_reply(&s,request(&s,1,3,p,85),1,120,0);assert(f.writes==1);
+    assert(s.read_size==120 && !s.scheduled_reply && !lean_sts_dispatch(&s));
+    assert(s.tx[124]==119 && s.tx[126]==0xa5 && s.tx[127]==0x5a);
     f.level=0;
-    check_reply(&s,request(&s,1,3,p,85),1,0,0);assert(f.writes==2);
+    check_reply(&s,request(&s,1,3,p,85),1,120,0);assert(f.writes==2);
     f.fail_write=true;check_reply(&s,request(&s,1,3,p,85),1,0,0x40);f.fail_write=false;
     check_reply(&s,request(&s,1,3,p,1),1,0,0x40);
+    check_reply(&s,request(&s,1,3,p,84),1,0,0x40);assert(f.writes==2 && !s.read_size);
+    f.reply_bytes=121;
+    check_reply(&s,request(&s,1,3,p,85),1,0,0x40);f.reply_bytes=120;
+    assert(s.tx[126]==0xa5 && s.tx[127]==0x5a);
+    p[0]=0xa4;check_reply(&s,request(&s,1,3,p,55),1,0,0);assert(!s.read_size);
     p[0]=40;p[1]=0;assert(!request(&s,1,3,p,2));
     init(&s,&f);p[0]=0xae;memset(p+1,255,84);
-    check_reply(&s,request(&s,1,3,p,85),1,0,0);assert(f.writes==1);
+    check_reply(&s,request(&s,1,3,p,85),1,120,0);assert(f.writes==1);
     assert(!request(&s,254,3,p,85)&&f.writes==1);
     check_reply(&s,request(&s,1,4,p,85),1,0,0x40);assert(!s.has_staged);
     p[0]=0xaf;p[1]=120;
     check_reply(&s,request(&s,1,2,p,2),1,120,0);assert(s.tx[124]==119);
+    assert(f.writes==1);p[1]=121;
+    check_reply(&s,request(&s,1,2,p,2),1,0,0x40);
     /* REG_WRITE does nothing until ACTION; then calls only once. */
     init(&s,&f);p[0]=40;p[1]=1;
     check_reply(&s,request(&s,1,4,p,2),1,0,0);assert(f.pending&&!f.writes&&f.validations==1);
