@@ -1,0 +1,64 @@
+"""Pinned rotor generator with disjoint recorded sample validation.
+
+The original lower/upper quartile branches are signal-value branches, not an
+invented physical direction label. No alternate fit or table clipping occurs.
+"""
+import math
+import statistics
+import numpy as np
+
+from diagnostics.servoproject_oracle.calibration import load
+from research.servoproject_sts.capture import source_tree,_definition,_compile
+
+
+def fit(rows):
+    data=np.array(rows,dtype=float)
+    if data.ndim!=2 or data.shape[1]!=4 or not np.isfinite(data).all():raise ValueError('Finite original four-column rotor rows are required.')
+    bins=[[] for _ in range(64)]
+    for i,row in enumerate(data):bins[int(round(row[3]/32))%64].append(i)
+    # Both disjoint halves must support the source's 1/8..3/8 quartile slices.
+    if any(len(indices)<16 for indices in bins):raise ValueError('Each rotor phase bin needs sixteen samples for disjoint original quartile fits.')
+    train=sorted(i for indices in bins for i in indices[::2]);held=sorted(i for indices in bins for i in indices[1::2])
+    tree,path=source_tree('MotorCoggingTorque.py');ns=vars(load()).copy()
+    _compile([_definition(tree,'CoggingTorqueCalibrationGenerator')],ns,path)
+    generator=ns['CoggingTorqueCalibrationGenerator']
+    trained=generator(data[train].copy(),posRes=32)
+    model=generator(data.copy(),posRes=32)
+    proof=dict(training_rows=train,held_out_rows=held,phase_samples=list(map(len,bins)),branches=[])
+    for side in ('lower','upper'):
+        def branch(values):
+            values=sorted(values);n=len(values)
+            return values[n//8:n*3//8] if side=='lower' else values[-n*3//8:-n//8]
+        constant=float(np.mean([v for values in trained.samplesList for v in branch(values)]))
+        prediction=trained.lowCoggingFiltered if side=='lower' else trained.highCoggingFiltered
+        original=proposed=count=0
+        for index,indices in enumerate(bins):
+            for value in branch(data[indices[1::2],2].tolist()):
+                original+=(value-constant)**2;proposed+=(value-float(prediction[index*8]))**2;count+=1
+        if not count or not math.isfinite(proposed) or not proposed<original:
+            raise ValueError('Original rotor '+side+' curve does not improve the disjoint held-out samples over its constant branch.')
+        proof['branches'].append(dict(branch=side,samples=count,baseline_rms=math.sqrt(original/count),candidate_rms=math.sqrt(proposed/count)))
+    return model,proof
+
+
+def compare_returns(baseline,candidate):
+    """Compare repeated acquisitions at their measured repeatability/resolution.
+
+This resolves a regression beyond the recorded scatter; it does not claim a
+sub-LSB improvement or external mechanical accuracy from internal feedback.
+"""
+    if len(baseline)<3 or len(candidate)<3:raise ValueError('Three baseline and candidate return runs are required.')
+    checks=[]
+    for key,quantum in [('motor_rms_rad',2*math.pi/4096/32),('output_gap_rad',2*math.pi/4096),('output_scatter_rad',2*math.pi/4096)]:
+        a=[r[key] for r in baseline];b=[r[key] for r in candidate]
+        if any(not math.isfinite(v) or v<0 for v in a+b):raise ValueError('Finite measured return statistics are required.')
+        spread=max(a)-min(a);candidate_spread=max(b)-min(b)
+        bound=statistics.median(a)+spread+quantum
+        check=dict(metric=key,baseline=a,candidate=b,baseline_median=statistics.median(a),
+                   candidate_median=statistics.median(b),baseline_spread=spread,candidate_spread=candidate_spread,
+                   encoder_quantum=quantum,upper_bound=bound)
+        checks.append(check)
+        if statistics.median(b)>bound:raise ValueError('Rotor candidate regresses '+key+' beyond measured repeatability and encoder resolution.')
+        if candidate_spread>spread+2*quantum:raise ValueError('Rotor candidate increases '+key+' variability beyond baseline repeatability and resolution.')
+    return dict(baseline=baseline,candidate=candidate,checks=checks,
+                result='No regression resolved beyond measured repeatability; held-out map benefit is checked separately.')

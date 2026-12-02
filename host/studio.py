@@ -21,7 +21,7 @@ import report_selection
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
-STUDIO_VERSION = "0.1.19"
+STUDIO_VERSION = "0.1.20"
 STUDIO_BUILD = STUDIO_VERSION
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
@@ -371,6 +371,13 @@ class Session:
                     self.joint = flow.execute(self, "joint_status", {"id": args["id"]})
                 return result
             if command == "calibration_reset":
+                if self.devices.get(self.selected,{}).get('source_firmware'):
+                    import servoproject_calibration
+                    result=servoproject_calibration.execute(self,'calibrate',dict(
+                        id=args.get('id'),uid=args.get('uid'),request_id=args.get('request_id'),
+                        guided=True,ready=True,test_stage='preflight'))
+                    self.view='calibration'
+                    return result  # The worker reports completion only after the real neutral profile readback.
                 from calibration_reset import execute
                 result=execute(self,args,session_file().parent/"calibration-resets")
                 # A disconnected or ambiguous transaction preserves the old

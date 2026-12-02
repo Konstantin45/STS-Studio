@@ -1,0 +1,209 @@
+import copy
+from dataclasses import replace
+import hashlib
+import json
+import math
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock,patch
+
+import servoproject_calibration as workflow
+import servoproject_runner as runner
+import servoproject_profile as profile
+import servoproject_slot as slot
+from servoproject_bootstrap import bootstrap_profile
+from research.servoproject_sts.test_capture import Servo,receipt
+
+UID='564a574c30343107484b3735'
+
+
+class RunnerTests(unittest.TestCase):
+    def test_cogging_uses_one_explicit_cadence_without_rewriting_source_callbacks(self):
+        recipe=runner.CaptureRecipe('cogging',acquisition_period_s=.012)
+        self.assertEqual(recipe.period,.012)
+        self.assertEqual(recipe.provenance['source_default_period_s'],.006)
+        self.assertEqual(recipe.provenance['selected_acquisition_period_s'],.012)
+        for value in (0,-1,float('nan'),True):
+            with self.assertRaises(ValueError):runner.CaptureRecipe('cogging',acquisition_period_s=value)
+
+    def test_cadence_uses_device_ticks_and_rejects_constant_bias_stale_and_gaps(self):
+        servo=Servo();servo.scale=2*math.pi/4096
+        base=receipt(servo,.006)
+        rows=[replace(base,sequence=i,motor_count=i,output_count=i,cycle_tick=(0xffff0000+i*36000)&0xffffffff,
+                      motor_tick=(0xffff0000+i*36000-30)&0xffffffff,output_tick=(0xffff0000+i*36000-20)&0xffffffff) for i in range(25)]
+        good=runner.cadence(rows,.006,.01)
+        self.assertAlmostEqual(good['mean_device_period_s'],.006)
+        with self.assertRaisesRegex(ValueError,'cadence'):runner.cadence(rows,.004,.01)
+        broken=rows.copy();broken[8]=replace(broken[8],motor_count=broken[7].motor_count)
+        with self.assertRaisesRegex(ValueError,'Repeated'):runner.cadence(broken,.006,.01)
+        broken=rows.copy();broken[8]=replace(broken[8],cycle_tick=broken[7].cycle_tick-1)
+        with self.assertRaisesRegex(ValueError,'backwards'):runner.cadence(broken,.006,.01)
+
+    def test_failed_ae_is_not_replayed_and_partial_rows_survive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            recipe=SimpleNamespace(period=.006,failed=True,cancelled=False,provenance={},
+                state=lambda:dict(doneRunning=False,out=[[1,2,3,4]]))
+            rt=object.__new__(runner.Runtime);rt.run=SimpleNamespace(directory=Path(folder),progress=Mock())
+            rt.config={'cadence_tolerance':.01};rt.arm=Mock();rt.cycle=Mock(side_effect=TimeoutError('ambiguous AE'))
+            rt.released=Mock()
+            with self.assertRaisesRegex(TimeoutError,'ambiguous'):rt.capture(recipe,'drive')
+            rt.cycle.assert_called_once();rt.released.assert_called_once()
+            saved=json.loads((Path(folder)/'drive-capture.json').read_bytes())
+            self.assertFalse(saved['complete']);self.assertEqual(saved['rows'],[[1,2,3,4]])
+
+    def test_release_uses_native_zero_without_legacy_a5(self):
+        rt=object.__new__(runner.Runtime);rt.run=SimpleNamespace(start_port=object(),node=1)
+        rt.endpoint=Mock(spec=['assert_released']);rt.source=object()
+        with patch.object(runner.device,'send_write') as write:rt.released()
+        write.assert_called_once_with(rt.run.start_port,1,40,b'\0')
+        rt.endpoint.assert_released.assert_called_once();self.assertIsNone(rt.source)
+
+    def test_source_gain_configuration_matches_exact_committed_bytes(self):
+        from research.servoproject_sts.session import SourceSession
+        from research.servoproject_sts.adapter import Capabilities
+        body,_=bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)
+        g=profile.decode(body)['initial_gains']
+        selected=SourceSession(object(),1,Capabilities(UID,1,6000000,3600,600000),
+                               committed_model=body,lease_ticks=600000,recipe=runner.Observe(g))
+        selected._require_profile_gains()
+        self.assertEqual(selected.servo.getScaling(),2*3.141592653589793/4096)
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+        self.addCleanup(patch.stopall)
+        patch.object(workflow,'root_directory',return_value=self.root).start()
+        self.session=SimpleNamespace(serial=object(),selected=1,devices={1:dict(uid=UID,source_firmware={"version":"0.5.3"})},
+            scanning=[],closed=threading.Event(),maintenance={'state':'idle'},lock=threading.RLock())
+        self.config=dict(sha256='cc'*32,acquisition_period_s=.006)
+        body,_=bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)
+        native=bytearray(49);native[0]=3;native[3:6]=bytes((9,3,1));native[11:13]=(4095).to_bytes(2,'little');native[16:18]=(120).to_bytes(2,'little')
+        self.raw=slot.encode(body,native49=bytes(native),generation=3)
+        self.args=dict(id=1,uid=UID,guided=True,ready=True,request_id='one')
+        patch.object(runner,'load_config',return_value=(self.config,None,None)).start()
+        self.runtime=Mock();self.runtime.current=slot.decode(self.raw)
+        self.runtime.snapshot.side_effect=lambda:(self.raw,bytes(native))
+        def save(body,purpose):
+            self.raw=slot.encode(body,native49=bytes(native),generation=self.runtime.current['generation']+1)
+            self.runtime.current=slot.decode(self.raw)
+            return {'stored_profile_hex':body.hex(),'intended_profile_hex':body.hex()}
+        self.runtime.save.side_effect=save
+        def check():
+            run=getattr(self.session,'calibration_run',None)
+            if run and run.stop.is_set():raise runner.Stopped('Stopped by operator.')
+        self.runtime.check.side_effect=check
+        patch.object(runner,'Runtime',return_value=self.runtime).start()
+        self.performed=[]
+        def perform(run,key):self.performed.append(key);run.metrics[key]={'observed':True}
+        self.perform_patch=patch.object(workflow.Run,'perform',perform);self.perform_patch.start()
+
+    def run_job(self,**extra):
+        args=dict(self.args,**extra)
+        result=workflow.execute(self.session,'calibrate',args)
+        self.session.calibration_run.thread.join(3)
+        self.assertFalse(self.session.calibration_run.thread.is_alive())
+        return workflow.status(self.session)
+
+    def test_full_sequence_is_real_order_and_never_marks_manual_stages_green(self):
+        result=self.run_job()
+        self.assertEqual(self.performed,list(workflow.PLAN))
+        self.assertEqual(result['state'],'completed')
+        self.assertFalse(result['accepted_for_hardware'])
+        self.assertEqual(result['metrics']['completed_stage_mask'],255)
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],255)
+        for step in result['steps']:
+            self.assertEqual(step['state'],'completed' if step['id'] in workflow.PLAN else 'unavailable')
+        saved=json.loads((Path(result['directory'])/'result.json').read_bytes())
+        self.assertEqual(saved['committed_slot_sha256'],hashlib.sha256(self.raw).hexdigest())
+        self.runtime.released.assert_called_once()
+        # Duplicate HTTP request returns the same completed run, without any repeat.
+        again=workflow.execute(self.session,'calibrate',self.args)
+        self.assertEqual(again['run_id'],result['run_id']);self.assertEqual(len(self.performed),len(workflow.PLAN))
+
+    def test_one_only_and_continue_keep_exact_prerequisite_chain(self):
+        before=self.run_job(test_stage='preflight')
+        after=self.run_job(request_id='two',chain_id=before['chain_id'],test_stage='encoders')
+        self.assertEqual(self.performed,['preflight','encoders'])
+        states={row['id']:row['state'] for row in after['steps']}
+        self.assertEqual(states['preflight'],'completed');self.assertEqual(states['encoders'],'completed');self.assertEqual(states['range'],'pending')
+        with self.assertRaisesRegex(ValueError,'prerequisite range'):
+            self.run_job(request_id='three',chain_id=before['chain_id'],test_stage='drive')
+
+    def test_profile_changed_after_prerequisite_fails_before_any_stage(self):
+        before=self.run_job(test_stage='preflight')
+        self.raw=b'changed'
+        after=self.run_job(request_id='two',chain_id=before['chain_id'],test_stage='encoders')
+        self.assertEqual(after['state'],'failed');self.assertIn('profile changed',after['message'])
+        self.assertEqual(self.performed,['preflight'])
+
+    def test_failed_stage_stops_sequence_and_blocks_fallback_to_old_green(self):
+        def perform(run,key):
+            self.performed.append(key)
+            if key=='range':raise ValueError('No repeated starts above noise')
+        with patch.object(workflow.Run,'perform',perform):result=self.run_job()
+        self.assertEqual(self.performed,['preflight','encoders','range'])
+        self.assertEqual(result['state'],'failed')
+        with self.assertRaisesRegex(ValueError,'prerequisite range'):
+            self.run_job(request_id='two',chain_id=result['chain_id'],test_stage='drive')
+
+    def test_manual_wait_accepts_bound_token_and_stop_is_nonblocking(self):
+        workflow.execute(self.session,'calibrate',dict(self.args,step_mode='manual'))
+        run=self.session.calibration_run
+        for _ in range(100):
+            pending=workflow.status(self.session).get('waiting_step')
+            if pending:break
+            time.sleep(.01)
+        self.assertTrue(pending)
+        with self.assertRaisesRegex(ValueError,'pending'):
+            workflow.execute(self.session,'calibrate_step',dict(pending,token='wrong',action='continue'))
+        workflow.execute(self.session,'calibration_stop',{})
+        run.thread.join(2)
+        self.assertEqual(workflow.status(self.session)['state'],'stopped')
+
+    def test_config_failure_and_manual_stage_fail_before_worker_or_device(self):
+        with self.assertRaisesRegex(ValueError,'fixture'):
+            workflow.execute(self.session,'calibrate',dict(self.args,test_stage='output_map'))
+        self.runtime.snapshot.assert_not_called()
+        with patch.object(runner,'load_config',side_effect=ValueError('Missing preservation proof')):
+            with self.assertRaisesRegex(ValueError,'preservation'):workflow.execute(self.session,'calibrate',self.args)
+        self.runtime.snapshot.assert_not_called()
+
+    def test_progress_never_waits_for_the_ui_lock(self):
+        run=workflow.Run(self.session,self.args,self.config,None,None)
+        held=threading.Event();release=threading.Event()
+        def owner():
+            with self.session.lock:held.set();release.wait(2)
+        thread=threading.Thread(target=owner);thread.start();held.wait(1)
+        before=time.monotonic()
+        try:run.progress('rotor',1)
+        finally:release.set();thread.join()
+        self.assertLess(time.monotonic()-before,.1)
+
+    def test_rotor_restores_controller_gains_and_feedforward_before_comparison(self):
+        self.perform_patch.stop()
+        p=profile.decode(self.runtime.current['body']);p['flags']=profile.INTERNAL_FF
+        before=profile.encode(p);self.runtime.current['body']=before
+        run=workflow.Run(self.session,self.args,self.config,None,None)
+        self.runtime.install_pending=False
+        self.runtime.capture.return_value={'rows':[]}
+        self.runtime.returns.return_value=dict(motor_rms_rad=.001,output_gap_rad=.002,output_scatter_rad=.001)
+        source_model=SimpleNamespace(cogging=[2]*512,reducedFriction=[3]*512)
+        with patch('servoproject_rotor.fit',return_value=(source_model,{})),patch('diagnostics.servoproject_oracle.plot_export.export_plots',return_value={}),patch.object(run,'plots'):
+            run.perform('rotor')
+        saves={call.args[1]:profile.decode(call.args[0]) for call in self.runtime.save.call_args_list}
+        self.assertEqual(saves['rotor-preparation']['initial_gains']['position_speed'],14)
+        self.assertEqual(saves['rotor-preparation']['flags'],0)
+        for name in ('rotor-baseline-controller','rotor-candidate'):
+            self.assertEqual(saves[name]['initial_gains'],p['initial_gains'])
+            self.assertEqual(saves[name]['flags'],profile.INTERNAL_FF)
+        self.assertEqual(saves['rotor-candidate']['force'],[2]*512)
+        self.assertEqual(self.runtime.returns.call_count,6)
+
+
+if __name__=='__main__':unittest.main()

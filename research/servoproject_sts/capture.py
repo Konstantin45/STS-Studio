@@ -71,7 +71,7 @@ class CaptureRecipe:
     a profile, retries a failed experiment or claims physical qualification.
     """
     def __init__(self,kind,*,level=0,control_parameters=None,clock_hz=6_000_000,
-                 position_offset=None,last_reference=None,directory=None):
+                 position_offset=None,last_reference=None,directory=None,acquisition_period_s=None):
         if kind not in FILES or type(level) is not int or level not in (0,1,2):
             raise ValueError('Choose cogging/output and source resolution level 0, 1 or 2.')
         self.kind,self.level=kind,level
@@ -122,7 +122,11 @@ class CaptureRecipe:
                           and isinstance(n.items[0].context_expr,ast.Call)
                           and isinstance(n.items[0].context_expr.func,ast.Name)
                           and n.items[0].context_expr.func.id=='createServoManager')
-        self.period=ast.literal_eval(next(k.value for k in self.context.items[0].context_expr.keywords if k.arg=='dt'))
+        self.source_default_period=ast.literal_eval(next(k.value for k in self.context.items[0].context_expr.keywords if k.arg=='dt'))
+        if acquisition_period_s is not None and (type(acquisition_period_s) not in (int,float)
+                or not math.isfinite(acquisition_period_s) or acquisition_period_s<=0):
+            raise ValueError('Supply a positive measured acquisition period in seconds.')
+        self.period=self.source_default_period if acquisition_period_s is None else float(acquisition_period_s)
         _compile([_definition(self.start,'initFun')],self.namespace,self.path)
         # Keep the source Helper's actual initial setup calls, before initFun.
         create=_definition(helper,'createServoFunction')
@@ -134,6 +138,7 @@ class CaptureRecipe:
         _compile([configure],self.namespace,helper_path)
         self.provenance=dict(upstream_revision=REVISION,source_sha256=dict(SOURCES),recipe=kind,level=level,
             nominal_period_s=self.period,control_parameters=self.parameters,
+            source_default_period_s=self.source_default_period,selected_acquisition_period_s=self.period,
             source_callback_lines={name:[_definition(self.start,name).lineno,_definition(self.start,name).end_lineno]
                 for name in ('initFun','sendCommandHandlerFunction','readResultHandlerFunction')},
             phase_source='MT6701 raw14 // 8; source 2048-unit phase; optical channels/cost unsupported',

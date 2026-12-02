@@ -14,6 +14,19 @@ from host.test_servoproject_discovery import UID,IDENTITY
 
 
 class PreflightTests(unittest.TestCase):
+    def test_loaded_setup_is_unchecked_without_calculator_not_falsely_invalid(self):
+        from host import servoproject_slot as slot
+        self.patches()
+        stored=slot.decode(bytes(self.endpoint.raw));base=stored['body'];setup=bytes(range(48))
+        self.endpoint.raw[:]=slot.encode(base+setup,native49=self.endpoint.native,generation=19)
+        self.endpoint.app=application(model_bytes=4892)
+        result=preflight.inspect(self.session,node=1,expected_uid=UID)
+        self.assertIsNone(result['source_profile']['numerical_valid'])
+        self.assertIn('requires the pinned ARM calculator',result['source_profile']['numerical_error'])
+        self.session.lock=self.ownership()
+        result=preflight.inspect(self.session,node=1,expected_uid=UID,setup_calculator=lambda _:setup)
+        self.assertTrue(result['source_profile']['numerical_valid'])
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.archives=archive.ArchiveStore(self.temp.name)
@@ -59,7 +72,7 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result['sensor_health'],'unmeasured')
         self.assertEqual(result['cadence'],'unmeasured')
         self.assertFalse(result['accepted_for_hardware'])
-        self.assertFalse(result['source_calibration']['motion_available'])
+        self.assertTrue(result['source_calibration']['motion_available'])
         self.assertEqual(self.endpoint.events,[])
         self.assertFalse(self.held);self.write.assert_not_called()
 

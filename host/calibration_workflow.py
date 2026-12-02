@@ -50,6 +50,9 @@ def _add_guided_evidence(view,metrics,*,archived):
 
 
 def status(session):
+    if getattr(getattr(session,'calibration_run',None),'view',{}).get('method')=='servoproject_7a80c914_sts_banks_v1' or getattr(session,'devices',{}).get(getattr(session,'selected',None),{}).get('source_firmware'):
+        import servoproject_calibration
+        return servoproject_calibration.status(session)
     run=getattr(session,"calibration_run",None)
     test_plans = {stage: [stage] for stage in (*TEST_PLANS,"output_map")}
     if run is None:
@@ -128,6 +131,11 @@ def _save(path, value, *, retry=True):
 
 
 def execute(session, command, args):
+    if (getattr(getattr(session,'calibration_run',None),'view',{}).get('method')=='servoproject_7a80c914_sts_banks_v1'
+            and command in ('calibration_status','calibration_stop','calibrate_step')
+            or getattr(session,'devices',{}).get(getattr(session,'selected',None),{}).get('source_firmware')):
+        import servoproject_calibration
+        return servoproject_calibration.execute(session,command,args)
     if command in joint_reference.COMMANDS:
         if busy(session):
             raise ValueError("Finish calibration before changing joint references")

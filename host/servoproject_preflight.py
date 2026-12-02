@@ -38,7 +38,7 @@ def _owned(session,node,expected_uid):
         yield session.serial,uid
 
 
-def _inspect(port,node,uid):
+def _inspect(port,node,uid,setup_calculator=None):
     discovery=read_source(device.read_registers,port,node)
     if discovery['uid']!=uid or not discovery['source_profile']['available']:
         raise ValueError('The selected UID does not expose the required SP4 profile endpoint.')
@@ -54,8 +54,13 @@ def _inspect(port,node,uid):
     numerical_valid=False;recorded_mask=None;error=None
     if status.valid:
         try:
-            decoded=image.validate_model(slot.decode(raw)['body'])
-            numerical_valid=True;recorded_mask=decoded['provenance']['stage_mask']
+            body=slot.decode(raw)['body']
+            decoded=image.validate_model(body[:4844])
+            recorded_mask=decoded['provenance']['stage_mask']
+            if len(body)==4892 and setup_calculator is None:
+                numerical_valid=None;error='Base model is valid; exact loaded setup verification requires the pinned ARM calculator.'
+            else:
+                image.validate_model(body,setup_calculator);numerical_valid=True
         except ValueError as reason:
             error=str(reason)  # Unusable old bytes remain archivable/replacable.
     return endpoint,dict(id=node,uid=uid,source_firmware=discovery['source_firmware'],
@@ -70,10 +75,10 @@ def _inspect(port,node,uid):
         accepted_for_hardware=False)
 
 
-def inspect(session,*,node,expected_uid):
+def inspect(session,*,node,expected_uid,setup_calculator=None):
     """Read identity, complete slot, settings and released state; no erase/motion."""
     with _owned(session,node,expected_uid) as (port,uid):
-        return _inspect(port,node,uid)[1]
+        return _inspect(port,node,uid,setup_calculator)[1]
 
 
 def prepare_neutral(session,*,node,expected_uid,archives,maximum_velocity,chain_id,
@@ -95,7 +100,7 @@ def prepare_neutral(session,*,node,expected_uid,archives,maximum_velocity,chain_
     image.prepare_bundle(application,body,native49=native49,generation=1,setup_calculator=setup_calculator)
     # Build/validate even before acquiring the connection or reading identity.
     with _owned(session,node,expected_uid) as (port,uid):
-        endpoint,before=_inspect(port,node,uid)
+        endpoint,before=_inspect(port,node,uid,setup_calculator)
         receipt=archive.replace_profile(endpoint,body,expected_uid=uid,archives=archives,
             native49=native49,application=application,provisioner=provisioner,
             recovery_generation=recovery_generation,setup_calculator=setup_calculator)

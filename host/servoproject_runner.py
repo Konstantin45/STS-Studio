@@ -1,0 +1,343 @@
+"""Exclusive live owner for the pinned source recipes; no port opener.
+
+Only the Studio worker calls this module. Host time schedules requests; device
+timestamps qualify and label every measurement. A failed AE is never replayed.
+"""
+import ast
+from dataclasses import asdict
+import hashlib
+import json
+import math
+from pathlib import Path
+import statistics
+import subprocess
+import time
+
+import device
+import servoproject_archive as archive
+import servoproject_image as image
+import servoproject_profile as profile
+import servoproject_slot as slot
+from servoproject_bootstrap import bootstrap_profile
+from servoproject_endpoint import STSProfileEndpoint
+from servoproject_provisioner import Helper, PV1Provisioner, load_preservation
+from servoproject_setup import calculator
+from research.servoproject_sts.session import arm_sts, select_sts
+from research.servoproject_sts.capture import CaptureRecipe, source_tree, _definition, _compile
+from research.servoproject_sts.identification_capture import IdentificationRecipe
+
+
+class Stopped(Exception):
+    pass
+
+
+def load_config(path, uid):
+    """Validate local deployment artifacts and explicit bench limits before I/O."""
+    raw=Path(path).read_bytes(); c=json.loads(raw)
+    if c.get('uid')!=uid or c.get('schema')!=1:
+        raise ValueError('Source calibration configuration must identify this physical UID.')
+    if type(c.get('output_direction')) is not int or c['output_direction'] not in (-1,1) or type(c.get('pwm_invert')) is not bool:
+        raise ValueError('Explicit source output_direction (+1/-1) and pwm_invert are required.')
+    for key in ('acquisition_period_s','maximum_velocity','settle_time_s','probe_time_s',
+                'cadence_tolerance','return_amplitude_rad','return_error_rad'):
+        if type(c.get(key)) not in (int,float) or not math.isfinite(c[key]) or c[key]<=0:
+            raise ValueError('A positive finite source configuration value is required: '+key)
+    if not 0<c['cadence_tolerance']<=.1:
+        raise ValueError('Cadence tolerance must be explicit and at most 10 percent.')
+    if c['probe_time_s']<c['settle_time_s'] or c['acquisition_period_s']>c['settle_time_s']/10:
+        raise ValueError('Probe windows must resolve settling with at least ten samples.')
+    levels=c.get('pwm_levels')
+    if (not isinstance(levels,list) or len(levels)<2 or levels!=sorted(set(levels))
+            or any(type(v) is not int or not 1<=v<=1023 for v in levels)):
+        raise ValueError('Supply increasing source PWM search levels in 1..1023.')
+    arm=c.get('arm',{})
+    for key,lo,hi in [('max_lease_ticks',1,6000000),('current_max_native',1,4095),
+                     ('sensor_age_ticks',1,300000),('current_age_ticks',1,300000),('pwm_max',1,1000)]:
+        if type(arm.get(key)) is not int or not lo<=arm[key]<=hi:
+            raise ValueError('Invalid explicit ARM limit: '+key)
+    for key in ('motor_limits','output_limits'):
+        v=arm.get(key)
+        if not isinstance(v,list) or len(v)!=2 or any(type(x) is not int or not -2**31<=x<2**31 for x in v) or v[0]>=v[1]:
+            raise ValueError('ARM requires increasing unwrapped raw count limits: '+key)
+    if levels[-1]*1000>arm['pwm_max']*1023:
+        raise ValueError('Source PWM search exceeds the physical ARM ceiling.')
+    if arm['max_lease_ticks']/6000000 < 4*c['acquisition_period_s']:
+        raise ValueError('The lease must cover four acquisition periods without exceeding the device limit.')
+    argv=c.get('helper_builder')
+    if (not isinstance(argv,list) or not argv or any(not isinstance(a,str) for a in argv)
+            or any('{'+name+'}' not in '\n'.join(argv) for name in ('out','slot','uid'))):
+        raise ValueError('Supply a concrete helper builder argv with {out}, {slot}, {uid}; no shell is used.')
+    app=image.Application(Path(c['application']).read_bytes(),c['build_id'],c['model_bytes'])
+    setup=calculator(c['setup_calculator']) if app.model_bytes==4892 else None
+    load_preservation(c['preservation'],uid)
+    # Fail on missing original numerical dependencies before any acquisition.
+    from diagnostics.servoproject_oracle.calibration import load
+    load()
+    c['sha256']=hashlib.sha256(raw).hexdigest()
+    return c,app,setup
+
+
+class Observe:
+    """Use original setup and communicator; no output command for observations."""
+    def __init__(self,gains):
+        self.gains=gains;self.provenance={}
+    def configure(self,servo):
+        servo.setOffsetAndScaling(2*math.pi/4096,0,0)
+        g=self.gains
+        servo.setControlSpeed(g['position_speed'],g['velocity_speed'],g['filter_speed'],g['inertia'])
+        # This is the source's encoded byte, not its public physical decrease factor.
+        servo.backlashCompensationSpeed=g['outer_speed']
+        servo.backlashCompensationSpeedVelDecrease=g['outer_velocity_gain']
+        servo.backlashSize=g['backlash_size']
+        servo.setFrictionCompensation(0)
+    def bind(self,servo): self.servo=servo
+    def send(self):
+        self.servo.getPosition(False);self.servo.getPosition(True);self.servo.getVelocity();self.servo.getTime()
+    def read(self,receipt): pass
+
+
+def delta(a,b):
+    value=(a-b)&0xffffffff
+    if value>=2**31: raise ValueError('Device clock moved backwards or became ambiguous.')
+    return value
+
+
+def cadence(receipts,period,tolerance):
+    if len(receipts)<20:raise ValueError('At least twenty fresh paired receipts are required.')
+    intervals=[]
+    for a,b in zip(receipts,receipts[1:]):
+        for field in ('sequence','motor_count','output_count'):
+            if getattr(a,field)==getattr(b,field):raise ValueError('Repeated command or sensor acquisition.')
+        intervals.append(delta(b.cycle_tick,a.cycle_tick)/6000000)
+        for field in ('motor_tick','output_tick'):
+            if not delta(getattr(b,field),getattr(a,field)):raise ValueError('Repeated sensor timestamp.')
+    mean=statistics.fmean(intervals)
+    error=abs(mean/period-1)
+    if error>tolerance or min(intervals)<=0 or max(intervals)>period*2:
+        raise ValueError('Device cadence does not match the source nominal time axis; capture rejected.')
+    return dict(selected_period_s=period,mean_device_period_s=mean,minimum_s=min(intervals),
+                maximum_s=max(intervals),mean_relative_error=error,tolerance=tolerance,samples=len(receipts))
+
+
+class Runtime:
+    def __init__(self,run,config,application,setup):
+        self.run,self.config,self.application,self.setup=run,config,application,setup
+        self.endpoint=STSProfileEndpoint(run.session.serial,run.node,run.uid)
+        self.current=None;self.source=None;self.period=config['acquisition_period_s'];self.next_cycle=None
+        self.install_pending=False
+
+    def check(self):
+        if self.run.stop.is_set() or self.run.session.closed.is_set():raise Stopped('Stopped by operator.')
+        if self.run.session.serial is not self.run.start_port or self.run.session.selected!=self.run.node:
+            raise Stopped('Selected serial connection changed.')
+        if time.monotonic()>self.run.deadline:raise Stopped('Run time limit reached; partial evidence retained.')
+
+    def released(self):
+        # Safe native release is independent of the failed source transaction.
+        device.send_write(self.run.start_port,self.run.node,40,b'\0')
+        self.endpoint.assert_released()
+        self.source=None
+
+    def snapshot(self):
+        status,raw,native=archive.snapshot(self.endpoint,self.run.uid)
+        if not status.valid:raise ValueError('A valid SP4 bootstrap is required before calibration.')
+        self.current=slot.decode(raw);image.validate_model(self.current['body'],self.setup)
+        if self.endpoint.identity()['build_id']!=self.application.build_id:
+            raise ValueError('Calibration application differs from the deployment configuration.')
+        if self.current['model_bytes']!=self.application.model_bytes:
+            raise ValueError('Configured model size differs from firmware.')
+        if device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)!=b'\0':
+            raise ValueError('Native alarm is active; source calibration is not permitted.')
+        return raw,native
+
+    def save(self,base,purpose):
+        self.check();self.released()
+        profile.validate(base)
+        body=base+(self.setup(base) if self.setup else b'')
+        raw,native=self.snapshot()
+        image.validate_native(native)
+        if self.current['body']==body:return None
+        work=self.run.directory/('save-'+purpose);work.mkdir()
+        desired=slot.encode(body,native49=native,generation=self.current['generation']+1)
+        path=work/'slot.bin';path.write_bytes(desired)
+        def build_path(value):
+            value=str(value)
+            if Path(self.config['helper_builder'][0]).name.lower() in ('wsl','wsl.exe') and len(value)>2 and value[1]==':':
+                return '/mnt/'+value[0].lower()+value[2:].replace('\\','/')
+            return value
+        argv=[s.format(out=build_path(work/'helper'),slot=build_path(path),uid=self.run.uid) for s in self.config['helper_builder']]
+        # No active lease during compiler/JSON work. Timeout does not repeat a build or transfer.
+        result=subprocess.run(argv,capture_output=True,text=True,timeout=120)
+        (work/'build.log').write_text(result.stdout+'\n'+result.stderr,encoding='utf8')
+        if result.returncode:raise ValueError('Transient helper build failed; see '+str(work/'build.log'))
+        self.check()
+        provisioner=PV1Provisioner(self.endpoint,Helper.load(work/'helper'),self.config['preservation'],setup_calculator=self.setup)
+        store=archive.ArchiveStore(work)
+        self.install_pending=True
+        receipt=archive.replace_profile(self.endpoint,body,native49=native,application=self.application,
+            provisioner=provisioner,expected_uid=self.run.uid,archives=store,setup_calculator=self.setup)
+        self.install_pending=False
+        self.endpoint=STSProfileEndpoint(self.run.start_port,self.run.node,self.run.uid)
+        self.snapshot()
+        archive.durable_json(work/'after.json',receipt)
+        self.run.metrics.setdefault('profile_saves',{})[purpose]=receipt
+        return receipt
+
+    def arm(self,recipe,period=None):
+        self.check();self.released();self.snapshot()
+        capabilities=arm_sts(self.run.start_port,self.run.node,expected_uid=self.run.uid,
+                             generation=self.current['generation'],**self.config['arm'])
+        self.control_period=capabilities.loop_ticks/capabilities.clock_hz
+        self.period=period or self.config['acquisition_period_s'];self.next_cycle=None
+        if self.period>=128*self.control_period:
+            raise ValueError('Acquisition cadence exceeds the original 8-bit loop-clock estimator domain.')
+        self.previous=None
+        self.source=select_sts(self.run.start_port,self.run.node,expected_uid=self.run.uid,
+            committed_slot=slot.encode(self.current['body'],native49=self.current['native49'],generation=self.current['generation']),
+            lease_ticks=self.config['arm']['max_lease_ticks'],recipe=recipe)
+        for _ in range(100):
+            self.wait_cycle();self.source.initialize_cycle()
+            if self.source.bound:break
+        else:raise ValueError('Original source handshake did not finish.')
+        return capabilities
+
+    def wait_cycle(self):
+        self.check()
+        if self.next_cycle is None:self.next_cycle=time.monotonic()
+        remaining=self.next_cycle-time.monotonic()
+        if remaining>0 and self.run.stop.wait(remaining):self.check()
+        self.next_cycle=max(self.next_cycle+self.period,time.monotonic())
+
+    def cycle(self):
+        self.wait_cycle();receipt=self.source.cycle()
+        if not receipt.measurement_ready:raise ValueError('Missing current motor/output/control receipt.')
+        previous=getattr(self,'previous',None)
+        if previous is not None:
+            if not delta(receipt.cycle_tick,previous.cycle_tick):raise ValueError('Repeated device timestamp.')
+            for count,tick in (('motor_count','motor_tick'),('output_count','output_tick')):
+                if getattr(receipt,count)==getattr(previous,count) or not delta(getattr(receipt,tick),getattr(previous,tick)):
+                    raise ValueError('Repeated or old sensor acquisition; the experiment is interrupted.')
+        self.previous=receipt
+        return receipt
+
+    def observe(self,duration,command=None):
+        rows=[];ticks=0;last=None
+        while ticks<duration*6000000:
+            if command:command(self.source.servo)
+            r=self.cycle();rows.append(r)
+            if last is not None:ticks+=delta(r.cycle_tick,last)
+            last=r.cycle_tick
+        return rows
+
+    def capture(self,recipe,stage):
+        receipts=[]
+        try:
+            self.arm(recipe,recipe.period)
+            while not recipe.state().get('doneRunning'):
+                receipt=self.cycle();receipts.append(receipt)
+                self.run.progress(stage,recipe.state().get('t',0))
+            result=recipe.result()
+            result['cadence']=cadence(receipts,recipe.period,self.config['cadence_tolerance'])
+            return result
+        finally:
+            try:self.released()
+            finally:
+                # A failed capture retains its actual rows and receipts without gaining a pass.
+                archive.durable_json(self.run.directory/(stage+'-capture.json'),dict(
+                    complete=not recipe.failed and not recipe.cancelled and recipe.state().get('doneRunning',False),
+                    rows=recipe.state().get('out',[]),receipts=[asdict(r) for r in receipts],provenance=recipe.provenance))
+
+    def sensors(self):
+        gains=profile.decode(self.current['body'][:4844])['initial_gains']
+        try:
+            self.arm(Observe(gains));rows=self.observe(max(1.,30*self.period))
+            timing=cadence(rows,self.period,self.config['cadence_tolerance'])
+            if any(r.physical_pwm for r in rows):raise ValueError('Released sensor acquisition reported PWM.')
+            spans={key:max(getattr(r,key) for r in rows)-min(getattr(r,key) for r in rows)
+                   for key in ('motor_unwrapped','output_raw')}
+            # AS phase may cross zero at rest; unwrap before measuring its noise span.
+            output=[0]
+            for a,b in zip(rows,rows[1:]):output.append(output[-1]+((b.output_raw-a.output_raw+2048)%4096-2048))
+            spans['output_raw']=max(output)-min(output)
+            result=dict(cadence=timing,noise_span=spans,as5600_magnet_diagnostics='unavailable',state='fresh_paired_acquisition')
+        finally:self.released()
+        archive.durable_json(self.run.directory/'encoders-capture.json',[asdict(r) for r in rows])
+        return result
+
+    def range(self,noise):
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];trials=[];working=[];directions=None
+        try:
+            self.arm(Observe(gains))
+            for level in self.config['pwm_levels']:
+                passed=True
+                for repeat in range(3):
+                    for sign in (1,-1):
+                        rest=self.observe(self.config['settle_time_s'],lambda s:s.setOpenLoopControlSignal(0,True))
+                        if any(r.physical_pwm for r in rest[-5:]):raise ValueError('PWM did not return to zero before a start.')
+                        # Reject coast rather than counting residual motion as a fresh start.
+                        if abs(rest[-1].motor_unwrapped-rest[-5].motor_unwrapped)>noise['motor_unwrapped']+2:
+                            raise ValueError('Motor has not settled before the next threshold trial.')
+                        start=self.source.servo.getPosition(False)
+                        rows=self.observe(self.config['probe_time_s'],lambda s:s.setOpenLoopControlSignal(sign*level,True))
+                        motor=rows[-1].motor_unwrapped-rest[-1].motor_unwrapped
+                        output=0;last=rest[-1].output_raw
+                        for r in rows:output+=(r.output_raw-last+2048)%4096-2048;last=r.output_raw
+                        source_delta=self.source.servo.getPosition(False)-start
+                        moved=(abs(motor)>noise['motor_unwrapped']+2 and abs(output)>noise['output_raw']+2)
+                        if moved:
+                            if sign*source_delta<=0:raise ValueError('Source PWM and source motor position have opposite polarity; correct the explicit setup before fitting.')
+                            observed=(1 if sign*motor>0 else -1,1 if sign*output>0 else -1)
+                            if directions is None:directions=observed
+                            elif directions!=observed:raise ValueError('Motor/output physical directions changed between threshold trials.')
+                        passed &= moved
+                        trials.append(dict(level=level,sign=sign,repeat=repeat,motor_delta=motor,output_delta=output,
+                                           source_delta_rad=source_delta,moved=bool(moved),rest=rest,receipts=rows))
+                if passed:working.append(level)
+            if len(working)<2 or working[-1]!=self.config['pwm_levels'][-1]:
+                raise ValueError('Two reproducible bidirectional PWM levels, including the ceiling, were not measured.')
+            return dict(minimum_pwm=working[0],maximum_pwm=working[-1],working_levels=working,
+                        noise_span=noise,raw_directions=directions,
+                        trials=[{k:v for k,v in row.items() if k not in ('rest','receipts')} for row in trials],
+                        criterion='Three starts per direction exceed measured rest span plus two raw counts.')
+        finally:
+            try:self.released()
+            finally:archive.durable_json(self.run.directory/'range-trials.json',[
+                dict(row,rest=[asdict(r) for r in row['rest']],receipts=[asdict(r) for r in row['receipts']]) for row in trials])
+
+    def returns(self,name='returns'):
+        """Measured source position commands, not a gain fit or mechanical accuracy claim."""
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];centers=[]
+        helper,path=source_tree('Helper.py');ns={'math':math}
+        _compile([_definition(helper,'SmoothMoveHandler')],ns,path)
+        try:
+            self.arm(Observe(gains));servo=self.source.servo;center=servo.getPosition(False)
+            move=ns['SmoothMoveHandler'](center,.4)
+            for side in (1,-1,1,-1,1,-1):
+                for target in (center+side*self.config['return_amplitude_rad'],center):
+                    move.set(target,.1)
+                    count=0
+                    while True:
+                        pos,vel=move.getNextRef(self.period);servo.setReference(pos,vel,0)
+                        r=self.cycle();rows.append(r);count+=1
+                        if pos==target and abs(vel)<1e-12:break
+                        if count*self.period>120:raise ValueError('Source return trajectory did not finish.')
+                    settled=self.observe(self.config['settle_time_s'],lambda s:s.setReference(target,0,0));rows.extend(settled)
+                    error=servo.getPosition(False)-target;errors.append(error)
+                    if abs(error)>self.config['return_error_rad']:
+                        raise ValueError('Measured motor tracking error exceeds the explicit source return criterion.')
+                    if target==center:
+                        # Average only the settled AS phases, unwrapped around the first observation.
+                        anchor=settled[0].output_raw
+                        centers.append(anchor+statistics.fmean((r.output_raw-anchor+2048)%4096-2048 for r in settled))
+            cadence(rows,self.period,self.config['cadence_tolerance'])
+            anchor=centers[0];centers=[anchor+(v-anchor+2048)%4096-2048 for v in centers]
+            radians_per_count=2*math.pi/4096
+            gap=abs(statistics.fmean(centers[::2])-statistics.fmean(centers[1::2]))*radians_per_count
+            return dict(errors_rad=errors,maximum_error_rad=max(map(abs,errors)),
+                        motor_rms_rad=math.sqrt(statistics.fmean(e*e for e in errors)),
+                        output_return_positions_counts=centers,output_gap_rad=gap,
+                        output_scatter_rad=max(max(centers[::2])-min(centers[::2]),max(centers[1::2])-min(centers[1::2]))*radians_per_count,
+                        criterion_rad=self.config['return_error_rad'],mechanical_accuracy='external_reference_required')
+        finally:
+            try:self.released()
+            finally:archive.durable_json(self.run.directory/(name+'-capture.json'),[asdict(r) for r in rows])

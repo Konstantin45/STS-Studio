@@ -20,13 +20,14 @@ def decode_identity(raw):
 def capabilities(available):
     """Host integration availability, never a physical calibration verdict."""
     return dict(state='not_qualified',preflight_available=available,
-        neutral_preparation_available=available,motion_available=False,
+        neutral_preparation_available=available,motion_available=available,
+        configuration_required='source-calibration.json',supported_native_modes=[0,1,2,3],current_control=False,
         temporary_gain_upload=False,gain_changes='requires_profile_save',
         gain_change_reason='Changed gains require complete profile provisioning and reboot; no A5/SV01 upload.',
         as5600_diagnostics=False,hysteresis_trial=False,hysteresis_persistence=False,
-        reason='Source capture recipes exist; the live motion supervisor is not connected.',
-        unavailable_stages=['encoders','output_filter','range','drive','controller','observer',
-                            'trajectory_feedforward','rotor','output_map','backlash','returns'])
+        reason='Source recipes require verified deployment artifacts, preservation evidence and explicit physical limits before motion.',
+        sequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'],
+        unavailable_stages=['output_filter','observer','trajectory_feedforward','output_map','backlash','fixed_output'])
 
 
 def read_source(read,port,node):

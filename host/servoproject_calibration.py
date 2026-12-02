@@ -1,0 +1,334 @@
+"""Studio sequential source calibration, with durable per-stage evidence.
+
+Recipes are uninterrupted experiments. Continue/repeat starts a new experiment,
+never resumes an AE or borrows a green prerequisite from a different profile.
+"""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import threading
+import time
+import uuid
+
+import servoproject_archive as archive
+import servoproject_profile as profile
+import servoproject_parameters as parameters
+import servoproject_runner as runner
+from calibration_plot_artifacts import publish
+from guided_calibration import STAGES
+
+METHOD='servoproject_7a80c914_sts_banks_v1'
+PLAN=('preflight','encoders','range','drive','controller','rotor','returns','verify')
+STAGE_BITS={name:1<<index for index,name in enumerate(PLAN)}
+MANUAL={'output_filter':'AS5600 diagnostics/configuration are not exposed by this firmware.',
+        'output_map':'The original output recipe requires external opposing torque; no fixture is configured.',
+        'backlash':'Opposing calibrated loads are required; no source backlash experiment is connected.',
+        'fixed_output':'A secured-shaft fixture is required; free-shaft motion cannot qualify this stage.',
+        'observer':'Included source observer coefficients are shown under Motor model; no independent observer experiment.',
+        'trajectory_feedforward':'No independent acceleration/feedforward qualification has been recorded.'}
+DETAILS={
+ 'preflight':'Archive and verify identity, committed profile, native settings and explicit acquisition limits.',
+ 'encoders':'Fresh paired MT6701/AS5600 acquisitions, released PWM and device-clock cadence; magnet diagnostics unavailable.',
+ 'range':'Three starts in each direction exceed measured rest noise plus two raw encoder counts.',
+ 'drive':'Complete original identification, device cadence agreement and finite valid original model coefficients.',
+ 'controller':'Whole-profile save/reboot and measured source-position returns within the configured error bound; no gain optimization claim.',
+ 'rotor':'Original capture/generator, disjoint phase holdout improvement and repeated return nonregression after save.',
+ 'returns':'Three bidirectional motor-feedback returns; mechanical accuracy requires an external reference.',
+ 'verify':'Exact final SP4/app identity and released native state. This is persistence verification.'}
+
+
+def root_directory():
+    base=Path(os.environ.get('STS_STUDIO_HOME') or os.environ.get('LOCALAPPDATA') or Path.home()/'.local/share')
+    return base/'sts-studio'
+
+
+def plan():
+    return [dict(id=k,short=STAGES[k][0],title=STAGES[k][1],criterion=DETAILS.get(k,MANUAL.get(k)),
+                 state='pending' if k in PLAN else 'unavailable',detail=MANUAL.get(k,'')) for k in STAGES]
+
+
+def is_source(session):
+    return bool(session.devices.get(session.selected,{}).get('source_firmware'))
+
+
+def status(session):
+    run=getattr(session,'calibration_run',None)
+    if not isinstance(run,Run):
+        return dict(state='idle',method=METHOD,wizard_plan=plan(),test_plans={k:[k] for k in PLAN})
+    with session.lock:
+        # Never copy/encode full recordings while a worker renews a motion lease.
+        result=copy.deepcopy({k:v for k,v in run.view.items() if k!='metrics'})
+        if not run.thread.is_alive():result['metrics']=copy.deepcopy(run.metrics)
+        return result
+
+
+def execute(session,command,args):
+    if command=='calibration_status':return status(session)
+    run=getattr(session,'calibration_run',None)
+    if command=='calibration_stop':
+        if isinstance(run,Run):run.stop.set()
+        return status(session)
+    if command=='calibrate_step':
+        with session.lock:
+            pending=run.view.get('waiting_step') if isinstance(run,Run) else None
+            if not pending or any(args.get(k)!=pending[k] for k in ('id','uid','run_id','stage','token')):
+                raise ValueError('This action does not identify the pending source stage.')
+            action=args.get('action')
+            if action not in ('continue','repeat') or not pending['can_'+action]:raise ValueError('Unavailable stage action.')
+            run.action=action;run.view.pop('waiting_step');run.wake.set()
+            return dict(accepted=True,action=action)
+    if command!='calibrate':raise ValueError('This operation has no source-calibration implementation.')
+    if (type(args.get('id')) is not int or args['id']!=session.selected or session.serial is None
+            or args.get('uid')!=session.devices[session.selected].get('uid') or args.get('ready') is not True
+            or args.get('guided') is not True):
+        raise ValueError('Select the source servo, UID and explicitly prepared free shaft.')
+    if args.get('fixture','bare')!='bare' or any(args.get(k) for k in ('loaded_output','loaded_backlash','output_only','resume_drive_run')):
+        raise ValueError('This source workflow supports the free shaft only; loaded/manual tests remain unavailable.')
+    request=args.get('request_id')
+    if not isinstance(request,str) or not 1<=len(request)<=120:raise ValueError('A request ID is required.')
+    cached=getattr(session,'calibration_requests',{})
+    if request in cached:
+        old=cached[request]
+        if old.args!=args:raise ValueError('Request ID was reused with different arguments.')
+        return copy.deepcopy(old.view)
+    if ((run and run.thread.is_alive()) or session.scanning or session.maintenance.get('state')=='running'
+            or session.closed.is_set()):raise ValueError('Another device operation owns this connection.')
+    first=args.get('test_stage') or args.get('start_stage') or 'preflight'
+    if first not in PLAN:raise ValueError(MANUAL.get(first,'Unsupported source stage.'))
+    if args.get('step_mode','automatic') not in ('automatic','manual'):raise ValueError('Invalid stage mode.')
+    c,app,setup=runner.load_config(root_directory()/'source-calibration.json',args['uid'])
+    run=Run(session,args,c,app,setup)
+    session.calibration_run=run;cached[request]=run;session.calibration_requests=cached
+    run.thread.start()
+    return status(session)
+
+
+class Run:
+    def __init__(self,session,args,config,application,setup):
+        self.session,self.args=session,dict(args)
+        self.node,self.uid=args['id'],args['uid'];self.id=uuid.uuid4().hex
+        self.start_port=session.serial;self.stop=threading.Event();self.wake=threading.Event()
+        self.guide=None;self.active=None;self.plot_points=[];self.metrics={};self.stage='sequence'
+        self.chain_id=args.get('chain_id') or self.id
+        if len(self.chain_id)!=32 or any(c not in '0123456789abcdef' for c in self.chain_id):raise ValueError('Invalid chain ID.')
+        self.directory=root_directory()/'calibrations'/self.uid/f'id-{self.node}'/self.id
+        self.first=args.get('test_stage') or args.get('start_stage') or 'preflight'
+        self.steps={s['id']:s for s in plan()}
+        self.expected_slot=None
+        if self.first not in ('preflight','verify'):
+            candidates=[]
+            paths=list(self.directory.parent.glob('*/result.json'))
+            paths.extend(p for p in self.directory.parent.glob('*/wizard-progress.json') if not p.with_name('result.json').exists())
+            for path in paths:
+                value=json.loads(path.read_bytes())
+                if (value.get('method')==METHOD and value.get('chain_id')==self.chain_id
+                        and value.get('uid')==self.uid and value.get('id')==self.node):candidates.append((path.stat().st_mtime_ns,value))
+            if not candidates:raise ValueError('Begin this source chain with Preflight.')
+            previous=max(candidates,key=lambda pair:pair[0])[1]
+            if previous.get('configuration_sha256')!=config['sha256']:raise ValueError('The acquisition configuration changed; start a new chain.')
+            self.steps={s['id']:s for s in previous['steps']};self.metrics=previous['metrics']
+            self.expected_slot=previous.get('committed_slot_sha256')
+            for key in PLAN[:PLAN.index(self.first)]:
+                if self.steps[key]['state']!='completed':raise ValueError('Complete source prerequisite '+key+' first.')
+            for key in PLAN[PLAN.index(self.first):]:
+                self.steps[key]=next(s for s in plan() if s['id']==key)
+        minutes=args.get('max_minutes',30)
+        if type(minutes) not in (int,float) or not 0<minutes<=180:raise ValueError('Select a run limit of at most 180 minutes.')
+        self.deadline=time.monotonic()+minutes*60
+        self.config=config;self.runtime=runner.Runtime(self,config,application,setup)
+        self.view=dict(state='running',method=METHOD,guided=True,stage='sequence',fixture='bare',
+            id=self.node,uid=self.uid,run_id=self.id,chain_id=self.chain_id,directory=str(self.directory),
+            phase=self.first,current_stage=self.first,steps=list(self.steps.values()),wizard_plan=plan(),
+            step_mode=args.get('step_mode','automatic'),test_stage=args.get('test_stage'),start_stage=args.get('start_stage'),
+            sequence=list(PLAN),
+            configuration_sha256=config['sha256'],metrics=self.metrics,progress=0,message='Preparing source acquisition.',
+            test_plans={k:[k] for k in PLAN},accepted_for_hardware=False)
+        self.thread=threading.Thread(target=self.worker,daemon=False)
+        self.last_progress=0
+
+    def progress(self,stage,seconds):
+        now=time.monotonic()
+        if now-self.last_progress<.25:return
+        if not self.session.lock.acquire(blocking=False):return
+        try:self.view.update(message=f'Original {stage} capture: {seconds:.1f} device seconds.',elapsed_s=seconds)
+        finally:self.session.lock.release()
+        self.last_progress=now
+
+    def checkpoint(self):
+        raw,_=self.runtime.snapshot()
+        self.view['committed_slot_sha256']=hashlib.sha256(raw).hexdigest()
+        self.view['steps']=list(self.steps.values())
+        archive.durable_json(self.directory/'wizard-progress.json',self.view)
+
+    def perform(self,key):
+        rt=self.runtime
+        if key=='preflight':
+            raw,native=rt.snapshot()
+            archive.durable_json(self.directory/'before.json',dict(slot_hex=raw.hex(),native49_hex=native.hex(),identity=rt.endpoint.identity()))
+            base,proof=runner.bootstrap_profile(maximum_velocity=self.config['maximum_velocity'],chain_id=self.chain_id,
+                output_direction=self.config.get('output_direction',1),pwm_invert=self.config.get('pwm_invert',False))
+            rt.save(base,'neutral');self.metrics['bootstrap']=proof
+        elif key=='encoders':self.metrics['source_sensors']=rt.sensors()
+        elif key=='range':
+            self.neutral('range-preparation')
+            self.metrics['source_range']=rt.range(self.metrics['source_sensors']['noise_span'])
+        elif key=='drive':
+            from diagnostics.servoproject_oracle.calibration import identify,generate
+            from diagnostics.servoproject_oracle.plot_export import export_plots
+            self.neutral('drive-preparation')
+            bounds=self.metrics['source_range']
+            recipe=runner.IdentificationRecipe(minimum_pwm=bounds['minimum_pwm'],maximum_pwm=bounds['maximum_pwm'],
+                seed=int(self.id[:8],16),acquisition_period_s=self.config['acquisition_period_s'],settle_time=self.config['settle_time_s'])
+            result=rt.capture(recipe,key)
+            model=identify(result['rows']);generator=generate(model,rt.control_period)
+            current=profile.decode(rt.current['body'][:4844])
+            base,provenance=profile.from_artifacts(generator,force=[0]*512,friction=[0]*512,output=[0]*1025,
+                maximum_velocity=current['maximum_velocity'],output_scaling=current['output_scaling'],
+                initial_gains=current['initial_gains'],internal_ff=True,pwm_invert=bool(current['flags']&profile.PWM_INVERT),
+                stage_mask=0,method_revision=1,chain_id=self.chain_id)
+            profile.validate(base)
+            self.metrics['source_model']=dict(body_hex=base.hex(),provenance=provenance,generator=generator,cadence=result['cadence'])
+            self.parameters(key,parameters.record(key,calculated=base,generator=generator))
+            self.plots(key,export_plots(key,model))
+        elif key=='controller':
+            receipt=rt.save(bytes.fromhex(self.metrics['source_model']['body_hex']),'controller')
+            if receipt:self.parameters(key,parameters.record_transaction(key,receipt))
+            self.metrics['controller_returns']=rt.returns()
+            self.metrics['included_source_algorithms']=dict(observer='Original ServoModel/Kalman coefficients',
+                internal_feedforward=True,physical_check='Smooth source-position trajectories and reversals',
+                independent_observer_experiment=False,independent_acceleration_experiment=False)
+        elif key=='rotor':
+            from servoproject_rotor import fit,compare_returns
+            from diagnostics.servoproject_oracle.plot_export import export_plots
+            recipe=runner.CaptureRecipe('cogging',level=0,acquisition_period_s=self.config['acquisition_period_s'])
+            p=profile.decode(rt.current['body'][:4844]);before=profile.encode(p)
+            control,velocity,filter_speed,inertia=recipe.parameters
+            p['initial_gains'].update(position_speed=int(control),velocity_speed=4*round(velocity/4),
+                filter_speed=32*round(filter_speed/32),inertia=1+round((inertia-1)*128)/128,
+                outer_speed=0,outer_velocity_gain=1,backlash_size=0)
+            p.update(force=[0]*512,friction=[0]*512,output=[0]*1025,flags=p['flags']&profile.PWM_INVERT)
+            p['provenance']['stage_mask']=0
+            rt.save(profile.encode(p),'rotor-preparation')
+            accepted=False
+            try:
+                result=rt.capture(recipe,key)
+                model,qualification=fit(result['rows'])
+                # Capture gains/zero-FF are temporary. Compare maps with the
+                # exact previously qualified controller and model flags.
+                p=profile.decode(before)
+                p['provenance']['stage_mask']=0
+                p['force']=profile._generated_table(model.cogging,512,True,'force')
+                p['friction']=profile._generated_table(model.reducedFriction,512,True,'friction')
+                candidate=profile.encode(p);profile.validate(candidate)
+                self.plots(key,export_plots(key,model))
+                self.metrics['rotor_qualification']=qualification
+                self.parameters(key,parameters.record(key,calculated=candidate))
+                rt.save(before,'rotor-baseline-controller')
+                baseline=[rt.returns('rotor-baseline-'+str(i)) for i in range(3)]
+                receipt=rt.save(candidate,'rotor-candidate')
+                if receipt:self.parameters(key,parameters.record_transaction(key,receipt))
+                measured=[rt.returns('rotor-candidate-'+str(i)) for i in range(3)]
+                self.metrics['rotor_returns']=compare_returns(baseline,measured)
+                accepted=True
+            finally:
+                if not accepted and not rt.install_pending and not self.stop.is_set():
+                    rt.save(before,'rotor-restore')
+                elif not accepted:
+                    self.metrics['restoration_required']='Stopped or uncertain install; inspect the durable intent/current slot before explicit recovery.'
+        elif key=='returns':self.metrics['source_returns']=rt.returns()
+        elif key=='verify':
+            raw,native=rt.snapshot();rt.endpoint.assert_released()
+            self.metrics['source_readback']=dict(slot_sha256=hashlib.sha256(raw).hexdigest(),
+                generation=rt.current['generation'],body_crc32=rt.current['body_crc32'],torque=0,
+                stage_mask=profile.decode(rt.current['body'][:4844])['provenance']['stage_mask'],
+                native49_hex=native.hex(),mechanical_accuracy='unmeasured')
+
+    def neutral(self,purpose):
+        base,_=runner.bootstrap_profile(maximum_velocity=self.config['maximum_velocity'],chain_id=self.chain_id,
+            output_direction=self.config['output_direction'],pwm_invert=self.config['pwm_invert'])
+        self.runtime.save(base,purpose)
+
+    def persist_passes(self):
+        if self.first=='verify':return
+        current=profile.decode(self.runtime.current['body'][:4844])
+        mask=sum(bit for key,bit in STAGE_BITS.items() if self.steps[key]['state']=='completed')
+        current['provenance']['stage_mask']=mask
+        receipt=self.runtime.save(profile.encode(current),'completed-stages')
+        self.metrics['completed_stage_mask']=mask
+        if receipt:self.metrics['completed_stage_receipt']=receipt
+        raw,_=self.runtime.snapshot()
+        actual=profile.decode(self.runtime.current['body'][:4844])['provenance']['stage_mask']
+        if actual!=mask:raise ValueError('Completed stage mask did not read back exactly.')
+        self.view['committed_slot_sha256']=hashlib.sha256(raw).hexdigest()
+        self.metrics['source_readback']=dict(generation=self.runtime.current['generation'],
+            body_crc32=self.runtime.current['body_crc32'],stage_mask=actual,slot_sha256=self.view['committed_slot_sha256'],torque=0,
+            mechanical_accuracy='external_reference_required')
+
+    def parameters(self,stage,value):
+        self.metrics.setdefault('servoproject_parameters',{})[stage]=value
+        self.steps[stage]['parameter_table']=parameters.table(stage,value)
+
+    def plots(self,stage,bundle):
+        reference=publish(bundle,uid=self.uid,run_id=self.id,stage=stage)
+        self.metrics.setdefault('servoproject_plots',{})[stage]=reference
+        self.steps[stage]['plot_artifact']=reference
+
+    def worker(self):
+        key=self.first
+        try:
+            self.directory.mkdir(parents=True)
+            archive.durable_json(self.directory/'request.json',self.args)
+            raw,_=self.runtime.snapshot()
+            if self.expected_slot and hashlib.sha256(raw).hexdigest()!=self.expected_slot:
+                raise ValueError('Committed profile changed after the prerequisite chain; start a new chain.')
+            keys=[self.first] if self.args.get('test_stage') else PLAN[PLAN.index(self.first):]
+            for key in keys:
+                while True:
+                    self.runtime.check()
+                    with self.session.lock:
+                        self.view.update(phase=key,current_stage=key,message=DETAILS[key])
+                        self.steps[key].update(state='running',detail=DETAILS[key])
+                    self.perform(key)
+                    with self.session.lock:
+                        self.steps[key].update(state='completed',detail=DETAILS[key],source_run=self.id)
+                    self.checkpoint()
+                    if self.args.get('step_mode','automatic')!='manual':break
+                    self.action=None;self.wake.clear()
+                    with self.session.lock:self.view['waiting_step']=dict(id=self.node,uid=self.uid,run_id=self.id,
+                        stage=key,token=secrets.token_hex(16),attempt=1,can_continue=True,can_repeat=False,message=DETAILS[key])
+                    while not self.wake.wait(.1):self.runtime.check()
+                    break
+            self.persist_passes()
+            self.view.update(state='completed',message='Requested source experiments and completed-stage profile readback finished. Fixture stages and external mechanical accuracy remain unqualified.')
+        except Exception as error:
+            outcome='stopped' if isinstance(error,runner.Stopped) else 'failed'
+            self.steps[key].update(state=outcome,detail=str(error))
+            self.view.update(state=outcome,message=str(error),final_phase=key)
+        finally:
+            self.view.pop('waiting_step',None)
+            try:
+                self.runtime.released()
+                self.checkpoint()
+            except Exception as error:
+                self.view.update(state='failed',message=self.view['message']+' Release/readback: '+str(error),release_verified=False)
+            else:
+                self.view['release_verified']=True
+                if self.runtime.current:
+                    p=profile.decode(self.runtime.current['body'][:4844])
+                    with self.session.lock:
+                        dev=self.session.devices.get(self.node,{})
+                        dev.setdefault('source_profile',{}).update(valid=True,generation=self.runtime.current['generation'],
+                            body_crc32=self.runtime.current['body_crc32'],model_bytes=self.runtime.current['model_bytes'],
+                            completed_stage_mask=p['provenance']['stage_mask'],internal_feedforward=bool(p['flags']&profile.INTERNAL_FF))
+            self.view['steps']=list(self.steps.values())
+            if self.directory.is_dir():archive.durable_json(self.directory/'result.json',self.view)
+
+
+def report(result):
+    return dict(summary=dict(run_outcome=result['state'],decision=result['message']),plots=[],
+                guided=True,steps=result['steps'],metrics=result['metrics'],wizard_plan=plan(),
+                chain_id=result['chain_id'],method=METHOD,fixture='bare',test_stage=result.get('test_stage'),
+                start_stage=result.get('start_stage'),sequence=list(PLAN),prerequisite_steps=[])

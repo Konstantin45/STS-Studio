@@ -162,8 +162,9 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
                         result.get("stage")=="sequence" and not result.get("test_stage") and
                         result.get("start_stage") in (None,"preflight")):
                     try:
-                        record["chain_steps"]=wizard_evidence.attach(result.get("steps",[]),
-                            _parameter_evidence(path.parent,result.get("metrics",{})),archived=True,expand_legacy=False)
+                        record["chain_steps"]=(result.get('steps',[]) if result.get('method')=='servoproject_7a80c914_sts_banks_v1' else
+                            wizard_evidence.attach(result.get("steps",[]),
+                                _parameter_evidence(path.parent,result.get("metrics",{})),archived=True,expand_legacy=False))
                         record["sequence"]=result.get("sequence",[])
                     except (TypeError,AttributeError,KeyError,ValueError):
                         # Keep a damaged recording browsable without claiming its checks passed.
@@ -593,6 +594,9 @@ def read_run(root, record, level=None, segment=None):
         path = directory/name
         return json.loads(path.read_bytes()) if path.is_file() else {}
     result = load("result.json") or load("wizard-progress.json")
+    if result.get('method')=='servoproject_7a80c914_sts_banks_v1':
+        from servoproject_calibration import report
+        return dict(report(result),archive=record)
     experiment = load("experiment.json")
     summary = {"run_outcome": result["state"], "decision": completion_message(result) or result["message"]}
     plots, groups, parts = [], defaultdict(list), []

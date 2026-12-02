@@ -152,7 +152,7 @@ const CalibrationGuide = (() => {
   }
   const basicTests=['preflight','verify','fixed_output','returns'];
   const precisionTests=['observer','trajectory_feedforward','backlash'];
-  const canTest=id=>available || basicAvailable && basicTests.includes(id);
+  const canTest=id=>launchDevice?.source_calibration ? available && launchDevice.source_calibration.sequence?.includes(id) : available || basicAvailable && basicTests.includes(id);
   const descriptions={
     preflight:'Studio reads the servo ID, saved profile, travel limits and alarms before allowing motion.',
     encoders:'Studio records both encoders at rest, then turns the shaft a short distance each way to check that both sensors detect the change in direction.',
@@ -496,6 +496,7 @@ const CalibrationGuide = (() => {
   }
   function chainOrder() {
     if (!chain) return [];
+    if (launchDevice?.source_calibration) return launchDevice.source_calibration.sequence.filter(id=>chain.planned.includes(id));
     return chain.order.filter(id=>!manualStages.has(id) && chain.planned.includes(id) && chain.rows[id]?.state!=='skipped' &&
       (!precisionTests.includes(id) || launchDevice?.[id]));
   }
@@ -526,6 +527,15 @@ const CalibrationGuide = (() => {
     showError('');
     updateLaunchControls();
     try {
+      if (launchDevice.source_calibration) {
+        if (!resetRequest) resetRequest={id,uid,request_id:crypto.randomUUID()};
+        const result=await api('calibration_reset',resetRequest);
+        if (!result?.run_id || result.uid!==uid) throw new Error('The source reset worker did not identify this servo.');
+        resetRequest=null;
+        notice('Source reset is running. Completion requires the saved neutral profile to read back correctly.');
+        await refresh();
+        return;
+      }
       if (!resetRequest) {
         const profile=await api('profile_read',{id});
         if (launchIdentity!==originalIdentity || profile.uid!==uid || profile.id!==id ||
@@ -1155,7 +1165,7 @@ const CalibrationGuide = (() => {
     if (cal.wizard_plan?.length) catalogue=Object.fromEntries(cal.wizard_plan.map(s=>[s.id,s]));
     const current = identity(session, device);
     const free=Boolean(current && !active && !session.scanning && session.view==='calibration');
-    resetAvailable=Boolean(free && session.port && session.selected===device?.id && (device.caps&18)===18 && session.maintenance?.state!=='running');
+    resetAvailable=Boolean(free && session.port && session.selected===device?.id && ((device.caps&18)===18 || device.source_calibration?.neutral_preparation_available) && session.maintenance?.state!=='running');
     if (current!==launchIdentity) resetRequest=null;
     available=free && supported; basicAvailable=free && basic;
     el('guided-open').disabled = !available || submitting || resetPending;
@@ -1339,7 +1349,9 @@ const CalibrationGuide = (() => {
       : tracker.item.loaded_output || tracker.item.loaded_backlash || tracker.item.fixture==='constant_torque');
     let unavailable='';
     if (s && launchIdentity && !tracker.active && (!tracker.item.archive?.uid || tracker.item.archive.uid===device.uid)) {
-      if (device.board!==1 || device.motor!==1 || device.output!==2 || device.timed!==2 || device.clock!==6000000)
+      if (device.source_calibration) {
+        if (!device.source_calibration.sequence?.includes(stage)) unavailable=s.detail || 'This source stage is unavailable without its required fixture or readouts.';
+      } else if (device.board!==1 || device.motor!==1 || device.output!==2 || device.timed!==2 || device.clock!==6000000)
         unavailable='This wizard requires board 1, MT6701 and AS5600 encoders, and 6 MHz timed feedback.';
       else if ((device.caps & 18)!==18) unavailable='This wizard requires guarded motion and writable profiles.';
       else if (!(device.caps & 32) && !basicTests.includes(stage)) unavailable='This test requires temporary profile trials in the servo firmware.';
@@ -1392,9 +1404,9 @@ const CalibrationGuide = (() => {
     el('guided-load-label').hidden=!loadStage || !device.loaded_output_sweep;
     el('guided-load-fields').hidden=!loaded;
     el('guided-load-note').hidden=!loadStage;
-    el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns;
+    el('guided-fixture-label').hidden=el('guided-arc-label').hidden=!returns || Boolean(device.source_calibration);
     el('guided-resume-label').hidden=!resume || !available;
-    el('guided-test-gap-label').hidden=!returns;
+    el('guided-test-gap-label').hidden=!returns || Boolean(device.source_calibration);
     textNode(single,'Run');
   }
 
@@ -1423,7 +1435,7 @@ const CalibrationGuide = (() => {
         return invalid('Enter the hanging mass in grams and the pulley radius in millimetres.');
       Object.assign(args,{[stage==='backlash'?'loaded_backlash':'loaded_output']:true,load_mass_g:mass,pulley_radius_mm:radius,release_supported:true});
     }
-    if (single && stage==='returns') {
+    if (single && stage==='returns' && !device.source_calibration) {
       const degrees=Number(el('guided-arc').value), counts=Math.round(degrees*4096/360);
       if (!Number.isFinite(degrees) || counts<12 || counts>100 || !el('guided-arc').reportValidity())
         return invalid('Choose a travel guard between 1.055° and 8.789°.');

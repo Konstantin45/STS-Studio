@@ -432,7 +432,8 @@ function render() {
       cal.state !== 'unavailable' &&
       !maintenance
   );
-  CalibrationGuide.render(state, d, cal, active, canCal && trials, canCal);
+  const sourceCal=Boolean(live && d?.source_calibration?.motion_available && !maintenance && !state.scanning);
+  CalibrationGuide.render(state, d, cal, active, sourceCal || canCal && trials, sourceCal || canCal);
   $('stop-run').disabled = !active;
   const progress = Math.max(
     0,
