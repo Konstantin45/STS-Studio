@@ -152,7 +152,7 @@ def snapshot(endpoint, expected_uid):
     raw = _all(endpoint)
     # Invalid slots have no device checksum. Two complete matching reads retain
     # torn-write evidence without inferring a previous profile or generation.
-    if (len(native) != 49 or _all(endpoint) != raw or bytes(endpoint.native_settings()) != native
+    if (len(native) != 49 or (not before.valid and _all(endpoint) != raw) or bytes(endpoint.native_settings()) != native
             or endpoint.status() != before):
         raise ValueError('The profile or native sidecar changed during the complete read.')
     if before.valid:

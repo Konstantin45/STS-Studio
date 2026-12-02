@@ -130,6 +130,47 @@ class ArchiveTests(unittest.TestCase):
                   expected_uid=UID,archives=self.store)
         return a.replace_profile(self.endpoint,body(),**(args|changes))
 
+    def test_valid_snapshot_reads_each_chunk_once_and_keeps_status_and_native_checks(self):
+        self.endpoint.read=Mock(wraps=self.endpoint.read)
+        self.endpoint.status=Mock(wraps=self.endpoint.status)
+        self.endpoint.native_settings=Mock(wraps=self.endpoint.native_settings)
+        status,raw,settings=a.snapshot(self.endpoint,UID)
+        self.assertTrue(status.valid);self.assertEqual(raw,self.endpoint.original)
+        self.assertEqual(settings,native());self.assertEqual(self.endpoint.read.call_count,80)
+        self.assertEqual([c.args for c in self.endpoint.read.call_args_list],[(i,64) for i in range(0,5120,64)])
+        self.assertEqual(self.endpoint.status.call_count,2)
+        self.assertEqual(self.endpoint.native_settings.call_count,2)
+
+    def test_single_valid_snapshot_rejects_corrupted_reply_changed_status_or_native(self):
+        for changed in ('reply','status','native'):
+            endpoint=Endpoint();read=endpoint.read
+            def changing(offset,count):
+                result=read(offset,count)
+                if changed=='reply' and offset==64:result=bytes([result[0]^1])+result[1:]
+                if offset+count==s.SLOT_BYTES:
+                    if changed=='status':endpoint.raw[:]=s.encode(body(),native49=native(),generation=20)
+                    if changed=='native':endpoint.native=bytes(49)
+                return result
+            endpoint.read=Mock(side_effect=changing)
+            with self.subTest(changed=changed),self.assertRaises(ValueError):a.snapshot(endpoint,UID)
+            self.assertEqual(endpoint.read.call_count,80)
+
+    def test_invalid_snapshot_keeps_two_complete_reads_and_rejects_mutation(self):
+        for mutate in (False,True):
+            endpoint=Endpoint();endpoint.raw[:]=b'\xff'*s.SLOT_BYTES;read=endpoint.read
+            def changing(offset,count):
+                result=read(offset,count)
+                if mutate and offset+count==s.SLOT_BYTES:endpoint.raw[100]^=1
+                return result
+            endpoint.read=Mock(side_effect=changing)
+            with self.subTest(mutate=mutate):
+                if mutate:
+                    with self.assertRaises(ValueError):a.snapshot(endpoint,UID)
+                else:
+                    status,raw,_=a.snapshot(endpoint,UID)
+                    self.assertFalse(status.valid);self.assertEqual(raw,b'\xff'*s.SLOT_BYTES)
+            self.assertEqual(endpoint.read.call_count,160)
+
     def test_archive_and_intent_precede_install_then_verify_exact_app_slot_native(self):
         install=self.provisioner.install
         def checked(bundle,**kwargs):
