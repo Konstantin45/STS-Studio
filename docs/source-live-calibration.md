@@ -135,18 +135,27 @@ After the released source
 handshake, the same bounded rest check captures `getPosition(True)` as the
 original GUI's soft-recentering origin. Its receipt and preparation windows are
 archived. This bias is not a travel limit; the independent ARM bounds still stop
-unsafe travel. Gains saves the original
-generated model, including its original observer and internal feedforward,
-and performs bounded source-position returns; this is not an
+unsafe travel. Motor model saves the original
+generated model, including its original observer and internal feedforward.
+Gains performs bounded source-position returns; this is not an
 automatic gain optimizer. Rotor uses the original CaptureRecipe and original
 CoggingTorqueCalibrationGenerator. Alternating samples within each of 64 bins
 form disjoint fitting/validation sets, each supporting the original quartile
-slices. Both signal-value branches must improve held-out RMS over their
-constant branch. The full original generator produces the candidate. Before
+slices. Held-out samples are compared with the quantized training-only
+force +/- reduced-friction tables at their actual 512-entry phase index.
+These map envelopes must improve RMS over each constant signal-value branch;
+the original intermediate filtered-branch labels can swap locally. The full
+original generator produces the candidate. Before
 and after saving it, three independent return runs must stay inside the
 configured error bound. Motor RMS, AS12 directional gap and AS12 scatter are
 compared against the measured baseline repeatability plus the corresponding
 encoder quantum. Candidate variability cannot enlarge this acceptance bound.
+Rotor uses the shorter of the two configured, measured acquisition periods.
+If any phase has fewer than sixteen samples, it collects another complete
+level-zero experiment with the same gains, speed and prepared profile, up to
+three experiments. Only complete recordings are pooled; their original rows,
+timestamps and origins remain separate in the archive and time plots. A capture
+error or failed map comparison does not trigger another attempt.
 Both capture callbacks use the explicitly selected measured cadence, retaining
 the original default in provenance. Failed numerical
 qualification restores the known pre-attempt profile; an ambiguous save never
