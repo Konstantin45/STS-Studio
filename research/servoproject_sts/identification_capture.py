@@ -104,9 +104,15 @@ class IdentificationRecipe:
         self.configured_servo = servo
         self.configured = True
 
-    def bind(self, servo):
+    def bind(self, servo, *, start_at_current_position=False):
         if self.bound or not self.configured or servo is not self.configured_servo or not servo.isInitComplete():
             raise ValueError('Bind the configured communicator after its initialization handshake.')
+        if start_at_current_position:
+            position=servo.getPosition(True)
+            if not math.isfinite(position):
+                raise ValueError('A finite measured source output position is required.')
+            self.namespace['initial_start']=position
+            self.provenance.update(start_position=position,start_position_source='getPosition(True) after the released settled handshake')
         self.manager = SimpleNamespace(servoArray=[servo], removeHandlerFunctions=lambda: None)
         self.namespace['servoManager'] = self.manager
         prefix = []

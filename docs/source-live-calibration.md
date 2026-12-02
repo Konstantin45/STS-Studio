@@ -72,11 +72,19 @@ noise, then three starts at every configured level in each direction. Motion
 must exceed each measured raw noise span by two counts; actual source-position
 polarity and repeatable physical directions are checked. The upper configured
 level and at least one lower level must qualify. Rest must settle before each
-start. A single LSB or coasting is not a new start.
+start. A single LSB or coasting is not a new start. Rest permits at most three
+complete `settle_time_s` observation windows with the same noise bounds. All
+windows are retained; a communication fault or nonzero PWM at the end of a
+window stops the run. Return tests likewise allow three windows inside the
+unchanged motor-error bound, without requiring exact physical equality.
 
 Motor model executes the unchanged original IdentificationRecipe and original
 SystemIdentificationObject/ServoModel. Both time columns remain original;
-the supplied cadence is checked against device ticks. Gains saves the original
+the supplied cadence is checked against device ticks. After the released source
+handshake, the same bounded rest check captures `getPosition(True)` as the
+original GUI's soft-recentering origin. Its receipt and preparation windows are
+archived. This bias is not a travel limit; the independent ARM bounds still stop
+unsafe travel. Gains saves the original
 generated model, including its original observer and internal feedforward,
 and performs bounded source-position returns; this is not an
 automatic gain optimizer. Rotor uses the original CaptureRecipe and original

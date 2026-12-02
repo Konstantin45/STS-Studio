@@ -96,6 +96,12 @@ class Observe:
     def read(self,receipt): pass
 
 
+class _IdentificationPreparation(Observe):
+    def __init__(self,recipe):
+        self.recipe=recipe;self.provenance=recipe.provenance;self.clock=recipe.clock
+    def configure(self,servo):self.recipe.configure(servo)
+
+
 def delta(a,b):
     value=(a-b)&0xffffffff
     if value>=2**31: raise ValueError('Device clock moved backwards or became ambiguous.')
@@ -220,20 +226,65 @@ class Runtime:
         self.previous=receipt
         return receipt
 
-    def observe(self,duration,command=None,*,record=None):
+    def observe(self,duration,command=None,*,record=None,motor_positions=None):
         rows=[];ticks=0;last=None
         while ticks<duration*6000000:
             if command:command(self.source.servo)
             r=self.cycle();rows.append(r)
             if record is not None:record.append(r)
+            if motor_positions is not None:motor_positions.append(self.source.servo.getPosition(False))
             if last is not None:ticks+=delta(r.cycle_tick,last)
             last=r.cycle_tick
         return rows
 
+    def settled_window(self,command,record,checks,*,noise=None,target=None):
+        """At most three fresh windows; unchanged bounds, no transaction retry.
+
+        Range holds zero PWM until both raw encoders are quiet. Position tests
+        hold their original target until a whole window is inside its bound.
+        """
+        for attempt in range(1,4):
+            positions=[]
+            window=self.observe(self.config['settle_time_s'],command,record=record,
+                                motor_positions=positions if target is not None else None)
+            check=dict(attempt=attempt,device_seconds=delta(window[-1].cycle_tick,window[0].cycle_tick)/6000000,
+                       samples=len(window),settled=False)
+            checks.append(check)
+            if noise is not None:
+                if any(r.physical_pwm for r in window[-5:]):
+                    raise ValueError('PWM did not return to zero before a start.')
+                output=[0]
+                for a,b in zip(window,window[1:]):output.append(output[-1]+((b.output_raw-a.output_raw+2048)%4096-2048))
+                spans=dict(motor_unwrapped=max(r.motor_unwrapped for r in window)-min(r.motor_unwrapped for r in window),
+                           output_raw=max(output)-min(output))
+                check.update(raw_span=spans,raw_limit={key:noise[key]+2 for key in spans})
+                check['settled']=all(spans[key]<=noise[key]+2 for key in spans)
+            else:
+                if not positions or any(not math.isfinite(value) for value in positions):
+                    raise ValueError('Finite observed motor positions are required for settling.')
+                errors=[value-target for value in positions]
+                maximum=max(map(abs,errors));median=statistics.median(errors)
+                check.update(median_error_rad=median,maximum_error_rad=maximum,
+                             error_limit_rad=self.config['return_error_rad'])
+                check['settled']=maximum<=self.config['return_error_rad']
+            if check['settled']:return window
+        raise ValueError(('Both encoders did not settle before the next threshold trial' if noise is not None else
+                          'Measured motor tracking did not settle inside the configured return bound')+
+                         ' after three complete observation windows.')
+
     def capture(self,recipe,stage):
-        receipts=[]
+        receipts=[];rest=[];settling=[]
         try:
-            self.arm(recipe,recipe.period)
+            if isinstance(recipe,IdentificationRecipe):
+                noise=self.run.metrics['source_sensors']['noise_span']
+                self.arm(_IdentificationPreparation(recipe),recipe.period)
+                window=self.settled_window(None,rest,settling,noise=noise)
+                self.endpoint.assert_released()
+                # The original GUI captures getPosition(True) after setup; zero is only its wrap reference.
+                recipe.bind(self.source.servo,start_at_current_position=True)
+                recipe.provenance['start_position_receipt']=asdict(window[-1])
+                self.source.recipe=recipe
+            else:self.arm(recipe,recipe.period)
             while not recipe.state().get('doneRunning'):
                 receipt=self.cycle();receipts.append(receipt)
                 self.run.progress(stage,recipe.state().get('t',0))
@@ -246,7 +297,8 @@ class Runtime:
                 # A failed capture retains its actual rows and receipts without gaining a pass.
                 archive.durable_json(self.run.directory/(stage+'-capture.json'),dict(
                     complete=not recipe.failed and not recipe.cancelled and recipe.state().get('doneRunning',False),
-                    rows=recipe.state().get('out',[]),receipts=[asdict(r) for r in receipts],provenance=recipe.provenance))
+                    rows=recipe.state().get('out',[]),receipts=[asdict(r) for r in receipts],provenance=recipe.provenance,
+                    preparation=dict(receipts=[asdict(r) for r in rest],settling=settling)))
 
     def sensors(self):
         gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[]
@@ -274,13 +326,10 @@ class Runtime:
                 passed=True
                 for repeat in range(3):
                     for sign in (1,-1):
-                        trial=dict(level=level,sign=sign,repeat=repeat,complete=False,rest=[],receipts=[])
+                        trial=dict(level=level,sign=sign,repeat=repeat,complete=False,rest=[],receipts=[],settling=[])
                         trials.append(trial)
-                        rest=self.observe(self.config['settle_time_s'],lambda s:s.setOpenLoopControlSignal(0,True),record=trial['rest'])
-                        if any(r.physical_pwm for r in rest[-5:]):raise ValueError('PWM did not return to zero before a start.')
-                        # Reject coast rather than counting residual motion as a fresh start.
-                        if abs(rest[-1].motor_unwrapped-rest[-5].motor_unwrapped)>noise['motor_unwrapped']+2:
-                            raise ValueError('Motor has not settled before the next threshold trial.')
+                        rest=self.settled_window(lambda s:s.setOpenLoopControlSignal(0,True),
+                                                 trial['rest'],trial['settling'],noise=noise)
                         start=self.source.servo.getPosition(False)
                         rows=self.observe(self.config['probe_time_s'],lambda s:s.setOpenLoopControlSignal(sign*level,True),record=trial['receipts'])
                         motor=rows[-1].motor_unwrapped-rest[-1].motor_unwrapped
@@ -309,7 +358,7 @@ class Runtime:
 
     def returns(self,name='returns'):
         """Measured source position commands, not a gain fit or mechanical accuracy claim."""
-        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];centers=[]
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];centers=[];settling=[]
         helper,path=source_tree('Helper.py');ns={'math':math}
         _compile([_definition(helper,'SmoothMoveHandler')],ns,path)
         try:
@@ -324,10 +373,9 @@ class Runtime:
                         r=self.cycle();rows.append(r);count+=1
                         if pos==target and abs(vel)<1e-12:break
                         if count*self.period>120:raise ValueError('Source return trajectory did not finish.')
-                    settled=self.observe(self.config['settle_time_s'],lambda s:s.setReference(target,0,0),record=rows)
-                    error=servo.getPosition(False)-target;errors.append(error)
-                    if abs(error)>self.config['return_error_rad']:
-                        raise ValueError('Measured motor tracking error exceeds the explicit source return criterion.')
+                    checks=[];settling.append(dict(target_rad=target,windows=checks))
+                    settled=self.settled_window(lambda s:s.setReference(target,0,0),rows,checks,target=target)
+                    errors.append(checks[-1]['median_error_rad'])
                     if target==center:
                         # Average only the settled AS phases, unwrapped around the first observation.
                         anchor=settled[0].output_raw
@@ -336,11 +384,14 @@ class Runtime:
             anchor=centers[0];centers=[anchor+(v-anchor+2048)%4096-2048 for v in centers]
             radians_per_count=2*math.pi/4096
             gap=abs(statistics.fmean(centers[::2])-statistics.fmean(centers[1::2]))*radians_per_count
-            return dict(errors_rad=errors,maximum_error_rad=max(map(abs,errors)),
+            return dict(errors_rad=errors,maximum_error_rad=max(step['windows'][-1]['maximum_error_rad'] for step in settling),
+                        settling=settling,
                         motor_rms_rad=math.sqrt(statistics.fmean(e*e for e in errors)),
                         output_return_positions_counts=centers,output_gap_rad=gap,
                         output_scatter_rad=max(max(centers[::2])-min(centers[::2]),max(centers[1::2])-min(centers[1::2]))*radians_per_count,
                         criterion_rad=self.config['return_error_rad'],mechanical_accuracy='external_reference_required')
         finally:
             try:self.released()
-            finally:archive.durable_json(self.run.directory/(name+'-capture.json'),[asdict(r) for r in rows])
+            finally:
+                archive.durable_json(self.run.directory/(name+'-capture.json'),[asdict(r) for r in rows])
+                archive.durable_json(self.run.directory/(name+'-settling.json'),settling)

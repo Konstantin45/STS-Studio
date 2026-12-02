@@ -94,6 +94,115 @@ class RunnerTests(unittest.TestCase):
         selected._require_profile_gains()
         self.assertEqual(selected.servo.getScaling(),2*3.141592653589793/4096)
 
+    def test_identification_preparation_uses_original_handshake_without_motion_writes(self):
+        from research.servoproject_sts import adapter,session
+        from research.servoproject_sts.test_session import Firmware
+        firmware=Firmware()
+        recipe=runner.IdentificationRecipe(minimum_pwm=45,maximum_pwm=120,seed=1,acquisition_period_s=.006)
+        body,_=bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)
+        preparation=runner._IdentificationPreparation(recipe)
+        with patch.object(adapter.device,'read_registers',side_effect=firmware.read),patch.object(adapter.device,'send_write_ack',side_effect=firmware.send):
+            source=session.SourceSession(object(),1,adapter.Capabilities(UID,19,6000000,6000,600000),
+                committed_model=body,lease_ticks=600000,recipe=preparation)
+            for _ in range(100):
+                source.initialize_cycle()
+                if source.bound:break
+            self.assertTrue(source.bound);self.assertFalse(recipe.bound)
+            for _ in range(10):source.cycle()
+        self.assertTrue(all(request[7]&5==0 for request in firmware.requests))
+        self.assertEqual(recipe.state(),{});self.assertEqual(recipe.receipts,[])
+        self.assertEqual(recipe.provenance['transport']['uid'],UID)
+
+    def test_identification_starts_at_settled_source_position_and_keeps_preparation_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            servo=Servo();servo.position=.73123;servo.scale=2*math.pi/4096
+            recipe=runner.IdentificationRecipe(minimum_pwm=45,maximum_pwm=120,seed=1,acquisition_period_s=.006)
+            rt=object.__new__(runner.Runtime);rt.run=SimpleNamespace(directory=Path(folder),progress=Mock(),
+                metrics={'source_sensors':{'noise_span':{'motor_unwrapped':1,'output_raw':1}}})
+            rt.config={'cadence_tolerance':.01};rt.endpoint=Mock(spec=['assert_released']);rt.released=Mock()
+            def arm(preparation,period):
+                preparation.configure(servo);servo.initialized=True;preparation.bind(servo)
+                rt.source=SimpleNamespace(servo=servo,recipe=preparation)
+            rt.arm=arm
+            sample=receipt(servo,.006)
+            def settle(command,rest,checks,*,noise):
+                self.assertIsNone(command);self.assertFalse(recipe.bound);self.assertEqual(servo.commands,[])
+                rest.append(sample);checks.append({'settled':True});return [sample]
+            rt.settled_window=settle
+            def interrupted():
+                self.assertIs(rt.source.recipe,recipe);self.assertTrue(recipe.bound)
+                rt.endpoint.assert_released.assert_called_once()
+                self.assertEqual(recipe.provenance['start_position'],.73123)
+                raise TimeoutError('capture interrupted')
+            rt.cycle=interrupted
+            with self.assertRaises(TimeoutError):rt.capture(recipe,'drive')
+            rt.released.assert_called_once()
+            saved=json.loads((Path(folder)/'drive-capture.json').read_bytes())
+            self.assertFalse(saved['complete']);self.assertEqual(saved['preparation']['receipts'][0]['cycle_tick'],sample.cycle_tick)
+            self.assertEqual(saved['provenance']['start_position_receipt']['cycle_tick'],sample.cycle_tick)
+
+
+class SettlingTests(unittest.TestCase):
+    def setUp(self):
+        servo=Servo();servo.scale=1
+        base=receipt(servo,.006)
+        self.window=lambda motor,output=(4095,0,4095,0,4095),pwm=0:[
+            replace(base,motor_unwrapped=m,output_raw=o,physical_pwm=pwm,cycle_tick=i*750000)
+            for i,(m,o) in enumerate(zip(motor,output))]
+        self.rt=object.__new__(runner.Runtime)
+        self.rt.config={'settle_time_s':.5,'return_error_rad':.001}
+        self.record=[];self.checks=[];self.command=Mock()
+
+    def observations(self,windows,positions=None):
+        windows=iter(windows);positions=iter(positions) if positions is not None else None
+        def observe(duration,command,*,record,motor_positions):
+            rows=next(windows);record.extend(rows)
+            if motor_positions is not None:motor_positions.extend(next(positions))
+            return rows
+        self.rt.observe=Mock(side_effect=observe)
+
+    def test_transient_rest_is_recaptured_and_one_lsb_wrap_noise_is_allowed(self):
+        first=self.window([0,1,4,2,0]);second=self.window([10,11,10,11,10])
+        self.observations([first,second])
+        result=self.rt.settled_window(self.command,self.record,self.checks,noise={'motor_unwrapped':0,'output_raw':0})
+        self.assertEqual(result,second);self.assertEqual(self.record,first+second)
+        self.assertEqual([c['settled'] for c in self.checks],[False,True])
+        self.assertEqual(self.checks[-1]['raw_span'],{'motor_unwrapped':1,'output_raw':1})
+        self.assertEqual(self.checks[0]['raw_limit'],self.checks[1]['raw_limit'])
+
+    def test_endpoints_that_match_do_not_hide_movement_inside_every_window(self):
+        moving=self.window([0,4,8,4,0]);self.observations([moving]*3)
+        with self.assertRaisesRegex(ValueError,'three complete'):
+            self.rt.settled_window(self.command,self.record,self.checks,noise={'motor_unwrapped':0,'output_raw':0})
+        self.assertEqual(self.rt.observe.call_count,3);self.assertEqual(len(self.record),15)
+        self.assertTrue(all(not c['settled'] for c in self.checks))
+
+    def test_nonzero_pwm_and_communication_failure_are_never_retried(self):
+        moving=self.window([0]*5,pwm=1);self.observations([moving]*3)
+        with self.assertRaisesRegex(ValueError,'PWM did not return'):
+            self.rt.settled_window(self.command,self.record,self.checks,noise={'motor_unwrapped':0,'output_raw':0})
+        self.assertEqual(self.rt.observe.call_count,1)
+        self.rt.observe=Mock(side_effect=TimeoutError('ambiguous AF'))
+        with self.assertRaises(TimeoutError):
+            self.rt.settled_window(self.command,self.record,self.checks,noise={'motor_unwrapped':0,'output_raw':0})
+        self.assertEqual(self.rt.observe.call_count,1)
+
+    def test_returns_wait_for_whole_window_inside_bound_without_exact_physical_equality(self):
+        quiet=self.window([0]*5)
+        target=.12345
+        offsets=[[.0005,.0005,.002,.0005,.0005],[.0005,.0004,.0006,.0004,.0005]]
+        self.observations([quiet]*2,[[target+x for x in group] for group in offsets])
+        self.rt.settled_window(self.command,self.record,self.checks,target=target)
+        self.assertEqual([c['settled'] for c in self.checks],[False,True])
+        self.assertAlmostEqual(self.checks[-1]['median_error_rad'],.0005)
+        self.assertEqual([c['error_limit_rad'] for c in self.checks],[.001,.001])
+
+    def test_return_bound_is_not_widened_after_three_bad_windows(self):
+        quiet=self.window([0]*5);self.observations([quiet]*3,[[.002]*5]*3)
+        with self.assertRaisesRegex(ValueError,'configured return bound.*three complete'):
+            self.rt.settled_window(self.command,self.record,self.checks,target=0)
+        self.assertEqual(self.rt.observe.call_count,3)
+
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):

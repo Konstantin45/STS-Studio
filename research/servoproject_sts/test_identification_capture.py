@@ -114,6 +114,30 @@ def extracted(servo, **kwargs):
 
 
 class IdentificationCaptureTests(unittest.TestCase):
+    def test_measured_nonzero_origin_matches_complete_original_gui_experiment(self):
+        params=dict(minimum_pwm=45,maximum_pwm=120,seed=83427,settle_time=.03)
+        original,candidate=Motor(),Motor()
+        original.position=candidate.position=.73123
+        expected=whole_original(original,start_position=original.getPosition(True),**params)
+        recipe=IdentificationRecipe(acquisition_period_s=.004,**params)
+        with self.assertRaises(ValueError):recipe.bind(candidate,start_at_current_position=True)
+        recipe.configure(candidate);candidate.initialized=True
+        recipe.bind(candidate,start_at_current_position=True)
+        self.assertEqual(recipe.provenance['start_position'],.73123)
+        for _ in range(30_000):
+            recipe.send();candidate.advance(recipe.period);recipe.read(receipt(candidate,recipe.period))
+            if recipe.state()['doneRunning']:break
+        self.assertEqual(recipe.result()['rows'],expected['rows'])
+        self.assertEqual(candidate.commands,original.commands)
+        self.assertEqual(recipe.progress,expected['progress'])
+        with self.assertRaises(ValueError):recipe.bind(candidate,start_at_current_position=True)
+
+    def test_measured_origin_rejects_nonfinite_position_before_binding(self):
+        servo=Motor();recipe=IdentificationRecipe(minimum_pwm=45,maximum_pwm=120,seed=1,acquisition_period_s=.004)
+        recipe.configure(servo);servo.initialized=True;servo.position=float('nan')
+        with self.assertRaisesRegex(ValueError,'finite measured'):recipe.bind(servo,start_at_current_position=True)
+        self.assertFalse(recipe.bound);self.assertEqual(servo.commands,[])
+
     def test_full_original_trace_for_free_and_centered_and_longer_experiments(self):
         for settle, start in ((.3, None), (.3, 0.), (.7, 0.)):
             with self.subTest(settle=settle, start=start):
