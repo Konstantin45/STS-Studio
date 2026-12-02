@@ -1,0 +1,137 @@
+{
+  "source_commit": "a59954c543a3edfed88917b8c3f1361b88a672d8",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.3",
+    "build_id": "172369adeea3cb593477c7580474594f",
+    "source_sha256": "172369adeea3cb593477c7580474594f62a2bb848b17101a64859e80599590d2",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25472,
+    "text": 25308,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873056,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2144,
+    "available_stack_bytes": 1952,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69124,
+        "sha256": "a110f0493e7cc66d2859a9253a8a97175dd796bdad5f70aea555a4f09e09a9f9"
+      },
+      "sts3215-reference.bin": {
+        "size": 25472,
+        "sha256": "d8104bac8478e246c71864c09008f0670e3d180703b68c4a726e1113383bd728"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "0ab4f5e04bab6a85b81070627a9044cc1bed713d92a255016368b26a39665388"
+      }
+    }
+  },
+  "clean_source_rebuild": {
+    "elf_bin_enc_and_manifest_identical": true,
+    "archive_sha256": "8002f61d76db1a53672e493837c660fcf67110ddde9d7307dd56d31d6762814d",
+    "archive_bytes": 3132480,
+    "archive_entries": 669,
+    "every_source_hash_verified": true,
+    "licenses_present": true
+  },
+  "hardware_tested": false,
+  "arm_checks": {
+    "passed": true,
+    "elf_sha256": "a110f0493e7cc66d2859a9253a8a97175dd796bdad5f70aea555a4f09e09a9f9",
+    "fixture_elf_sha256": "2ea892327306c3754061318e425711b72ea483547a76b3628e058f1ba9ccfb87",
+    "calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+    "cases": [
+      {
+        "direction": "positive",
+        "verified": [
+          "SP4-only",
+          "CRC covers initial48 and native49",
+          "commit marker required",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "persisted source gain tuple enables",
+          "unmatched gain LOAD trips before output or loop",
+          "actual full-ELF A5 rejects without RAM GPIO or Flash mutation",
+          "RAM config persist unbinds controller/session without changing Flash"
+        ],
+        "malformed_initial_setup_rejected": [
+          "nan_l",
+          "nan_observer",
+          "cycle_below_min",
+          "cycle_above_max",
+          "complementary_negative",
+          "complementary_above_max",
+          "backlash_mismatch"
+        ],
+        "unmatched_gain_byte_indices_rejected": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10
+        ]
+      },
+      {
+        "direction": "negative",
+        "verified": [
+          "SP4-only",
+          "CRC covers initial48 and native49",
+          "commit marker required",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "persisted source gain tuple enables",
+          "unmatched gain LOAD trips before output or loop",
+          "actual full-ELF A5 rejects without RAM GPIO or Flash mutation",
+          "RAM config persist unbinds controller/session without changing Flash"
+        ],
+        "malformed_initial_setup_rejected": [
+          "nan_l",
+          "nan_observer",
+          "cycle_below_min",
+          "cycle_above_max",
+          "complementary_negative",
+          "complementary_above_max",
+          "backlash_mismatch"
+        ],
+        "unmatched_gain_byte_indices_rejected": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10
+        ]
+      }
+    ],
+    "scope": "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test."
+  },
+  "build_inputs_sha256": "0658c868309ad4e6dbc09e6d96708300dee82f9964ad75f6c900fd1c488578e5",
+  "source_identity_test": ".inc mutation changes identity; output receipts excluded; LF/CRLF normalized",
+  "limits": "Loader entry/preservation and electrical behavior require root-owned hardware validation. Stack space is linker accounting, not a measured runtime watermark."
+}
