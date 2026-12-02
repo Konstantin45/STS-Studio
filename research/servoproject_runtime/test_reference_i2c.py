@@ -162,7 +162,37 @@ class Device:
             elif finish:self.tick()
 
 
+class AddressClearDevice(Device):
+    """Model the adjacent STAT0/STAT1 clear sequence observed in DP3.
+
+    Other peripheral accesses end the pending clear sequence. This catches
+    the ACK RMW inserted between the initial flag read and STAT1 in state5.
+    """
+    last_access=None
+    def read(self,m,offset,size,u):
+        value=super().read(m,offset,size,u)
+        if offset==0x418 and self.last_access==('read',0x414):
+            flags=int.from_bytes(self.i2c[0x414:0x418],'little')
+            self.word(0x40005414,flags&~2)
+        self.last_access=('read',offset)
+        return value
+    def write(self,m,offset,size,value,u):
+        super().write(m,offset,size,value,u)
+        self.last_access=('write',offset)
+
+
 def checks(elf):
+    # Dispatch actual IRQ23 for both address phases. Leaving ADDSEND set keeps
+    # the event IRQ level asserted; physical DP3 observed 69 repeats in state5.
+    address=AddressClearDevice(elf);address.clear();assert address.tick()==1
+    for flag in (1,2,4,1,2):
+        address.event(flag,irq=True)
+        if flag==2:
+            assert not int.from_bytes(address.i2c[0x414:0x418],'little')&2, \
+                ('ADDSEND not cleared',address.value('encoder_i2c_arr',1))
+    address.event(4,(0x02,0xbc),irq=True)
+    address.call('encoder_read_complete',address.s['encoder_ctrl_arr'])
+    assert address.snapshot()[12]==700
     d=Device(elf);d.output(4095);assert d.snapshot()[4]==1
     for start in (1001500,0xfffffff0):
         d.clock(start);d.word(d.s['motor_due'],start);d.word(d.s['stock_due'],start+6000)
@@ -269,7 +299,7 @@ def checks(elf):
                 x.finish_motor(1000)
         assert x.snapshot()[3]>=9 and x.snapshot()[6]>=4,(fault,x.snapshot())
     return {'fault_cases':16,'successful_retries':16,'invalid_raw_angle_cases':2,'final_publication_deadline_cases':2,
-            'atomic_sample_publication':True,
+            'atomic_sample_publication':True,'adjacent_address_clear_phases':2,
             'normal_wrap_sign_sequences':True,'normal_2k_1k_cadence':True,'repeated_as_fault_fairness':True}
 
 

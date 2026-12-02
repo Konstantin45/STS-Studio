@@ -45,6 +45,8 @@ static void service(uint8_t *p)
         case 5:
             if(flags&2u){
                 bus[0]&=~ACK;
+                /* Restart the ADDSEND clear sequence after the ACK RMW. */
+                (void)bus[5];
                 (void)bus[6];
                 if(p[3]==1){bus[0]|=STOP;p[0]=8;}
                 return;
