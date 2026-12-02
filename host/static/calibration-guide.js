@@ -948,7 +948,8 @@ const CalibrationGuide = (() => {
       const {button,icon,label,status:caption,prior}=railNodes.find(r=>r.id===s.id);
       textNode(label,s.short);
       const [mark,status,tone]=visualStatus(s);
-      const progress=active && i===current && s.state==='running' && !s.internalCheck ? fraction(s.fraction) : null;
+      const measured=sourceMethod && s.id===raw.current_stage && Number.isFinite(raw.progress)?raw.progress:s.fraction;
+      const progress=active && i===current && s.state==='running' && !s.internalCheck ? fraction(measured) : null;
       const captionText=progress===null ? status : status+' '+Math.round(progress*100)+'%';
       textNode(icon,mark);
       textNode(caption,captionText);

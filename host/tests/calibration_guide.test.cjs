@@ -798,6 +798,20 @@ test('only the executing stage tile shows its measured percentage, without inven
   assert.doesNotMatch(stageButton('Rotor map').children[2].textContent,/%/);
 });
 
+test('source progress belongs only to the currently executing tile even while inspecting another stage',()=>{
+  const f=sourceFixture();
+  const record={...f.record,state:'running',current_stage:'range',progress:.43,
+    steps:f.record.steps.map(s=>({...s,state:s.id==='range'?'running':s.id==='preflight'?'completed':'pending'}))};
+  for (const [progress,expected] of [[.43,'Running 43%'],[0,'Running 0%'],[undefined,'Running']]) {
+    f.render({...record,progress},true);f.selectStage('Preflight');
+    assert.equal(f.stageButton('PWM range').children[2].textContent,expected);
+    assert.doesNotMatch(f.stageButton('Preflight').children[2].textContent,/%/);
+    assert.doesNotMatch(f.stageButton('Motor model').children[2].textContent,/%/);
+  }
+  f.render({...record,state:'failed'},false);
+  assert.doesNotMatch(f.stageButton('PWM range').children[2].textContent,/%/);
+});
+
 test('successful retries remain in recorded data without cluttering the interface',()=>{
   const {render,el,stageButton,selectStage}=fixture();
   const warnings=[{reason:'The approach stalled.',recovery:'A new approach with verified trial gains passed.'}];

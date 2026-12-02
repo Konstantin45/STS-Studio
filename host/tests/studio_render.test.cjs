@@ -3,6 +3,23 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../static/studio.js'),'utf8');
 
+test('live measurements shell is visible only for selected plots, including source artifacts',()=>{
+  const nodes=new Map(),drawn=[];let selected=null;
+  const el=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false});return nodes.get(id);};
+  const ctx=vm.createContext({$:el,StudioLayout:{stageLabel:x=>x},renderPlots:(_,plots)=>drawn.push(plots),
+    CalibrationGuide:{inspectedStage:()=> 'range',activeStage:()=> 'range',stagePlots:plots=>selected ?? plots}});
+  vm.runInContext(source.slice(source.indexOf('function renderLive('),source.indexOf('function renderAnalysis(')),ctx);
+  const render=(cal,active=true)=>{ctx.cal=cal;ctx.active=active;vm.runInContext('renderLive(cal,active)',ctx);};
+  render({run_id:'source-range',progress:.43});
+  assert.equal(el('cal-run-view').hidden,true);assert.equal(el('run-live').hidden,true);assert.equal(drawn.length,0);
+  selected=[{title:'Recorded range',series:[]}];render({run_id:'source-range'});
+  assert.equal(el('cal-run-view').hidden,false);assert.equal(drawn.at(-1),selected);
+  selected=[];render({run_id:'source-range'});assert.equal(el('cal-run-view').hidden,true);
+  selected=null;render({live_plot:{points:[[0,0,0,0,0]],label:'range',stage:'range'}});
+  assert.equal(el('cal-run-view').hidden,false);assert.equal(drawn.at(-1).length,3);
+  render({},false);assert.equal(el('cal-run-view').hidden,true);
+});
+
 test('full Studio render keeps shared device controls valid in idle calibration and firmware states',()=>{
   const nodes=new Map();
   function node(){return {value:'',children:[],hidden:true,dataset:{},style:{},classList:{toggle(){}},

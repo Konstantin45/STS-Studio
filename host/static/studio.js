@@ -531,12 +531,12 @@ function renderLive(cal, active) {
   const live = cal.live_plot;
   if (active && (!live?.points?.length || CalibrationGuide.inspectedStage()!==CalibrationGuide.activeStage())) {
     const selected=CalibrationGuide.stagePlots([],true);
-    $('run-live').hidden=$('live-tools').hidden=!selected.length;
+    $('cal-run-view').hidden=$('run-live').hidden=$('live-tools').hidden=!selected.length;
     $('live-empty').hidden=true;
     if (selected.length) renderPlots($('live-plots'),selected,[cal.run_id,CalibrationGuide.inspectedStage(),selected.length].join(':'));
     return;
   }
-  $('run-live').hidden = !(active && live?.points?.length);
+  $('cal-run-view').hidden=$('run-live').hidden = !(active && live?.points?.length);
   if ($('run-live').hidden) return;
   $('live-label').textContent = StudioLayout.stageLabel(live.label || live.stage);
   const line = (name, column, origin=0, stamp=0) => ({name, x:live.points.map(p => (p[stamp] ?? p[0])/1000),
@@ -562,7 +562,9 @@ function renderLive(cal, active) {
     if (chart) plots.unshift(chart);
   }
   const registerTick = registerWindow?.points?.at(-1)?.[2];
-  renderPlots($('live-plots'), CalibrationGuide.stagePlots(plots,true), [live.run_id,live.stage,live.label,live.revision,registerTick,CalibrationGuide.inspectedStage()].join(':'));
+  const selected=CalibrationGuide.stagePlots(plots,true);
+  $('cal-run-view').hidden=$('run-live').hidden=!selected.length;
+  if (selected.length) renderPlots($('live-plots'), selected, [live.run_id,live.stage,live.label,live.revision,registerTick,CalibrationGuide.inspectedStage()].join(':'));
 }
 function renderAnalysis(a) {
   $('analysis-status').classList.toggle('visually-hidden', Boolean(a.archive && !a.error && a.state === 'completed'));
