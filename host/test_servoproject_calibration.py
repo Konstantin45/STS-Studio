@@ -116,9 +116,32 @@ class RunnerTests(unittest.TestCase):
     def test_release_uses_native_zero_without_legacy_a5(self):
         rt=object.__new__(runner.Runtime);rt.run=SimpleNamespace(start_port=object(),node=1)
         rt.endpoint=Mock(spec=['assert_released']);rt.source=object()
-        with patch.object(runner.device,'send_write') as write:rt.released()
-        write.assert_called_once_with(rt.run.start_port,1,40,b'\0')
+        with patch.object(runner.device,'send_write_ack') as write:rt.released()
+        write.assert_called_once_with(rt.run.start_port,1,40,b'\0',allow_alarm_status=True)
         rt.endpoint.assert_released.assert_called_once();self.assertIsNone(rt.source)
+
+    def test_stop_consumes_alarm_ack_before_released_readback(self):
+        from host.test_write_ack import Port,reply
+        class AlarmPort(Port):
+            def __init__(self):super().__init__(4);self.pending=False
+            def reset_input_buffer(self):
+                assert not self.pending,'READ discarded the outstanding STOP alarm ACK'
+                super().reset_input_buffer()
+            def write(self,packet):
+                if packet[4]==3:
+                    self.pending=True;return super().write(packet)
+                assert packet[4:7]==bytes((2,40,1)) and not self.pending
+                self.sent.append(packet);self.rx.extend(packet+reply(1,b'\0',4));return len(packet)
+            def read(self,n):
+                out=super().read(n)
+                if not self.rx:self.pending=False
+                return out
+        port=AlarmPort();rt=object.__new__(runner.Runtime)
+        rt.run=SimpleNamespace(start_port=port,node=1);rt.source=object()
+        rt.endpoint=SimpleNamespace(assert_released=lambda:self.assertEqual(
+            runner.device.read_registers(port,1,40,1,allow_alarm_status=True),b'\0'))
+        rt.released()
+        self.assertIsNone(rt.source);self.assertEqual([p[4] for p in port.sent],[3,2])
 
     def test_source_gain_configuration_matches_exact_committed_bytes(self):
         from research.servoproject_sts.session import SourceSession
@@ -214,6 +237,56 @@ class RunnerTests(unittest.TestCase):
             saved=json.loads((Path(folder)/'drive-capture.json').read_bytes())
             self.assertFalse(saved['complete']);self.assertEqual(saved['preparation']['receipts'][0]['cycle_tick'],sample.cycle_tick)
             self.assertEqual(saved['provenance']['start_position_receipt']['cycle_tick'],sample.cycle_tick)
+
+
+class CleanupTests(unittest.TestCase):
+    def runtime(self,folder):
+        rt=object.__new__(runner.Runtime)
+        rt.run=SimpleNamespace(directory=Path(folder),metrics={},id='test-run',progress=Mock())
+        rt.current={'body':bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)[0]}
+        rt.config={'cadence_tolerance':.01};rt.arm=Mock();rt.released=Mock()
+        return rt
+
+    def test_all_acquisition_paths_keep_original_fault_and_archive_despite_failed_release(self):
+        from research.servoproject_sts.adapter import SourceCycleRejected
+        recipe=SimpleNamespace(period=.006,failed=True,cancelled=False,provenance={},
+            state=lambda:dict(doneRunning=False,out=[[1,2,3,4]]))
+        cases=[('drive',lambda rt:rt.capture(recipe,'drive'),['drive-capture.json']),
+               ('encoders',lambda rt:rt.sensors(),['encoders-capture.json']),
+               ('range',lambda rt:rt.range({}),['range-trials.json']),
+               ('returns',lambda rt:rt.returns(),['returns-capture.json','returns-settling.json'])]
+        for stage,acquire,artifacts in cases:
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as folder:
+                rt=self.runtime(folder);failure=SourceCycleRejected(6,32,{'first_faults':32,'decode_error':'fixture'})
+                rt.arm.side_effect=failure;rt.released.side_effect=ValueError('STOP readback alarm 0x04')
+                with self.assertRaises(SourceCycleRejected) as caught:acquire(rt)
+                self.assertIs(caught.exception,failure)
+                self.assertEqual(rt.run.metrics['cleanup_errors'],[dict(run_id='test-run',stage=stage,
+                    operation='release',error_type='ValueError',message='STOP readback alarm 0x04')])
+                for name in artifacts:self.assertTrue((Path(folder)/name).is_file())
+                rt.released.assert_called_once()
+
+    def test_archive_errors_cannot_replace_original_or_prevent_other_artifact_attempts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rt=self.runtime(folder);failure=TimeoutError('original acquisition lost')
+            rt.arm.side_effect=failure
+            with patch.object(runner.archive,'durable_json',side_effect=OSError('disk full')) as write:
+                with self.assertRaises(TimeoutError) as caught:rt.returns()
+            self.assertIs(caught.exception,failure);self.assertEqual(write.call_count,2)
+            self.assertEqual([e['operation'] for e in rt.run.metrics['cleanup_errors']],
+                             ['returns-capture.json','returns-settling.json'])
+
+    def test_successful_capture_still_fails_if_release_cannot_be_verified(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rt=self.runtime(folder);failure=ValueError('torque still enabled')
+            rt.released.side_effect=failure
+            recipe=SimpleNamespace(period=.006,failed=False,cancelled=False,provenance={},
+                state=lambda:dict(doneRunning=True,out=[]),result=lambda:{})
+            with patch.object(runner,'cadence',return_value={}):
+                with self.assertRaises(ValueError) as caught:rt.capture(recipe,'drive')
+            self.assertIs(caught.exception,failure)
+            self.assertEqual(rt.run.metrics['cleanup_errors'][0]['operation'],'release')
+            self.assertTrue((Path(folder)/'drive-capture.json').is_file())
 
 
 class SettlingTests(unittest.TestCase):
@@ -447,6 +520,20 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(saves[name]['flags'],profile.INTERNAL_FF)
         self.assertEqual(saves['rotor-candidate']['force'],[2]*512)
         self.assertEqual(self.runtime.returns.call_count,6)
+
+    def test_failed_rotor_restore_cannot_mask_source_capture_fault(self):
+        from research.servoproject_sts.adapter import SourceCycleRejected
+        self.perform_patch.stop();run=workflow.Run(self.session,self.args,self.config,None,None)
+        failure=SourceCycleRejected(6,32);self.runtime.capture.side_effect=failure
+        self.runtime.install_pending=False;save=self.runtime.save.side_effect
+        def restore_failed(body,purpose):
+            if purpose=='rotor-restore':raise ValueError('active alarm prevents restoration')
+            return save(body,purpose)
+        self.runtime.save.side_effect=restore_failed
+        with self.assertRaises(SourceCycleRejected) as caught:run.perform('rotor')
+        self.assertIs(caught.exception,failure)
+        self.assertEqual(run.metrics['cleanup_errors'][0]['operation'],'rotor-restore')
+        self.assertIn('Profile restoration failed',run.metrics['restoration_required'])
 
 
 if __name__=='__main__':unittest.main()

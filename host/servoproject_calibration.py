@@ -216,7 +216,7 @@ class Run:
             p.update(force=[0]*512,friction=[0]*512,output=[0]*1025,flags=p['flags']&profile.PWM_INVERT)
             p['provenance']['stage_mask']=0
             rt.save(profile.encode(p),'rotor-preparation')
-            accepted=False
+            accepted=False;failure=None
             try:
                 result=rt.capture(recipe,key)
                 model,qualification=fit(result['rows'])
@@ -237,9 +237,16 @@ class Run:
                 measured=[rt.returns('rotor-candidate-'+str(i)) for i in range(3)]
                 self.metrics['rotor_returns']=compare_returns(baseline,measured)
                 accepted=True
+            except BaseException as error:
+                failure=error;raise
             finally:
                 if not accepted and not rt.install_pending and not self.stop.is_set():
-                    rt.save(before,'rotor-restore')
+                    try:rt.save(before,'rotor-restore')
+                    except Exception as error:
+                        self.metrics.setdefault('cleanup_errors',[]).append(dict(run_id=self.id,stage=key,
+                            operation='rotor-restore',error_type=type(error).__name__,message=str(error)))
+                        self.metrics['restoration_required']='Profile restoration failed; inspect the durable intent/current slot before explicit recovery.'
+                        if failure is None:raise
                 elif not accepted:
                     self.metrics['restoration_required']='Stopped or uncertain install; inspect the durable intent/current slot before explicit recovery.'
         elif key=='returns':self.metrics['source_returns']=rt.returns()

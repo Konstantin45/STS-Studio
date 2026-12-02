@@ -142,9 +142,20 @@ class Runtime:
 
     def released(self):
         # Safe native release is independent of the failed source transaction.
-        device.send_write(self.run.start_port,self.run.node,40,b'\0')
+        device.send_write_ack(self.run.start_port,self.run.node,40,b'\0',allow_alarm_status=True)
         self.endpoint.assert_released()
         self.source=None
+
+    def _cleanup(self,stage,failure,*artifacts):
+        first_error=None
+        for operation,action in (('release',self.released),*artifacts):
+            try:action()
+            except Exception as error:
+                if first_error is None:first_error=error
+                self.run.metrics.setdefault('cleanup_errors',[]).append(dict(
+                    run_id=self.run.id,stage=stage,operation=operation,
+                    error_type=type(error).__name__,message=str(error)))
+        if first_error is not None and failure is None:raise first_error
 
     def snapshot(self):
         status,raw,native=archive.snapshot(self.endpoint,self.run.uid)
@@ -276,7 +287,7 @@ class Runtime:
                          ' after three complete observation windows.')
 
     def capture(self,recipe,stage):
-        receipts=[];rest=[];settling=[]
+        receipts=[];rest=[];settling=[];failure=None
         try:
             if isinstance(recipe,IdentificationRecipe):
                 noise=self.run.metrics['source_sensors']['noise_span']
@@ -294,17 +305,18 @@ class Runtime:
             result=recipe.result()
             result['cadence']=cadence(receipts,recipe.period,self.config['cadence_tolerance'])
             return result
+        except BaseException as error:
+            failure=error;raise
         finally:
-            try:self.released()
-            finally:
-                # A failed capture retains its actual rows and receipts without gaining a pass.
-                archive.durable_json(self.run.directory/(stage+'-capture.json'),dict(
+            # Materialize recordings only after release; retain the original acquisition error.
+            self._cleanup(stage,failure,(stage+'-capture.json',lambda:archive.durable_json(
+                self.run.directory/(stage+'-capture.json'),dict(
                     complete=not recipe.failed and not recipe.cancelled and recipe.state().get('doneRunning',False),
                     rows=recipe.state().get('out',[]),receipts=[asdict(r) for r in receipts],provenance=recipe.provenance,
-                    preparation=dict(receipts=[asdict(r) for r in rest],settling=settling)))
+                    preparation=dict(receipts=[asdict(r) for r in rest],settling=settling)))))
 
     def sensors(self):
-        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[]
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];failure=None
         try:
             self.arm(Observe(gains));self.observe(max(1.,30*self.period),record=rows)
             timing=cadence(rows,self.period,self.config['cadence_tolerance'])
@@ -316,13 +328,15 @@ class Runtime:
             for a,b in zip(rows,rows[1:]):output.append(output[-1]+((b.output_raw-a.output_raw+2048)%4096-2048))
             spans['output_raw']=max(output)-min(output)
             result=dict(cadence=timing,noise_span=spans,as5600_magnet_diagnostics='unavailable',state='fresh_paired_acquisition')
+        except BaseException as error:
+            failure=error;raise
         finally:
-            try:self.released()
-            finally:archive.durable_json(self.run.directory/'encoders-capture.json',[asdict(r) for r in rows])
+            self._cleanup('encoders',failure,('encoders-capture.json',lambda:archive.durable_json(
+                self.run.directory/'encoders-capture.json',[asdict(r) for r in rows])))
         return result
 
     def range(self,noise):
-        gains=profile.decode(self.current['body'][:4844])['initial_gains'];trials=[];working=[];directions=None
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];trials=[];working=[];directions=None;failure=None
         try:
             self.arm(Observe(gains))
             for level in self.config['pwm_levels']:
@@ -358,14 +372,16 @@ class Runtime:
                         noise_span=noise,raw_directions=directions,
                         trials=[{k:v for k,v in row.items() if k not in ('rest','receipts')} for row in trials],
                         criterion='Three starts per direction exceed measured rest span plus two raw counts.')
+        except BaseException as error:
+            failure=error;raise
         finally:
-            try:self.released()
-            finally:archive.durable_json(self.run.directory/'range-trials.json',[
-                dict(row,rest=[asdict(r) for r in row['rest']],receipts=[asdict(r) for r in row['receipts']]) for row in trials])
+            self._cleanup('range',failure,('range-trials.json',lambda:archive.durable_json(
+                self.run.directory/'range-trials.json',[
+                    dict(row,rest=[asdict(r) for r in row['rest']],receipts=[asdict(r) for r in row['receipts']]) for row in trials])))
 
     def returns(self,name='returns'):
         """Measured source position commands, not a gain fit or mechanical accuracy claim."""
-        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];centers=[];settling=[]
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];centers=[];settling=[];failure=None
         helper,path=source_tree('Helper.py');ns={'math':math}
         _compile([_definition(helper,'SmoothMoveHandler')],ns,path)
         try:
@@ -397,8 +413,9 @@ class Runtime:
                         output_return_positions_counts=centers,output_gap_rad=gap,
                         output_scatter_rad=max(max(centers[::2])-min(centers[::2]),max(centers[1::2])-min(centers[1::2]))*radians_per_count,
                         criterion_rad=self.config['return_error_rad'],mechanical_accuracy='external_reference_required')
+        except BaseException as error:
+            failure=error;raise
         finally:
-            try:self.released()
-            finally:
-                archive.durable_json(self.run.directory/(name+'-capture.json'),[asdict(r) for r in rows])
-                archive.durable_json(self.run.directory/(name+'-settling.json'),settling)
+            self._cleanup(name,failure,
+                (name+'-capture.json',lambda:archive.durable_json(self.run.directory/(name+'-capture.json'),[asdict(r) for r in rows])),
+                (name+'-settling.json',lambda:archive.durable_json(self.run.directory/(name+'-settling.json'),settling)))
