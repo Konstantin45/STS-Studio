@@ -1,0 +1,452 @@
+{
+  "firmware": "0.5.24",
+  "capture_studio": "0.1.45",
+  "updated_studio": "0.1.47",
+  "uid": "564a574c30343107484b3735",
+  "run_id": "f99ed10581114f91a18580fb44be7cdd",
+  "chain_id": "f161da72127249279235d4ba2db65b86",
+  "fixture": "bare",
+  "result_state": "failed",
+  "message": "No bounded candidate met the visible output hold criteria; no candidate accepted.",
+  "result_sha256": "7031b07a53f5aec5c9b1898fbdd637f0ee527c6a2cacb0a3925eeeae8cb5d07b",
+  "release_verified": true,
+  "installation": {
+    "before_identity": {
+      "build_id": "6146dab727867fb1eccca1ddb629e80c",
+      "uid": "564a574c30343107484b3735",
+      "version": "0.5.23"
+    },
+    "blocks": 400,
+    "build_id": "47fad58054af79341779ae6896179012",
+    "generation": 60,
+    "identity": {
+      "build_id": "47fad58054af79341779ae6896179012",
+      "uid": "564a574c30343107484b3735",
+      "version": "0.5.24"
+    },
+    "phase": "verified",
+    "profile_and_loader_unchanged": true,
+    "profile_sha256": "aa9fe69e24e2ea590f4c04e9cc09aecdb549de0948c110ce777d2a1084c4ea4f",
+    "version": "0.5.24"
+  },
+  "completed_stages": [
+    "preflight",
+    "encoders",
+    "range",
+    "drive",
+    "controller",
+    "rotor"
+  ],
+  "final_readback": {
+    "body_crc32": 637933912,
+    "generation": 67,
+    "mechanical_accuracy": "external_reference_required",
+    "slot_sha256": "e5adf71fe06b6bf33f9031c5f5bbe43796298c68d7a9415b7d6d615232aca44f",
+    "stage_mask": 63,
+    "torque": 0
+  },
+  "rotor_holdout": [
+    {
+      "baseline_rms": 21.81810091098885,
+      "branch": "lower",
+      "candidate_rms": 8.165022353166023,
+      "samples": 1444
+    },
+    {
+      "baseline_rms": 21.781332170353544,
+      "branch": "upper",
+      "candidate_rms": 8.027868702232057,
+      "samples": 1444
+    }
+  ],
+  "control_trials": [
+    {
+      "file": "final-control-1-pwm-300-capture.json",
+      "sha256": "a56609ebb0828d34f464a7bfd1ff138edbda4e6b7d80a6d2b55fdfa945e1aee8",
+      "gains": {
+        "backlash_size": 0,
+        "filter_speed": 640,
+        "inertia": 2.0,
+        "outer_speed": 2,
+        "outer_velocity_gain": 1,
+        "position_speed": 20,
+        "velocity_speed": 80
+      },
+      "passed": true,
+      "assessment": "qualified_limited",
+      "envelope": {
+        "acquisition_guard": {
+          "build_id": "47fad58054af79341779ae6896179012",
+          "kind": "enforced_window",
+          "measured_max_gap_s": null,
+          "ticks": 9000
+        },
+        "actuator_pwm_ceiling": 300,
+        "attained_requested_speeds_deg_s": [
+          0.2,
+          1,
+          41.16608423010562,
+          82.33216846021124,
+          92.62368951773763
+        ],
+        "boundaries": [
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 123.49825269031686
+          },
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 102.91521057526404
+          },
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 97.76945004650084
+          },
+          {
+            "kind": "budget",
+            "reason": "Eight requested speeds tested; higher speeds remain unqualified.",
+            "requested_speed_deg_s": 97.76945004650084
+          }
+        ],
+        "coverage": "Discrete bidirectional speed points, not every intervening speed.",
+        "effective_pwm_max": 300,
+        "full_physical_range_verified": false,
+        "maximum_pwm": 1000,
+        "measured_speed_range_deg_s": [
+          0.16430202139651476,
+          79.80549065662744
+        ],
+        "search_seed_deg_s": 82.33216846021124,
+        "search_seed_origin": "Range short-burst tail",
+        "search_seed_pwm": 300,
+        "seed_limitation": "Short-burst Range tail is only the initial search point, not a sustainable maximum.",
+        "source_request_ceiling_deg_s": 285.64453125,
+        "tested_position_span_deg": 37.738286167441714
+      },
+      "holds": 44,
+      "holds_passed": 44,
+      "maximum_median_error_deg": 0.010986328125032961,
+      "failed_holds": []
+    },
+    {
+      "file": "final-control-1-pwm-500-capture.json",
+      "sha256": "b286f457f6bda083df049a7dfb1833e70f6befc7fd478546b50b39eddd3be57a",
+      "gains": {
+        "backlash_size": 0,
+        "filter_speed": 640,
+        "inertia": 2.0,
+        "outer_speed": 2,
+        "outer_velocity_gain": 1,
+        "position_speed": 20,
+        "velocity_speed": 80
+      },
+      "passed": true,
+      "assessment": "qualified_limited",
+      "envelope": {
+        "acquisition_guard": {
+          "build_id": "47fad58054af79341779ae6896179012",
+          "kind": "enforced_window",
+          "measured_max_gap_s": null,
+          "ticks": 9000
+        },
+        "actuator_pwm_ceiling": 500,
+        "attained_requested_speeds_deg_s": [
+          1,
+          61.74912634515843,
+          123.49825269031686,
+          154.37281586289606,
+          162.09145665604086
+        ],
+        "boundaries": [
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 0.2
+          },
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 185.2473790354753
+          },
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 169.81009744918566
+          },
+          {
+            "kind": "budget",
+            "reason": "Eight requested speeds tested; higher speeds remain unqualified.",
+            "requested_speed_deg_s": 162.09145665604086
+          }
+        ],
+        "coverage": "Discrete bidirectional speed points, not every intervening speed.",
+        "effective_pwm_max": 500,
+        "full_physical_range_verified": false,
+        "maximum_pwm": 1000,
+        "measured_speed_range_deg_s": [
+          0.8970920107802783,
+          138.83825468938232
+        ],
+        "search_seed_deg_s": 123.49825269031686,
+        "search_seed_origin": "Prior measured closed-loop point",
+        "search_seed_pwm": 300,
+        "seed_limitation": "Short-burst Range tail is only the initial search point, not a sustainable maximum.",
+        "source_request_ceiling_deg_s": 285.64453125,
+        "tested_position_span_deg": 56.60742925116257
+      },
+      "holds": 44,
+      "holds_passed": 44,
+      "maximum_median_error_deg": 0.010986328124982072,
+      "failed_holds": []
+    },
+    {
+      "file": "final-control-1-pwm-700-capture.json",
+      "sha256": "3428d709ebd0bfe923fe6110a61de5c4363f2642fe7f9a8cd1c39463a0c6c2db",
+      "gains": {
+        "backlash_size": 0,
+        "filter_speed": 640,
+        "inertia": 2.0,
+        "outer_speed": 2,
+        "outer_velocity_gain": 1,
+        "position_speed": 20,
+        "velocity_speed": 80
+      },
+      "passed": false,
+      "assessment": "hold_quality",
+      "envelope": {
+        "acquisition_guard": {
+          "build_id": "47fad58054af79341779ae6896179012",
+          "kind": "enforced_window",
+          "measured_max_gap_s": null,
+          "ticks": 9000
+        },
+        "actuator_pwm_ceiling": 700,
+        "attained_requested_speeds_deg_s": [
+          1,
+          92.62368951773765,
+          185.2473790354753
+        ],
+        "boundaries": [
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 0.2
+          }
+        ],
+        "coverage": "Discrete bidirectional speed points, not every intervening speed.",
+        "effective_pwm_max": 700,
+        "full_physical_range_verified": false,
+        "maximum_pwm": 1000,
+        "measured_speed_range_deg_s": [
+          0.8879842691399688,
+          169.68543760711725
+        ],
+        "search_seed_deg_s": 185.2473790354753,
+        "search_seed_origin": "Prior measured closed-loop point",
+        "search_seed_pwm": 300,
+        "seed_limitation": "Short-burst Range tail is only the initial search point, not a sustainable maximum.",
+        "source_request_ceiling_deg_s": 285.64453125,
+        "tested_position_span_deg": 84.91114387674386
+      },
+      "holds": 30,
+      "holds_passed": 29,
+      "maximum_median_error_deg": 0.008239746093787442,
+      "failed_holds": [
+        {
+          "index": 29,
+          "target_deg": 339.262212563372,
+          "assessment": {
+            "median_limit_rad": 0.0030679615757712823,
+            "original_motor_control_rms_rad": 0.00011872406268629386,
+            "output_maximum_error_rad": 0.002972087776528909,
+            "output_median_error_rad": -9.587379924269612e-05,
+            "output_rms_error_rad": 0.0006937304234503304,
+            "output_span_rad": 0.003163835375014301,
+            "passed": false,
+            "physical_pwm_peak": 47,
+            "physical_pwm_rms": 23.710610356510454,
+            "raw_output_span_counts": 3,
+            "raw_span_limit_counts": 2,
+            "saturation_fraction": 0.0,
+            "span_limit_rad": 0.0030679615757712823,
+            "uncompensated_motor_target_offset_rad": -6.2816513263917,
+            "velocity_rms_rad_s": 0.002294960798427758
+          }
+        }
+      ]
+    },
+    {
+      "file": "final-control-2-pwm-300-capture.json",
+      "sha256": "1eceecdedd0c5b7498a379565bbdcac5069a5a2a170155ace8c17315f0274d29",
+      "gains": {
+        "backlash_size": 0,
+        "filter_speed": 640,
+        "inertia": 2.5,
+        "outer_speed": 2,
+        "outer_velocity_gain": 1,
+        "position_speed": 20,
+        "velocity_speed": 80
+      },
+      "passed": false,
+      "assessment": "hold_quality",
+      "envelope": {
+        "acquisition_guard": {
+          "build_id": "47fad58054af79341779ae6896179012",
+          "kind": "enforced_window",
+          "measured_max_gap_s": null,
+          "ticks": 9000
+        },
+        "actuator_pwm_ceiling": 300,
+        "attained_requested_speeds_deg_s": [
+          1,
+          41.16608423010562,
+          82.33216846021124
+        ],
+        "boundaries": [
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 0.2
+          }
+        ],
+        "coverage": "Discrete bidirectional speed points, not every intervening speed.",
+        "effective_pwm_max": 300,
+        "full_physical_range_verified": false,
+        "maximum_pwm": 1000,
+        "measured_speed_range_deg_s": [
+          0.8930142440440391,
+          72.64145953609608
+        ],
+        "search_seed_deg_s": 82.33216846021124,
+        "search_seed_origin": "Range short-burst tail",
+        "search_seed_pwm": 300,
+        "seed_limitation": "Short-burst Range tail is only the initial search point, not a sustainable maximum.",
+        "source_request_ceiling_deg_s": 285.64453125,
+        "tested_position_span_deg": 37.738286167441714
+      },
+      "holds": 31,
+      "holds_passed": 30,
+      "maximum_median_error_deg": 0.008239746093787442,
+      "failed_holds": [
+        {
+          "index": 30,
+          "target_deg": 320.4765600412792,
+          "assessment": {
+            "median_limit_rad": 0.0030679615757712823,
+            "original_motor_control_rms_rad": 0.00010808126706812769,
+            "output_maximum_error_rad": 0.0032597091742569972,
+            "output_median_error_rad": -9.58737992435843e-05,
+            "output_rms_error_rad": 0.0006651530691496867,
+            "output_span_rad": 0.003163835375013413,
+            "passed": false,
+            "physical_pwm_peak": 47,
+            "physical_pwm_rms": 14.426846954323674,
+            "raw_output_span_counts": 2,
+            "raw_span_limit_counts": 2,
+            "saturation_fraction": 0.0,
+            "span_limit_rad": 0.0030679615757712823,
+            "uncompensated_motor_target_offset_rad": -6.282418316785644,
+            "velocity_rms_rad_s": 0.0021255461299619738
+          }
+        }
+      ]
+    },
+    {
+      "file": "final-control-3-pwm-300-capture.json",
+      "sha256": "934eae37d36ab3ee36ee243879dff6a02f2d54399b9440e3f6df1c6b987ad40e",
+      "gains": {
+        "backlash_size": 0,
+        "filter_speed": 640,
+        "inertia": 2.5,
+        "outer_speed": 1,
+        "outer_velocity_gain": 1,
+        "position_speed": 20,
+        "velocity_speed": 80
+      },
+      "passed": false,
+      "assessment": "hold_quality",
+      "envelope": {
+        "acquisition_guard": {
+          "build_id": "47fad58054af79341779ae6896179012",
+          "kind": "enforced_window",
+          "measured_max_gap_s": null,
+          "ticks": 9000
+        },
+        "actuator_pwm_ceiling": 300,
+        "attained_requested_speeds_deg_s": [
+          1,
+          41.16608423010562,
+          82.33216846021124
+        ],
+        "boundaries": [
+          {
+            "kind": "tracking",
+            "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+            "requested_speed_deg_s": 0.2
+          }
+        ],
+        "coverage": "Discrete bidirectional speed points, not every intervening speed.",
+        "effective_pwm_max": 300,
+        "full_physical_range_verified": false,
+        "maximum_pwm": 1000,
+        "measured_speed_range_deg_s": [
+          0.8896039983402217,
+          72.7195379086093
+        ],
+        "search_seed_deg_s": 82.33216846021124,
+        "search_seed_origin": "Range short-burst tail",
+        "search_seed_pwm": 300,
+        "seed_limitation": "Short-burst Range tail is only the initial search point, not a sustainable maximum.",
+        "source_request_ceiling_deg_s": 285.64453125,
+        "tested_position_span_deg": 37.738286167441714
+      },
+      "holds": 30,
+      "holds_passed": 29,
+      "maximum_median_error_deg": 0.019226074218718626,
+      "failed_holds": [
+        {
+          "index": 29,
+          "target_deg": 339.40625245872087,
+          "assessment": {
+            "median_limit_rad": 0.0030679615757712823,
+            "original_motor_control_rms_rad": 0.00012419525315938157,
+            "output_maximum_error_rad": 0.005656554155327953,
+            "output_median_error_rad": 0.00033555829734943643,
+            "output_rms_error_rad": 0.0015909099245690833,
+            "output_span_rad": 0.005608617255706605,
+            "passed": false,
+            "physical_pwm_peak": 51,
+            "physical_pwm_rms": 22.122981620691945,
+            "raw_output_span_counts": 4,
+            "raw_span_limit_counts": 2,
+            "saturation_fraction": 0.0,
+            "span_limit_rad": 0.0030679615757712823,
+            "uncompensated_motor_target_offset_rad": -6.282897685781858,
+            "velocity_rms_rad_s": 0.002372955957542759
+          }
+        }
+      ]
+    }
+  ],
+  "limitations": [
+    "Final control qualification rejected under the original fixed settling window; no final candidate retained.",
+    "Updated bounded full-six-second settling passed host regression tests; physical qualification after this fix remains pending.",
+    "Low-speed metric mixes motor motion and output reference; see final-control-low-speed-and-settling-review.md.",
+    "No external absolute accuracy or loaded stability qualification."
+  ],
+  "next_stage": {
+    "run_id": "2ea8d2abff0549e99ec85797b5942a08",
+    "stage": "output_map",
+    "phase": "prepare",
+    "released": true,
+    "requires_fixture": true
+  },
+  "changes": {
+    "pwm_table": "Original monotonic uint16 lookup preserved; physical PWM cap remains.",
+    "output_gate": "Standalone Output map opens preparation before asking for fixture values.",
+    "settling": "After a failed complete six-second window, allow up to six additional device seconds; unchanged quality limits and full six-second reassessment."
+  }
+}
