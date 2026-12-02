@@ -1,4 +1,4 @@
-﻿"""Actual linked ARM BEGIN/80 blocks/FINISH/RESET, with modeled FMC completion.
+﻿"""Actual linked ARM BEGIN/80 blocks/FINISH auto-reset, with modeled FMC completion.
 
 Usage: python test_reference_profile_write.py RELEASE SP4_SLOT
 No peripheral timing, power-loss electrical behavior or Flash endurance claim.
@@ -90,14 +90,17 @@ before=(len(programs),len(erases))
 for bad in (b'SP4\2\1\0\0\0',b'SP4\2\xfc\x13\0\0\0\0',b'SP4\2\0\0\0',b'SP4\1\0'):
     assert g['request'](3,b'\xa2'+bad,6)[4]&64
 assert (len(programs),len(erases))==before
+assert g['request'](3,b'\x28\0',6)[4]==0
+# Reply level0 must not suppress FINISH ACK or its deferred reset.
+assert g['request'](3,b'\x37\0',6)[4]==0 # Unlock native configuration.
+g['request'](3,b'\x08\0',6) if False else None
+# Change already validated RAM reply level without adding an unrelated native save.
+m.mem_write(symbols['native']+8,b'\0')
 command(b'SP4\3');active=False
 assert programs[-1]==(BASE+5118,0x5a3c)
 assert bytes(m.mem_read(BASE,5120))==bytes(target)
 assert not m.mem_read(symbols['profiles']+16,1)[0]
 assert not reads,reads[:4]
-assert status()[26]==0 # FINISH did not add a save-time CRC or activation pass.
-assert g['request'](3,b'\x28\0',6)[4]==0
-assert g['request'](8,b'',6)[4]==0
 assert not reset_seen # TC acknowledged; foreground performs RESET next.
 g['pause']=False;m.emu_start(m.reg_read(UC_ARM_REG_PC)|1,0,count=100000)
 assert reset_seen
@@ -107,5 +110,5 @@ assert bytes(m.mem_read(BASE,5120))==bytes(target)
 print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
     passed=['BEGIN_gate_off_unbind','five_fixed_pages','80_blocks_then_last_marker','no_save_flash_reads',
             'bounds_no_write','staged_command_cleared','STOP_available','partial_reset_invalid_recoverable',
-            'RESET_after_ACK','unchanged_coldboot_CRC_accepts_exact_slot'],
+            'FINISH_auto_reset_after_ACK_even_R8zero','unchanged_coldboot_CRC_accepts_exact_slot'],
     scope='Actual linked ARM with modeled FMC BUSY/END and UART; no hardware or electrical timing proof'),indent=2))

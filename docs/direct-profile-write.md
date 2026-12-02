@@ -11,8 +11,9 @@ WRITE A2 payloads:
 - `SP4 02 offsetLE16 data` (8..70 bytes): program2..64 even bytes at an even
   slot offset; the end cannot exceed5118. Normal transfer is80 blocks, last62.
 - `SP4 03` (4 bytes): program the existing0x5a3c marker at5118, last.
-- Ordinary RESET8 after its ACK applies the existing coldboot SP4 load and native
-  settings. Until reset, the profile remains unbound and inactive in RAM.
+- FINISH then resets after the last ACK stop bit, applying the existing coldboot
+  SP4 load and native settings. No separate RESET exchange is needed. Until
+  reset, the profile remains unbound and inactive in RAM.
 
 Every write action releases/unbinds first. Bounds protect application/bootloader
 Flash; there is no new UID, session, sequence or transaction cursor. Existing
@@ -35,4 +36,4 @@ emulation.
 Focused tests: `firmware/tests/test_profile_wire.py` (sanitized packet bounds),
 `firmware/tests/test_reference_profile_write.py` (actual linked ARM, fixed pages,
 80 blocks, last marker, no save Flash reads, partial-reset recovery, STOP,
-staged-command clearing, RESET after ACK, unchanged coldboot acceptance).
+staged-command clearing, FINISH reset after ACK, unchanged coldboot acceptance).

@@ -11,3 +11,4 @@ struct profile_wire {
 int profile_wire_read(struct profile_wire *,uint8_t,uint8_t *,unsigned);
 bool profile_wire_write(struct profile_wire *,const uint8_t *,unsigned);
 void profile_write_begin(void);
+void profile_write_finish(void);

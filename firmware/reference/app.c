@@ -57,6 +57,8 @@ void profile_write_begin(void)
     release(0);persist(0,0);parser.has_staged=false;native.regs[64]=0;
 }
 
+void profile_write_finish(void){parser.reset_after_tx=true;}
+
 /* A bounded session is explicitly prepared by the host before source cycles.
  * Its physical envelope is independent of renewable command leases. */
 static bool arm_source(const uint8_t *p,unsigned n)

@@ -43,7 +43,9 @@ bool profile_wire_write(struct profile_wire *w,const uint8_t *p,unsigned n)
         }
         if(bytes){
             profile_write_begin();w->store->valid=false;
-            profile_flash(offset,data,bytes);result=SP_OK;
+            profile_flash(offset,data,bytes);
+            if(p[3]==PW_FINISH)profile_write_finish();
+            result=SP_OK;
         }
     }
     w->result=(uint8_t)result;return result==SP_OK;

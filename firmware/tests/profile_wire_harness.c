@@ -2,7 +2,8 @@
 #define main existing_store_test_main
 #include "../../research/servoproject_runtime/test_profile_store.c"
 #undef main
-static unsigned releases,writes,erases;
+static unsigned releases,writes,erases,finishes;
+void profile_write_finish(void){++finishes;}
 void profile_write_begin(void){++releases;}
 void profile_flash(unsigned offset,const uint8_t *data,unsigned bytes)
 {
@@ -61,7 +62,7 @@ int main(void)
     put16(write+4,0);assert(!profile_wire_write(&wire,write,7));
     assert(!profile_wire_write(&wire,write,6));assert(releases==before);
     write[3]=PW_FINISH;assert(profile_wire_write(&wire,write,4));
-    assert(writes==81 && !s.valid && !memcmp(slot,baseline,SP_SLOT_BYTES));
+    assert(finishes==1 && writes==81 && !s.valid && !memcmp(slot,baseline,SP_SLOT_BYTES));
     sp_store_boot(&s,slot,uid);assert(s.valid);
     puts("PASS SP4 direct write: fixed erase, 80 bounded blocks, last marker, unchanged coldboot load; no save readback/CRC");
 }
