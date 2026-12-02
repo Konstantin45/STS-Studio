@@ -12,11 +12,19 @@ from pathlib import Path
 import runpy
 import struct
 from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PRIMASK
 
 with contextlib.redirect_stdout(io.StringIO()):
     fixture=runpy.run_path(str(Path(__file__).with_name('test_reference_tx_completion.py')))
 g=fixture['interrupt'].__globals__
 m,symbols=g['m'],g['symbols']
+minimum_sp=0x20001000
+overcurrent=False
+
+
+def stack(cpu,address,size,user):
+    global minimum_sp
+    minimum_sp=min(minimum_sp,cpu.reg_read(UC_ARM_REG_SP))
 
 
 def u32(name,value,offset=0):
@@ -33,11 +41,12 @@ def fresh(cpu,address,size,user):
         u32(name,now)
     for name,value in (('current_valid',1),('voltage_valid',1),('temperature_samples',3)):
         m.mem_write(symbols[name],bytes([value]))
-    m.mem_write(symbols['current_native'],bytes(2))
+    m.mem_write(symbols['current_native'],struct.pack('<h',1000 if overcurrent else 0))
     m.mem_write(symbols['servo_regs_arr']+65,b'\0')
 
 
 m.hook_add(UC_HOOK_CODE,fresh,begin=symbols['clock_sample'],end=symbols['clock_sample'])
+m.hook_add(UC_HOOK_CODE,stack)
 fresh(None,0,0,None)
 payload=struct.pack('<4s12sIIiiiiIIIH',b'ARM1',g['uid'],1,1500000,
                     -20000000,20000000,-8192,12288,310,18000,18000,120)
@@ -46,6 +55,10 @@ assert reply[4]==0,dict(reply=reply.hex(),bound=m.mem_read(symbols['bound'],1).h
     native=m.mem_read(symbols['native']+8,88).hex(),faults=m.mem_read(symbols['faults'],4).hex(),
     profiles=m.mem_read(symbols['profiles'],24).hex(),source=m.mem_read(symbols['source_bank'],120).hex())
 assert m.mem_read(symbols['bound'],1)==b'\1'
+# sb_state ARM ABI: config28 + limits32 + two pointers8 + frozen120 + nine u32.
+state=symbols['source_bank']+224
+assert m.mem_read(state,4)==b'\1\0\0\0' # ready, seen, leased, stopped
+assert m.reg_read(UC_ARM_REG_PRIMASK)==0
 descriptors=[]
 for _ in range(5):
     r=g['request'](2,b'\xad\x28',46)
@@ -53,6 +66,13 @@ for _ in range(5):
     descriptors.append(r[5:-1].hex())
 assert len(set(descriptors))==1
 assert g['request'](2,b'\xa0\x2c',50)[5:9]==b'FW1\0'
+overcurrent=True;g['ticks']+=6000
+assert g['request'](2,b'\xad\x28',46)[4]==0
+assert m.mem_read(state+3,1)==b'\1' and m.mem_read(state+2,1)==b'\0'
+assert m.reg_read(UC_ARM_REG_PRIMASK)==0
+assert minimum_sp>=symbols['_ebss']
 print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
     arm_ack=reply.hex(),descriptor_reads=len(descriptors),descriptor=descriptors[0],
+    faulted_session_descriptor_read=True,minimum_sp=hex(minimum_sp),static_ram_end=hex(symbols['_ebss']),
+    modeled_stack_bytes=0x20001000-minimum_sp,
     scope='Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command'),indent=2))
