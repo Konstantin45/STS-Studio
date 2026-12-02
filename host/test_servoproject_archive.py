@@ -58,7 +58,7 @@ class Endpoint:
         return a.Status(self.uid,valid,False,0,gen,crc,self.app.model_bytes)
 
     def read(self,offset,count):
-        assert 0<count<=64
+        assert 0<count<=120
         return bytes(self.raw[offset:offset+count])
 
 
@@ -66,7 +66,7 @@ class Provisioner:
     def __init__(self,endpoint):
         self.endpoint=endpoint;self.events=[];self.fail=None;self.corrupt=None;self.installed=None
 
-    def install(self,bundle,*,expected_uid):
+    def install(self,bundle,*,expected_uid,archive):
         assert expected_uid==self.endpoint.uid
         self.events.append('install')
         if self.fail=='before':raise TimeoutError('Lost before first erase.')

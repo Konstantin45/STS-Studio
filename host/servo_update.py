@@ -6,7 +6,10 @@ import json
 import time
 from pathlib import Path
 
-from device import probe, read_registers
+try:
+    from .device import probe, read_registers
+except ImportError:
+    from device import probe, read_registers
 
 
 class MissingFinalAck(OSError):

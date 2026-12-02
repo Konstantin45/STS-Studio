@@ -51,7 +51,7 @@ setup_calculator=None)` performs one explicit save:
 3. Durably archive the prior application, full raw slot and native RAM snapshot,
    including hashes. Durably save the complete intended application/slot and
    binding. Recheck the original bytes, identity, settings and release.
-4. Call the injected `Provisioner.install(bundle, expected_uid=...)` exactly once.
+4. Call `Provisioner.install(bundle, expected_uid=..., archive=receipt)` exactly once.
    This boundary must preserve release, program and verify the marker last, and
    return the new addressed endpoint if native ID/baud changed. A failed or lost
    acknowledgement leaves the intent; this layer never repeats installation.
@@ -69,10 +69,11 @@ Archive/intent writes use flush, durable same-directory replacement and exact
 disk readback. Hardware/filesystems must honor the flush contract. A lost final
 device acknowledgement never becomes success solely because a journal exists.
 
-The injected provisioner is a required external implementation, not an implicit
-serial opener or old `servo_update.execute()` fallback. Its physical transport,
-loader slot preservation, target fit and helper handoff need separate evidence.
-These tests establish software behavior only:
+The concrete PV1 implementation and CLI are described in
+`servoproject-provisioner.md`. They reuse only the existing low-level loader
+transport, not old `servo_update.execute()` discovery or profile handling. First
+legacy migration, physical loader preservation and target fit remain separate
+gates. These tests establish software behavior only:
 
 ```text
 python -m unittest host.test_servoproject_archive host.test_servoproject_image host.test_servoproject_endpoint host.test_servoproject_validation research.servoproject_sts.test_arm

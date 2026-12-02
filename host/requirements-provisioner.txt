@@ -1,0 +1,2 @@
+# Same AES dependency as firmware/tools/encrypt.py; no second cipher implementation.
+pycryptodome

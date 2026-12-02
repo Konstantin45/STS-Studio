@@ -49,7 +49,7 @@ class Provisioner(Protocol):
     (including changed native ID/baud). An ambiguous operation raises; never
     automatically replay an erase or install. Concrete hardware is not supplied.
     """
-    def install(self, bundle: image.SaveBundle, *, expected_uid: str) -> Endpoint: ...
+    def install(self, bundle: image.SaveBundle, *, expected_uid: str, archive: dict) -> Endpoint: ...
 
 
 class UnresolvedWrite(RuntimeError):
@@ -248,7 +248,7 @@ def replace_profile(endpoint, body, *, native49, application, provisioner, expec
             raise ValueError('The record changed after archiving; nothing was erased.')
         save('install_pending')
         try:
-            installed = provisioner.install(bundle, expected_uid=expected_uid)
+            installed = provisioner.install(bundle, expected_uid=expected_uid, archive=receipt)
         except OSError as error:
             raise UnresolvedWrite('Install is ambiguous; inspect the saved intent, never replay automatically.') from error
         save('verifying')
