@@ -129,28 +129,25 @@ def _transfer(port,node,image,progress,context):
 
     def ack(data, final=False):
         nonlocal echo
-        for _ in range(4):
-            context['reply_hex']=''
-            port.reset_input_buffer()
-            send(data)
-            reply = reply_bytes(1)
-            if echo is None:
-                # The first preamble byte cannot be an ACK or NAK. Discover
-                # echo here, before block sequence 6 can masquerade as an ACK.
-                echo = reply == data[:1]
-            if echo:
-                if reply != data[:1] or reply_bytes(len(data)-1) != data[1:]:
-                    if final:
-                        raise MissingFinalAck(len(packets)-1)
-                    raise OSError("Loader transmit echo is incomplete. Keep the servo isolated.")
-                reply = reply_bytes(1)
-            if reply == b'\x06':
-                return
-            if reply != b'\x15':
+        context['reply_hex']=''
+        port.reset_input_buffer()
+        send(data)
+        reply = reply_bytes(1)
+        if echo is None:
+            # The first preamble byte cannot be an ACK or NAK. Discover
+            # echo here, before block sequence 6 can masquerade as an ACK.
+            echo = reply == data[:1]
+        if echo:
+            if reply != data[:1] or reply_bytes(len(data)-1) != data[1:]:
                 if final:
                     raise MissingFinalAck(len(packets)-1)
-                raise OSError("Loader acknowledgement lost. Keep the servo isolated.")
-        raise OSError("The loader rejected a firmware frame four times.")
+                raise OSError("Loader transmit echo is incomplete. Keep the servo isolated.")
+            reply = reply_bytes(1)
+        if reply == b'\x06':return
+        # The resident loader advances sequence even on NAK; resending is invalid.
+        if reply == b'\x15':raise OSError('Loader rejected the frame (NAK 0x15); no frame was replayed.')
+        if final:raise MissingFinalAck(len(packets)-1)
+        raise OSError("Loader acknowledgement lost. Keep the servo isolated.")
 
     try:
         context['phase']='reset'

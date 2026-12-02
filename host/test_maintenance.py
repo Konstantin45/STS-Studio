@@ -21,11 +21,10 @@ import servo_update
 class Loader:
     baudrate, timeout = 1_000_000, .008
 
-    def __init__(self, echo, lost=None):
-        self.echo, self.lost = echo, lost
+    def __init__(self, echo, lost=None, nak=None):
+        self.echo, self.lost, self.nak = echo, lost, nak
         self.data = bytearray()
         self.blocks = []
-        self.gave_nak = False
 
     def write(self, data):
         if self.baudrate == 500000:
@@ -36,9 +35,7 @@ class Loader:
                 self.blocks.append(data[0])
                 if data[0] == self.lost:
                     ack = b''
-                elif data[0] == 2 and not self.gave_nak:
-                    self.gave_nak = True
-                    ack = b'\x15'
+                elif data[0] == self.nak:ack = b'\x15'
             self.data.extend(ack)
         return len(data)
 
@@ -131,13 +128,13 @@ class MaintenanceTests(unittest.TestCase):
                 servo_update.execute(session,args)
             transfer.assert_not_called()
 
-    def test_loader_echo_nak_and_reboot_after_missing_ack(self):
+    def test_loader_echo_and_reboot_after_missing_ack(self):
         image = bytes(range(64))*6
         for echo in (True, False):
             with self.subTest(echo=echo), patch.object(servo_update.time,'sleep'):
                 wire = Loader(echo)
                 self.assertEqual(servo_update.transfer(wire, 17, image), 6)
-                self.assertEqual(wire.blocks,[1,2,2,3,4,5,6])
+                self.assertEqual(wire.blocks,[1,2,3,4,5,6])
                 self.assertEqual((wire.baudrate,wire.timeout),(1_000_000,.008))
                 wire = Loader(echo,lost=6)
                 with self.assertRaises(servo_update.MissingFinalAck) as lost:
@@ -149,6 +146,21 @@ class MaintenanceTests(unittest.TestCase):
                     servo_update.transfer(wire,17,image)
                 self.assertEqual(wire.blocks[-1],3)
                 self.assertEqual(wire.blocks.count(3),1)
+
+    def test_explicit_nak_is_never_replayed_or_treated_as_missing_final_ack(self):
+        for echo in (False,True):
+            for block in (1,2,6):
+                wire=Loader(echo,nak=block)
+                with self.subTest(echo=echo,block=block),patch.object(servo_update.time,'sleep'):
+                    with self.assertRaisesRegex(OSError,'NAK 0x15') as caught:
+                        servo_update.transfer(wire,17,bytes(64)*6)
+                self.assertNotIsInstance(caught.exception,servo_update.MissingFinalAck)
+                self.assertEqual(wire.blocks,list(range(1,block+1)))
+                context=caught.exception.transfer_context
+                self.assertEqual(context['acknowledged_blocks'],block-1)
+                self.assertEqual((context['phase'],context['begin_sent'],context['block']),('block',True,block))
+                self.assertTrue(context['reply_hex'].endswith('15'))
+                self.assertEqual((wire.baudrate,wire.timeout),(1000000,.008))
 
     def test_loader_early_handoff_with_optional_reset_ack(self):
         for reset_ack in (False, True):
