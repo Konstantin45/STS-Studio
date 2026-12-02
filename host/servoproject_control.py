@@ -378,7 +378,7 @@ def qualify(run):
                 next_caps=[min(v,selected['maximum_pwm']) for v in (500,700,1000) if min(v,selected['maximum_pwm'])>cap]
                 if not cause or not next_caps:break
                 if measured['envelope']['acquisition_guard']['build_id'] not in GUARDED_BUILDS:
-                    trial['extension_blocked']='No identified 0.5.20 acquisition-window guard.';break
+                    trial['extension_blocked']='No identified acquisition-window guard.';break
                 trial['extension_reason']=cause
                 candidate_seed=cause['requested_speed_deg_s'];cap=min(next_caps)
             if measured['assessment']=='operating_envelope':

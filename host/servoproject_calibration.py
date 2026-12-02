@@ -42,7 +42,7 @@ DETAILS={
  'controller':'Whole-profile save/reboot and measured source-position returns within the configured error bound; no gain optimization claim.',
  'rotor':'Original capture/generator and disjoint phase holdout improvement; return comparison is reported without automatic rejection.',
  'output_map':'Original full-turn output map with external CW/CCW torque, released Ready gates and explicit plot acceptance.',
- 'returns':'Bounded original dual-feedback candidates, three speeds/positions and six-second output holds; loaded stability needs a separate test.',
+ 'returns':'Adaptive bidirectional speed tests with original dual feedback and six-second output holds; loaded stability needs a separate test.',
  'fixed_output':'Optional clamped-shaft measurement; no profile writes or calibration-stage bits.',
  'lever_load':'Optional bounded lever-load measurement; no profile writes or calibration-stage bits.',
  'verify':'Exact final SP4/app identity and released native state. This is persistence verification.'}
