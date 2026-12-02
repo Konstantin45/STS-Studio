@@ -12,7 +12,7 @@ import tempfile
 
 
 MAX_BYTES = 64 * 1024 * 1024
-STAGES = {'drive', 'rotor', 'output_map'}
+STAGES = {'drive', 'rotor', 'output_map', 'returns'}
 
 
 def artifact_root():

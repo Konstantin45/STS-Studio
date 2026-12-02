@@ -46,6 +46,21 @@ class PlotArtifactTests(unittest.TestCase):
         pending = attach([dict(id='drive', state='pending', plot_artifact=ref)], metrics)[0]
         self.assertNotIn('plot_artifact', pending)
 
+    def test_returns_scatter_is_bound_to_its_stage_and_retains_measured_pairs(self):
+        original = dict(schema=1, stage='returns', upstream_revision=REVISION,
+            time_axis='Independent measured motion legs.', plots=[dict(
+                title='Tracking error versus measured speed', x_unit='degrees/s', y_unit='degrees',
+                series=[dict(label='Output RMS error', style='.', x=[-46., 8., 39.], y=[.3, .1, .25])])])
+        ref = artifacts.publish(original, uid=self.uid, run_id=self.run, stage='returns', root=self.root)
+        self.assertEqual(artifacts.reference('returns', ref), ref)
+        self.assertIsNone(artifacts.reference('verify', ref))
+        payload = json.loads(artifacts.read_bytes(ref['id'], root=self.root))
+        series = payload['plots'][0]['series'][0]
+        self.assertEqual((series['x'], series['y']), ([-46., 8., 39.], [.3, .1, .25]))
+        self.assertTrue(series['points_only'])
+        step = attach([dict(id='returns', state='completed')], dict(servoproject_plots=dict(returns=ref)))[0]
+        self.assertEqual(step['plot_artifact'], ref)
+
     def test_corrupt_missing_or_path_escape_is_not_served(self):
         for identity in ('../secret', 'a'*63, 'A'*64):
             with self.assertRaises(ValueError): artifacts.read_bytes(identity, root=self.root)
