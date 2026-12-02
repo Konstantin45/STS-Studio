@@ -1,0 +1,202 @@
+{
+  "baseline": {
+    "elf_sha256": "58cee1e2b4660781d209dc57adc5a1d467ea8429f11a659ba77508c770be5303",
+    "correctness": {
+      "memcpy": 448,
+      "memset": 448,
+      "memcmp": 1748,
+      "guard_boundaries": 336
+    },
+    "memory_instructions": {
+      "memcpy:0:alignment0": 14,
+      "memset:0:alignment0": 10,
+      "memcmp_equal:0:alignment0": 8,
+      "memcpy:0:alignment1": 12,
+      "memset:0:alignment1": 7,
+      "memcmp_equal:0:alignment1": 8,
+      "memcpy:4:alignment0": 18,
+      "memset:4:alignment0": 26,
+      "memcmp_equal:4:alignment0": 24,
+      "memcpy:4:alignment1": 20,
+      "memset:4:alignment1": 31,
+      "memcmp_equal:4:alignment1": 41,
+      "memcpy:12:alignment0": 26,
+      "memset:12:alignment0": 32,
+      "memcmp_equal:12:alignment0": 42,
+      "memcpy:12:alignment1": 43,
+      "memset:12:alignment1": 50,
+      "memcmp_equal:12:alignment1": 89,
+      "memcpy:32:alignment0": 38,
+      "memset:32:alignment0": 40,
+      "memcmp_equal:32:alignment0": 87,
+      "memcpy:32:alignment1": 59,
+      "memset:32:alignment1": 66,
+      "memcmp_equal:32:alignment1": 209,
+      "memcpy:48:alignment0": 50,
+      "memset:48:alignment0": 45,
+      "memcmp_equal:48:alignment0": 123,
+      "memcpy:48:alignment1": 71,
+      "memset:48:alignment1": 71,
+      "memcmp_equal:48:alignment1": 305,
+      "memcpy:84:alignment0": 66,
+      "memset:84:alignment0": 59,
+      "memcmp_equal:84:alignment0": 204,
+      "memcpy:84:alignment1": 83,
+      "memset:84:alignment1": 75,
+      "memcmp_equal:84:alignment1": 521,
+      "memcpy:120:alignment0": 94,
+      "memset:120:alignment0": 72,
+      "memcmp_equal:120:alignment0": 285,
+      "memcpy:120:alignment1": 111,
+      "memset:120:alignment1": 90,
+      "memcmp_equal:120:alignment1": 737,
+      "memcpy:256:alignment0": 158,
+      "memset:256:alignment0": 110,
+      "memcmp_equal:256:alignment0": 591,
+      "memcpy:256:alignment1": 191,
+      "memset:256:alignment1": 136,
+      "memcmp_equal:256:alignment1": 1553,
+      "memcpy:4892:alignment0": 2774,
+      "memset:4892:alignment0": 1565,
+      "memcmp_equal:4892:alignment0": 11022,
+      "memcpy:4892:alignment1": 2791,
+      "memset:4892:alignment1": 1583,
+      "memcmp_equal:4892:alignment1": 29369,
+      "memcpy:5120:alignment0": 2894,
+      "memset:5120:alignment0": 1630,
+      "memcmp_equal:5120:alignment0": 11535,
+      "memcpy:5120:alignment1": 2927,
+      "memset:5120:alignment1": 1656,
+      "memcmp_equal:5120:alignment1": 30737
+    },
+    "operations": {
+      "profile_status": {
+        "instructions": 103,
+        "bytes": "53503400000102030405060708090a0b1300000078563412000001001c134000"
+      },
+      "bank_descriptor": {
+        "instructions": 87,
+        "bytes": "53420100000102030405060708090a0b13000000808d5b00100e0000808d5b005400780007000000"
+      },
+      "bank_frozen": {
+        "instructions": 127,
+        "bytes": "0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc01264b7095badf04294e7398bde2072c51769bc0e50a2f54799ec3e80d32577ca1c6eb10355a7fa4c9ee13385d82a7ccf1163b6085aacff4193e"
+      },
+      "bank_no_receipt": {
+        "instructions": 139,
+        "bytes": "535201070000000013000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "unbound_released_board_snapshot_under_irq_lock": {
+        "instructions": 239,
+        "bytes": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000101000000"
+      }
+    }
+  },
+  "candidate": {
+    "elf_sha256": "9d46d16dc0a5f9257b83ee8a98b5159ead713a4be38cc1e238b5def40c509734",
+    "correctness": {
+      "memcpy": 448,
+      "memset": 448,
+      "memcmp": 1748,
+      "guard_boundaries": 336
+    },
+    "memory_instructions": {
+      "memcpy:0:alignment0": 6,
+      "memset:0:alignment0": 5,
+      "memcmp_equal:0:alignment0": 8,
+      "memcpy:0:alignment1": 6,
+      "memset:0:alignment1": 5,
+      "memcmp_equal:0:alignment1": 8,
+      "memcpy:4:alignment0": 26,
+      "memset:4:alignment0": 21,
+      "memcmp_equal:4:alignment0": 32,
+      "memcpy:4:alignment1": 26,
+      "memset:4:alignment1": 21,
+      "memcmp_equal:4:alignment1": 32,
+      "memcpy:12:alignment0": 66,
+      "memset:12:alignment0": 53,
+      "memcmp_equal:12:alignment0": 80,
+      "memcpy:12:alignment1": 66,
+      "memset:12:alignment1": 53,
+      "memcmp_equal:12:alignment1": 80,
+      "memcpy:32:alignment0": 166,
+      "memset:32:alignment0": 133,
+      "memcmp_equal:32:alignment0": 200,
+      "memcpy:32:alignment1": 166,
+      "memset:32:alignment1": 133,
+      "memcmp_equal:32:alignment1": 200,
+      "memcpy:48:alignment0": 246,
+      "memset:48:alignment0": 197,
+      "memcmp_equal:48:alignment0": 296,
+      "memcpy:48:alignment1": 246,
+      "memset:48:alignment1": 197,
+      "memcmp_equal:48:alignment1": 296,
+      "memcpy:84:alignment0": 426,
+      "memset:84:alignment0": 341,
+      "memcmp_equal:84:alignment0": 512,
+      "memcpy:84:alignment1": 426,
+      "memset:84:alignment1": 341,
+      "memcmp_equal:84:alignment1": 512,
+      "memcpy:120:alignment0": 606,
+      "memset:120:alignment0": 485,
+      "memcmp_equal:120:alignment0": 728,
+      "memcpy:120:alignment1": 606,
+      "memset:120:alignment1": 485,
+      "memcmp_equal:120:alignment1": 728,
+      "memcpy:256:alignment0": 1286,
+      "memset:256:alignment0": 1029,
+      "memcmp_equal:256:alignment0": 1544,
+      "memcpy:256:alignment1": 1286,
+      "memset:256:alignment1": 1029,
+      "memcmp_equal:256:alignment1": 1544,
+      "memcpy:4892:alignment0": 24466,
+      "memset:4892:alignment0": 19573,
+      "memcmp_equal:4892:alignment0": 29360,
+      "memcpy:4892:alignment1": 24466,
+      "memset:4892:alignment1": 19573,
+      "memcmp_equal:4892:alignment1": 29360,
+      "memcpy:5120:alignment0": 25606,
+      "memset:5120:alignment0": 20485,
+      "memcmp_equal:5120:alignment0": 30728,
+      "memcpy:5120:alignment1": 25606,
+      "memset:5120:alignment1": 20485,
+      "memcmp_equal:5120:alignment1": 30728
+    },
+    "operations": {
+      "profile_status": {
+        "instructions": 103,
+        "bytes": "53503400000102030405060708090a0b1300000078563412000001001c134000"
+      },
+      "bank_descriptor": {
+        "instructions": 87,
+        "bytes": "53420100000102030405060708090a0b13000000808d5b00100e0000808d5b005400780007000000"
+      },
+      "bank_frozen": {
+        "instructions": 639,
+        "bytes": "0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc01264b7095badf04294e7398bde2072c51769bc0e50a2f54799ec3e80d32577ca1c6eb10355a7fa4c9ee13385d82a7ccf1163b6085aacff4193e"
+      },
+      "bank_no_receipt": {
+        "instructions": 537,
+        "bytes": "535201070000000013000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "unbound_released_board_snapshot_under_irq_lock": {
+        "instructions": 534,
+        "bytes": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000101000000"
+      }
+    }
+  },
+  "short_source_trace": {
+    "matched_bytes": 912,
+    "sha256": "c5bb4b592681517c9f802606db7bd7084a7277f75282fac7a7358bb27635d0b7",
+    "baseline_fixture_sha256": "af425ac126de27a2897d608f685b4f9f09dd3d5ac4b93a9f453cef36020d529a",
+    "candidate_fixture_sha256": "2ea892327306c3754061318e425711b72ea483547a76b3628e058f1ba9ccfb87"
+  },
+  "two_released_snapshot_instruction_delta": 590,
+  "not_verified": [
+    "full accepted AE critical section",
+    "UART/I2C electrical timing",
+    "hardware execution time"
+  ],
+  "passed": true,
+  "scope": "Actual linked ARM functions; nonoverlapping memcpy only. Counts are executed instructions, not cycles or hardware microseconds. Bank reads use explicit frozen data and do not emulate acquisition or UART."
+}

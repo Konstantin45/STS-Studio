@@ -45,7 +45,10 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
         matches=[item for item in link if Path(item).name==name+'.o' or Path(item).name.endswith('-'+name+'.o')]
         assert len(matches)==1,(name,matches)
         objects.append(matches[0])
-    roots=['core_test_init_units','core_test_step','core_test_clock','core_test_diagnostics','sp_cpp_healthy','sp_cpp_receive_bank','sp_cpp_idle','test_slot','test_slot_crc']
+    compact=[item for item in link if Path(item).name=='compact_memory.o' or Path(item).name.endswith('-compact_memory.o')]
+    assert len(compact)<=1,compact
+    objects+=compact
+    roots=['core_test_init_units','core_test_step','core_test_clock','core_test_diagnostics','sp_cpp_healthy','sp_cpp_receive_bank','sp_cpp_capture_bank','sp_cpp_idle','test_slot','test_slot_crc']
     elf=fixture/'NONFLASHABLE-cpp-core.elf'
     subprocess.run(['arm-none-eabi-gcc',*flags,*objects,'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(baseline/'core/NONFLASHABLE.ld'),*['-Wl,-u,'+r for r in roots],'-lm','-lnosys','-o',str(elf)],check=True)
     (fixture/'symbols.txt').write_text(subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True))
@@ -98,6 +101,7 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
         chars[3:9]=[20,20,20,0,1,0]
         cm=sum(1<<i for i in (3,4,5,6,7,8,10))
         rejected_gains=[]
+        source_trace=[]
         for changed_index in (None,3,4,5,6,7,8,10):
             m.call('core_test_init_units',0x08100010,0x2003d000,units);assert healthy(m)
             candidate=chars.copy()
@@ -108,6 +112,12 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             m.call('core_test_step',600,0x2003d000)
             if changed_index is None:
                 assert healthy(m) and diagnostics(m)[4]==0
+                for cycle in range(1,7):
+                    if cycle>1:m.call('core_test_step',cycle*600,0x2003d000)
+                    assert healthy(m)
+                    m.call('sp_cpp_capture_bank',0,0x2003d400,0x2003d420,1)
+                    banks=bytes(m.uc.mem_read(0x2003d400,48))
+                    source_trace.append((banks+struct.pack('<7i',*diagnostics(m))).hex())
             else:
                 assert not healthy(m)
                 requested,limited,_,_,faults,loops,_=diagnostics(m)
@@ -165,6 +175,7 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             assert bytes(full.uc.mem_read(address,1))==b'\0'
         assert bytes(full.uc.mem_read(0x08100000,5120))==slot
         cases.append(dict(direction=direction,body_sha256=hashlib.sha256(body).hexdigest(),body_crc=crc,status_instructions_valid_invalid=status_instructions,
+                          source_bank_and_diagnostics_trace=source_trace,
                           malformed_initial_setup_rejected=rejected_initial,unmatched_gain_byte_indices_rejected=rejected_gains,a5_rejections=6,
                           verified=['SP4-only','CRC covers initial48 and native49','commit marker required','native initial core construction','CRC-valid invalid initial setup rejected','persisted source gain tuple enables','unmatched gain LOAD trips before output or loop','actual full-ELF A5 rejects without RAM GPIO or Flash mutation','RAM config persist unbinds controller/session without changing Flash']))
     manifest=json.loads((data/'manifest.json').read_text())
