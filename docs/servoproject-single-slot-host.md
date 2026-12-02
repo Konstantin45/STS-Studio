@@ -53,7 +53,7 @@ setup_calculator=None)` performs one explicit save:
    binding. Recheck the original bytes, identity, settings and release.
 4. Call `Provisioner.install(bundle, expected_uid=..., archive=receipt)` exactly once.
    This boundary must preserve release, program and verify the marker last, and
-   return the new addressed endpoint if native ID/baud changed. A failed or lost
+   return the new addressed endpoint if native ID changed, at fixed 1 Mbps. A failed or lost
    acknowledgement leaves the intent; this layer never repeats installation.
 5. Independently verify the returned FW1 UID/build, all application bytes, the
    complete slot, native RAM settings, model size and released state before

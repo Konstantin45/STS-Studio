@@ -46,7 +46,7 @@ class Provisioner(Protocol):
     Keep the drive released. Archive/readback must precede destructive work.
     Program the slot with marker FFFF, verify its body, then program its last
     halfword. Verify the installed application and return its addressed endpoint
-    (including changed native ID/baud). An ambiguous operation raises; never
+    (including changed native ID, at fixed 1 Mbps). An ambiguous operation raises; never
     automatically replay an erase or install. Concrete hardware is not supplied.
     """
     def install(self, bundle: image.SaveBundle, *, expected_uid: str, archive: dict) -> Endpoint: ...

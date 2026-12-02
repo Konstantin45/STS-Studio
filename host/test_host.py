@@ -241,11 +241,18 @@ class Tests(unittest.TestCase):
         ):
             self.assertEqual(run("registers")["position"], 430)
             self.assertEqual(run('registers')['rows'][0]['persistence'],'EEPROM')
-            selected.devices={17:dict(native_settings_persistence='ram_until_explicit_save')}
+            selected.devices={17:dict(native_settings_persistence='ram_until_explicit_save',
+                                     source_transport=dict(application_baud=1000000,fixed_baud=True,loader_baud=500000))}
             source=run('registers')
             self.assertEqual(source['persistence'],'ram_until_explicit_save')
             self.assertEqual(source['rows'][0]['persistence'],'RAM; explicit image save required')
             self.assertEqual(next(row['name'] for row in source['rows'] if row['address']==55),'Settings lock')
+            baud=next(row for row in source['rows'] if row['address']==6)
+            self.assertEqual(baud['name'],'Baud index (fixed 1 Mbps)');self.assertEqual(baud['bounds'],[])
+            with patch.object(controls,'read_registers') as no_read,patch.object(controls,'send_write') as no_write:
+                with self.assertRaisesRegex(ValueError,'fixed at 1 Mbps'):
+                    run('register_set',address=6,value=1,expected=0)
+                no_read.assert_not_called();no_write.assert_not_called()
             self.assertEqual(run("register_set", address=21, value=4, expected=0)["lock"], 1)
             with self.assertRaises(ValueError):
                 run("register_set", address=21, value=5, expected=0)

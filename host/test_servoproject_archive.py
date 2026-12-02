@@ -144,7 +144,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(bundle.bulk_image[-2:],b'\xff\xff')
             return install(bundle,**kwargs)
         self.provisioner.install=checked
-        desired_native=bytearray(native());desired_native[5]=7;desired_native[6]=1
+        desired_native=bytearray(native());desired_native[5]=7
         result=self.replace(native49=bytes(desired_native))
         self.assertEqual(result['status']['generation'],20)
         self.assertEqual(result['stored_profile_hex'],body().hex())

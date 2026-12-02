@@ -176,6 +176,12 @@ class ProvisionerTests(unittest.TestCase):
 
 
 class WireAndCliTests(unittest.TestCase):
+    def test_source_cli_baud_is_fixed_before_any_io(self):
+        with patch.object(p.device,'open_port') as opened,redirect_stdout(io.StringIO()),patch('sys.stderr',new=io.StringIO()):
+            with self.assertRaises(SystemExit):
+                p.main(['--port','fixture-only','--uid',UID,'--baud','500000','--isolated','dump-helper','unused.json'])
+        opened.assert_not_called()
+
     def test_pv1_uid_status_and_full_flash_window_boundaries(self):
         endpoint=p.PV1(object(),UID)
         raw=p.PV_STATUS.pack(b'PV1\0',bytes.fromhex(UID),bytes(16),bytes.fromhex(UID),1,1,0,0,0,0,0x08006400)

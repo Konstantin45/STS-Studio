@@ -10,15 +10,14 @@ import time
 try:
     from . import device, servo_update, servoproject_archive as transactions, servoproject_image as image
     from . import servoproject_slot as slot
-    from .servoproject_endpoint import STSProfileEndpoint
+    from .servoproject_endpoint import STSProfileEndpoint,APPLICATION_BAUD,require_source_baud
 except ImportError:
     import device, servo_update, servoproject_archive as transactions, servoproject_image as image
     import servoproject_slot as slot
-    from servoproject_endpoint import STSProfileEndpoint
+    from servoproject_endpoint import STSProfileEndpoint,APPLICATION_BAUD,require_source_baud
 
 PV_STATUS=struct.Struct('<4s12s16s12sBBHIIII')
 FLASH_BYTES=32768
-BAUDS=(1000000,500000,250000,128000,115200,76800,57600,38400)
 
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
@@ -75,7 +74,9 @@ class Helper:
 
 
 class PV1:
-    def __init__(self,port,uid):self.port,self.uid=port,uid
+    def __init__(self,port,uid):
+        require_source_baud(port)
+        self.port,self.uid=port,uid
 
     def status(self,helper=None):
         raw=device.read_registers(self.port,1,0xa0,64,allow_alarm_status=True)
@@ -223,7 +224,7 @@ class PV1Provisioner:
                 raise ValueError('Helper application, committed slot or bootloader readback differs.')
             save('main_pending')
             transfer_once(port,1,encoded,self.progress)
-            native=slot.decode(bundle.raw_slot)['native49'];port.baudrate=BAUDS[native[6]]
+            native=slot.decode(bundle.raw_slot)['native49'];port.baudrate=APPLICATION_BAUD
             installed=STSProfileEndpoint(port,native[5],expected_uid)
             identity=await_identity(installed.identity)
             if (identity['build_id']!=bundle.application.build_id
@@ -242,7 +243,8 @@ class PV1Provisioner:
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port',required=True);parser.add_argument('--uid',required=True)
-    parser.add_argument('--baud',type=int,default=1000000)
+    parser.add_argument('--baud',type=int,choices=(APPLICATION_BAUD,),default=APPLICATION_BAUD,
+                        help='Fixed source/helper application baud; loader transfer still uses 500000')
     parser.add_argument('--isolated',action='store_true',required=True,help='Confirm only the intended servo is connected')
     sub=parser.add_subparsers(dest='command',required=True)
     dump=sub.add_parser('dump-helper');dump.add_argument('output',type=Path)

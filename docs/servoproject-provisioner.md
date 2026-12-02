@@ -29,7 +29,7 @@ proof binding and intended image. It then:
 2. Reads fixed ID1 at 1 Mbps. Checks PV1 UID/build, result ALREADY/WRITTEN,
    generation and CRC, exact helper program bytes, full slot and bootloader.
 3. Transfers exactly 400 native 64-byte blocks for the padded application.
-4. Selects the desired native ID/baud. Verifies FW1 identity, all application
+4. Selects the desired native ID at fixed 1 Mbps. Verifies FW1 identity, all application
    bytes, all slot bytes, unchanged bootloader and released torque. The outer
    archive layer additionally verifies native settings and status.
 
@@ -37,6 +37,9 @@ Any uncertain nonfinal transfer stops. A missing final ACK is reconciled only
 by the complete expected readback; nothing is retransmitted automatically.
 Explicit NAK handling remains the existing low-level transport behavior. A
 failure keeps both journals and does not install another recovery image.
+The application/helper `--baud` accepts only 1000000; native49 R6 must be zero.
+These checks run before serial I/O. Loader speed remains 500000 and its transfer
+limit/framing are unchanged.
 
 The public commands are invoked as `python -m host.servoproject_provisioner`:
 

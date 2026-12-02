@@ -3,9 +3,9 @@ from dataclasses import asdict
 import re
 
 try:
-    from .servoproject_endpoint import STATUS, decode_status
+    from .servoproject_endpoint import STATUS, decode_status, APPLICATION_BAUD, require_source_baud
 except ImportError:
-    from servoproject_endpoint import STATUS, decode_status
+    from servoproject_endpoint import STATUS, decode_status, APPLICATION_BAUD, require_source_baud
 
 
 def decode_identity(raw):
@@ -21,6 +21,8 @@ def capabilities(available):
     """Host integration availability, never a physical calibration verdict."""
     return dict(state='not_qualified',preflight_available=available,
         neutral_preparation_available=available,motion_available=False,
+        temporary_gain_upload=False,gain_changes='requires_profile_save',
+        gain_change_reason='Changed gains require complete profile provisioning and reboot; no A5/SV01 upload.',
         as5600_diagnostics=False,hysteresis_trial=False,hysteresis_persistence=False,
         reason='Source capture recipes exist; the live motion supervisor is not connected.',
         unavailable_stages=['encoders','output_filter','range','drive','controller','observer',
@@ -29,13 +31,15 @@ def capabilities(available):
 
 def read_source(read,port,node):
     """Read A0/A1 only. Invalid SP4 is never interpreted as an old profile."""
+    require_source_baud(port)
     identity=decode_identity(read(port,node,0xa0,44,allow_alarm_status=True))
     return _describe(read,port,node,identity)
 
 
 def _describe(read,port,node,identity):
     result=dict(uid=identity['uid'],source_firmware=identity,
-                native_settings_persistence='ram_until_explicit_save')
+                native_settings_persistence='ram_until_explicit_save',
+                source_transport=dict(application_baud=APPLICATION_BAUD,fixed_baud=True,loader_baud=500000))
     try:
         status,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
         result['source_profile']=dict(protocol='SP4',available=True,runtime_upload=False,

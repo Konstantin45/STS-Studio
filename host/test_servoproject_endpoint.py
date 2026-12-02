@@ -1,5 +1,6 @@
 import struct
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from host.servoproject_endpoint import STSProfileEndpoint,STATUS,decode_status
 
@@ -63,6 +64,13 @@ class WireTests(unittest.TestCase):
         self.assertEqual(len(raw),0x6400)
         self.assertEqual(calls[0],(0,120));self.assertEqual(sum(n for _,n in calls),0x6400)
         self.assertEqual(sum(calls[-1]),0x6400)
+
+    def test_wrong_source_baud_fails_before_io(self):
+        with patch('host.servoproject_endpoint.device.read_registers') as read,patch(
+                'host.servoproject_endpoint.device.send_write_ack') as write:
+            with self.assertRaisesRegex(ValueError,'fixed 1 Mbps'):
+                STSProfileEndpoint(SimpleNamespace(baudrate=500000),1,UID)
+        read.assert_not_called();write.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

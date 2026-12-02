@@ -127,6 +127,25 @@ Position, velocity and effort are the original words 0/1/2 in one AE request,
 with one original receive callback. There is no timed/group client or invented
 capability fallback. The port owner still owns scheduling and release on error.
 
+`select_sts(..., committed_slot=raw5120, ...)` requires the exact SP4 readback
+from preparation. It validates the supplied record, checks A1 generation/model
+CRC/size and AD generation once, then binds that model to the session. It does
+not reread the profile each cycle. The application connection is fixed at 1 Mbps;
+the loader's 500 kbps transfer is separate.
+
+The original communicator writes control/backlash gain bytes during its startup
+handshake. `SourceSession` compares their actual original rounding/truncation
+against the committed model's `initial_gains` after recipe configuration and
+before each AE. Matching tuples preserve the unchanged original handshake. A
+difference raises `ProfileSaveRequired` with a structured result whose state is
+`requires_profile_save`, activation is `complete_profile_provision_and_reboot`,
+and calibration/hardware acceptance are false. It also catches later local
+`setControlSpeed()` changes, which the initialized original communicator would
+otherwise not transmit. There is no A5/SV01 fallback or automatic profile save.
+Stage code must prepare and provision the matching full model, recalculate its
+loaded setup with the pinned ARM calculator when applicable, reboot, ARM and
+create a new session. The unchanged legacy 0.4 A5 motion protocol is unrelated.
+
 ## What has and has not been demonstrated
 
 Run `python -m unittest research.servoproject_sts.test_adapter` from the repo.

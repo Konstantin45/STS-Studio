@@ -11,6 +11,12 @@ except ImportError:
     from servoproject_archive import Status
 
 STATUS = struct.Struct('<4s12sIIHBBHH')
+APPLICATION_BAUD = 1_000_000
+
+
+def require_source_baud(port):
+    if getattr(port,'baudrate',APPLICATION_BAUD)!=APPLICATION_BAUD:
+        raise ValueError('Source firmware uses a fixed 1 Mbps application bus.')
 
 
 def decode_status(raw, expected_uid):
@@ -28,6 +34,7 @@ def decode_status(raw, expected_uid):
 
 class STSProfileEndpoint:
     def __init__(self, port, node, expected_uid):
+        require_source_baud(port)
         if (type(node) is not int or not 0 <= node <= 253 or not isinstance(expected_uid, str)
                 or len(expected_uid) != 24 or len(bytes.fromhex(expected_uid)) != 12):
             raise ValueError('Expected an addressed servo and its 12-byte UID.')

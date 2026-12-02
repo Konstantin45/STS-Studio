@@ -181,6 +181,10 @@ def execute(session, command, args):
     if type(node) is not int or session.serial is None or node != session.selected or session.scanning:
         raise ValueError("Select one discovered servo and finish address discovery.")
     port = session.serial
+    selected=getattr(session,'devices',{}).get(node,{})
+    fixed_baud=selected.get('source_transport',{}).get('fixed_baud') is True
+    if command=='register_set' and fixed_baud and args.get('address')==6:
+        raise ValueError('Source application baud is fixed at 1 Mbps; register 6 is read-only.')
     if command == "release":
         if read_registers(port,node,3,3,allow_alarm_status=True) != bytes((9,3,node)):
             raise ValueError("Torque release requires a responding STS3215 model 9.3.")
@@ -210,7 +214,7 @@ def execute(session, command, args):
     def get(a, n=1):
         return int.from_bytes(raw[a : a + n], "little")
 
-    source_ram = getattr(session,'devices',{}).get(node,{}).get('native_settings_persistence')=='ram_until_explicit_save'
+    source_ram = selected.get('native_settings_persistence')=='ram_until_explicit_save'
     if command == "registers":
         return dict(
             id=node,
@@ -222,7 +226,8 @@ def execute(session, command, args):
             rows=[
                 dict(
                     address=a,
-                    name='Settings lock' if source_ram and a==55 else field[0],
+                    name=('Baud index (fixed 1 Mbps)' if fixed_baud and a==6 else
+                          'Settings lock' if source_ram and a==55 else field[0]),
                     size=field[1],
                     value=get(a, field[1]),
                     bounds=list(field[2:]),

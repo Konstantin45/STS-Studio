@@ -2,6 +2,10 @@ import unittest
 from unittest.mock import patch
 
 from . import adapter as a, session as s
+from host import servoproject_profile as profile,servoproject_slot as slot
+from host.servoproject_bootstrap import bootstrap_profile
+from host.servoproject_endpoint import STATUS
+from host.test_servoproject_archive import native
 
 UID = '564a574c30343107484b3735'
 
@@ -25,8 +29,13 @@ class Firmware:
         self.requests = []; self.flags = 7; self.fail = False
         self.advancing = advancing; self.loops = 256
     def send(self, port, node, bank, data, **kwargs):
+        assert bank==a.CYCLE
         self.requests.append(a.REQUEST.unpack(data))
-    def read(self, port, node, bank, count):
+    def read(self, port, node, bank, count, **kwargs):
+        if bank==0xa1:
+            stored=slot.decode(self.committed_slot)
+            return STATUS.pack(b'SP4\0',bytes.fromhex(self.uid),stored['generation'],stored['body_crc32'],
+                               0,1,0,stored['model_bytes'],64)
         if bank == a.CAPABILITIES:
             return a.DESCRIPTOR.pack(b'SB\1\0', bytes.fromhex(self.uid), 19, self.hz,
                 self.hz // 1000, self.hz // 10, 84, 120, self.flags)
@@ -43,9 +52,19 @@ class Firmware:
 
 
 class SessionTests(unittest.TestCase):
-    def make(self, firmware, recipe):
+    def make(self, firmware, recipe, *, profile_parameters=None):
+        from .identification_capture import IdentificationRecipe
+        from .capture import CaptureRecipe
+        defaults=(20,80,640,1) if isinstance(recipe,IdentificationRecipe) else (50,200,1600,1)
+        position,velocity,filter_speed,inertia=profile_parameters or getattr(recipe,'parameters',defaults)
+        model=profile.decode(bootstrap_profile(maximum_velocity=2000,chain_id='11'*16)[0])
+        original_helper=isinstance(recipe,(CaptureRecipe,IdentificationRecipe))
+        model['initial_gains']=dict(position_speed=int(position),velocity_speed=int(velocity),filter_speed=int(filter_speed),
+            inertia=inertia,outer_speed=0 if original_helper else 10,
+            outer_velocity_gain=1 if original_helper else 0,backlash_size=0)
+        firmware.committed_slot=slot.encode(profile.encode(model),native49=native(),generation=19)
         return s.select_sts(object(), 1, expected_uid=firmware.uid,
-                            lease_ticks=firmware.hz // 20, recipe=recipe, first_sequence=7)
+                            committed_slot=firmware.committed_slot,lease_ticks=firmware.hz // 20, recipe=recipe, first_sequence=7)
     def initialize(self, session):
         for _ in range(30):
             if session.bound: return
@@ -75,6 +94,51 @@ class SessionTests(unittest.TestCase):
         with patch.object(a.device, 'read_registers', side_effect=firmware.read):
             with self.assertRaisesRegex(ValueError, 'STS-only'): self.make(firmware, Recipe())
         self.assertEqual(firmware.requests, [])
+
+    def test_changed_recipe_gains_require_profile_save_before_any_ae(self):
+        firmware=Firmware();recipe=Recipe()
+        with patch.object(a.device,'read_registers',side_effect=firmware.read),patch.object(a.device,'send_write_ack') as write:
+            with self.assertRaises(s.ProfileSaveRequired) as caught:
+                self.make(firmware,recipe,profile_parameters=(20,80,640,1))
+        write.assert_not_called()
+        self.assertTrue(recipe.failed)
+        result=caught.exception.result
+        self.assertEqual(result['state'],'requires_profile_save')
+        self.assertEqual(result['activation'],'complete_profile_provision_and_reboot')
+        self.assertFalse(result['temporary_gain_upload']);self.assertFalse(result['calibration_passed'])
+        self.assertFalse(result['accepted_for_hardware'])
+
+    def test_post_initialization_gain_change_cannot_silently_change_only_host_locals(self):
+        firmware=Firmware();recipe=Recipe()
+        with patch.object(a.device,'read_registers',side_effect=firmware.read),patch.object(a.device,'send_write_ack',side_effect=firmware.send):
+            session=self.make(firmware,recipe);self.initialize(session)
+            before=len(firmware.requests)
+            session.servo.setControlSpeed(20)
+            with self.assertRaises(s.ProfileSaveRequired):session.cycle()
+        self.assertEqual(len(firmware.requests),before)
+        self.assertTrue(session.failed);self.assertTrue(recipe.failed);self.assertEqual(recipe.rows,[])
+
+    def test_original_quantization_matches_the_committed_values(self):
+        class RoundedRecipe(Recipe):
+            def configure(self,servo):
+                super().configure(servo);servo.setControlSpeed(50,201,1607,1.001)
+        firmware=Firmware();recipe=RoundedRecipe()
+        with patch.object(a.device,'read_registers',side_effect=firmware.read),patch.object(a.device,'send_write_ack',side_effect=firmware.send):
+            session=self.make(firmware,recipe);session.initialize_cycle()
+        chars=firmware.requests[0][25:]
+        self.assertEqual(tuple(chars[index] for index in (3,4,5,10)),(50,50,50,0))
+
+    def test_slot_receipt_must_match_current_profile_before_source_commands(self):
+        firmware=Firmware();recipe=Recipe()
+        with patch.object(a.device,'read_registers',side_effect=firmware.read),patch.object(a.device,'send_write_ack') as write:
+            self.make(firmware,recipe)
+            original=firmware.read
+            def read(port,node,bank,count,**kwargs):
+                raw=original(port,node,bank,count,**kwargs)
+                return raw[:20]+bytes(4)+raw[24:] if bank==0xa1 else raw
+            with patch.object(a.device,'read_registers',side_effect=read),self.assertRaisesRegex(ValueError,'current committed'):
+                s.select_sts(object(),1,expected_uid=UID,committed_slot=firmware.committed_slot,lease_ticks=300000)
+        write.assert_not_called()
 
     def test_each_servo_keeps_independent_clock_origin_frequency_and_wrap(self):
         results = []

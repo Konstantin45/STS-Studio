@@ -50,10 +50,12 @@ class Application:
 def validate_native(native49):
     """Match the ordinary native configuration parser, without claiming motion safety."""
     slot._bytes(native49, 49, 'native settings')
+    if native49[6]!=0:
+        raise ValueError('Source firmware uses a fixed 1 Mbps application bus; native baud index must be zero.')
     low, high = struct.unpack_from('<HH', native49, 9)
     torque, = struct.unpack_from('<H', native49, 16)
     if (native49[0] != 3 or native49[3:5] != b'\x09\x03' or native49[5] >= 254
-            or native49[6] >= 8 or native49[8] > 2 or low > 4095 or high > 4095
+            or native49[8] > 2 or low > 4095 or high > 4095
             or (low > high if native49[33] else low >= high) or torque > 1000 or native49[33] > 4):
         raise ValueError('Invalid native configuration for the supported STS board.')
     return native49
