@@ -1,0 +1,39 @@
+{
+    "passed":  true,
+    "cases":  [
+                  {
+                      "direction":  "positive",
+                      "body_sha256":  "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+                      "body_crc":  1497606954,
+                      "verified":  [
+                                       "schema3-only",
+                                       "CRC covers initial48",
+                                       "native initial core construction",
+                                       "deferred source gain enable",
+                                       "actual full-ELF A5 route",
+                                       "UID/generation/CRC/build mismatch reject",
+                                       "energized gate reject"
+                                   ]
+                  },
+                  {
+                      "direction":  "negative",
+                      "body_sha256":  "8e39219656af848ba282f9b4e6058b455a3d5c7dcdfeaf8fe589ecfaa63ad37d",
+                      "body_crc":  918613451,
+                      "verified":  [
+                                       "schema3-only",
+                                       "CRC covers initial48",
+                                       "native initial core construction",
+                                       "deferred source gain enable",
+                                       "actual full-ELF A5 route",
+                                       "UID/generation/CRC/build mismatch reject",
+                                       "energized gate reject"
+                                   ]
+                  }
+              ],
+    "full_elf_sha256":  "7ce44f7d4e04a1b234c475ecf2e45910f418a504d893875e6295cbccd278c33e",
+    "fixture_elf_sha256":  "2327d618aa05879b6b6f33e6a37290417b10ca2a5ffb75adf7f4615542d7e46f",
+    "scope":  "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test.",
+    "payload_directory":  "C:/Users/user/Documents/ChatGPT/Youtube/STS-Studio-fresh-math-capture-review/build/precomputed-setup/bootstrap-payloads",
+    "payload_manifest_sha256":  "a8703cee0758cf741a5e3046d55c8956839d850184b8bf0de3300d3e12473199",
+    "calculator_elf_sha256":  "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92"
+}

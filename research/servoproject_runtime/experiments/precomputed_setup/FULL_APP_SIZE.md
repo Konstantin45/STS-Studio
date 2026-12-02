@@ -1,0 +1,80 @@
+# Full application setup-loading size experiment
+
+**NONFLASHABLE**, frozen from `626a7d3`. The later `ac0a39d` telemetry correction
+is not included. Production sources, profile codec and active wire contract are
+unchanged; the script edits only generated copies.
+
+| Full GCC ARM 13.2.1 application | Flash span | Static SRAM |
+|---|---:|---:|
+| Original setup, selected float6, shared immutable callbacks | 32,764 | 2,660 |
+| Generated setup-loading route | **29,812** | **2,736** |
+| Difference | **−2,952** | **+76** |
+
+The application still exceeds its 24,576-byte region by **5,236 bytes**. The full
+tables, runtime control/observer/interpolator bodies, original Eigen defaults,
+physical sensor/PWM/safety paths, native STS, source banks, stores and native
+braking `sqrtf` remain linked. No preset coefficients or test profile are embedded
+in the application. This is a full MCU-route prototype measurement, not the
+earlier component-only 3,096-byte saving.
+
+## What the size includes
+
+- The profile's original 4,844 bytes stay at their offsets; initial setup values
+  append 48 bytes. Body size is 4,892, header16, single slot5,120, tail212.
+- Generated storage **FORMAT3 / SP3** checks the full 4,892-byte body CRC and
+  rejects FORMAT2. FORMAT3 explicitly means this exact selected setup arithmetic
+  ABI: pinned source, GNU ARM13.2.1 float6 and original Eigen ordering. Any
+  incompatible setup arithmetic/toolchain change must bump that format; CRC by
+  itself does not establish mathematical compatibility.
+- Core initialization prepares the persisted initial-gain tuple and payload
+  before constructing the controller. The existing loader performs finite,
+  tuple, clock and profile-pointer/CRC checks. Native initialization needs no PC.
+- A generated addressed WRITE at A5 accepts an illustrative100-byte packet:
+  `SV01`, UID12, generation4, declared bodyCRC4, build token16, gains12, values48.
+  It requires a bound profile and released device with no storage/staged native
+  update. Bytes are copied into aligned structs. Preparation does not apply
+  gains; application remains at the original disabled-to-enabled transition.
+
+The temporary route checks the caller's declared CRC against actual profile
+bytes. It does not substitute a locally computed CRC for that claim. CRC and
+finite checks do not prove that the host derived correct coefficients; complete
+calibration admission stays on the host. Temporary gains must be prepared after
+the session's ARM/rebind, because a new bind restores the persisted initial setup.
+
+## Focused executable evidence
+
+`full-path-proof.json` records both signed-output bootstrap profiles produced by
+the original ARM setup calculator. Their body prefixes remain byte-identical;
+the appended values were derived, not chosen as preset gains in firmware.
+
+The same compiled core/store objects pass initialization, one actual source gain
+packet followed by enable, FORMAT2 rejection, and CRC rejection after changing
+an appended setup byte. The actual complete-ELF `extension_write` entry accepts
+the valid staging packet and rejects altered magic, UID, generation, declared
+CRC, build token and an energized gate. Its deterministic test sets released
+board metadata explicitly; it does not emulate a physical boot or UART timing.
+The broader arithmetic parity evidence remains the separately recorded
+27-history / 788,554-word experiment, not a newly claimed full-board proof.
+
+## Reproduction and remaining work
+
+```text
+python research/servoproject_runtime/experiments/precomputed_setup/full_size.py \
+  FULL_GCC_BUILD build/full-setup
+python research/servoproject_runtime/experiments/precomputed_setup/check_full_path.py \
+  build/full-setup ARM_BOOTSTRAP_PAYLOAD_DIRECTORY FULL_GCC_BUILD
+```
+
+The baseline build is the complete e815c92 build, with the already measured
+immutable-callback delta included by copying current source. The exact binary
+payload directory and hashes are recorded in `full-path-proof.json`; the math
+experiment's bootstrap generator reproduces them from the original calculator.
+Local `build/full-setup` contains generated sources, ELF/map, logs and full link.
+
+This is **not installable**: the diagnostic link exceeds the physical allocation;
+the illustrative SP3/A5 host codec and calculator packaging are not integrated;
+the retained descriptor build token is a baseline size-fixture value, not a new
+release identity. Final schema/identity/wire review and the separately reported
+native-register compatibility fixes remain necessary. No hardware, IRQ latency,
+stack high-water or physical power-loss qualification was performed. No Clang
+variant or further optimization was run in this task.

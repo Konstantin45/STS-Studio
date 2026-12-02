@@ -1,0 +1,21 @@
+{
+    "nonflashable":  true,
+    "full_application_route_linked":  true,
+    "experimental_schema":  3,
+    "profile_body":  4892,
+    "initial_setup_bytes":  48,
+    "profile_header":  16,
+    "profile_slot":  5120,
+    "profile_tail":  212,
+    "temporary_stage_bytes":  100,
+    "flash":  29812,
+    "static_ram":  2736,
+    "baseline_flash":  32764,
+    "elf_sha256":  "7ce44f7d4e04a1b234c475ecf2e45910f418a504d893875e6295cbccd278c33e",
+    "limits":  "Generated MCU-path size prototype only: schema/host codec/wire integration not approved or installed; no electrical, timing, power-loss or complete-path numerical qualification.",
+    "saved":  2952,
+    "overflow":  5236,
+    "frozen_source":  "626a7d3",
+    "baseline_note":  "e815c92 full application plus immutable callback delta (-8 Flash/-28 SRAM); excludes later ac0a39d telemetry fix",
+    "setup_math_abi":  "FORMAT3 pins exact selected GNU ARM13.2.1 float6/originalEigen setup arithmetic; incompatible changes must bump format"
+}
