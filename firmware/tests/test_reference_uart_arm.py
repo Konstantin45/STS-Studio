@@ -1,0 +1,58 @@
+"""Actual ARM1 -> AD UART path with explicitly modeled fresh sensors/ADC.
+
+Usage: python test_reference_uart_arm.py RELEASE SP4_SLOT
+The handler, core construction and DMA/TC paths are real ELF instructions;
+sensor publication fields below are fixture inputs, not acquisition validation.
+"""
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import struct
+from unicorn import UC_HOOK_CODE
+
+with contextlib.redirect_stdout(io.StringIO()):
+    fixture=runpy.run_path(str(Path(__file__).with_name('test_reference_tx_completion.py')))
+g=fixture['interrupt'].__globals__
+m,symbols=g['m'],g['symbols']
+
+
+def u32(name,value,offset=0):
+    m.mem_write(symbols[name]+offset,struct.pack('<I',value&0xffffffff))
+
+
+def fresh(cpu,address,size,user):
+    origin=struct.unpack('<I',m.mem_read(symbols['origin_counter'],4))[0]
+    base=struct.unpack('<I',m.mem_read(symbols['cycles'],4))[0]
+    now=(base+((origin+g['ticks']-base)&0xffffff))&0xffffffff
+    for name in ('motor','stock'):
+        u32(name,10);u32(name,0,4);u32(name,now,8)
+    for name in ('current_tick','voltage_tick','temperature_tick','pwm_changed_at'):
+        u32(name,now)
+    for name,value in (('current_valid',1),('voltage_valid',1),('temperature_samples',3)):
+        m.mem_write(symbols[name],bytes([value]))
+    m.mem_write(symbols['current_native'],bytes(2))
+    m.mem_write(symbols['servo_regs_arr']+65,b'\0')
+
+
+m.hook_add(UC_HOOK_CODE,fresh,begin=symbols['clock_sample'],end=symbols['clock_sample'])
+fresh(None,0,0,None)
+payload=struct.pack('<4s12sIIiiiiIIIH',b'ARM1',g['uid'],1,1500000,
+                    -20000000,20000000,-8192,12288,310,18000,18000,120)
+reply=g['request'](3,b'\xa4'+payload,6)
+assert reply[4]==0,dict(reply=reply.hex(),bound=m.mem_read(symbols['bound'],1).hex(),
+    native=m.mem_read(symbols['native']+8,88).hex(),faults=m.mem_read(symbols['faults'],4).hex(),
+    profiles=m.mem_read(symbols['profiles'],24).hex(),source=m.mem_read(symbols['source_bank'],120).hex())
+assert m.mem_read(symbols['bound'],1)==b'\1'
+descriptors=[]
+for _ in range(5):
+    r=g['request'](2,b'\xad\x28',46)
+    assert r[4]==0 and r[5:7]==b'SB',r.hex()
+    descriptors.append(r[5:-1].hex())
+assert len(set(descriptors))==1
+assert g['request'](2,b'\xa0\x2c',50)[5:9]==b'FW1\0'
+print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
+    arm_ack=reply.hex(),descriptor_reads=len(descriptors),descriptor=descriptors[0],
+    scope='Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command'),indent=2))

@@ -137,6 +137,17 @@ static void uart_init(void)
 
 static void uart_poll(void)
 {
+    if(wire_busy==3 && (uint32_t)(encoder_ticks()-tx_due)>=18000u){
+        /* A lost DMA/TC completion must not make STOP or RESET unreachable. */
+        release(0);
+        uint32_t key=board_lock(0);
+        TXDMA[0]=0;
+        UART[0]=(UART[0]&~(0x40u|8u))|4u;UART[8]=0x4fu;
+        parser.phase=0;parser.ready=false;wire_busy=0;tx_done=1;
+        board_unlock(0,key);
+        /* The common completion path honors a validated pending RESET, but
+         * never dispatches or replays the interrupted command. */
+    }
     if(tx_done){
         tx_done=0;sb_sts_after_tx(&router);
         if(wire_busy==3)wire_busy=0;
@@ -155,6 +166,7 @@ static void uart_poll(void)
         TXDMA[0]=0;TXDMA[2]=0x40004428u;TXDMA[3]=(uint32_t)parser.tx;TXDMA[1]=tx_length;
         /* Enabling TE can set idle TC; clear it before arming its interrupt. */
         UART[0]=(UART[0]&~(4u|0x40u))|8u;UART[8]=0x40u;
+        tx_due=encoder_ticks(); /* Start the timeout now, not at scheduled due. */
         TXDMA[0]=0x91u;UART[0]|=0x40u;
     }
 }
