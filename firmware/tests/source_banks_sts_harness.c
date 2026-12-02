@@ -164,6 +164,8 @@ int main(void)
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AD,40},2),0,0x40);
     assert(!b.board.state.ready); /* parser setup grants no implicit session */
     native_reply(&b,wire_request(&b,1,1,params,0),0,0);
+    native_reply(&b,wire_request(&b,1,8,params,0),0,0x40);
+    assert(!b.parser.reset_after_tx);
     native_reply(&b,wire_request(&b,1,3,(uint8_t[]){55,0},2),0,0);
     native_reply(&b,wire_request(&b,1,3,(uint8_t[]){6,2},2),0,0);
     assert(b.native_saves==1&&b.baud==1&&!b.baud_changes);

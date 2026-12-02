@@ -5,6 +5,7 @@ HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[3]
 spec=importlib.util.spec_from_file_location('setup_experiment',HERE/'build.py')
 setup=importlib.util.module_from_spec(spec);spec.loader.exec_module(setup)
+from lean_platform_sources import prepare
 
 def run(args):subprocess.run(list(map(str,args)),check=True)
 def replace(path,old,new):
@@ -19,7 +20,8 @@ def build(base,out):
         for p in source.iterdir():
             if p.suffix in ('.c','.h'):shutil.copyfile(p,dest/p.name)
     shutil.copytree(base/'core-float6/source',out/'core-source',dirs_exist_ok=True)
-    shutil.copytree(base/'source',out/'source',dirs_exist_ok=True)
+    prepare(ROOT/'firmware',out/'source')
+    shutil.copyfile(base/'source/build_identity.h',out/'source/build_identity.h')
     runtime=out/'runtime';reference=out/'reference';core=out/'core-source'
     router_header=reference/'source_banks_sts.h'
     router_header.write_text(router_header.read_text().replace('../../research/servoproject_runtime/',''))
