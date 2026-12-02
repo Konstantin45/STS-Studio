@@ -999,6 +999,24 @@ const CalibrationGuide = (() => {
       if (Number.isFinite(range?.minimum_pwm) && Number.isFinite(range?.maximum_pwm))
         measurements.push(['Recorded PWM bounds',range.minimum_pwm+' to '+range.maximum_pwm+' / 1023; measured lower bound, configured tested ceiling.']);
     }
+    if (sourceMethod && ['returns','verify'].includes(s.id)) {
+      const envelope=item.final_control?.envelope || item.metrics?.source_control_qualification?.measurements?.envelope;
+      if (envelope) {
+        const speedRange=envelope.measured_speed_range_deg_s,requested=envelope.attained_requested_speeds_deg_s;
+        if (Array.isArray(speedRange) && speedRange.length===2 && speedRange.every(Number.isFinite))
+          measurements.push(['Accepted measured speeds (magnitude)',speedRange.map(v=>v.toFixed(3)).join('–')+' °/s']);
+        if (Array.isArray(requested) && requested.length && requested.every(Number.isFinite))
+          measurements.push(['Qualified requested speeds',requested.map(v=>v.toFixed(3)).join(', ')+' °/s; actual measured speeds are reported separately.']);
+        if (Number.isFinite(envelope.tested_position_span_deg))
+          measurements.push(['Measured position span',envelope.tested_position_span_deg.toFixed(3)+'°']);
+        for (const boundary of envelope.boundaries || []) {
+          if (boundary.reason && Number.isFinite(boundary.requested_speed_deg_s))
+            measurements.push(['Unqualified speed boundary',boundary.requested_speed_deg_s.toFixed(3)+' °/s requested · '+boundary.reason]);
+        }
+        if (envelope.full_physical_range_verified===false)
+          measurements.push(['Range coverage','Only the recorded points and travel are confirmed; the full physical range remains unverified.']);
+      }
+    }
     if (sourceMethod && s.id==='verify' && item.final_control) {
       const final=item.final_control,gains=final.gains || {};
       if (Number.isFinite(gains.outer_speed)) measurements.push(['Saved outer-loop response',gains.outer_speed+' /s'+(gains.outer_speed===0?' — ongoing output position correction disabled':'')]);
@@ -1695,7 +1713,7 @@ const CalibrationGuide = (() => {
       if (!Number.isFinite(inertia) || inertia<1 || inertia>1+255/128 || !Number.isInteger(outer) || outer<1 || outer>50)
         return invalid('Choose an inertia margin from 1 to 2.9921875 and an integer outer response from 1 to 50 per second.');
       args.control_qualification={inertia_margin:inertia,outer_speed:outer,automatic:el('guided-control-auto').checked,
-        speeds_deg_s:[5,20,50],position_span_deg:30};
+        speed_mode:'measured',position_span_deg:30,max_position_span_deg:120};
     }
     if (sourceOutput) sourceFixtureDraft={fixture:args.fixture,load_mass_g:args.load_mass_g,pulley_radius_mm:args.pulley_radius_mm};
     else if (source && !single && stage==='preflight') sourceFixtureDraft=null;

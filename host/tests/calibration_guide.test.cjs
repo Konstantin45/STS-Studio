@@ -631,7 +631,7 @@ test('source manual checks send declared geometry and remain recorded evidence r
 test('source control choices are explicit and final readback reports scope without claiming a loaded result',async()=>{
   const f=sourceFixture();f.selectStage('Returns');
   f.el('guided-inertia-margin').value='1.3';f.el('guided-outer-speed').value='4';f.el('guided-control-auto').checked=false;f.runTest();
-  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),{inertia_margin:1.3,outer_speed:4,automatic:false,speeds_deg_s:[5,20,50],position_span_deg:30});
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),{inertia_margin:1.3,outer_speed:4,automatic:false,speed_mode:'measured',position_span_deg:30,max_position_span_deg:120});
   await f.complete();
   f.render({...f.record,final_control:{gains:{outer_speed:4,inertia:1.3046875,filter_speed:640},outer_coefficient:.0024,
     complementary_a:.0048,loaded_verification:'not_tested',qualification_scope:'Measured bare-shaft envelope only'}});
@@ -639,6 +639,34 @@ test('source control choices are explicit and final readback reports scope witho
   assert.match(facts,/Saved inertia margin 1.3046875/);assert.match(facts,/Saved outer-loop response 4/);
   assert.match(facts,/Saved complementary coefficient 0.0048/);assert.match(facts,/Measured bare-shaft envelope only/);
   assert.match(facts,/Not part of this qualification/);assert.doesNotMatch(facts,/Loaded.*passed/i);
+});
+
+test('adaptive qualification shows accepted measured points and boundaries without rejecting the saved stage',()=>{
+  const f=sourceFixture(),envelope={attained_requested_speeds_deg_s:[.2,1,160],
+    measured_speed_range_deg_s:[.176,157.432],tested_position_span_deg:61.115,
+    boundaries:[{requested_speed_deg_s:240,kind:'travel',reason:'Reciprocal move exceeds the allowed travel.'}],
+    full_physical_range_verified:false};
+  const report={title:'Final dual-feedback qualification',columns:['Output hold','Assessment'],
+    rows:[[['0.020 degrees','0.176 degrees limit'],['Passed','6-second hold']]],
+    note:'Studio reference: 2 AS counts median error and span over 6 seconds.'};
+  const record={...f.record,metrics:{source_control_qualification:{measurements:{envelope}}},
+    final_control:{envelope},steps:f.record.steps.map(s=>s.id==='returns'?{...s,trial_report:report}:s)};
+  const facts=()=>f.el('wizard-facts').children.map(n=>n.textContent).join(' ');
+  f.render(record);f.selectStage('Returns');
+  assert.match(facts(),/Accepted measured speeds \(magnitude\) 0\.176–157\.432 °\/s/);
+  assert.match(facts(),/Qualified requested speeds 0\.200, 1\.000, 160\.000/);
+  assert.match(facts(),/Measured position span 61\.115°/);
+  assert.match(facts(),/Unqualified speed boundary 240\.000 °\/s requested.*allowed travel/);
+  assert.match(facts(),/full physical range remains unverified/);
+  assert.equal(f.stageButton('Returns').dataset.tone,'green');assert.equal(f.el('wizard-warnings').hidden,true);
+  assert.match(f.el('wizard-trial-note').textContent,/2 AS counts.*6 seconds/);
+  f.guide.renderResult({...record,archive:{uid:f.device.uid,run_id:f.record.run_id,outcome:'completed'}},{},f.device.uid);
+  f.selectStage('Readback');assert.match(facts(),/0\.176–157\.432 °\/s/);
+  assert.match(facts(),/240\.000 °\/s requested/);
+  f.render(f.record);f.selectStage('Returns');assert.doesNotMatch(facts(),/Accepted measured speeds|Unqualified speed boundary|Measured position span/);
+  const options=page.slice(page.indexOf('<fieldset id="guided-source-control"'),page.indexOf('</fieldset>',page.indexOf('<fieldset id="guided-source-control"')));
+  assert.match(options,/at most eight requested speeds/);assert.match(options,/up to 120°/);
+  assert.doesNotMatch(options,/5, 20 and 50/);
 });
 
 test('source range displays recorded burst speeds and independent encoder travel without a full-range claim',()=>{
@@ -666,7 +694,7 @@ test('a fresh source sequence sends bounded defaults and a skipped optional map 
   const f=sourceFixture();f.record.steps.forEach(s=>s.state='pending');f.render(f.record);f.selectStage('Preflight');
   f.start();assert.equal(f.calls.at(-1).name,'calibrate');
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),
-    {inertia_margin:2,outer_speed:2,automatic:true,speeds_deg_s:[5,20,50],position_span_deg:30});
+    {inertia_margin:2,outer_speed:2,automatic:true,speed_mode:'measured',position_span_deg:30,max_position_span_deg:120});
   assert.equal(f.calls.at(-1).args.fixture,undefined);await f.complete();
   f.record.steps.forEach(s=>s.state=s.id==='output_map'?'skipped':'completed');f.render(f.record);f.selectStage('Lever + weight');
   assert.equal(f.el('guided-open').disabled,true);assert.match(f.el('wizard-start-note').textContent,/Output map was skipped/);
