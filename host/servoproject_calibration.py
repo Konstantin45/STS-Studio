@@ -257,9 +257,10 @@ class Run:
                 internal_feedforward=True,physical_check='Smooth source-position trajectories and reversals',
                 independent_observer_experiment=False,independent_acceleration_experiment=False)
         elif key=='rotor':
-            from servoproject_rotor import fit,compare_returns
+            from servoproject_rotor import fit,compare_returns,plot_experiments
             from diagnostics.servoproject_oracle.plot_export import export_plots
-            recipe=runner.CaptureRecipe('cogging',level=0,acquisition_period_s=self.config['acquisition_period_s'])
+            period=min(self.config['acquisition_period_s'],self.config['drive_acquisition_period_s'])
+            recipe=runner.CaptureRecipe('cogging',level=0,acquisition_period_s=period)
             p=profile.decode(rt.current['body'][:4844]);before=profile.encode(p)
             control,velocity,filter_speed,inertia=recipe.parameters
             p['initial_gains'].update(position_speed=int(control),velocity_speed=4*round(velocity/4),
@@ -270,8 +271,9 @@ class Run:
             rt.save(profile.encode(p),'rotor-preparation')
             accepted=False;failure=None
             try:
-                result=rt.capture(recipe,key)
-                model,qualification=fit(result['rows'])
+                rows,experiments=self.capture_rotor(recipe)
+                model,qualification=fit(rows)
+                qualification['experiments']=experiments
                 # Capture gains/zero-FF are temporary. Compare maps with the
                 # exact previously qualified controller and model flags.
                 p=profile.decode(before)
@@ -279,7 +281,7 @@ class Run:
                 p['force']=profile._generated_table(model.cogging,512,True,'force')
                 p['friction']=profile._generated_table(model.reducedFriction,512,True,'friction')
                 candidate=profile.encode(p);profile.validate(candidate)
-                self.plots(key,export_plots(key,model))
+                self.plots(key,plot_experiments(export_plots(key,model),rows,experiments))
                 self.metrics['rotor_qualification']=qualification
                 self.parameters(key,parameters.record(key,calculated=candidate))
                 rt.save(before,'rotor-baseline-controller')
@@ -304,6 +306,28 @@ class Run:
         elif key=='returns':self.metrics['source_returns']=rt.returns()
         elif key=='verify':
             rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
+
+    def capture_rotor(self,recipe):
+        from servoproject_rotor import phase_samples
+        rows=[];experiments=[];prepared=self.runtime.current['body']
+        evidence=dict(experiments=experiments,complete=False,level=0,period_s=recipe.period,
+            time_columns='Unchanged device-relative time within each independent experiment; no joined timeline.')
+        self.metrics['rotor_acquisition']=evidence
+        for number in range(1,4):
+            stage='rotor' if number==1 else 'rotor-'+str(number)
+            if number>1:recipe=runner.CaptureRecipe('cogging',level=0,acquisition_period_s=recipe.period)
+            result=self.runtime.capture(recipe,stage)
+            if self.runtime.current['body']!=prepared:raise ValueError('Rotor preparation changed between complete experiments.')
+            start=len(rows);rows.extend(result['rows'])
+            counts=phase_samples(rows)
+            experiments.append(dict(number=number,file=stage+'-capture.json',row_start=start,row_count=len(result['rows']),
+                provenance=result['provenance'],cadence=result['cadence'],generation=self.runtime.current['generation'],
+                body_crc32=self.runtime.current['body_crc32']))
+            evidence.update(phase_samples=counts,rows=len(rows),complete=min(counts)>=16)
+            archive.durable_json(self.directory/'rotor-experiments.json',evidence)
+            if evidence['complete']:return rows,experiments
+            self.progress('rotor',None,message=f'Rotor coverage: {sum(n>=16 for n in counts)}/64 phases have 16 samples; completed experiment {number}/3.')
+        raise ValueError('Rotor coverage remains below sixteen samples per phase after three complete original experiments.')
 
     def neutral(self,purpose):
         base,_=runner.bootstrap_profile(maximum_velocity=self.config['maximum_velocity'],chain_id=self.chain_id,

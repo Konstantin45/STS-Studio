@@ -11,11 +11,20 @@ from diagnostics.servoproject_oracle.calibration import load
 from research.servoproject_sts.capture import source_tree,_definition,_compile
 
 
-def fit(rows):
+def _samples(rows):
     data=np.array(rows,dtype=float)
     if data.ndim!=2 or data.shape[1]!=4 or not np.isfinite(data).all():raise ValueError('Finite original four-column rotor rows are required.')
     bins=[[] for _ in range(64)]
     for i,row in enumerate(data):bins[int(round(row[3]/32))%64].append(i)
+    return data,bins
+
+
+def phase_samples(rows):
+    return [len(indices) for indices in _samples(rows)[1]]
+
+
+def fit(rows):
+    data,bins=_samples(rows)
     # Both disjoint halves must support the source's 1/8..3/8 quartile slices.
     if any(len(indices)<16 for indices in bins):raise ValueError('Each rotor phase bin needs sixteen samples for disjoint original quartile fits.')
     train=sorted(i for indices in bins for i in indices[::2]);held=sorted(i for indices in bins for i in indices[1::2])
@@ -39,6 +48,22 @@ def fit(rows):
             raise ValueError('Original rotor '+side+' curve does not improve the disjoint held-out samples over its constant branch.')
         proof['branches'].append(dict(branch=side,samples=count,baseline_rms=math.sqrt(original/count),candidate_rms=math.sqrt(proposed/count)))
     return model,proof
+
+
+def plot_experiments(bundle,rows,experiments):
+    """Keep independent device-clock segments separate in the original time plots."""
+    if len(experiments)<2:return bundle
+    for plot in bundle['plots']:
+        if plot['id'] not in ('servoproject-rotor-2','servoproject-rotor-3'):continue
+        series=[]
+        for original in plot['series']:
+            for experiment in experiments:
+                start=experiment['row_start'];end=start+experiment['row_count']
+                series.append(dict(original,x=[row[0]-rows[start][0] for row in rows[start:end]],
+                    y=original['y'][start:end],label=f"{original['label']} · experiment {experiment['number']} (level 0)"))
+        plot['series']=series
+    bundle['time_axis']='Independent complete experiments: each time series uses its own recorded device-relative time; segments are not joined.'
+    return bundle
 
 
 def compare_returns(baseline,candidate):

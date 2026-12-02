@@ -359,7 +359,7 @@ class WorkflowTests(unittest.TestCase):
         patch.object(workflow,'root_directory',return_value=self.root).start()
         self.session=SimpleNamespace(serial=object(),selected=1,devices={1:dict(uid=UID,source_firmware={"version":"0.5.3"})},
             scanning=[],closed=threading.Event(),maintenance={'state':'idle'},lock=threading.RLock())
-        self.config=dict(sha256='cc'*32,acquisition_period_s=.006)
+        self.config=dict(sha256='cc'*32,acquisition_period_s=.006,drive_acquisition_period_s=.006)
         body,_=bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)
         native=bytearray(49);native[0]=3;native[3:6]=bytes((9,3,1));native[11:13]=(4095).to_bytes(2,'little');native[16:18]=(120).to_bytes(2,'little')
         self.raw=slot.encode(body,native49=bytes(native),generation=3)
@@ -801,7 +801,7 @@ class WorkflowTests(unittest.TestCase):
         before=profile.encode(p);self.runtime.current['body']=before
         run=workflow.Run(self.session,self.args,self.config,None,None)
         self.runtime.install_pending=False
-        self.runtime.capture.return_value={'rows':[]}
+        run.capture_rotor=Mock(return_value=([],[]))
         self.runtime.returns.return_value=dict(motor_rms_rad=.001,output_gap_rad=.002,output_scatter_rad=.001)
         source_model=SimpleNamespace(cogging=[2]*512,reducedFriction=[3]*512)
         with patch('servoproject_rotor.fit',return_value=(source_model,{})),patch('diagnostics.servoproject_oracle.plot_export.export_plots',return_value={}),patch.object(run,'plots'):
