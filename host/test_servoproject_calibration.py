@@ -22,6 +22,42 @@ UID='564a574c30343107484b3735'
 
 
 class RunnerTests(unittest.TestCase):
+    def test_pacing_sleeps_without_event_wait_and_checks_stop_before_next_command(self):
+        for cancel in (False,True):
+            port=object();stop=threading.Event();closed=threading.Event();clock=[0.0]
+            rt=object.__new__(runner.Runtime);rt.period=.02;rt.next_cycle=.005
+            rt.run=SimpleNamespace(stop=stop,deadline=1,start_port=port,node=1,
+                session=SimpleNamespace(closed=closed,serial=port,selected=1))
+            rt.source=Mock()
+            def sleep(seconds):
+                clock[0]+=seconds
+                if cancel:stop.set()
+            with patch.object(stop,'wait',side_effect=AssertionError('Event.wait is not a high-resolution pacer')),\
+                 patch.object(runner.time,'monotonic',side_effect=lambda:clock[0]),\
+                 patch.object(runner.time,'sleep',side_effect=sleep) as sleeping:
+                if cancel:
+                    with self.assertRaises(runner.Stopped):rt.cycle()
+                    rt.source.cycle.assert_not_called()
+                else:
+                    rt.wait_cycle();self.assertAlmostEqual(rt.next_cycle,.025)
+            sleeping.assert_called_once_with(.005)
+
+    def test_isolated_device_time_outlier_is_diagnostic_without_rewriting_timestamps(self):
+        servo=Servo();servo.scale=2*math.pi/4096;base=receipt(servo,.02)
+        gaps=[120000]*50;gaps[10:13]=[241200,59400,59400]
+        ticks=[1000000]
+        for gap in gaps:ticks.append(ticks[-1]+gap)
+        rows=[replace(base,sequence=i,motor_count=i,output_count=i,cycle_tick=t,
+                      motor_tick=t-30,output_tick=t-20) for i,t in enumerate(ticks)]
+        before=copy.deepcopy(rows)
+        measured=runner.cadence(rows,.02,.01)
+        self.assertAlmostEqual(measured['mean_device_period_s'],.02)
+        self.assertAlmostEqual(measured['maximum_s'],.0402)
+        self.assertEqual(rows,before)
+        with self.assertRaisesRegex(ValueError,'cadence'):runner.cadence(rows,.01,.01)
+        rows[11]=replace(rows[11],cycle_tick=rows[10].cycle_tick)
+        with self.assertRaisesRegex(ValueError,'cadence'):runner.cadence(rows,.02,.01)
+
     def test_cogging_uses_one_explicit_cadence_without_rewriting_source_callbacks(self):
         recipe=runner.CaptureRecipe('cogging',acquisition_period_s=.012)
         self.assertEqual(recipe.period,.012)

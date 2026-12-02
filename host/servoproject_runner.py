@@ -119,7 +119,9 @@ def cadence(receipts,period,tolerance):
             if not delta(getattr(b,field),getattr(a,field)):raise ValueError('Repeated sensor timestamp.')
     mean=statistics.fmean(intervals)
     error=abs(mean/period-1)
-    if error>tolerance or min(intervals)<=0 or max(intervals)>period*2:
+    # Original SystemIdentification masks timing outliers and their neighbours;
+    # a maximum gap alone is diagnostic, not a rejection of the whole capture.
+    if error>tolerance or min(intervals)<=0:
         raise ValueError('Device cadence does not match the source nominal time axis; capture rejected.')
     return dict(selected_period_s=period,mean_device_period_s=mean,minimum_s=min(intervals),
                 maximum_s=max(intervals),mean_relative_error=error,tolerance=tolerance,samples=len(receipts))
@@ -211,7 +213,8 @@ class Runtime:
         self.check()
         if self.next_cycle is None:self.next_cycle=time.monotonic()
         remaining=self.next_cycle-time.monotonic()
-        if remaining>0 and self.run.stop.wait(remaining):self.check()
+        if remaining>0:time.sleep(remaining)  # Event.wait uses coarse Windows timer resolution.
+        self.check()
         self.next_cycle=max(self.next_cycle+self.period,time.monotonic())
 
     def cycle(self):
