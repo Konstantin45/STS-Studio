@@ -35,10 +35,14 @@ volatile uint8_t *const servo_regs=servo_regs_arr;
 void lean_deadline_irq(uint32_t now){(void)now;}
 void lean_deadline_poll(void){} void lean_profile_poll(void){}
 int motion_exclusive(void){return 0;}
+int main(void){for(;;){}}
 ''')
     (out/'fixture.ld').write_text('''MEMORY { FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 32K
 RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 4K }
-SECTIONS { .text : { *(.text*) *(.rodata*) } >FLASH
+_estack = 0x20001000;
+SECTIONS { .isr_vector : { KEEP(*(.isr_vector)) } >FLASH
+.text 0x080000cc : { *(.text*) *(.rodata*) } >FLASH
+.init_array : { __init_array_start = .; __init_array_end = .; } >FLASH
 .ARM.exidx : { *(.ARM.exidx*) } >FLASH
 .data : { _sdata = .; *(.data*) _edata = .; } >RAM AT>FLASH
 _sidata = LOADADDR(.data);
@@ -47,15 +51,17 @@ _sidata = LOADADDR(.data);
 ''')
     flags=['-mcpu=cortex-m3','-mthumb','-Oz','-flto','-DGD32F130_150','-fno-strict-aliasing','-ffunction-sections','-fdata-sections','-I'+str(source),'-I'+str(ROOT/'firmware/lib/CMSIS'),'-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[]
-    names=['sensor_bus','sensor_i2c','sensor_output']
+    names=['sensor_bus','sensor_i2c','sensor_output','hardware_init']
     if (source/'as5600.c').exists():names.append('as5600')
     for name in names:
         obj=out/(name+'.o');objects.append(str(obj))
         subprocess.run(['arm-none-eabi-gcc',*flags,'-c',str(source/(name+'.c')),'-o',str(obj)],check=True)
     obj=out/'fixture.o';objects.append(str(obj))
     subprocess.run(['arm-none-eabi-gcc',*flags,'-c',str(out/'fixture.c'),'-o',str(obj)],check=True)
+    obj=out/'startup.o';objects.append(str(obj))
+    subprocess.run(['arm-none-eabi-gcc',*flags,'-c',str(ROOT/'firmware/linker/startup_gd32f130.s'),'-o',str(obj)],check=True)
     elf=out/'acquisition.elf'
-    roots=['encoder_bus_init','encoder_bus_tick','encoder_start_read','encoder_read_complete','I2C0_EV_IRQHandler','lean_sensor_snapshot','encoder_pwm_update','encoder_ctrl_arr','encoder_as_raw']
+    roots=['encoder_init','encoder_bus_init','encoder_bus_tick','encoder_start_read','encoder_read_complete','I2C0_ER_IRQHandler','lean_sensor_snapshot','encoder_pwm_update','encoder_ctrl_arr','encoder_as_raw']
     if 'as5600' in names:roots+=['encoder_as_read','as_command','as_profile_hyst']
     subprocess.run(['arm-none-eabi-gcc',*flags,'-nostartfiles','-T'+str(out/'fixture.ld'),'-Wl,--gc-sections',*[f'-Wl,-u,{n}' for n in roots],*objects,'-o',str(elf)],check=True)
     subprocess.run(['arm-none-eabi-objcopy','-O','binary',str(elf),str(out/'acquisition.bin')],check=True)
@@ -69,7 +75,7 @@ class Device:
             f=line.split()
             if len(f)==3:self.s[f[2]]=int(f[0],16)
         self.m=Uc(UC_ARCH_ARM,UC_MODE_THUMB|UC_MODE_MCLASS)
-        for base,size in ((0x08000000,32768),(0x20000000,4096),(0x48000000,4096),(0xe000e000,4096),(0x40012000,4096)):
+        for base,size in ((0x08000000,32768),(0x20000000,4096),(0x48000000,4096),(0xe000e000,4096),(0x40012000,4096),(0x40021000,4096)):
             self.m.mem_map(base,size)
         self.i2c=bytearray(4096)
         # Unicorn2.1.4 MEM_READ hooks corrupt ITSTATE on conditional peripheral
@@ -83,6 +89,12 @@ class Device:
         for name in ('motor','stock','previous_motor','total_motor','total_output','paired_output','encoder_as_raw'):
             length=16 if name in ('motor','stock') else 2 if name in ('previous_motor','paired_output','encoder_as_raw') else 4
             self.m.hook_add(UC_HOOK_MEM_WRITE,self.published,begin=self.s[name],end=self.s[name]+length-1)
+        self.call('encoder_init')
+        enabled=int.from_bytes(self.m.mem_read(0xe000e100,4),'little')
+        assert enabled==1<<23,hex(enabled)
+        self.irq=int.from_bytes(self.m.mem_read(0x08000000+(16+23)*4,4),'little')
+        assert self.irq==self.s['I2C0_ER_IRQHandler']|1
+        assert self.irq!=(self.s['Default_Handler']|1), 'Enabled I2C IRQ points to Default_Handler'
         self.call('encoder_bus_init');self.now=1000000;self.clock(self.now)
         self.word(self.s['stock_due'],self.now);self.word(self.s['motor_due'],self.now+1500)
     def read(self,m,offset,size,u):
@@ -109,7 +121,7 @@ class Device:
     def call(self,name,*values):
         for r,v in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2),values):self.m.reg_write(r,v&0xffffffff)
         self.m.reg_write(UC_ARM_REG_SP,0x20001000);self.m.reg_write(UC_ARM_REG_LR,0x08007ff1)
-        self.m.emu_start(self.s[name]|1,0x08007ff0,count=200000)
+        self.m.emu_start((self.s[name] if isinstance(name,str) else name)|1,0x08007ff0,count=200000)
         assert self.m.reg_read(UC_ARM_REG_PC)==0x08007ff0,name
         return self.m.reg_read(UC_ARM_REG_R0)
     def tick(self,flags=0,now=None):
@@ -121,7 +133,7 @@ class Device:
         return result
     def event(self,flags,data=(),irq=False):
         self.queue=list(data);self.word(0x40005414,flags)
-        if irq:self.call('I2C0_EV_IRQHandler')
+        if irq:self.call(self.irq)
         else:self.tick(flags)
     def clear(self):
         self.word(0x40005400,1);self.word(0x40005414,0);self.word(0x40005418,0)
@@ -225,7 +237,7 @@ def checks(elf):
         after=x.snapshot();assert after[3]==before[3] and after[5]==before[5]+1
     # IRQ masking restores its caller's state even when already masked.
     x=Device(elf)
-    x.m.reg_write(UC_ARM_REG_PRIMASK,1);x.call('I2C0_EV_IRQHandler');assert x.m.reg_read(UC_ARM_REG_PRIMASK)==1
+    x.m.reg_write(UC_ARM_REG_PRIMASK,1);x.call(x.irq);assert x.m.reg_read(UC_ARM_REG_PRIMASK)==1
     # Scheduler-only model: instantaneous legal transfer events on each due slot.
     # This proves the 2k/1k cadence and priority, not physical bus latency.
     for origin in (1000000,0xfffff000):
@@ -271,7 +283,8 @@ def angle_only_checks(elf):
         d.m.mem_write(d.s['encoder_i2c_arr']+5,bytes([register]))
         d.call('encoder_start_read',d.s['encoder_ctrl_arr']);d.finish_output(700)
         assert d.writes==[0x6c,0x0c,0x6d] and d.snapshot()[12]==700
-    return dict(optional_as_diagnostics='unsupported',conf_reads_writes=False,
+    return dict(enabled_i2c_irq=23,irq_vector_routes_to_service=True,
+                optional_as_diagnostics='unsupported',conf_reads_writes=False,
                 removed_symbols=list(removed),raw_angle_only_cases=6)
 
 

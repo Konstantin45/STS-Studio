@@ -76,7 +76,8 @@ unsigned lean_i2c_motor_step(void)
 }
 unsigned lean_i2c_motor_byte(void) { return encoder_i2c_arr[1]; }
 void i2c_service_output(uint8_t *p) { if(p[3]==2)service_locked(p); }
-void I2C0_EV_IRQHandler(void) { i2c_service_output(encoder_i2c_arr); }
+/* encoder_init enables only IRQ23, as on the retained board. */
+void I2C0_ER_IRQHandler(void) { i2c_service_output(encoder_i2c_arr); }
 
 void i2c_configure(uint8_t *p)
 {
