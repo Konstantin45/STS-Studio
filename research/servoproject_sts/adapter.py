@@ -18,19 +18,52 @@ CAP_INLINE_RECEIPT = 32
 DESCRIPTOR = struct.Struct('<4s12sIIIIHHI')
 REQUEST = struct.Struct('<4s12sIIIHHHH16H16B')
 RESPONSE = struct.Struct('<4s10I16H16BihHHHIIII')
+FAULT_SNAPSHOT = struct.Struct('<15I3i4HhBBI')
+
+
+def first_fault(raw,clock_hz):
+    if raw[108:112]!=b'FD1\0':return None
+    if raw[116:120]!=bytes(4):return {'decode_error':'nonzero FD1 reserved field'}
+    fields=('loop_number loop_tick cycle_tick motor_tick output_tick applied_sequence pwm_tick '
+            'motor_count output_count applied_tick pwm_sequence generation motor_errors output_errors '
+            'current_tick motor_unwrapped output_unwrapped current_native motor_phase output_raw '
+            'flags alarms physical_pwm current_valid released board_faults').split()
+    snapshot=dict(zip(fields,FAULT_SNAPSHOT.unpack(raw[16:104])))
+    now,=struct.unpack_from('<I',raw,104)
+    faults,=struct.unpack_from('<I',raw,112)
+    ages={name:(now-snapshot[name+'_tick'])%2**32 for name in ('motor','output','current')}
+    # Failure snapshots may contain the very future/ambiguous clock that caused rejection.
+    ages={name:age if age<2**31 else None for name,age in ages.items()}
+    return dict(inspection_tick=now,first_faults=faults,snapshot=snapshot,age_ticks=ages,
+                clock_hz=clock_hz,age_ms={name:age*1000/clock_hz if age is not None and clock_hz else None
+                                        for name,age in ages.items()})
 
 
 class SourceCycleRejected(ValueError):
-    def __init__(self,result,faults):
-        self.result,self.faults=result,faults
+    def __init__(self,result,faults,diagnostic=None):
+        self.result,self.faults,self.diagnostic=result,faults,diagnostic
         reason={1:'PACKET',2:'IDENTITY',3:'SEQUENCE',4:'LEASE',5:'SAFETY',
                 6:'INACTIVE',7:'NO_RECEIPT'}.get(result,'UNKNOWN')
         names=[name for bit,name in ((1,'profile'),(2,'sensor'),(4,'current'),
             (8,'position'),(16,'PWM'),(32,'alarm'),(128,'clock'),
             (256,'lease expired'),(512,'released')) if faults&bit]
         detail=', '.join(names) if names else 'no decoded fault cause reported'
-        super().__init__(f'Reference cycle rejected by servo: {reason} ({result}); '
-                         f'latched faults 0x{faults:X} ({detail}).')
+        message=f'Reference cycle rejected by servo: {reason} ({result}); latched faults 0x{faults:X} ({detail}).'
+        if diagnostic is not None:
+            if 'decode_error' in diagnostic:
+                message+=' First-fault diagnostic unavailable: '+diagnostic['decode_error']+'.'
+            else:
+                snapshot=diagnostic['snapshot']
+                message+=f" First fault 0x{diagnostic['first_faults']:X} at device tick {diagnostic['inspection_tick']};"
+                for name in ('motor','output','current'):
+                    ticks=diagnostic['age_ticks'][name];ms=diagnostic['age_ms'][name]
+                    age='ambiguous/backwards' if ticks is None else f'{ms:.3f} ms ({ticks} ticks)' if ms is not None else f'{ticks} ticks'
+                    valid=snapshot['current_valid'] if name=='current' else bool(snapshot['flags']&(1 if name=='motor' else 2))
+                    message+=f' {name} age {age}, valid {int(valid)}'
+                    if name!='current':message+=f", errors {snapshot[name+'_errors']}, count {snapshot[name+'_count']}"
+                    message+=';'
+                message+=f" alarms 0x{snapshot['alarms']:X}, board faults 0x{snapshot['board_faults']:X}."
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -79,7 +112,7 @@ class Receipt:
     pwm_sequence: int
 
     @classmethod
-    def decode(cls, raw, sequence, generation):
+    def decode(cls, raw, sequence, generation, *, clock_hz=None):
         if len(raw) != RESPONSE.size:
             raise ValueError('Incomplete reference cycle receipt.')
         fields = RESPONSE.unpack(raw)
@@ -89,7 +122,7 @@ class Receipt:
         if fields[1:3] != (sequence, generation):
             raise ValueError('Reference receipt belongs to another command or profile.')
         if magic[3]:
-            raise SourceCycleRejected(magic[3],fields[3])
+            raise SourceCycleRejected(magic[3],fields[3],first_fault(raw,clock_hz))
         values = fields[1:11]
         ints, chars, tail = fields[11:27], fields[27:43], fields[43:]
         result = cls(*values, ints, chars, *tail)
@@ -197,9 +230,9 @@ class STSReferenceBus:
             try:
                 raw=device.send_write_reply(self.port,self.nodeNr,CYCLE,payload,RESPONSE.size,
                     timeout=min(.065,self.lease_ticks/self.capabilities.clock_hz))
-                receipt=Receipt.decode(raw,self.sequence,self.capabilities.generation)
+                receipt=Receipt.decode(raw,self.sequence,self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
             except device.STSWriteError as error:
-                if error.data:Receipt.decode(error.data,self.sequence,self.capabilities.generation)
+                if error.data:Receipt.decode(error.data,self.sequence,self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
                 raise  # A valid success body cannot clear an STS alarm/rejection.
             except OSError:
                 if time.monotonic()>=deadline:raise
@@ -224,9 +257,9 @@ class STSReferenceBus:
         try:
             raw = device.read_registers(self.port, self.nodeNr, REPLY, RESPONSE.size)
         except device.STSReadError as error:
-            if error.data_reply:Receipt.decode(error.frame[5:-1],sequence,self.capabilities.generation)
+            if error.data_reply:Receipt.decode(error.frame[5:-1],sequence,self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
             raise
-        return Receipt.decode(raw, sequence, self.capabilities.generation)
+        return Receipt.decode(raw, sequence, self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
 
     def _publish(self, receipt):
         sequence, masks, _ = self.pending

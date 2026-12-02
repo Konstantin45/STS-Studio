@@ -26,6 +26,16 @@ def status(node, data, error=0):
     return b'\xff\xff'+body+bytes((~sum(body)&255,))
 
 
+def first_fault_reply():
+    raw=bytearray(120)
+    struct.pack_into('<4sIII',raw,0,b'SR\1\6',7,19,2|512)
+    struct.pack_into('<15I3i4HhBBI',raw,16,
+        123,239000,239500,0,180000,6,0xfffffffe,101,202,0xfffffff0,5,19,7,11,234000,
+        -123456,-17,456,8192,4095,7,0,-20,1,0,2)
+    struct.pack_into('<I4sII',raw,104,240000,b'FD1\0',2,0)
+    return raw
+
+
 class Wire:
     def __init__(self):
         self.rx = bytearray()
@@ -152,6 +162,70 @@ class AdapterTests(unittest.TestCase):
         raw[3]=5;struct.pack_into('<I',raw,12,0)
         with self.assertRaisesRegex(a.SourceCycleRejected,'no decoded fault cause reported'):
             a.Receipt.decode(raw,7,19)
+
+    def test_first_fault_snapshot_uses_selected_device_clock_and_keeps_original_cause(self):
+        wire,bus=self.bus();wire.frozen=first_fault_reply()
+        with self.assertRaises(a.SourceCycleRejected) as caught:bus.execute()
+        error=caught.exception;d=error.diagnostic;s=d['snapshot']
+        self.assertEqual((error.result,error.faults,d['first_faults']),(6,514,2))
+        self.assertEqual(d['inspection_tick'],240000)
+        self.assertEqual(d['age_ms'],{'motor':40.,'output':10.,'current':1.})
+        self.assertEqual((s['motor_errors'],s['output_errors'],s['motor_count'],s['output_count']),(7,11,101,202))
+        self.assertEqual((s['motor_unwrapped'],s['output_unwrapped'],s['current_native'],s['physical_pwm']),(-123456,-17,456,-20))
+        self.assertEqual((s['pwm_tick'],s['applied_tick']),(0xfffffffe,0xfffffff0))
+        self.assertEqual((s['current_valid'],s['released'],s['board_faults']),(1,0,2))
+        self.assertIn('First fault 0x2',str(error))
+        self.assertIn('motor age 40.000 ms (240000 ticks), valid 1, errors 7, count 101',str(error))
+        self.assertIn('output age 10.000 ms (60000 ticks), valid 1, errors 11, count 202',str(error))
+        self.assertIn('current age 1.000 ms',str(error))
+        self.assertTrue(bus.failed);self.assertIsNone(bus.last_receipt)
+        self.assertEqual([packet[4] for packet in wire.sent],[3])
+        with self.assertRaises(a.SourceCycleRejected) as changed_clock:
+            a.Receipt.decode(wire.frozen,7,19,clock_hz=12_000_000)
+        self.assertEqual(changed_clock.exception.diagnostic['age_ms']['motor'],20.)
+
+    def test_actual_c_first_failure_snapshot_layout(self):
+        # source_banks_harness.c at c636474: sanitized first_failure_snapshot vector.
+        raw=bytes.fromhex(
+            '535201060700000013000000020000006400000048840100a08601003f9c0000'
+            '7485010000000000ac8401002c010000c8000000e48301004600000013000000'
+            '0a0000000900000010850100ffffffff020800000c000000ff3f020807000000'
+            'ecff010000000000a0860100464431000200000000000000')
+        with self.assertRaises(a.SourceCycleRejected) as caught:
+            a.Receipt.decode(raw,7,19,clock_hz=6000000)
+        d=caught.exception.diagnostic;s=d['snapshot']
+        self.assertEqual((d['inspection_tick'],d['first_faults']),(100000,2))
+        self.assertEqual(d['age_ticks'],{'motor':60001,'output':300,'current':400})
+        self.assertEqual((s['motor_errors'],s['output_errors'],s['physical_pwm']),(10,9,-20))
+        self.assertEqual((s['motor_unwrapped'],s['motor_phase'],s['output_unwrapped'],s['current_native']),(-1,16383,2050,12))
+        self.assertEqual((s['current_valid'],s['released'],s['board_faults']),(1,0,0))
+        self.assertIn('60001 ticks',str(caught.exception))
+
+    def test_fault_diagnostic_wrap_and_future_clock_never_become_normal_receipts(self):
+        raw=first_fault_reply()
+        struct.pack_into('<I',raw,104,0x20)
+        struct.pack_into('<I',raw,16+3*4,0xfffffff0)
+        struct.pack_into('<I',raw,16+4*4,0x21)
+        with self.assertRaises(a.SourceCycleRejected) as caught:a.Receipt.decode(raw,7,19)
+        d=caught.exception.diagnostic
+        self.assertEqual(d['age_ticks']['motor'],48)
+        self.assertIsNone(d['age_ticks']['output'])
+        self.assertEqual(d['snapshot']['output_tick'],0x21)
+        self.assertIn('motor age 48 ticks',str(caught.exception))
+        self.assertIn('output age ambiguous/backwards',str(caught.exception))
+        self.assertNotIn(' ms',str(caught.exception))
+
+    def test_missing_or_unsupported_first_fault_diagnostic_does_not_invent_age(self):
+        raw=first_fault_reply();raw[108:112]=bytes(4)
+        with self.assertRaises(a.SourceCycleRejected) as caught:a.Receipt.decode(raw,7,19)
+        self.assertIsNone(caught.exception.diagnostic)
+        self.assertEqual(str(caught.exception),str(a.SourceCycleRejected(6,514)))
+        raw[108:112]=b'FD1\0';raw[116]=1
+        with self.assertRaises(a.SourceCycleRejected) as caught:a.Receipt.decode(raw,7,19)
+        self.assertEqual(caught.exception.diagnostic,{'decode_error':'nonzero FD1 reserved field'})
+        self.assertNotIn('age ',str(caught.exception))
+        normal=bytearray(reply());normal[108:112]=b'FD1\0'
+        self.assertIsInstance(a.Receipt.decode(normal,7,19),a.Receipt)
 
     def test_sts_alarm_keeps_structured_cause_but_never_publishes_success(self):
         for result in (0,6):
