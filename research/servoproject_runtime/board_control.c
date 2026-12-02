@@ -391,7 +391,6 @@ bool board_native_validate(void *unused,const uint8_t p[88],unsigned address,uns
      * support for the other PCB, current-mode PI, or alternate count scales. */
     if(p[40] && ((p[18]&~0x81u)!=0x0c || p[33]>3 || !read_word(p+28) ||
        p[15]>=p[14] || !p[13]))return false;
-    if((kind&LR_CONFIG) && p[40])return false;
     if((kind&LR_CONTROL) && p[40] && p[33]==0 &&
        (read_word(p+42)<read_word(p+9) || read_word(p+42)>read_word(p+11)))return false;
     if(p[33]==2 && (read_word(p+44)&~0x400u)>1000)return false;

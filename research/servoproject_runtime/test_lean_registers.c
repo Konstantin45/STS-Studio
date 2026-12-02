@@ -83,11 +83,19 @@ static void validation_and_controls(void)
     assert(!memcmp(unchanged,f.table.regs,88));assert(!f.saves);
     f.fail_save=true;assert(!one(&f,21,8));assert(f.table.regs[21]==0&&f.payload[21]==0);
     f.fail_save=false;f.reject=true;assert(!one(&f,21,8));assert(f.saves==1);f.reject=false;
+    /* A mixed configuration/enable write is rejected before the board callback,
+     * even while current torque is zero, for immediate and staged requests. */
+    unsigned validations=f.validations;
+    assert(!lean_registers_write(&f.table,39,(uint8_t[]){0,1},2,false));
+    assert(!write_bytes(&f,39,(uint8_t[]){0,1},2));
+    assert(f.validations==validations&&!f.torque&&!f.table.regs[40]);
     /* Runtime commands pass exact raw native bytes to the source adapter. */
     assert(write_bytes(&f,41,(uint8_t[]){12,0xdf,9,0,0,64,0},7));
     assert(f.last_kind==LR_CONTROL&&f.last[41]==12&&f.last[42]==0xdf&&f.last[43]==9&&f.last[46]==64);
     assert(one(&f,40,1)&&f.torque);
+    validations=f.validations;
     assert(!one(&f,21,8));assert(!one(&f,55,1)); /* configuration only released */
+    assert(f.validations==validations);
     assert(write_bytes(&f,42,(uint8_t[]){0xe0,9},2));
     f.owned=true;
     assert(!write_bytes(&f,42,(uint8_t[]){0xe1,9},2));assert(!one(&f,55,1));
