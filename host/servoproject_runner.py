@@ -38,13 +38,15 @@ def load_config(path, uid):
         raise ValueError('Source calibration configuration must identify this physical UID.')
     if type(c.get('output_direction')) is not int or c['output_direction'] not in (-1,1) or type(c.get('pwm_invert')) is not bool:
         raise ValueError('Explicit source output_direction (+1/-1) and pwm_invert are required.')
-    for key in ('acquisition_period_s','maximum_velocity','settle_time_s','probe_time_s',
+    for key in ('acquisition_period_s','drive_acquisition_period_s','drive_motor_settle_time_s',
+                'maximum_velocity','settle_time_s','probe_time_s',
                 'cadence_tolerance','return_amplitude_rad','return_error_rad'):
         if type(c.get(key)) not in (int,float) or not math.isfinite(c[key]) or c[key]<=0:
             raise ValueError('A positive finite source configuration value is required: '+key)
     if not 0<c['cadence_tolerance']<=.1:
         raise ValueError('Cadence tolerance must be explicit and at most 10 percent.')
-    if c['probe_time_s']<c['settle_time_s'] or c['acquisition_period_s']>c['settle_time_s']/10:
+    longest_period=max(c['acquisition_period_s'],c['drive_acquisition_period_s'])
+    if c['probe_time_s']<c['settle_time_s'] or longest_period>c['settle_time_s']/10:
         raise ValueError('Probe windows must resolve settling with at least ten samples.')
     levels=c.get('pwm_levels')
     if (not isinstance(levels,list) or len(levels)<2 or levels!=sorted(set(levels))
@@ -61,7 +63,7 @@ def load_config(path, uid):
             raise ValueError('ARM requires increasing unwrapped raw count limits: '+key)
     if levels[-1]*1000>arm['pwm_max']*1023:
         raise ValueError('Source PWM search exceeds the physical ARM ceiling.')
-    if arm['max_lease_ticks']/6000000 < 4*c['acquisition_period_s']:
+    if arm['max_lease_ticks']/6000000 < 4*longest_period:
         raise ValueError('The lease must cover four acquisition periods without exceeding the device limit.')
     argv=c.get('helper_builder')
     if (not isinstance(argv,list) or not argv or any(not isinstance(a,str) for a in argv)

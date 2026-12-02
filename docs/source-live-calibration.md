@@ -33,6 +33,8 @@ physical UID and resident loader. Example **field layout**, not bench limits:
   "output_direction": "<integer +1 or -1, physically established>",
   "pwm_invert": "<boolean, physically established>",
   "acquisition_period_s": "<measured sustainable period>",
+  "drive_acquisition_period_s": "<separately measured sustainable motor-identification period>",
+  "drive_motor_settle_time_s": 0.3,
   "settle_time_s": "<measured settling allowance>",
   "probe_time_s": "<at least settle_time_s>",
   "cadence_tolerance": "<positive relative mean error, at most 0.1>",
@@ -54,7 +56,7 @@ physical UID and resident loader. Example **field layout**, not bench limits:
 The quoted placeholders must be replaced with actual numbers/booleans. Ticks
 are 6 MHz. Source PWM and physical PWM are different scales: the largest
 configured source level times 1000 must not exceed `pwm_max * 1023`. A lease
-must cover four acquisition periods. No threshold is automatically widened.
+must cover four periods at either configured cadence. No threshold is automatically widened.
 An explicitly configured `wsl.exe -d ... <python> ...` helper-builder prefix
 is supported; its `{out}` and `{slot}` paths are converted to `/mnt/<drive>/...`.
 No shell command interpolation is used.
@@ -80,7 +82,15 @@ unchanged motor-error bound, without requiring exact physical equality.
 
 Motor model executes the unchanged original IdentificationRecipe and original
 SystemIdentificationObject/ServoModel. Both time columns remain original;
-the supplied cadence is checked against device ticks. After the released source
+the supplied `drive_acquisition_period_s` is checked against device ticks.
+`drive_motor_settle_time_s` is the original experiment's motor-settle parameter
+(upstream default 0.3 s), independent of the stationary `settle_time_s` window.
+It sets PWM decision intervals to 0.2 times that value and the full experiment
+to 300 times that value: 0.3 s means 90 s, whereas 1.5 s means 450 s. The
+original default sample-period expression is retained in provenance; the actual
+period must be measured on this transport. These explicit fields are required;
+the host does not silently reuse a slower observation cadence for identification.
+After the released source
 handshake, the same bounded rest check captures `getPosition(True)` as the
 original GUI's soft-recentering origin. Its receipt and preparation windows are
 archived. This bias is not a travel limit; the independent ARM bounds still stop

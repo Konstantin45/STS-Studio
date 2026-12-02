@@ -185,7 +185,8 @@ class Run:
             self.neutral('drive-preparation')
             bounds=self.metrics['source_range']
             recipe=runner.IdentificationRecipe(minimum_pwm=bounds['minimum_pwm'],maximum_pwm=bounds['maximum_pwm'],
-                seed=int(self.id[:8],16),acquisition_period_s=self.config['acquisition_period_s'],settle_time=self.config['settle_time_s'])
+                seed=int(self.id[:8],16),acquisition_period_s=self.config['drive_acquisition_period_s'],
+                settle_time=self.config['drive_motor_settle_time_s'])
             result=rt.capture(recipe,key)
             model=identify(result['rows']);generator=generate(model,rt.control_period)
             current=profile.decode(rt.current['body'][:4844])
