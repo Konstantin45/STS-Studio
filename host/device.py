@@ -58,7 +58,7 @@ def open_port(name, baud):
     return connection
 
 
-def read_registers(port, node, address, length, *, allow_alarm_status=False):
+def read_registers(port, node, address, length, *, allow_alarm_status=False, accept_reply=None):
     if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= length <= 250:
         raise ValueError("Invalid addressed read.")
     body = bytes((node, 4, 2, address, length))
@@ -93,6 +93,8 @@ def read_registers(port, node, address, length, *, allow_alarm_status=False):
                 continue  # A preceding register write may have returned a late acknowledgement.
             if size != length + 6 or (packet[4] and not allow_alarm_status):
                 raise STSReadError(node,address,length,packet)
+            if accept_reply is not None and not accept_reply(packet[5:-1]):
+                continue
             return packet[5:-1]
     raise TimeoutError(f"No valid reply from ID {node} for READ 0x{address:02X} ({length} data bytes, {length+6} frame bytes).")
 
@@ -148,7 +150,7 @@ def send_write_ack(port, node, address, payload, *, timeout=0.065, allow_alarm_s
     send_write_reply(port,node,address,payload,0,timeout=timeout,allow_alarm_status=allow_alarm_status)
 
 
-def send_write_reply(port, node, address, payload, reply_length, *, timeout=0.065, allow_alarm_status=False):
+def send_write_reply(port, node, address, payload, reply_length, *, timeout=0.065, allow_alarm_status=False, accept_reply=None):
     """One write and its complete status body; never send or flush another request."""
     if type(reply_length) is not int or not 0<=reply_length<=250:
         raise ValueError('Invalid WRITE response length.')
@@ -177,7 +179,10 @@ def send_write_reply(port, node, address, payload, reply_length, *, timeout=0.06
                 continue
             if packet[4] & 0x40 or (packet[4] and not allow_alarm_status):
                 raise STSWriteError(node,address,packet)
-            if size==reply_length+6:return packet[5:-1]
+            if size==reply_length+6:
+                if accept_reply is not None and not accept_reply(packet[5:-1]):
+                    continue
+                return packet[5:-1]
     raise TimeoutError(f'No WRITE acknowledgement from ID {node} for 0x{address:02X}; do not replay the write.')
 
 

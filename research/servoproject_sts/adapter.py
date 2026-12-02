@@ -240,6 +240,16 @@ class STSReferenceBus:
     def getLastReadChar(self, index):
         return self.charArray[int(index)]
 
+    def _accept_receipt(self,raw):
+        # AF recovery can consume a late inline reply, leaving its duplicate
+        # AF reply in transit. Skip only the exact last published success.
+        last=self.last_receipt
+        if (last is not None and len(raw)==RESPONSE.size and raw[:4]==b'SR\1\0'
+                and struct.unpack_from('<II',raw,4)==(last.sequence,last.generation)):
+            return Receipt.decode(raw,last.sequence,last.generation,
+                                  clock_hz=self.capabilities.clock_hz)!=last
+        return True
+
     def execute(self):
         if self.failed:
             raise ValueError('Interrupted reference segment; create a new communicator after release.')
@@ -255,7 +265,7 @@ class STSReferenceBus:
         try:
             try:
                 raw=device.send_write_reply(self.port,self.nodeNr,CYCLE,payload,RESPONSE.size,
-                    timeout=min(.065,self.lease_ticks/self.capabilities.clock_hz))
+                    timeout=min(.065,self.lease_ticks/self.capabilities.clock_hz),accept_reply=self._accept_receipt)
                 receipt=Receipt.decode(raw,self.sequence,self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
             except device.STSWriteError as error:
                 if error.data:Receipt.decode(error.data,self.sequence,self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
@@ -281,7 +291,7 @@ class STSReferenceBus:
     def _receive(self):
         sequence, masks, _ = self.pending
         try:
-            raw = device.read_registers(self.port, self.nodeNr, REPLY, RESPONSE.size)
+            raw = device.read_registers(self.port, self.nodeNr, REPLY, RESPONSE.size,accept_reply=self._accept_receipt)
         except device.STSReadError as error:
             if error.data_reply:Receipt.decode(error.frame[5:-1],sequence,self.capabilities.generation,clock_hz=self.capabilities.clock_hz)
             raise

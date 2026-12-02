@@ -79,6 +79,32 @@ class Wire:
         return bytes(result)
 
 
+class DelayedRecoveryWire:
+    """Inline N answers AF; the actual AF N arrives after the next WRITE."""
+    def __init__(self,*,second_timeout=False,stale=None,fragment=512,status_byte=0):
+        self.rx=bytearray();self.sent=[];self.timeout=False;self.second_timeout=second_timeout
+        self.stale=reply(7) if stale is None else stale
+        self.fragment=fragment;self.status_byte=status_byte
+
+    def reset_input_buffer(self):self.rx.clear()
+    @property
+    def in_waiting(self):return len(self.rx)
+    def write(self,packet):
+        self.sent.append(packet)
+        if len(self.sent)==1:self.timeout=True
+        elif len(self.sent)==2:self.rx.extend(status(1,reply(7)))
+        elif len(self.sent)==3 and self.second_timeout:self.timeout=True
+        else:self.rx.extend(status(1,self.stale,self.status_byte)+status(1,reply(8)))
+        return len(packet)
+
+    def read(self,size):
+        if self.timeout:
+            self.timeout=False
+            raise TimeoutError('Inline reply delayed beyond this receive attempt')
+        size=min(size,self.fragment)
+        result=bytes(self.rx[:size]);del self.rx[:size];return result
+
+
 def source():
     path = Path(__file__).with_name('upstream')/'Communication.py'
     # Pinned git blob uses LF; older Windows working copies predate the eol
@@ -273,7 +299,7 @@ class AdapterTests(unittest.TestCase):
         with patch.object(a.device,'send_write_reply',side_effect=TimeoutError()) as write,\
              patch.object(a.device,'read_registers',side_effect=error) as read:
             with self.assertRaisesRegex(a.SourceCycleRejected,'lease expired'):bus.execute()
-        write.assert_called_once();read.assert_called_once_with(wire,1,a.REPLY,120)
+        write.assert_called_once();read.assert_called_once_with(wire,1,a.REPLY,120,accept_reply=bus._accept_receipt)
         self.assertTrue(bus.failed);self.assertIsNone(bus.last_receipt)
 
     def test_lost_read_retries_inside_original_caller_without_second_command(self):
@@ -286,6 +312,47 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(sum(p[4] == 3 for p in wire.sent), 1)
         self.assertEqual(sum(p[4] == 2 for p in wire.sent), 1)
         self.assertIsNone(bus.pending)
+
+    def test_late_af_duplicate_is_skipped_inside_same_bounded_receive(self):
+        for second_timeout in (False,True):
+            for fragment in (3,512):
+                with self.subTest(af_recovery=second_timeout,fragment=fragment):
+                    wire=DelayedRecoveryWire(second_timeout=second_timeout,fragment=fragment)
+                    bus=a.STSReferenceBus(wire,1,CAPS,lease_ticks=180000,first_sequence=7)
+                    bus.requestReadInt(2);bus.execute()
+                    self.assertEqual(bus.last_receipt.sequence,7)
+                    bus.requestReadInt(2);bus.execute()
+                    self.assertEqual(bus.last_receipt.sequence,8)
+                    self.assertFalse(bus.failed);self.assertIsNone(bus.pending)
+                    self.assertEqual([p[4] for p in wire.sent],[3,2,3]+([2] if second_timeout else []))
+                    self.assertEqual([a.REQUEST.unpack(p[6:-1])[2] for p in wire.sent if p[4]==3],[7,8])
+
+    def test_late_unproven_receipts_remain_terminal_with_raw_diagnostics(self):
+        changed=bytearray(reply(7));changed[48]^=1
+        fault=bytearray(reply(7));fault[3]=6;struct.pack_into('<I',fault,12,2)
+        for raw,status_byte in ((reply(7,18),0),(reply(9),0),(changed,0),(fault,0),(reply(7),1)):
+            for second_timeout in (False,True):
+                with self.subTest(raw=bytes(raw).hex(),status=status_byte,af=second_timeout):
+                    wire=DelayedRecoveryWire(second_timeout=second_timeout,stale=raw,status_byte=status_byte)
+                    bus=a.STSReferenceBus(wire,1,CAPS,lease_ticks=180000,first_sequence=7)
+                    bus.requestReadInt(2);bus.execute();bus.requestReadInt(2)
+                    with self.assertRaises(a.ReceiptMismatch) as error:bus.execute()
+                    self.assertEqual(error.exception.diagnostic['raw_hex'],bytes(raw).hex())
+                    self.assertTrue(bus.failed);self.assertEqual(bus.last_receipt.sequence,7)
+                    self.assertEqual([a.REQUEST.unpack(p[6:-1])[2] for p in wire.sent if p[4]==3],[7,8])
+
+    def test_stale_success_does_not_extend_receive_or_command_deadline(self):
+        wire=DelayedRecoveryWire();bus=a.STSReferenceBus(wire,1,CAPS,lease_ticks=180000,first_sequence=7)
+        bus.requestReadInt(2);bus.execute();bus.requestReadInt(2)
+        write=wire.write
+        def old_only(packet):
+            result=write(packet);wire.rx=bytearray(status(1,reply(7)));return result
+        wire.write=old_only
+        ticks=iter(i*.001 for i in range(100))
+        with patch.object(a.time,'monotonic',side_effect=lambda:next(ticks)):
+            with self.assertRaises(TimeoutError):bus.execute()
+        self.assertTrue(bus.failed);self.assertEqual(bus.last_receipt.sequence,7)
+        self.assertEqual([p[4] for p in wire.sent],[3,2,3])
 
     def test_exhausted_read_ends_segment_and_external_recovery_is_archival(self):
         wire, bus = self.bus()
