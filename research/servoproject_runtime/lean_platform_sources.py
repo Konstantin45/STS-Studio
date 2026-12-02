@@ -1,7 +1,7 @@
 """Extract retained STS acquisition/hardware primitives for the lean app.
 
-No control, profile, or vtable implementation is retained. The complete sensor
-transaction state machines/deadlines are retained, with explicit safety hooks.
+No control, profile, or vtable implementation is retained. Angle acquisition
+and its deadlines are retained; optional AS5600 diagnostics/CONF are absent.
 Generated files remain inspectable alongside hashes of their original inputs.
 """
 from pathlib import Path
@@ -24,12 +24,19 @@ def function(text,name):
 def prepare(firmware,out):
     out.mkdir(parents=True,exist_ok=True)
     src=firmware/'src'
-    for name in ['servo_types.h','encoder_bus.h','as5600.h']:
+    for name in ['servo_types.h','encoder_bus.h']:
         shutil.copyfile(src/name,out/name)
+    for name in ['as5600.c','as5600.h']:
+        (out/name).unlink(missing_ok=True)
+    header=out/'encoder_bus.h';text=header.read_text()
+    for line in ['int encoder_as_read(uint8_t *out,unsigned len);\n',
+                 'int encoder_as_complete(uint8_t reg,uint16_t value);\n']:
+        assert text.count(line)==1;text=text.replace(line,'')
+    header.write_text(text+'\n/* Reference acquisition has no AS5600 diagnostics or CONF write API. */\n')
     here=Path(__file__).resolve().parent
     shutil.copyfile(here/'lean_board.h',out/'lean_board.h')
     text=(src/'encoder_bus.c').read_text()
-    for header in ['kinematics.h','dual_feedback.h','cal_motion.h','profile.h']:
+    for header in ['kinematics.h','dual_feedback.h','cal_motion.h','profile.h','as5600.h']:
         text=text.replace('#include "'+header+'"','')
     text='#include "lean_board.h"\n#include "reference_i2c.h"\n'+text
     text=text[:text.index('/* One current snapshot, assembled on demand.')]
@@ -39,8 +46,21 @@ def prepare(firmware,out):
     text=text.replace('static uint16_t paired_output;','static uint16_t paired_output;\nstatic uint32_t total_output;')
     text=text.replace('        successful(&stock,now);\n        paired_output=output_counts;',
         '        int delta=(int)((output_counts-paired_output+2048u)&4095u)-2048;\n        total_output=stock.count ? total_output+(uint32_t)delta : output_counts;\n        successful(&stock,now);\n        paired_output=output_counts;')
-    # The scheduler/deadlines/publication remain unchanged; only the repeated
-    # address/register/receive sequence now uses the same engine as AS5600.
+    for name in ['encoder_as_read','encoder_as_complete']:
+        text=text.replace(function(text,name),'')
+    text=text.replace('    as_boot();\n','').replace('started, total_motor, last_diagnostic','started, total_motor')
+    start=text.index('        /* A 2-byte diagnostic read')
+    end=text.index('        if (motor_slack>0)',start)
+    text=text[:start]+text[end:]
+    text=text.replace('''            if (stock_pending==1) {
+                ++stock.errors;
+                stock_due=now+STOCK_PERIOD;
+            }''','''            ++stock.errors;
+            stock_due=now+STOCK_PERIOD;''')
+    text=text.replace('(stock_pending==2 ? TIMEOUT/2 : TIMEOUT)','TIMEOUT')
+    text=text.replace('            encoder_i2c_arr[EI2C_REG_ADDR]=0x0c;\n','')
+    # The angle scheduler/deadlines/publication remain; both sensors share the
+    # address/register/receive engine without optional AS transactions.
     start=text.index('enum phase {')
     end=text.index(';',start)+1
     text=text[:start]+'enum phase { IDLE, BUS_FREE, TRANSFER, STOPPED };'+text[end:]
@@ -77,7 +97,6 @@ void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
     names=['i2c_master_reset','i2c_start_reinit']
     header='''#include "servo_types.h"
 #include "encoder_bus.h"
-#include "as5600.h"
 extern uint8_t encoder_i2c_arr[];
 void i2c_master_reset(uint8_t *);void i2c_start_reinit(uint8_t *);
 '''
@@ -90,9 +109,11 @@ extern uint8_t encoder_i2c_arr[];extern volatile uint8_t *const servo_regs;
 uint8_t encoder_output_reversed;
 void i2c_configure(uint8_t *);uint8_t i2c_get_state(uint8_t *);uint16_t i2c_read_data(uint8_t *);
 '''
-    (out/'sensor_output.c').write_text(header+function(encoder,'encoder_start_read')+function(encoder,'encoder_read_complete'))
-    text=(src/'as5600.c').read_text().replace('#include "cal_motion.h"','#include "lean_board.h"')
-    (out/'as5600.c').write_text(text)
+    output=header+function(encoder,'encoder_start_read')+function(encoder,'encoder_read_complete')
+    for line in ['            if (encoder_as_complete(0,0)) return 0;\n',
+                 '    if (encoder_as_complete(encoder_i2c_arr[EI2C_REG_ADDR],val)) return 0;\n']:
+        assert output.count(line)==1;output=output.replace(line,'')
+    (out/'sensor_output.c').write_text(output)
     main=(src/'main.c').read_text()
     motor=(src/'pid_motor.c').read_text()
     hardware='''#include "gd32f1x0.h"
@@ -110,7 +131,7 @@ extern const uint32_t baud_rate_config[];
     # Existing ADC conversion/filter/protection inputs remain in their native
     # raw units. This driver does not invent a current-to-mA conversion.
     shutil.copyfile(src/'adc.c',out/'adc.c')
-    result={'inputs':{n:hashlib.sha256((src/n).read_bytes()).hexdigest() for n in ['encoder_bus.c','encoder.c','i2c.c','as5600.c']},'reference_i2c':{n:hashlib.sha256((here/n).read_bytes()).hexdigest() for n in ['reference_i2c.c','reference_i2c.h']},'retained_i2c_functions':names,'changes':['replace old control/profile poll hooks','remove legacy kinematics publication','add atomic unwrapped output snapshot','share address/register/receive engine between MT6701 and AS5600'],'nonflashable':True}
+    result={'inputs':{n:hashlib.sha256((src/n).read_bytes()).hexdigest() for n in ['encoder_bus.c','encoder.c','i2c.c']},'reference_i2c':{n:hashlib.sha256((here/n).read_bytes()).hexdigest() for n in ['reference_i2c.c','reference_i2c.h']},'retained_i2c_functions':names,'changes':['replace old control/profile poll hooks','remove legacy kinematics publication','add atomic unwrapped output snapshot','share address/register/receive engine between MT6701 and AS5600','AS5600 RAW_ANGLE only; optional diagnostics and CONF writes unsupported'],'nonflashable':True}
     (out/'sensor-source-proof.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
 

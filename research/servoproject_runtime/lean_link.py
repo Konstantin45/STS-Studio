@@ -67,7 +67,7 @@ int motion_exclusive(void){return source_bank.leased;}
     flags=c_flags(apply(flags,variant))
     inc=['-I'+str(source),'-I'+str(ROOT/'firmware/lib/CMSIS'),'-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[Path(p) for p in proof['objects']]
-    cfiles=['sensor_bus','sensor_i2c','sensor_output','hardware_init','as5600','adc','profile_store','settings_store','lean_sts','lean_registers','source_banks','source_banks_sts','link_support']
+    cfiles=['sensor_bus','sensor_i2c','sensor_output','hardware_init','adc','profile_store','settings_store','lean_sts','lean_registers','source_banks','source_banks_sts','link_support']
     for name in cfiles:
         obj=out/(name+'.o');objects.append(obj)
         subprocess.run(['arm-none-eabi-gcc',*flags,*inc,'-Wall','-Wextra','-c',str(source/(name+'.c')),'-o',str(obj)],check=True)

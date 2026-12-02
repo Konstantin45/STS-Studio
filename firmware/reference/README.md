@@ -24,6 +24,13 @@ It does not mean instantaneous physical effort has reached the new value.
 
 ## Core and board boundary
 
+The reference acquisition chain reads AS5600 RAW_ANGLE (`0x0c`) and the two
+MT6701 angle bytes. Optional AS5600 diagnostics and CONF/hysteresis access are
+unsupported: no diagnostic scheduling slot, CONF write or restoration runs.
+The sensor's existing configuration is left as it is. Raw-angle publication,
+native direction handling, counters, timestamps, deadlines and recovery remain.
+The legacy firmware's AS5600 implementation is separate and unchanged.
+
 `sb_ops.capture_bank` matches `sp_cpp_capture_bank`, `receive_bank` matches
 `sp_cpp_receive_bank`, and `idle` matches `sp_cpp_idle`. These functions invoke
 the original source handler methods; the dispatcher does not reproduce their

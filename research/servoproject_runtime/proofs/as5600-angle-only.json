@@ -1,0 +1,81 @@
+{
+  "fault_cases": 16,
+  "successful_retries": 16,
+  "invalid_raw_angle_cases": 2,
+  "final_publication_deadline_cases": 2,
+  "atomic_sample_publication": true,
+  "normal_wrap_sign_sequences": true,
+  "normal_2k_1k_cadence": true,
+  "repeated_as_fault_fairness": true,
+  "same_scenarios_pass_baseline": true,
+  "optional_as_diagnostics": "unsupported",
+  "conf_reads_writes": false,
+  "removed_symbols": [
+    "encoder_as_read",
+    "encoder_as_complete",
+    "as_boot",
+    "as_next",
+    "as_complete",
+    "as_command",
+    "as_profile_hyst",
+    "as_write_value",
+    "saved_hyst",
+    "last_diagnostic"
+  ],
+  "raw_angle_only_cases": 6,
+  "after": {
+    "flash": 2157,
+    "bss": 260,
+    "elf_sha256": "e9c39db4edaf78f1aa226189150bd09e44eb3256dec72cf68dea5d76b3d9e500"
+  },
+  "before": {
+    "flash": 3210,
+    "bss": 328,
+    "elf_sha256": "dc16bab5712ad5f5d137ad137e11fecd641f1e4ea7c4eb31874b44b300cbad32"
+  },
+  "base_commit": "78a85f4",
+  "compiler": "arm-none-eabi-gcc13.2.1 -Oz -flto",
+  "hardware_tested": false,
+  "fixture_mmio": "Unicorn2.1.4 mmio_map, avoiding stale Thumb ITSTATE from conditional MEM_READ hooks",
+  "source": {
+    "inputs": {
+      "encoder_bus.c": "ac514f94eecd0da1037e6a68b05051dd3619048ef1c41b6b388956fd41b91643",
+      "encoder.c": "4bc93b9864a4d3db145f51e29021737f60f486e49d77e17f73112b82f52a62c6",
+      "i2c.c": "6fdcecf07c16e7f92ac86023025cde8b26434a9ad1d0b37590f1af2db3750f65"
+    },
+    "reference_i2c": {
+      "reference_i2c.c": "dfb7379da168894990d29d3b1af0cd99787fe02480b774779cfdad892e0b442c",
+      "reference_i2c.h": "51ae1ed2cee0a8190f6f4a2eea81772c9774209604209921f4f402a7123a4e2a"
+    },
+    "retained_i2c_functions": [
+      "i2c_master_reset",
+      "i2c_start_reinit"
+    ],
+    "changes": [
+      "replace old control/profile poll hooks",
+      "remove legacy kinematics publication",
+      "add atomic unwrapped output snapshot",
+      "share address/register/receive engine between MT6701 and AS5600",
+      "AS5600 RAW_ANGLE only; optional diagnostics and CONF writes unsupported"
+    ],
+    "nonflashable": true
+  },
+  "full_application": {
+    "before": {
+      "flash": 29260,
+      "static_ram": 2564,
+      "elf_sha256": "ccd4736680e9114fc952b81c9775057cd59ac8e54678284cb5a1224a2d3161fc",
+      "overflow": 4684
+    },
+    "after": {
+      "flash": 28524,
+      "static_ram": 2516,
+      "elf_sha256": "2d99b5f3a4882fe602e5dc3adce98d987bd926bba50ef80ee07f5649f552c9f6",
+      "overflow": 3948
+    },
+    "saved_flash": 736,
+    "saved_static_ram": 48,
+    "builder_change": "Remove as5600 from generated source list, as coordinated with root; no other full builder change.",
+    "scope": "Same 78a85f4 application inputs, fixed identity bytes, complete loaded prototype, no installation."
+  }
+}

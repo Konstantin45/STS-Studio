@@ -1,7 +1,6 @@
 /* One peripheral transaction engine; MT uses two one-byte transactions. */
 #include "servo_types.h"
 #include "encoder_bus.h"
-#include "as5600.h"
 #include "reference_i2c.h"
 
 extern uint8_t encoder_i2c_arr[];
@@ -41,10 +40,6 @@ static void service(uint8_t *p)
         case 4:
             (void)bus[6];bus[4]=p[5];p[0]=3;return;
         case 3:
-            if(p[3]==2 && p[5]==8){
-                if(!p[4]){p[4]=1;bus[4]=as_write_value;return;}
-                bus[0]|=STOP;break;
-            }
             if(p[3]==2){(void)bus[4];bus[0]|=POS;}
             bus[0]|=START;p[0]=2;return;
         case 5:
@@ -85,7 +80,7 @@ void I2C0_EV_IRQHandler(void) { i2c_service_output(encoder_i2c_arr); }
 
 void i2c_configure(uint8_t *p)
 {
-    if(!p[0])start(0x36,p[5],2);
+    if(!p[0])start(0x36,0x0c,2); /* AS5600 RAW_ANGLE; no diagnostic/CONF request. */
     else if(++p[EI2C_DATA_IDX]>10)p[0]=7;
 }
 uint8_t i2c_get_state(uint8_t *p)

@@ -1,5 +1,6 @@
 """Actual generated ARM acquisition against peripheral events; no hardware."""
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -21,6 +22,9 @@ def build(out, baseline=None):
         old=out/'old_generator.py'
         old.write_bytes(baseline.read_bytes())
         (out/'lean_board.h').write_bytes((HERE/'lean_board.h').read_bytes())
+        for name in ('reference_i2c.c','reference_i2c.h'):
+            if (baseline.parent/name).exists():
+                (out/name).write_bytes((baseline.parent/name).read_bytes())
         spec=importlib.util.spec_from_file_location('old_generator',old)
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         generate=module.prepare
@@ -43,13 +47,16 @@ _sidata = LOADADDR(.data);
 ''')
     flags=['-mcpu=cortex-m3','-mthumb','-Oz','-flto','-DGD32F130_150','-fno-strict-aliasing','-ffunction-sections','-fdata-sections','-I'+str(source),'-I'+str(ROOT/'firmware/lib/CMSIS'),'-I'+str(ROOT/'firmware/lib/SPL/Include')]
     objects=[]
-    for name in ('sensor_bus','sensor_i2c','sensor_output','as5600'):
+    names=['sensor_bus','sensor_i2c','sensor_output']
+    if (source/'as5600.c').exists():names.append('as5600')
+    for name in names:
         obj=out/(name+'.o');objects.append(str(obj))
         subprocess.run(['arm-none-eabi-gcc',*flags,'-c',str(source/(name+'.c')),'-o',str(obj)],check=True)
     obj=out/'fixture.o';objects.append(str(obj))
     subprocess.run(['arm-none-eabi-gcc',*flags,'-c',str(out/'fixture.c'),'-o',str(obj)],check=True)
     elf=out/'acquisition.elf'
-    roots=['encoder_bus_init','encoder_bus_tick','encoder_start_read','encoder_read_complete','I2C0_EV_IRQHandler','lean_sensor_snapshot','encoder_pwm_update','encoder_as_read','as_command','encoder_ctrl_arr','encoder_as_raw','as_profile_hyst']
+    roots=['encoder_bus_init','encoder_bus_tick','encoder_start_read','encoder_read_complete','I2C0_EV_IRQHandler','lean_sensor_snapshot','encoder_pwm_update','encoder_ctrl_arr','encoder_as_raw']
+    if 'as5600' in names:roots+=['encoder_as_read','as_command','as_profile_hyst']
     subprocess.run(['arm-none-eabi-gcc',*flags,'-nostartfiles','-T'+str(out/'fixture.ld'),'-Wl,--gc-sections',*[f'-Wl,-u,{n}' for n in roots],*objects,'-o',str(elf)],check=True)
     subprocess.run(['arm-none-eabi-objcopy','-O','binary',str(elf),str(out/'acquisition.bin')],check=True)
     return elf
@@ -62,22 +69,28 @@ class Device:
             f=line.split()
             if len(f)==3:self.s[f[2]]=int(f[0],16)
         self.m=Uc(UC_ARCH_ARM,UC_MODE_THUMB|UC_MODE_MCLASS)
-        for base,size in ((0x08000000,32768),(0x20000000,4096),(0x40005000,4096),(0x48000000,4096),(0xe000e000,4096),(0x40012000,4096)):
+        for base,size in ((0x08000000,32768),(0x20000000,4096),(0x48000000,4096),(0xe000e000,4096),(0x40012000,4096)):
             self.m.mem_map(base,size)
+        self.i2c=bytearray(4096)
+        # Unicorn2.1.4 MEM_READ hooks corrupt ITSTATE on conditional peripheral
+        # loads; real MMIO callbacks preserve execution of the same ARM bytes.
+        self.m.mmio_map(0x40005000,4096,self.read,None,self.write,None)
         self.m.mem_write(0x08000000,elf.with_suffix('.bin').read_bytes())
         self.m.mem_write(self.s['_sdata'],bytes(self.m.mem_read(self.s['_sidata'],self.s['_edata']-self.s['_sdata'])))
         self.queue=[];self.writes=[]
         self.clock_reads=0;self.advance_on_read=0;self.advance_to=0
-        self.m.hook_add(UC_HOOK_MEM_READ,self.read,begin=0x40005410,end=0x40005413)
         self.m.hook_add(UC_HOOK_MEM_READ,self.clock_read,begin=0xe000e018,end=0xe000e01b)
-        self.m.hook_add(UC_HOOK_MEM_WRITE,lambda m,a,address,size,value,u:self.writes.append(value),begin=0x40005410,end=0x40005413)
         for name in ('motor','stock','previous_motor','total_motor','total_output','paired_output','encoder_as_raw'):
             length=16 if name in ('motor','stock') else 2 if name in ('previous_motor','paired_output','encoder_as_raw') else 4
             self.m.hook_add(UC_HOOK_MEM_WRITE,self.published,begin=self.s[name],end=self.s[name]+length-1)
         self.call('encoder_bus_init');self.now=1000000;self.clock(self.now)
         self.word(self.s['stock_due'],self.now);self.word(self.s['motor_due'],self.now+1500)
-    def read(self,m,a,address,size,value,u):
-        if self.queue:self.word(address,self.queue.pop(0))
+    def read(self,m,offset,size,u):
+        if offset==0x410 and self.queue:self.word(0x40005410,self.queue.pop(0))
+        return int.from_bytes(self.i2c[offset:offset+size],'little')
+    def write(self,m,offset,size,value,u):
+        self.i2c[offset:offset+size]=value.to_bytes(size,'little')
+        if offset==0x410:self.writes.append(value)
     def clock_read(self,m,a,address,size,value,u):
         self.clock_reads+=1
         if self.advance_on_read==self.clock_reads:self.word(address,(-self.advance_to)&0xffffff)
@@ -85,7 +98,10 @@ class Device:
         # Error increments are foreground diagnostics, not sample publication.
         if address in (self.s['motor']+4,self.s['stock']+4):return
         assert m.reg_read(UC_ARM_REG_PRIMASK)==1,hex(address)
-    def word(self,address,value):self.m.mem_write(address,struct.pack('<I',value&0xffffffff))
+    def word(self,address,value):
+        data=struct.pack('<I',value&0xffffffff)
+        if 0x40005000<=address<=0x40005ffc:self.i2c[address-0x40005000:address-0x40005000+4]=data
+        else:self.m.mem_write(address,data)
     def value(self,name,n=4):return int.from_bytes(self.m.mem_read(self.s[name],n),'little')
     def clock(self,now):
         self.now=now&0xffffffff
@@ -188,26 +204,17 @@ def checks(elf):
                     if not started:started=x.tick()  # First poll may retire the intervening MT deadline.
                     assert started==1
                     x.finish_output(501,irq=False);assert x.snapshot()[12]==501
-    # Late optional diagnostics never publish metadata or successful writes.
-    for reg in (7,8,11,14,26,27):
-        x=Device(elf);x.output(700);x.clock(1002000)
-        x.m.mem_write(x.s['stock_pending'],b'\x02');x.word(x.s['started'],x.now)
-        x.m.mem_write(x.s['encoder_i2c_arr']+5,bytes([reg]));x.call('encoder_start_read',x.s['encoder_ctrl_arr'])
-        x.clock(x.now+3000);x.tick();x.tick()
-        assert x.value('stock_pending',1)==0
-        assert x.snapshot()[4]==1 and x.snapshot()[6]==0
-        # Bytes already completed in IRQ still cannot acquire a fresh timestamp
-        # when their foreground consumer runs after the diagnostic deadline.
-        x=Device(elf);x.output(700);x.clock(1002000)
-        x.m.mem_write(x.s['stock_pending'],b'\x02');x.word(x.s['started'],x.now)
-        x.m.mem_write(x.s['encoder_i2c_arr']+5,bytes([reg]));x.call('encoder_start_read',x.s['encoder_ctrl_arr'])
-        if reg==8:
-            for flag in (1,2,4,4):x.event(flag,irq=True)
-        else:x.finish_output(0x1234,finish=False)
-        x.clock(x.now+3000);x.call('encoder_read_complete',x.s['encoder_ctrl_arr'])
-        assert x.value('stock_pending',1)==0 and x.snapshot()[4]==1
-        x.call('encoder_as_read',0x20000e00,32)
-        raw=bytes(x.m.mem_read(0x20000e00,32));assert raw[12:20]==bytes(8) and raw[22:30]==bytes(8)
+    # Invalid raw words preserve the last good output and recover next slot.
+    for invalid in (4096,65535):
+        x=Device(elf);x.output(700);before=x.snapshot()
+        x.clock(x.value('stock_due'));x.output(invalid);x.tick()
+        after=x.snapshot()
+        assert after[4]==before[4] and after[2]==before[2] and after[6]==before[6]+1
+        assert x.value('encoder_output_error')>>24==3
+        x.clock(x.value('stock_due'));x.clear();started=x.tick()
+        if not started:started=x.tick()
+        assert started==1;x.finish_output(501);assert x.snapshot()[12]==501
+        assert not bytes(x.m.mem_read(x.s['servo_regs_arr']+65,1))[0]&2
     # Deadline passes between the first poll clock and the atomic MT publication.
     for start in (3000000,0xfffff000):
         x=Device(elf);x.output(700);x.clock(start)
@@ -216,20 +223,8 @@ def checks(elf):
         x.clock(start+5999);x.clock_reads=0;x.advance_on_read=2;x.advance_to=start+6000
         x.tick();x.advance_on_read=0
         after=x.snapshot();assert after[3]==before[3] and after[5]==before[5]+1
-    # Real diagnostic CONF read, low-byte write, then verifying read.
-    x=Device(elf);x.output(700);x.call('encoder_as_read',0x20000e00,32)
-    x.m.mem_write(x.s['as_profile_hyst'],b'\1')
-    x.clock(1003200);x.word(x.s['motor_due'],1005000);x.word(x.s['stock_due'],1006000)
-    assert x.tick()==1 and x.value('stock_pending',1)==2
-    x.finish_output(0x1200);assert x.value('stock_pending',1)==0
-    x.clock(1003300);assert x.tick()==1
-    for flag in (1,2,4,4):x.event(flag,irq=True)
-    x.call('encoder_read_complete',x.s['encoder_ctrl_arr']);x.clear()
-    assert x.writes[-3:]==[0x6c,8,4],x.writes
-    x.clock(1003400);assert x.tick()==1
-    x.finish_output(0x1204)
-    assert x.snapshot()[4]==1  # Diagnostics are not angle acquisitions.
     # IRQ masking restores its caller's state even when already masked.
+    x=Device(elf)
     x.m.reg_write(UC_ARM_REG_PRIMASK,1);x.call('I2C0_EV_IRQHandler');assert x.m.reg_read(UC_ARM_REG_PRIMASK)==1
     # Scheduler-only model: instantaneous legal transfer events on each due slot.
     # This proves the 2k/1k cadence and priority, not physical bus latency.
@@ -260,9 +255,24 @@ def checks(elf):
                 x.clear();x.tick() if x.value('phase',1)==1 else None
                 x.finish_motor(1000)
         assert x.snapshot()[3]>=9 and x.snapshot()[6]>=4,(fault,x.snapshot())
-    return {'fault_cases':16,'successful_retries':16,'diagnostic_timeout_and_late_registers':6,'final_publication_deadline_cases':2,
-            'atomic_sample_publication':True,'diagnostic_read_write_verify':True,
+    return {'fault_cases':16,'successful_retries':16,'invalid_raw_angle_cases':2,'final_publication_deadline_cases':2,
+            'atomic_sample_publication':True,
             'normal_wrap_sign_sequences':True,'normal_2k_1k_cadence':True,'repeated_as_fault_fairness':True}
+
+
+def angle_only_checks(elf):
+    removed=('encoder_as_read','encoder_as_complete','as_boot','as_next','as_complete',
+             'as_command','as_profile_hyst','as_write_value','saved_hyst','last_diagnostic')
+    assert not set(removed)&Device(elf).s.keys()
+    # The retained raw API always selects RAW_ANGLE, even with an old diagnostic
+    # register left in its parameter buffer. No register-data write can follow.
+    for register in (7,8,11,14,26,27):
+        d=Device(elf);d.clear()
+        d.m.mem_write(d.s['encoder_i2c_arr']+5,bytes([register]))
+        d.call('encoder_start_read',d.s['encoder_ctrl_arr']);d.finish_output(700)
+        assert d.writes==[0x6c,0x0c,0x6d] and d.snapshot()[12]==700
+    return dict(optional_as_diagnostics='unsupported',conf_reads_writes=False,
+                removed_symbols=list(removed),raw_angle_only_cases=6)
 
 
 if __name__=='__main__':
@@ -274,7 +284,9 @@ if __name__=='__main__':
         images['before']=build(args.out/'baseline',args.baseline_generator)
         assert checks(images['before'])==result
         result['same_scenarios_pass_baseline']=True
+    result.update(angle_only_checks(elf))
     for name,path in images.items():
         fields=subprocess.check_output(['arm-none-eabi-size',str(path)],text=True).splitlines()[1].split()
-        result[name]={'flash':int(fields[0])+int(fields[1]),'bss':int(fields[2])}
+        result[name]={'flash':int(fields[0])+int(fields[1]),'bss':int(fields[2]),
+                      'elf_sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
     (args.out/'proof.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result,indent=2))
