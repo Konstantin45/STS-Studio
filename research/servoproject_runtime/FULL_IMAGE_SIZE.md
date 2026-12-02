@@ -3,11 +3,11 @@
 
 ## Selected feature reductions: 7, 1, 3, 6 (SP4)
 
-The complete setup-loading application is **26,248 bytes Flash**, with **2,212
+The complete setup-loading application is **26,276 bytes Flash**, with **2,216
 bytes static SRAM**. The previous complete loaded link was 29,260 / 2,564;
-these changes save 3,012 Flash bytes and 352 SRAM bytes. Combining ordinary
+these changes save 2,984 Flash bytes and 348 SRAM bytes. Combining ordinary
 settings with the existing 5 KiB profile increases the application allocation
-from 24,576 to **25,600 bytes**. The image still exceeds it by **648 bytes**.
+from 24,576 to **25,600 bytes**. The image still exceeds it by **676 bytes**.
 It remains NONFLASHABLE and has not replaced the installed firmware.
 
 The selected changes remove native factory-reset opcode6 and automatic-offset

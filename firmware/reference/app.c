@@ -45,7 +45,12 @@ static bool source_owned(void *unused)
 {(void)unused;return source_bank.ready&&!source_bank.stopped;}
 static bool released(void *unused){(void)unused;return board_released();}
 /* Native configuration writes are RAM-only; Studio saves the complete SP4 image. */
-static bool persist(void *unused,const uint8_t p[49]){(void)unused;(void)p;return true;}
+static bool persist(void *unused,const uint8_t p[49])
+{
+    (void)unused;(void)p;
+    /* Rebind after apply so direction/offset changes start in the new frame. */
+    source_bank.ready=0;board_unbind();profile_bound=false;return true;
+}
 
 static void baud_after_tx(void *unused,uint8_t index)
 {
