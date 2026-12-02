@@ -8,6 +8,7 @@ import statistics
 import numpy as np
 
 from diagnostics.servoproject_oracle.calibration import load
+from servoproject_profile import _generated_table
 from research.servoproject_sts.capture import source_tree,_definition,_compile
 
 
@@ -33,17 +34,29 @@ def fit(rows):
     generator=ns['CoggingTorqueCalibrationGenerator']
     trained=generator(data[train].copy(),posRes=32)
     model=generator(data.copy(),posRes=32)
-    proof=dict(training_rows=train,held_out_rows=held,phase_samples=list(map(len,bins)),branches=[])
+    force=_generated_table(trained.cogging,512,True,'force')
+    friction=_generated_table(trained.reducedFriction,512,True,'friction')
+    proof=dict(training_rows=train,held_out_rows=held,phase_samples=list(map(len,bins)),branches=[],
+        prediction='Quantized saved force +/- reducedFriction envelopes; not inferred instantaneous motion direction.',
+        phase_index='capture phase // 4: exact original 512-entry lookup, without interpolation')
     for side in ('lower','upper'):
         def branch(values):
             values=sorted(values);n=len(values)
             return values[n//8:n*3//8] if side=='lower' else values[-n*3//8:-n//8]
         constant=float(np.mean([v for values in trained.samplesList for v in branch(values)]))
-        prediction=trained.lowCoggingFiltered if side=='lower' else trained.highCoggingFiltered
+        sign=-1 if side=='lower' else 1
+        # Source low/high filtered names can swap their residual branches.
+        # Validate the exported map envelopes, using train-only quantized tables.
         original=proposed=count=0
-        for index,indices in enumerate(bins):
-            for value in branch(data[indices[1::2],2].tolist()):
-                original+=(value-constant)**2;proposed+=(value-float(prediction[index*8]))**2;count+=1
+        for indices in bins:
+            ordered=sorted(indices[1::2],key=lambda i:data[i,2]);n=len(ordered)
+            selected=ordered[n//8:n*3//8] if side=='lower' else ordered[-n*3//8:-n//8]
+            for row in selected:
+                value=data[row,2]
+                # MT14//8 in capture and MT14//4 in firmware select the same entry.
+                index=(int(data[row,3])%2048)//4
+                prediction=force[index]+sign*friction[index]
+                original+=(value-constant)**2;proposed+=(value-prediction)**2;count+=1
         if not count or not math.isfinite(proposed) or not proposed<original:
             raise ValueError('Original rotor '+side+' curve does not improve the disjoint held-out samples over its constant branch.')
         proof['branches'].append(dict(branch=side,samples=count,baseline_rms=math.sqrt(original/count),candidate_rms=math.sqrt(proposed/count)))
