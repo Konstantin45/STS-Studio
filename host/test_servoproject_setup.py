@@ -43,6 +43,34 @@ class Calculator(unittest.TestCase):
             with self.assertRaises(ValueError):
                 derive(raw)
 
+    def test_unused_board_lookup_does_not_change_original_setup_bits(self):
+        derive=setup.calculator(self.artifact)
+        model=profile.decode(self.body())
+        legacy=setup.artifact_identity(self.artifact)['elf_sha256']==setup.ELF_SHA256
+        for maximum in (1025,65535):
+            model['pwm']=[round(i*maximum/255)for i in range(256)]
+            raw=profile.encode(model)
+            if legacy:
+                with self.assertRaisesRegex(ValueError,'ARM controller'):derive(raw)
+            else:self.assertEqual(derive(raw),INITIAL)
+            self.assertEqual(profile.decode(raw)['pwm'][-1],maximum)
+        model['pwm'][0]=1
+        with self.assertRaisesRegex(ValueError,'zero'):derive(profile.encode(model))
+        model['pwm'][0]=0;model['pwm'][8]=0
+        with self.assertRaisesRegex(ValueError,'monotonic'):derive(profile.encode(model))
+
+    def test_previous_calculator_matches_all_setup_bytes_for_valid_gain_variants(self):
+        previous=os.environ.get('STS_SETUP_PREVIOUS_ARTIFACT')
+        if not previous:self.skipTest('Set STS_SETUP_PREVIOUS_ARTIFACT for paired admission builds.')
+        old=setup.calculator(previous);new=setup.calculator(self.artifact)
+        for direction in (-1,1):
+            for inertia in (1.,1.5,2.,2.5):
+                for outer in (0,1,2):
+                    model=profile.decode(self.body(direction))
+                    model['initial_gains'].update(inertia=inertia,outer_speed=outer)
+                    body=profile.encode(model)
+                    self.assertEqual(new(body),old(body))
+
     def test_changed_elf_or_symbols_cannot_be_selected(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)

@@ -23,6 +23,14 @@ def fixture():
 
 
 class FullReferenceProfileTests(unittest.TestCase):
+    def test_original_inverse_endpoint_is_preserved_and_reported(self):
+        generator,args=fixture()
+        generator['linearization'][-1]=1025.362246420052
+        body,proof=codec.from_artifacts(generator,**args)
+        self.assertEqual(codec.decode(body)['pwm'][-1],1025)
+        self.assertEqual(proof['pwm_lookup']['above_nominal_range'],[255])
+        self.assertEqual(proof['pwm_lookup']['maximum'],1025)
+
     def test_complete_raw_body_roundtrip_and_chunk_plan(self):
         generator,args=fixture();body,proof=codec.from_artifacts(generator,**args)
         self.assertEqual(len(body),4844);decoded=codec.decode(body)

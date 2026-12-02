@@ -92,8 +92,9 @@ def validate_decoded(p):
     if abs(p['output_scaling'])>_f32(_f32(2**31-1)/_f32(589824*512)):
         raise ValueError('Output scaling exceeds complementary-filter fixed-point bounds.')
     pwm=p['pwm']
-    if pwm[0] or any(value>1023 for value in pwm) or any(right<left for left,right in zip(pwm,pwm[1:])):
-        raise ValueError('PWM table must start at zero and be monotonic within 0..1023.')
+    if pwm[0]:raise ValueError('PWM lookup must start at zero.')
+    if any(right<left for left,right in zip(pwm,pwm[1:])):
+        raise ValueError('PWM lookup must be monotonic for the physical-cap search.')
     stall=_f32(p['stall_current']*512);emf=_f32(p['back_emf']*262144)
     if not (1<=stall<2**31 and -2**31<emf<2**31):
         raise ValueError('Current model exceeds its fixed-point conversion domain.')

@@ -1,0 +1,134 @@
+{
+  "failed_capture": {
+    "run": "f161da72127249279235d4ba2db65b86",
+    "capture_sha256": "2281cbab2deb1e0fecd0a0b2c49d15395b82ea684c59ff69ac971f53084cd838",
+    "rows": 9000,
+    "first": 0,
+    "last": 1025,
+    "minimum": 0,
+    "maximum": 1025,
+    "descending": [],
+    "outside": [
+      [
+        255,
+        1025,
+        1025.362246420052
+      ]
+    ],
+    "parameters": [
+      75.8262820979611,
+      271.98083581018875,
+      0.0,
+      0
+    ],
+    "pwmList": [
+      157.59213504865681,
+      183.72446517001094,
+      193.8554444793956,
+      232.86828866573813,
+      252.53071168288562,
+      300.0
+    ],
+    "aList": [
+      70.96243014930593,
+      82.91196381478531,
+      78.2264360787709,
+      73.49101714294652,
+      68.35632554685026,
+      78.16154705297566
+    ],
+    "pwmCompList": [
+      122.76815862327065,
+      170.09008493147476,
+      170.92625808985974,
+      195.10526324759232,
+      197.4012820412197,
+      270.9176258230356
+    ],
+    "error": "Traceback (most recent call last):\n  File \"C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-drive-table\\build\\drive-table\\reproduce.py\", line 16, in <module>\n    try:p.validate(body)\n        ^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-drive-table\\host\\servoproject_profile.py\", line 149, in validate\n    validate_decoded(result)\n  File \"C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-drive-table\\host\\servoproject_validation.py\", line 96, in validate_decoded\n    raise ValueError('PWM table must start at zero and be monotonic within 0..1023.')\nValueError: PWM table must start at zero and be monotonic within 0..1023.\n"
+  },
+  "previous_capture": {
+    "run": "cbeaf1a950394f488f15ac19a2e81272",
+    "capture_sha256": "6e64839cb2b311acbb44dc4b8c16676941f7714ce5528e619e02e977d2890ca9",
+    "rows": 9000,
+    "first": 0,
+    "last": 1023,
+    "minimum": 0,
+    "maximum": 1023,
+    "descending": [],
+    "outside": [],
+    "parameters": [
+      75.33336006851279,
+      211.99056225081728,
+      0.0,
+      0
+    ],
+    "pwmList": [
+      58.085758997119,
+      62.60791925592801,
+      97.06528143267352,
+      108.04297355918433,
+      113.77433044824355,
+      145.58983194102794,
+      152.77568135664544,
+      160.33074783618264,
+      176.8232976573898
+    ],
+    "aList": [
+      91.8601172182313,
+      88.88030051402909,
+      79.55253147940782,
+      81.75958657575396,
+      69.31826361628447,
+      75.33336006851279,
+      77.66084169720486,
+      72.79609246544179,
+      69.65810562194467
+    ],
+    "pwmCompList": [
+      62.94096416068668,
+      66.81348165945799,
+      103.51429186718434,
+      120.45294658883142,
+      106.77930831908714,
+      154.13551715770316,
+      167.85933462443845,
+      165.79398343580567,
+      176.82605359895874
+    ],
+    "error": null
+  },
+  "endpoint_mechanism": {
+    "last_x": [
+      931.8626026613074,
+      962.5750684408716,
+      993.2875342204358
+    ],
+    "last_y": [
+      928.4926000815344,
+      961.0333629626924,
+      991.3444596027427
+    ],
+    "linear_y_at1023": 1020.6686248496056,
+    "polynomial_y_at1023": 1023.0000828500112,
+    "inverse1023": 1025.362246420052,
+    "pwm_change_delay": 5
+  },
+  "calculator": {
+    "old": {
+      "elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+      "symbols_sha256": "e372a205d70fe4f176ea31333a206fd394366160814764d9201b594706311dbc"
+    },
+    "new": {
+      "elf_sha256": "c25845e94852ade09adccaba5a688dcf0345d7ce678533082b12d4ac1dd5ae16",
+      "symbols_sha256": "86c5a82373063686e4dce819f534082594459a42a769f3ccca406aedc7db9b3d"
+    },
+    "old_valid_profiles_bit_identical": 48,
+    "actual_new_setup_hex": "c6109f419e7f973e6dcf573ccdcccc3d00000000a1a0203d0000000028b7263fd832c44376cb96435802000000000000",
+    "actual_original_table_endpoint": 1025,
+    "body4844_sha256": "29360e710377856b7eb05508c3aa6294da0559bd5145730767c4a6ceaec210c8",
+    "body4892_sha256": "778f7649755ee7e0a705aa4b10ee66518192ca53b74736a011ce3a3072f7f275",
+    "old_rejects_actual": "Original ARM controller rejected the profile during setup.",
+    "scope": "Same full bodies and all48setupbytes; only profile admission object changed, all original math objects identical."
+  }
+}

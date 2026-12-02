@@ -11,22 +11,35 @@ except ImportError:
 ELF_NAME = 'NONFLASHABLE-cpp-core.elf'
 ELF_SHA256 = '1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92'
 SYMBOLS_SHA256 = 'e372a205d70fe4f176ea31333a206fd394366160814764d9201b594706311dbc'
+UINT16_ELF_SHA256 = 'c25845e94852ade09adccaba5a688dcf0345d7ce678533082b12d4ac1dd5ae16'
+UINT16_SYMBOLS_SHA256 = '86c5a82373063686e4dce819f534082594459a42a769f3ccca406aedc7db9b3d'
+PINNED_ARTIFACTS = {(ELF_SHA256,SYMBOLS_SHA256),(UINT16_ELF_SHA256,UINT16_SYMBOLS_SHA256)}
 INSTRUCTION_LIMIT = 4_000_000
 TIMEOUT_US = 2_000_000
 
 
-def calculator(directory):
-    """Bind the pinned GCC13.2.1 float6/default-Eigen artifact before any I/O.
-
-    Returns a fresh, bounded ARM execution for each exact 4844-byte body.
-    Artifact hashes are fixed here; a caller cannot substitute another build.
-    """
+def _artifact(directory):
     directory = Path(directory)
     elf = (directory / ELF_NAME).read_bytes()
     symbols_raw = (directory / 'symbols.txt').read_bytes()
-    if (hashlib.sha256(elf).hexdigest() != ELF_SHA256
-            or hashlib.sha256(symbols_raw).hexdigest() != SYMBOLS_SHA256):
+    hashes=hashlib.sha256(elf).hexdigest(),hashlib.sha256(symbols_raw).hexdigest()
+    if hashes not in PINNED_ARTIFACTS:
         raise ValueError('Setup calculator artifacts differ from the pinned original ARM build.')
+    return elf,symbols_raw,dict(elf_sha256=hashes[0],symbols_sha256=hashes[1])
+
+
+def artifact_identity(directory):
+    """Verify the explicit calculator pair without emulation or device I/O."""
+    return _artifact(directory)[2]
+
+
+def calculator(directory):
+    """Bind pinned GCC13.2.1 float6/default-Eigen setup before any I/O.
+
+    The uint16 variant changes admission only; full body bytes reach the same
+    original setup code. Neither selection substitutes or clips PWM entries.
+    """
+    elf,symbols_raw,_=_artifact(directory)
     try:
         import unicorn
         from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,

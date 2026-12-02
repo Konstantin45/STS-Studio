@@ -30,7 +30,6 @@ def invalid_profiles():
         ('current reciprocal overflow',lambda x:x.__setitem__('stall_current',1/512)),
         ('emf conversion overflow',lambda x:x.__setitem__('back_emf',8192)),
         ('nonzero PWM origin',lambda x:x['pwm'].__setitem__(0,1)),
-        ('PWM overflow',lambda x:x['pwm'].__setitem__(255,1024)),
         ('decreasing PWM',lambda x:x['pwm'].__setitem__(8,0)),
         ('observer polynomial overflow',lambda x:x['plant']['poly_k'].__setitem__(0,1e30)),
         ('inverse observer product overflow',lambda x:x['plant']['a_inverse'].__setitem__(0,1e38)),
@@ -47,6 +46,15 @@ def invalid_profiles():
 
 
 class ValidationTests(unittest.TestCase):
+    def test_uint16_lookup_overshoot_retained_with_monotone_zero_origin(self):
+        model=p.decode(bootstrap_profile(maximum_velocity=2000,chain_id='11'*16)[0])
+        for value in (1025,65535):
+            model['pwm'][-1]=value
+            self.assertEqual(p.validate(p.encode(model))['pwm'][-1],value)
+        for value in (-1,65536):
+            model['pwm'][-1]=value
+            with self.assertRaises(ValueError):p.encode(model)
+
     def test_host_still_rejects_unused_loaded_setup_matrix_nonfinite_values(self):
         base=bootstrap_profile(maximum_velocity=2000,chain_id='11'*16)[0]
         for name,count in (('a_inverse',9),('poly_k',21)):

@@ -197,6 +197,9 @@ def from_artifacts(generator,*,force,friction,output,maximum_velocity,output_sca
         table_input_sha256={name:hashlib.sha256(json.dumps(values,separators=(',',':'),allow_nan=False).encode()).hexdigest()for name,values in table_inputs.items()},
         full_table_counts=dict(force=512,friction=512,output=1025,pwm=256),float_conversion='direct nearest-even binary32 from original str(value)+f decimal literal',table_conversion='original int(round(value)) without clipping',
         default_friction_filled=fallback,friction_fill_value=fr[0]if fallback else None,
+        pwm_lookup=dict(first=profile['pwm'][0],last=profile['pwm'][-1],maximum=max(profile['pwm']),
+            above_nominal_range=[i for i,v in enumerate(profile['pwm'])if v>1023],
+            method='Original uint16 lookup retained; the board independently limits physical duty.'),
         explicit_source_config=dict(maximum_velocity=maximum_velocity,output_scaling=output_scaling,initial_gains=initial_gains,internal_ff=internal_ff,pwm_invert=pwm_invert),
         provenance=decode(body)['provenance'],accepted_for_hardware=False)
     return body,sidecar
