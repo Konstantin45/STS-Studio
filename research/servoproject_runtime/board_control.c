@@ -233,8 +233,15 @@ LOCAL int board_output(void *unused,int nominal,bool damping,bool brake)
     /* ADC/deadline IRQs latch faults; voltage/temperature IRQs update alarms. */
     if(servo_regs_arr[SR_ERROR_FLAGS])reason|=SB_F_ALARM;
     if(reason || faults){board_release(0,reason);board_unlock(0,key);return 0;}
-    MMIO(PWM_TIMER+0x34)=direction<0 ? duty:0;
-    MMIO(PWM_TIMER+0x3c)=direction<0 ? 0:duty;
+    if(!(MMIO(GPIO+0x14)&64u)){
+        /* Retain the proven symmetric bootstrap charge before enabling drive. */
+        MMIO(PWM_TIMER+0x34)=MMIO(PWM_TIMER+0x3c)=BOARD_PWM_MAX;
+        MMIO(PWM_TIMER+0x14)=1;
+        limited=0;
+    }else{
+        MMIO(PWM_TIMER+0x34)=direction<0 ? duty:0;
+        MMIO(PWM_TIMER+0x3c)=direction<0 ? 0:duty;
+    }
     MMIO(GPIO+0x18)=64;
     board_unlock(0,key);
     return limited;

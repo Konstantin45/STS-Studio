@@ -393,12 +393,23 @@ int main(void)
     }
     assert(board_native_enable(true));
     int limited=board_output(0,1023,false,false);
+    assert(limited==0 && MMIO(PWM_TIMER+0x34)==970 && MMIO(PWM_TIMER+0x3c)==970);
+    assert(MMIO(PWM_TIMER+0x14)==1 && !board_released());
+    MMIO(PWM_TIMER+0x14)=0;
+    limited=board_output(0,1023,false,false);
+    assert(MMIO(PWM_TIMER+0x14)==0); /* Steady drive does not retrigger the timer. */
     assert(!board_calculate_offset(300,&encoded));
     assert(limited<1023 && limited>970 && MMIO(PWM_TIMER+0x34)<=970);
     assert(MMIO(PWM_TIMER+0x3c)==0); /* Native testedboard reverses electrical polarity. */
     board_output(0,-200,false,false);
     assert(MMIO(PWM_TIMER+0x34)==0 && MMIO(PWM_TIMER+0x3c)>0);
     board_output(0,100,false,true);assert(!native_enabled);
+    assert(board_native_enable(true));
+    assert(board_output(0,0,false,false)==0);
+    assert(MMIO(PWM_TIMER+0x34)==970 && MMIO(PWM_TIMER+0x3c)==970);
+    assert(board_output(0,0,false,false)==0);
+    assert(MMIO(PWM_TIMER+0x34)==0 && MMIO(PWM_TIMER+0x3c)==0);
+    board_release(0,0);assert(board_released());
     assert(board_native_enable(true));
     for(unsigned i=0;i<256;i++)test_profile.pwm[i]=100;
     write_word(servo_regs_arr+48,20,0);
