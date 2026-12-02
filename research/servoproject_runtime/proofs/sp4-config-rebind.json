@@ -1,0 +1,54 @@
+{
+  "passed": true,
+  "cases": [
+    {
+      "direction": "positive",
+      "body_sha256": "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+      "body_crc": 1497606954,
+      "status_instructions_valid_invalid": [
+        88,
+        75
+      ],
+      "verified": [
+        "SP4-only",
+        "CRC covers initial48 and native49",
+        "commit marker required",
+        "native initial core construction",
+        "CRC-valid invalid initial setup rejected",
+        "deferred source gain enable",
+        "actual full-ELF A5 route",
+        "UID/generation/CRC/build mismatch reject",
+        "energized gate reject",
+        "RAM config persist unbinds controller/session without changing Flash"
+      ]
+    },
+    {
+      "direction": "negative",
+      "body_sha256": "8e39219656af848ba282f9b4e6058b455a3d5c7dcdfeaf8fe589ecfaa63ad37d",
+      "body_crc": 918613451,
+      "status_instructions_valid_invalid": [
+        88,
+        75
+      ],
+      "verified": [
+        "SP4-only",
+        "CRC covers initial48 and native49",
+        "commit marker required",
+        "native initial core construction",
+        "CRC-valid invalid initial setup rejected",
+        "deferred source gain enable",
+        "actual full-ELF A5 route",
+        "UID/generation/CRC/build mismatch reject",
+        "energized gate reject",
+        "RAM config persist unbinds controller/session without changing Flash"
+      ]
+    }
+  ],
+  "full_elf_sha256": "a6fdda88f0525f60604f2667c76432e779c1b14ff3191da3427ae133678495d4",
+  "fixture_elf_sha256": "1cef2532eb27650d3df735ef3f53371ae5c880ead91d01fcc38124d10936f859",
+  "payload_directory": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-precomputed-unused-model/build/bootstrap-payloads",
+  "payload_manifest_sha256": "7152d850b378dbd97bffba45743d9e358f6d9c6dc1875ee3337d8d938f9922e7",
+  "calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+  "scope": "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test.",
+  "persist_scope": "Actual linked persist callback, explicit released fixture with previously bound controller and stopped source session. Exactly one actual board_unbind call observed; source ready, bound, profile_bound cleared; entire SP4 Flash image unchanged. Does not emulate a complete config WRITE or subsequent hardware rebind."
+}

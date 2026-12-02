@@ -26,9 +26,11 @@ def main():
     assert hashlib.sha256((out/'NONFLASHABLE-full-setup.elf').read_bytes()).hexdigest()==proof['elf_sha256']
     fixture=out/'fixture';fixture.mkdir(exist_ok=True)
     c=fixture/'slot_check.c';c.write_text('''#include "profile_store.h"
+#include "source_banks.h"
 _Static_assert(sizeof(struct sp_store)==24,"SP4 ARM store layout");
 _Static_assert(offsetof(struct sp_store,uid)==4 && offsetof(struct sp_store,valid)==16,"SP4 fields");
 _Static_assert(offsetof(struct sp_store,body_crc)==20,"SP4 cached CRC");
+_Static_assert(offsetof(struct sb_state,ready)==224,"source session ready field");
 static struct sp_store checked_store;
 int test_slot(const uint8_t *slot){uint8_t uid[12]={0};
  sp_store_boot(&checked_store,slot,uid);return checked_store.valid;}
@@ -37,7 +39,7 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
 ''')
     objects=[]
     for source in (out/'runtime/cpp_core_fixture.c',c):
-        obj=fixture/(source.stem+'.o');subprocess.run(['arm-none-eabi-gcc',*flags,'-I'+str(out/'runtime'),'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
+        obj=fixture/(source.stem+'.o');subprocess.run(['arm-none-eabi-gcc',*flags,'-I'+str(out/'runtime'),'-I'+str(out/'reference'),'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
     for name in ('cpp_core','ComplementaryFilter','CurrentControlLoop','DCServo','KalmanFilter',
                  'ReferenceInterpolator','CommunicationHandlers','profile_store','profile_validate'):
         matches=[item for item in link if Path(item).name==name+'.o' or Path(item).name.endswith('-'+name+'.o')]
@@ -115,8 +117,24 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             wrong=bytearray(packet);wrong[offset]^=1;assert not stage(bytes(wrong)),offset
         full.uc.mem_write(0x48000014,struct.pack('<I',64));assert not stage()
         full.uc.mem_write(0x48000014,bytes(4));assert stage()==1
+        # Released native config edits must discard the old frame/controller,
+        # as the removed storage-enter callback did before the RAM apply.
+        full.uc.mem_map(0x40012000,4096)
+        full.uc.mem_write(full.symbols['source_bank']+224,b'\1\0\0\1')
+        full.uc.mem_write(full.symbols['bound'],b'\1')
+        full.uc.mem_write(0x2003d100,slot[5048:5097])
+        unbinds=[0]
+        def unbind(*unused):unbinds[0]+=1
+        address=full.symbols['board_unbind']
+        hook=full.uc.hook_add(UC_HOOK_CODE,unbind,begin=address,end=address)
+        try:full.call('persist',0,0x2003d100)
+        finally:full.uc.hook_del(hook)
+        assert r0(full)==1 and unbinds[0]==1
+        for address in (full.symbols['source_bank']+224,full.symbols['bound'],full.symbols['profile_bound']):
+            assert bytes(full.uc.mem_read(address,1))==b'\0'
+        assert bytes(full.uc.mem_read(0x08100000,5120))==slot
         cases.append(dict(direction=direction,body_sha256=hashlib.sha256(body).hexdigest(),body_crc=crc,status_instructions_valid_invalid=status_instructions,
-                          verified=['SP4-only','CRC covers initial48 and native49','commit marker required','native initial core construction','CRC-valid invalid initial setup rejected','deferred source gain enable','actual full-ELF A5 route','UID/generation/CRC/build mismatch reject','energized gate reject']))
+                          verified=['SP4-only','CRC covers initial48 and native49','commit marker required','native initial core construction','CRC-valid invalid initial setup rejected','deferred source gain enable','actual full-ELF A5 route','UID/generation/CRC/build mismatch reject','energized gate reject','RAM config persist unbinds controller/session without changing Flash']))
     manifest=json.loads((data/'manifest.json').read_text())
     result=dict(passed=True,cases=cases,full_elf_sha256=proof['elf_sha256'],fixture_elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),
         payload_directory=str(data),payload_manifest_sha256=hashlib.sha256((data/'manifest.json').read_bytes()).hexdigest(),
