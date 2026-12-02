@@ -1,5 +1,27 @@
 # Full application setup-loading size experiment
 
+## Combined reuse changes (88d6cae)
+
+The current complete loaded application measures **29,260 bytes Flash** and
+**2,564 bytes static SRAM**. Against the same-source 481bbb1 baseline below this
+saves 536 Flash bytes and 172 SRAM bytes. It remains **4,684 bytes over** the
+24,576-byte app allocation. Full tables and runtime arithmetic are unchanged.
+
+The incremental complete-link checkpoints are 29,540 after removing setup-only
+matrices, 29,384 after sharing health checks/IO tables, 29,296 after shared
+storage/byte helpers, and 29,260 after the shared I2C engine. These measured
+checkpoints avoid adding savings from separate component binaries.
+
+`full_size.py` now regenerates acquisition sources from the current generator;
+only the fixed identity header is copied from the base artifact. The final ELF
+SHA-256 is `ccd4736680e9114fc952b81c9775057cd59ac8e54678284cb5a1224a2d3161fc`.
+Its compiled initial/deferred setup and actual A5 route pass both signed
+bootstrap cases. `../../proofs/six-reuse-full-size.json` records the evidence.
+
+This is still an oversized generated SP3/A5 prototype, not an installed release.
+Production host packaging, remaining native compatibility fixes and hardware
+qualification remain outstanding.
+
 ## Unused setup matrices
 
 The current shared generated adaptation removes AInv/polyK construction and

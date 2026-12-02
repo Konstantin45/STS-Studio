@@ -1,6 +1,37 @@
 # Full application size checkpoints
 
-## Latest measured complete integration: shared source callbacks
+## Latest measured integration: six reuse changes (88d6cae)
+
+All six changes are present: one reference I2C transaction engine, removal of
+setup-only observer matrices in the loaded variant, shared health checks,
+shared storage CRC/programming, shared binary helpers, and immutable callback
+tables with separate per-instance context. No STS commands or calibration
+tables were removed. Runtime equations and Eigen evaluation order are unchanged.
+
+| Complete GCC application | Before (481bbb1) | After | Static SRAM before / after |
+|---|---:|---:|---:|
+| Setup calculated on MCU | 32,748 | **32,468** | 2,660 / **2,608** |
+| Generated setup-loading variant | 29,796 | **29,260** | 2,736 / **2,564** |
+
+The loaded variant saves **536 Flash bytes and 172 SRAM bytes** across these
+six changes. It still exceeds the 24,576-byte app region by **4,684 bytes**.
+The ordinary setup variant saves 280 Flash bytes and remains 7,892 bytes over.
+These are complete same-toolchain links with all current C sources, fresh sensor
+generation and fixed identity bytes; component savings are not added together.
+The receipt and full original-setup commands/hashes are in
+`proofs/six-reuse-full-size.json`. Setup-loading reproduction is in
+`experiments/precomputed_setup/FULL_APP_SIZE.md`.
+
+The selected sources pass source-bank/STS/board checks, storage interruption
+tests, and actual ARM I2C fault/retry/deadline tests. The loaded full ELF passes
+initial/deferred coefficient and actual A5 staging-route checks for both output
+signs. Separate arithmetic parity covers 27 histories and 788,554 words.
+
+Both links remain **NONFLASHABLE**. The setup-loading host/schema packaging and
+native compatibility work are not complete. Neither image was installed; bus
+electrical timing and runtime stack high-water were not measured.
+
+## Earlier complete integration: shared source callbacks
 
 Sharing the immutable source-bank callback table reduces the complete GCC image
 to **32,764 bytes**, still **8,188 bytes over** the 24,576-byte application region.
