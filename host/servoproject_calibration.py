@@ -56,6 +56,26 @@ def is_source(session):
     return bool(session.devices.get(session.selected,{}).get('source_firmware'))
 
 
+def configuration_change(previous,path,config,first):
+    """Only not-yet-reused drive timing may change within a measured chain."""
+    try:old_raw=path.with_name('configuration.json').read_bytes()
+    except OSError as error:raise ValueError('Previous configuration snapshot is required to continue with changed settings.') from error
+    if hashlib.sha256(old_raw).hexdigest()!=previous.get('configuration_sha256'):
+        raise ValueError('Previous configuration snapshot does not match its recorded SHA-256.')
+    new_raw=config.get('_source_bytes')
+    if not isinstance(new_raw,bytes) or hashlib.sha256(new_raw).hexdigest()!=config['sha256']:
+        raise ValueError('Current configuration snapshot does not match its SHA-256.')
+    old,new=json.loads(old_raw),json.loads(new_raw)
+    if not isinstance(old,dict) or not isinstance(new,dict):raise ValueError('Configuration snapshots must contain JSON objects.')
+    changes={key:dict(before=old.get(key),after=new.get(key)) for key in old.keys()|new.keys()
+             if old.get(key)!=new.get(key) or (key in old)!=(key in new)}
+    allowed={'drive_acquisition_period_s','drive_motor_settle_time_s'} if PLAN.index(first)<=PLAN.index('drive') else set()
+    if set(changes)-allowed:
+        raise ValueError('Changed settings affect completed prerequisites; start a new chain: '+', '.join(sorted(set(changes)-allowed)))
+    return dict(previous_run_id=previous['run_id'],start_stage=first,
+                before_sha256=previous['configuration_sha256'],after_sha256=config['sha256'],changes=changes)
+
+
 def status(session):
     run=getattr(session,'calibration_run',None)
     dev=session.devices.get(session.selected,{})
@@ -151,11 +171,12 @@ class Run:
             for path in paths:
                 value=json.loads(path.read_bytes())
                 if (value.get('method')==METHOD and value.get('chain_id')==self.chain_id
-                        and value.get('uid')==self.uid and value.get('id')==self.node):candidates.append((path.stat().st_mtime_ns,value))
+                        and value.get('uid')==self.uid and value.get('id')==self.node):candidates.append((path.stat().st_mtime_ns,path,value))
             if not candidates:raise ValueError('Begin this source chain with Preflight.')
-            previous=max(candidates,key=lambda pair:pair[0])[1]
-            if previous.get('configuration_sha256')!=config['sha256']:raise ValueError('The acquisition configuration changed; start a new chain.')
+            _,previous_path,previous=max(candidates,key=lambda pair:pair[0])
+            change=configuration_change(previous,previous_path,config,self.first) if previous.get('configuration_sha256')!=config['sha256'] else None
             self.steps={s['id']:s for s in previous['steps']};self.metrics=previous['metrics']
+            if change:self.metrics.setdefault('configuration_changes',[]).append(change)
             self.expected_slot=previous.get('committed_slot_sha256')
             for key in PLAN[:PLAN.index(self.first)]:
                 if self.steps[key]['state']!='completed':raise ValueError('Complete source prerequisite '+key+' first.')
@@ -324,6 +345,11 @@ class Run:
         try:
             self.directory.mkdir(parents=True)
             archive.durable_json(self.directory/'request.json',self.args)
+            if '_source_bytes' in self.config:
+                raw_config=self.config['_source_bytes']
+                if hashlib.sha256(raw_config).hexdigest()!=self.config['sha256']:
+                    raise ValueError('Configuration bytes changed before starting the worker.')
+                archive.durable_bytes(self.directory/'configuration.json',raw_config)
             raw,_=self.runtime.snapshot()
             if self.expected_slot and hashlib.sha256(raw).hexdigest()!=self.expected_slot:
                 raise ValueError('Committed profile changed after the prerequisite chain; start a new chain.')

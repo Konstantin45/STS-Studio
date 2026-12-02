@@ -80,6 +80,10 @@ def _replace_durable(source, target):
 
 
 def durable_json(path, value):
+    return durable_bytes(path,_json_bytes(value))
+
+
+def durable_bytes(path, data):
     """Atomic flushed file + durable rename + exact readback, or an exception.
 
     Assumes the filesystem/device honors its flush contract. No method can
@@ -88,7 +92,6 @@ def durable_json(path, value):
     path = Path(path).resolve()
     if not path.parent.is_dir():
         raise ValueError('Create the archive directory before starting a transaction.')
-    data = _json_bytes(value)
     fd, name = tempfile.mkstemp(prefix=path.name + '.', suffix='.pending', dir=path.parent)
     temporary = Path(name)
     try:

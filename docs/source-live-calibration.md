@@ -92,6 +92,19 @@ readback restores recorded outcomes; it does not repeat physical qualification.
 Source-stage criteria are displayed directly instead of the legacy workflow's
 different subchecks. Archives remain available for explicit historical review.
 
+Each run durably archives the exact input `configuration.json`. A continuation
+may change `drive_acquisition_period_s` and `drive_motor_settle_time_s` only when
+restarting at or before Motor model. The previous snapshot must match its
+recorded SHA-256; every other semantic field must be unchanged. Once Motor
+model is a reused prerequisite, its timing cannot change. The new result keeps
+its own configuration SHA and records the old/new hashes and changed values in
+`metrics.configuration_changes`; the previous result remains untouched. An
+older run without this snapshot can continue under its identical configuration,
+or use an independently retained exact snapshot whose SHA matches its result.
+Neither this exception nor saved checkmarks bypass the existing exact current
+slot/UID/application and completed-prerequisite checks. A new firmware baseline
+still requires a new chain.
+
 Encoders verifies paired fresh acquisitions and device cadence with PWM
 released; it does not claim AS5600 magnet diagnostics. Range measures rest
 noise, then three starts at every configured level in each direction. Motion

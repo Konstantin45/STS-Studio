@@ -546,6 +546,80 @@ class WorkflowTests(unittest.TestCase):
         self.session.calibration_run.persist_passes()
         self.runtime.save.assert_not_called()
 
+    def configuration(self,**changes):
+        value=dict(uid=UID,acquisition_period_s=.02,settle_time_s=1.5,build_id='ab'*16,
+                   application='reviewed.bin',arm=dict(pwm_max=120),**changes)
+        raw=(json.dumps(value,indent=2)+'\n').encode()
+        self.config.clear();self.config.update(value,sha256=hashlib.sha256(raw).hexdigest(),_source_bytes=raw)
+        return raw
+
+    def test_drive_restart_accepts_only_new_drive_timing_and_keeps_exact_old_record(self):
+        before_config=self.configuration()
+        def fail_fit(run,key):
+            self.perform(run,key)
+            if key=='drive':raise ValueError('math domain error')
+        # Reproduce the old worker's unsaved prefix, with its exact full snapshot.
+        with patch.object(workflow.Run,'perform',fail_fit),patch.object(workflow.Run,'persist_passes'):
+            before=self.run_job()
+        previous=Path(before['directory'])/'result.json';original=previous.read_bytes()
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],0)
+        self.assertEqual((previous.parent/'configuration.json').read_bytes(),before_config)
+        self.performed=[]
+        after_config=self.configuration(drive_acquisition_period_s=.010,drive_motor_settle_time_s=.3)
+        after=self.run_job(request_id='new-drive',chain_id=before['chain_id'],test_stage='drive')
+        self.assertEqual(after['state'],'completed');self.assertEqual(self.performed,['drive'])
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],15)
+        change=after['metrics']['configuration_changes'][-1]
+        self.assertEqual(change['previous_run_id'],before['run_id'])
+        self.assertEqual(change['before_sha256'],before['configuration_sha256'])
+        self.assertEqual(change['after_sha256'],after['configuration_sha256'])
+        self.assertNotEqual(change['before_sha256'],change['after_sha256'])
+        self.assertEqual(change['changes'],dict(drive_acquisition_period_s=dict(before=None,after=.010),
+                                                drive_motor_settle_time_s=dict(before=None,after=.3)))
+        self.assertEqual(previous.read_bytes(),original)
+        self.assertEqual((Path(after['directory'])/'configuration.json').read_bytes(),after_config)
+
+    def test_changed_prerequisite_dependencies_or_completed_drive_timing_fail_before_device_io(self):
+        self.configuration();before=self.run_job()
+        cases=[dict(drive_acquisition_period_s=.01,drive_motor_settle_time_s=.3),
+               dict(current_max=10),dict(native_mode=1)]
+        for changes in cases:
+            self.configuration(**changes);self.runtime.snapshot.reset_mock()
+            with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,'completed prerequisites'):
+                self.run_job(request_id=str(changes),chain_id=before['chain_id'],start_stage='controller')
+            self.runtime.snapshot.assert_not_called()
+        for field,value in [('acquisition_period_s',.01),('settle_time_s',.3),('build_id','cd'*16),
+                            ('arm',dict(pwm_max=130)),('application','different.bin')]:
+            raw=json.loads(self.configuration());raw[field]=value
+            encoded=json.dumps(raw).encode();self.config.update(raw,sha256=hashlib.sha256(encoded).hexdigest(),_source_bytes=encoded)
+            self.runtime.snapshot.reset_mock()
+            with self.subTest(field=field),self.assertRaisesRegex(ValueError,'completed prerequisites'):
+                self.run_job(request_id=field,chain_id=before['chain_id'],start_stage='drive')
+            self.runtime.snapshot.assert_not_called()
+
+    def test_changed_config_requires_exact_previous_and_current_source_bytes(self):
+        self.configuration();before=self.run_job(test_stage='preflight')
+        path=Path(before['directory'])/'configuration.json';original=path.read_bytes()
+        self.configuration(drive_acquisition_period_s=.01,drive_motor_settle_time_s=.3)
+        for bad in (None,b'{}'):
+            if bad is None:path.unlink()
+            else:path.write_bytes(bad)
+            self.runtime.snapshot.reset_mock()
+            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,'Previous configuration snapshot'):
+                self.run_job(request_id=str(bad),chain_id=before['chain_id'],test_stage='encoders')
+            self.runtime.snapshot.assert_not_called()
+        path.write_bytes(original);self.config['_source_bytes']=b'{}'
+        with self.assertRaisesRegex(ValueError,'Current configuration snapshot'):
+            self.run_job(request_id='bad-current',chain_id=before['chain_id'],test_stage='encoders')
+
+    def test_config_adjustment_does_not_weaken_existing_slot_binding(self):
+        self.configuration();before=self.run_job(test_stage='preflight')
+        self.configuration(drive_acquisition_period_s=.01,drive_motor_settle_time_s=.3)
+        self.raw=b'changed device slot';self.performed=[]
+        after=self.run_job(request_id='changed-slot',chain_id=before['chain_id'],test_stage='encoders')
+        self.assertEqual(after['state'],'failed');self.assertIn('profile changed',after['message'])
+        self.assertEqual(self.performed,[])
+
     def test_config_failure_and_manual_stage_fail_before_worker_or_device(self):
         with self.assertRaisesRegex(ValueError,'fixture'):
             workflow.execute(self.session,'calibrate',dict(self.args,test_stage='output_map'))

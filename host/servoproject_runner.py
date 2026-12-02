@@ -76,6 +76,7 @@ def load_config(path, uid):
     from diagnostics.servoproject_oracle.calibration import load
     load()
     c['sha256']=hashlib.sha256(raw).hexdigest()
+    c['_source_bytes']=raw
     return c,app,setup
 
 
