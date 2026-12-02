@@ -641,6 +641,27 @@ test('source control choices are explicit and final readback reports scope witho
   assert.match(facts,/Not part of this qualification/);assert.doesNotMatch(facts,/Loaded.*passed/i);
 });
 
+test('source range displays recorded burst speeds and independent encoder travel without a full-range claim',()=>{
+  const f=sourceFixture(),motion={device_seconds:.156,samples:17,tail_motor_speed_deg_s:-231.4,
+    tail_output_speed_deg_s:-230.8,motor_travel_deg:-30.25,output_travel_deg:-30.1,
+    tail_p10_p90_span_deg_s:8.2,physical_pwm_peak:293};
+  const record={...f.record,metrics:{source_range:{full_speed_range_qualified:false,trials:[
+    {level:300,sign:-1,repeat:2,stop_reason:'requested_duration',motion},
+    {level:20,sign:1,repeat:0,complete:false}]}}};
+  f.render(record);f.selectStage('PWM range');
+  const content=node=>[node.textContent || '',...(node.children || []).map(content)].join(' ');
+  const table=content(f.el('wizard-trial-body'));
+  assert.equal(f.el('wizard-trial-body').children.length,1);
+  assert.match(table,/300 \/ 1023.*− direction.*repetition 3/);
+  assert.match(table,/0\.156 s.*17 paired receipts/);
+  assert.match(table,/Motor -231\.400 °\/s.*Output -230\.800 °\/s/);
+  assert.match(table,/Motor -30\.250 °.*Output -30\.100 °/);
+  assert.match(f.el('wizard-trial-note').textContent,/not a sustainable maximum/);
+  assert.match(f.el('wizard-trial-note').textContent,/full speed range is not qualified/);
+  f.guide.renderResult({...record,archive:{uid:f.device.uid,run_id:f.record.run_id,outcome:'completed'}},{},f.device.uid);
+  f.selectStage('PWM range');assert.equal(content(f.el('wizard-trial-body')),table);
+});
+
 test('a fresh source sequence sends bounded defaults and a skipped optional map does not become the next step again',async()=>{
   const f=sourceFixture();f.record.steps.forEach(s=>s.state='pending');f.render(f.record);f.selectStage('Preflight');
   f.start();assert.equal(f.calls.at(-1).name,'calibrate');
@@ -696,26 +717,28 @@ test('source theory remains inside collapsed evidence and separates recorded tim
 });
 
 test('source plot artifacts are fetched once outside API and cached for their stage',async()=>{
+  for (const [stage,label] of [['drive','Motor model'],['returns','Returns']]) {
   const pending=[];
   const {device,render,selectStage,guide,calls,el}=fixture(new Map([['sts-key','local-key']]),false,
     (url,options)=>new Promise(resolve=>pending.push({url,options,resolve})));
   device.uid='a'.repeat(24);
-  const ref={kind:'source_plot_artifact',schema:1,id:'c'.repeat(64),uid:device.uid,run_id:'b'.repeat(32),stage:'drive',plot_count:1};
-  const snapshot={uid:device.uid,run_id:ref.run_id,guided:true,state:'completed',current_stage:'drive',
-    steps:[{id:'drive',state:'completed',plot_artifact:ref}]};
-  render(snapshot);selectStage('Motor model');
+  const ref={kind:'source_plot_artifact',schema:1,id:'c'.repeat(64),uid:device.uid,run_id:'b'.repeat(32),stage,plot_count:1};
+  const snapshot={uid:device.uid,run_id:ref.run_id,guided:true,state:'completed',current_stage:stage,
+    steps:[{id:stage,state:'completed',plot_artifact:ref}]};
+  render(snapshot);selectStage(label);
   assert.equal(pending.length,1);
   assert.equal(pending[0].url,'/calibration-plots/'+ref.id);
   assert.equal(pending[0].options.headers['X-Studio-Key'],'local-key');
   assert.equal(el('wizard-plot-status').hidden,false);
-  pending[0].resolve({ok:true,json:async()=>({schema:1,uid:ref.uid,run_id:ref.run_id,stage:'drive',
+  pending[0].resolve({ok:true,json:async()=>({schema:1,uid:ref.uid,run_id:ref.run_id,stage,
     plots:[{title:'Source response',series:[{name:'Measured',x:[0],y:[2]}]}]})});
   await new Promise(setImmediate);
   assert.equal(guide.stagePlots([],true)[0].title,'Source response');
   assert.equal(guide.stagePlots([],true)[0].artifact_id,ref.id);
-  render(snapshot);selectStage('Motor model');
+  render(snapshot);selectStage(label);
   assert.equal(pending.length,1);assert.equal(calls.length,0);
   assert.equal(el('wizard-plot-status').hidden,true);
+  }
 });
 
 test('late or foreign plot replies cannot repaint another selected test or run',async()=>{

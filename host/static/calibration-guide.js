@@ -185,6 +185,22 @@ const CalibrationGuide = (() => {
       return ['!',step.state==='retained'?'Kept with warning':'Passed with warning','amber'];
     return statuses[step.retry && step.state==='running'?'retry':step.state] || ['·',step.state || 'Waiting','gray'];
   }
+  function sourceRangeReport(range) {
+    const trials=range?.trials?.filter(trial=>trial.motion) || [];
+    if (!trials.length) return null;
+    const value=(number,unit)=>Number.isFinite(number)?number.toFixed(3)+' '+unit:'Not recorded';
+    return {title:'Recorded PWM range probes',
+      columns:['Source PWM / trial','Recorded window','Tail speed','Travel','Tail variation','Stop'],
+      note:'Tail speeds describe short recorded bursts, not a sustainable maximum. Each encoder uses its own acquisition timestamps. Internal motor acquisition gaps are not measured by these receipts; the full speed range is not qualified by this table.',
+      rows:trials.map(trial=>{const m=trial.motion;return [
+        [String(trial.level)+' / 1023',(trial.sign>0?'+':'−')+' direction · repetition '+(trial.repeat+1)],
+        [value(m.device_seconds,'s'),String(m.samples)+' paired receipts'],
+        ['Motor '+value(m.tail_motor_speed_deg_s,'°/s'),'Output '+value(m.tail_output_speed_deg_s,'°/s')],
+        ['Motor '+value(m.motor_travel_deg,'°'),'Output '+value(m.output_travel_deg,'°')],
+        [value(m.tail_p10_p90_span_deg_s,'°/s'),'Motor tail P10–P90 span'],
+        [(trial.stop_reason || 'Not recorded').replaceAll('_',' '),'Physical PWM peak '+value(m.physical_pwm_peak,'/ 1000')]
+      ];})};
+  }
   function renderStageReport(step) {
     const warnings=(step.warnings || []).filter(w=>w?.reason && !w.recovery && w.kind!=='recovered_sampling');
     const pane=el('wizard-warnings'),list=el('wizard-warning-list'),warningKey=JSON.stringify(warnings);
@@ -945,7 +961,8 @@ const CalibrationGuide = (() => {
     });
     const s=steps[focused];
     const state=visualStatus(s)[1];
-    renderStageReport(s);
+    renderStageReport(sourceMethod && s.id==='range' && !s.trial_report?
+      {...s,trial_report:sourceRangeReport(item.metrics?.source_range)}:s);
     text('wizard-inspected',s.label+' · '+state);
     const disclosure=el('wizard-stage-details');
     const disclosureKey=uid+':'+key+':'+s.id;
