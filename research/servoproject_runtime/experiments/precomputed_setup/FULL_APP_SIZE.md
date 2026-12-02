@@ -1,6 +1,19 @@
 # Full application setup-loading size experiment
 
-## Current SP4 selection: fixed baud and persisted setup
+## Current SP4 selection: compact memory operations
+
+The complete link is **25,240 bytes Flash / 2,144 static SRAM**, leaving **360
+Flash bytes** in the real application region. The three compact memory routines
+save 432 bytes against the checkpoint below. The same objects pass all original
+`application.ld` bounds without expanding Flash; their ELF hashes match.
+See `../../proofs/compact-memory-size.json`.
+
+`compact_memory.c` alone uses `compact_memory_flags()` to retain small byte loops
+outside LTO/builtin substitution. No control arithmetic or profile/wire format
+changes. The artifact still has the fixed size-comparison identity; it is not a
+hardware-qualified deployment image.
+
+## Previous SP4 selection: fixed baud and persisted setup
 
 The complete link is **25,672 bytes Flash / 2,144 static SRAM**. Removing variable
 application baud, temporary A5 upload and its redundant setup cache saves 604

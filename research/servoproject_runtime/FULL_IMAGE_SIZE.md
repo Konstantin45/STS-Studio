@@ -1,5 +1,24 @@
 # Full application size checkpoints
 
+## Compact memory operations (0.5.3)
+
+The complete setup-loading application is **25,240 bytes Flash / 2,144 static
+SRAM**. Against the preceding 25,672-byte link this saves **432 Flash bytes**
+and leaves **360 bytes** in the 25,600-byte application region. Linking the same
+objects with the real `firmware/reference/application.ld` passes its profile,
+boot vector and SRAM assertions; the bounded and size-only ELFs are identical.
+
+Only `memcpy`, `memset` and `memcmp` change. Their byte loops compile separately
+at `-Os`, with LTO, builtins and loop-pattern replacement disabled for that one
+file. This prevents accidental recursive libc calls. All control math, tables,
+wire commands, error handling and storage checks remain. Both complete-app
+builders apply these flags; the provisioner and resident loader are unchanged.
+
+See `proofs/compact-memory-size.json` for size and exact source/ELF identities.
+This is still a diagnostic image with the size baseline's fixed identity. It is
+not a packaged release or a hardware qualification. C3 preservation of the new
+profile boundary, real timing and stack high-water remain unverified.
+
 ## Fixed 1 Mbps and persisted coefficients only (0.5.2)
 
 The selected additional cuts 3/8 give **25,672 bytes Flash / 2,144 static SRAM**.

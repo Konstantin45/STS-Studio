@@ -6,6 +6,7 @@ ROOT=HERE.parents[3]
 spec=importlib.util.spec_from_file_location('setup_experiment',HERE/'build.py')
 setup=importlib.util.module_from_spec(spec);spec.loader.exec_module(setup)
 from lean_platform_sources import prepare
+from optimization_flags import compact_memory_flags
 
 def run(args):subprocess.run(list(map(str,args)),check=True)
 def replace(path,old,new):
@@ -54,7 +55,8 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     cfiles += [runtime/(x+'.c') for x in ('profile_store','lean_sts','lean_registers','board_control','profile_validate')]
     cfiles += [p for p in sorted(reference.glob('*.c')) if p.name!='flash_store.c']
     for i,source in enumerate(cfiles):
-        obj=out/(str(i)+'-'+source.stem+'.o');run(['arm-none-eabi-gcc',*cflags,*includes,'-Wall','-Wextra','-c',source,'-o',obj]);objects.append(obj)
+        selected_flags=compact_memory_flags(cflags) if source.name=='compact_memory.c' else cflags
+        obj=out/(str(i)+'-'+source.stem+'.o');run(['arm-none-eabi-gcc',*selected_flags,*includes,'-Wall','-Wextra','-c',source,'-o',obj]);objects.append(obj)
     objects.append(base/'startup.o')
     linker=out/'NONFLASHABLE.ld';linker.write_text((ROOT/'firmware/reference/application.ld').read_text().replace('LENGTH = 0x6400','LENGTH = 0x10000').replace('ASSERT(__application_end <= __profile_start, "Application overlaps calibration")',''))
     elf=out/'NONFLASHABLE-full-setup.elf'

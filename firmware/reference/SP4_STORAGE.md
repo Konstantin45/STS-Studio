@@ -68,7 +68,8 @@ writes retain the untouched resident loader, but recovery requires the archived
 application and a new explicit provisioning operation from the host. A computer
 backup is not an on-device redundant copy.
 
-The complete loaded image still exceeds its allocation by72 bytes. Offline
-codec, ARM, parser and provisioning tests do not make it flashable. Existing
+The complete loaded image fits with360 bytes remaining after compact memory
+operations. The real linker bounds pass; this alone does not qualify deployment.
+Offline codec, ARM, parser and provisioning tests do not make it flashable. Existing
 native-mode compatibility gaps are tracked separately in
 `docs/native-compatibility-audit.md`.

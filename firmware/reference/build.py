@@ -21,7 +21,7 @@ import cpp_storage
 import cpp_application
 from experiment_float_math import float_copy
 from lean_platform_sources import prepare
-from optimization_flags import c_flags
+from optimization_flags import c_flags,compact_memory_flags
 
 
 def digest(path):
@@ -101,7 +101,8 @@ def build(out, eigen):
     cfiles += [p for p in sorted(HERE.glob('*.c')) if p.name!='flash_store.c']
     for index, path in enumerate(cfiles):
         obj=out/(str(index)+'-'+path.stem+'.o');objects.append(obj)
-        subprocess.run(['arm-none-eabi-gcc', *flags, *include, '-Wall', '-Wextra',
+        selected_flags=compact_memory_flags(flags) if path.name=='compact_memory.c' else flags
+        subprocess.run(['arm-none-eabi-gcc', *selected_flags, *include, '-Wall', '-Wextra',
                         '-c', str(path), '-o', str(obj)], check=True)
     startup=out/'startup.o';objects.append(startup)
     subprocess.run(['arm-none-eabi-gcc', '-mcpu=cortex-m3', '-mthumb', '-c',

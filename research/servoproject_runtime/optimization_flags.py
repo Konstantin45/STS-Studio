@@ -20,3 +20,9 @@ def apply(flags,variant):
 def c_flags(flags):
     return [f for f in flags if f not in ('-std=c++11','-fno-rtti',
             '-fno-threadsafe-statics','-fno-use-cxa-atexit')]
+
+
+def compact_memory_flags(flags):
+    # Byte loops stay out of LTO and must not be rewritten into libc calls.
+    return [f for f in c_flags(flags) if not f.startswith('-O') and f!='-flto']+[
+        '-Os','-fno-lto','-fno-builtin','-fno-tree-loop-distribute-patterns']
