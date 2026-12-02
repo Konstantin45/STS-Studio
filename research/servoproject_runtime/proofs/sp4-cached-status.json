@@ -1,0 +1,60 @@
+{
+  "source_sha256": {
+    "research/servoproject_runtime/profile_store.c": "3b21786bcedb4cf850de689ce6c342e4bac7edcb8caa977693cd7d53a4683564",
+    "research/servoproject_runtime/profile_store.h": "c55e676a4a22dc10737092280a227a269482dd1a313206fb18fc64968b8423a6"
+  },
+  "full_path": {
+    "passed": true,
+    "cases": [
+      {
+        "direction": "positive",
+        "body_sha256": "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+        "body_crc": 1497606954,
+        "status_instructions_valid_invalid": [
+          88,
+          75
+        ],
+        "verified": [
+          "SP4-only",
+          "CRC covers initial48 and native49",
+          "commit marker required",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "deferred source gain enable",
+          "actual full-ELF A5 route",
+          "UID/generation/CRC/build mismatch reject",
+          "energized gate reject"
+        ]
+      },
+      {
+        "direction": "negative",
+        "body_sha256": "8e39219656af848ba282f9b4e6058b455a3d5c7dcdfeaf8fe589ecfaa63ad37d",
+        "body_crc": 918613451,
+        "status_instructions_valid_invalid": [
+          88,
+          75
+        ],
+        "verified": [
+          "SP4-only",
+          "CRC covers initial48 and native49",
+          "commit marker required",
+          "native initial core construction",
+          "CRC-valid invalid initial setup rejected",
+          "deferred source gain enable",
+          "actual full-ELF A5 route",
+          "UID/generation/CRC/build mismatch reject",
+          "energized gate reject"
+        ]
+      }
+    ],
+    "full_elf_sha256": "3370185e4a18f04e6e5ef8351b2c7f98f0ffbebf5a3c6db2f7b4dc6256ae1ef0",
+    "fixture_elf_sha256": "1cef2532eb27650d3df735ef3f53371ae5c880ead91d01fcc38124d10936f859",
+    "payload_directory": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-precomputed-unused-model/build/bootstrap-payloads",
+    "payload_manifest_sha256": "7152d850b378dbd97bffba45743d9e358f6d9c6dc1875ee3337d8d938f9922e7",
+    "calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+    "scope": "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test."
+  },
+  "hardware_validation": false,
+  "prior_status_instructions": 220237,
+  "check": "Bounded actual ARM A1 <=2000 instructions; boot CRC and invalid zero"
+}
