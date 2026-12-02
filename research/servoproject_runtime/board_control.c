@@ -314,13 +314,14 @@ bool board_native_snapshot(void *unused,uint8_t status[22],uint8_t *torque)
     if(position>32766)position=32766;
     if(position<-32766)position=-32766;
     write_word(servo_regs_arr+56,(int)position,0x8000);
-    write_word(servo_regs_arr+58,live.physical_pwm,0x400);
-    write_word(servo_regs_arr+60,status_count(velocity,0),0x8000);
+    /* Native STS: 58 speed, 60 load/PWM, 69 baseline-relative current.
+     * The legacy SR_* names for these offsets do not describe their values. */
+    write_word(servo_regs_arr+58,status_count(velocity,0),0x8000);
+    write_word(servo_regs_arr+60,live.physical_pwm,0x400);
     write_word(servo_regs_arr+67,status_count(target,offset),0x8000);
-    write_word(servo_regs_arr+69,status_count(target_velocity,0),0x8000);
-    write_word(servo_regs_arr+71,live.physical_pwm,0x8000);
+    write_word(servo_regs_arr+69,current_delta,0x8000);
+    write_word(servo_regs_arr+71,status_count(target_velocity,0),0x8000);
     write_word(servo_regs_arr+73,current_native,0x8000);
-    write_word(servo_regs_arr+75,current_delta,0x8000);
     memcpy(status,servo_regs_arr+56,22);
     *torque=(uint8_t)(native_enabled || (source_bank.leased && !board_released()));
     return true;

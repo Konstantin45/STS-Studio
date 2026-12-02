@@ -163,9 +163,9 @@ static void check_native_numbers(void)
     uint8_t status[22],torque;
     observed_velocity=32767;native_position=1000;native_velocity=-1000;
     assert(board_native_snapshot(0,status,&torque));
-    assert(signed_word(read_word(status+4),0x8000)==32766);
+    assert(signed_word(read_word(status+2),0x8000)==32766);
     assert(signed_word(read_word(status+11),0x8000)==32766);
-    assert(signed_word(read_word(status+13),0x8000)==-32766);
+    assert(signed_word(read_word(status+15),0x8000)==-32766);
     observed_velocity=NAN;
     assert(!board_native_snapshot(0,status,&torque));
     observed_velocity=0;
@@ -191,6 +191,26 @@ static void check_native_numbers(void)
     assert(native_enabled && native_goal<native_position);
     executed.output_position=2000000000.0f*native_scale();
     assert(board_native_snapshot(0,status,&torque) && read_word(status)==32766);
+}
+
+static void check_native_status_layout(void)
+{
+    setup();
+    uint8_t status[22],torque;
+    for(int sign=-1;sign<=1;sign+=2){
+        observed_velocity=sign*127.75f;
+        measured.physical_pwm=-sign*34;
+        current_delta=sign*3;
+        native_velocity=-sign*456;
+        assert(board_native_snapshot(0,status,&torque));
+        /* Address expectations come from the installed STS host contract. */
+        assert(signed_word(read_word(status+2),0x8000)==sign*127); /* R58 speed */
+        assert(signed_word(read_word(status+4),0x400)==-sign*34); /* R60 PWM */
+        assert(signed_word(read_word(status+13),0x8000)==sign*3); /* R69 current */
+        assert(signed_word(read_word(status+15),0x8000)==-sign*456); /* R71 planned speed */
+        assert(read_word(status+17)==100); /* R73 raw on-phase current */
+        assert(read_word(status+19)==0); /* R75 reserved */
+    }
 }
 
 int main(void)
@@ -280,6 +300,7 @@ int main(void)
     check_native_recovery();
     check_bind_clock();
     check_native_numbers();
+    check_native_status_layout();
 
     /* The 6 MHz counter wrap must not rewind micros() by ~716 seconds. */
     micro_tick=UINT32_MAX-12;micro_total=1234;micro_remainder=0;
