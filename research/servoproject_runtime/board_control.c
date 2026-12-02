@@ -38,6 +38,7 @@ static volatile int16_t current_delta;
 static volatile uint8_t current_valid,voltage_valid,temperature_samples,native_enabled;
 static uint16_t adc_counter;
 static uint16_t older_temperature,previous_temperature;
+static uint16_t temperature_filter;
 static uint8_t bound;
 static float native_position,native_velocity,native_goal;
 static uint32_t native_due;
@@ -503,6 +504,10 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
         if(value>592)value=592;
         if(value<15)value=15;
         unsigned temperature=adc_linearize_temp(i2c_ctrl_arr+I2C_TEMP_FILTER,(int32_t)value);
+        if(temperature_samples==3){
+            temperature_filter=temperature<<8;temperature_samples=4;
+        }else temperature_filter=(7u*temperature_filter+(temperature<<8))/8;
+        temperature=(temperature_filter+128u)>>8;
         temperature_observation=median|((uint32_t)raw<<12)|(temperature<<24);
         servo_regs_arr[SR_TEMPERATURE]=(uint8_t)temperature;
         temperature_tick=tick;
@@ -553,6 +558,7 @@ void board_init(void)
     memset(i2c_ctrl_arr,0,48);
     memset(i2c_ctrl_arr+28,1,8); /* Retained board ADC sampling-time defaults. */
     i2c_ctrl_arr[I2C_ADC_PA1]=i2c_ctrl_arr[I2C_ADC_PA3]=i2c_ctrl_arr[I2C_ADC_PA4]=1;
+    i2c_ctrl_arr[I2C_ADC_PA1+7]=7; /* NTC settles longer; current/voltage timing stays unchanged. */
     i2c_ctrl_arr[I2C_TEMP_FILTER]=5;i2c_ctrl_arr[I2C_VOLT_CH]=2;
     i2c_ctrl_arr[I2C_CURR_CH]=1;i2c_ctrl_arr[I2C_WARMUP_CTR]=16;
     i2c_hw_init(i2c_ctrl_arr);

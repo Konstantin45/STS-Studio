@@ -13,6 +13,7 @@ parser=argparse.ArgumentParser()
 parser.add_argument('release',type=Path)
 parser.add_argument('--sanitize-dir',type=Path)
 parser.add_argument('--observation-only',action='store_true')
+parser.add_argument('--filter-only',action='store_true')
 args=parser.parse_args()
 root=Path(__file__).resolve().parents[2]
 image=(args.release/'sts3215-reference.bin').read_bytes()
@@ -87,6 +88,57 @@ if args.observation_only:
         cases.append(dict(raw=value,median=median,temperature=temperature,alarm=alarm,word=word))
     print(json.dumps(dict(elf_sha256=manifest['artifacts']['sts3215-reference.elf']['sha256'],
         cases=cases,scope='Actual ADC IRQ and board snapshot; supplied ADC input/EOC, no electrical timing'),indent=2))
+    raise SystemExit
+
+if args.filter_only:
+    assert 'temperature_filter' in symbols
+    codes={t:next(v for v in range(1,4095) if expected(v)==t) for t in (32,64,65,70,71,80,100,150)}
+    baseline=codes[32]
+    def fresh(value):
+        # A completed NTC conversion every256ms, with no same-sample replay.
+        regs[0xe000e018]=(regs.get(0xe000e018,0)-1536000)&0xffffff
+        m.ctl_flush_tb()
+        return sample(value,alarm=get('servo_regs_arr',65))
+    def initialize(t):
+        m.ctl_flush_tb();return sample(codes[t],(codes[t],codes[t]))
+    report=[]
+    for hot in (70,71,80,100,150):
+        initialize(32);q=32*256;history=[baseline,baseline];trip=None
+        for n in range(1,101):
+            value=codes[hot];median=sorted((*history,value))[1];history=[history[-1],value]
+            q=(7*q+expected(median)*256)//8
+            t,alarm=fresh(value)
+            assert get('temperature_filter',size=2)==q
+            assert t==(q+128)//256 and bool(alarm)==(t>70),(hot,n,t,q,alarm)
+            assert get('temperature_observation',size=4)==median|(value<<12)|(t<<24)
+            if alarm:trip=n-1;break # First hot raw still has a cold median.
+        expected_trip={70:None,71:33,80:13,100:7,150:3}[hot]
+        assert trip==expected_trip,(hot,trip)
+        report.append(dict(sustained_c=hot,hot_median_updates_to_trip=trip,q8=q))
+    for hot in (80,100,150):
+        initialize(32);peak=32
+        for value in (codes[hot],codes[hot],baseline,baseline):
+            t,alarm=fresh(value);peak=max(peak,t);assert not alarm
+        report.append(dict(two_hot_raw_c=hot,peak_published_c=peak))
+    for rail in (0,4095):
+        initialize(32);assert not fresh(rail)[1];assert fresh(rail)[1]==4
+    assert initialize(100)==(100,4) # Hot startup is not hidden by cold EMA state.
+    initialize(80)
+    for _ in range(100):assert fresh(codes[65])[1]==4
+    assert get('servo_regs_arr',63)==65
+    for _ in range(30):fresh(codes[64])
+    assert get('servo_regs_arr',63)==64 and not get('servo_regs_arr',65)&4
+    initialize(32)
+    for _ in range(3):fresh(codes[150])
+    held=get('temperature_filter',size=2)
+    put('faults',0,size=4)
+    m.reg_write(UC_ARM_REG_XPSR,0x01000000);m.reg_write(UC_ARM_REG_SP,0x20001000)
+    m.reg_write(UC_ARM_REG_LR,0x08007ff1);m.reg_write(UC_ARM_REG_R0,0);m.reg_write(UC_ARM_REG_R1,0)
+    release=next(k for k in symbols if k=='board_release' or k.startswith('board_release.constprop.'))
+    m.ctl_flush_tb();m.emu_start(symbols[release]|1,0x08007ff0,count=2000)
+    assert get('temperature_filter',size=2)==held,'STOP reset thermal history'
+    print(json.dumps(dict(elf_sha256=manifest['artifacts']['sts3215-reference.elf']['sha256'],
+        cases=report,scope='Actual IRQ Q8 EMA, median rails, hot startup, STOP continuity; supplied ADC inputs'),indent=2))
     raise SystemExit
 
 outputs=[]

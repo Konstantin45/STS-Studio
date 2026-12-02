@@ -35,7 +35,7 @@ uint32_t encoder_ticks(void){return test_tick;}
 void lean_sensor_snapshot(struct lean_sensor_snapshot *s){*s=measured;s->now=test_tick;}
 void encoder_pwm_update(void){}
 void timer0_hw_init(uint8_t *p){assert(p[4]==0xe8 && p[5]==3);}
-void i2c_hw_init(uint8_t *p){assert(p[I2C_CURR_CH]==1);}
+void i2c_hw_init(uint8_t *p){assert(p[I2C_CURR_CH]==1 && p[I2C_ADC_PA1+7]==7 && p[I2C_ADC_PA3+7]==1 && p[I2C_ADC_PA4+7]==1);}
 uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}
 int16_t adc_read_current(uint8_t *p){if(p[I2C_WARMUP_CTR])--p[I2C_WARMUP_CTR];return 3;}
 uint8_t adc_linearize_temp(uint8_t *p,int32_t raw){(void)p;assert(raw>=15 && raw<=592);return simulated_temperature;}
@@ -71,6 +71,7 @@ static void fresh(void)
 static void setup(void)
 {
     simulated_temperature=40;
+    temperature_samples=0;temperature_filter=0;
     init_ticks=0;
     observed_velocity=0;
     memset(&source_bank,0,sizeof source_bank);memset(servo_regs_arr,0,88);
@@ -99,13 +100,22 @@ static void check_temperature_evidence(void)
     assert(snap.temperature_observation==(4095u|(4095u<<12)|(40u<<24)));
     assert(servo_regs_arr[65]&4);
     fresh();assert(!(servo_regs_arr[65]&4));
-    simulated_temperature=81;board_adc_sample(1,400,test_tick);board_snapshot(0,&snap);
-    assert(snap.temperature_observation==(400u|(400u<<12)|(81u<<24)));
-    assert((snap.alarms&4) && servo_regs_arr[63]==81);
-    simulated_temperature=75;board_adc_sample(1,400,test_tick);
+    simulated_temperature=150;board_adc_sample(1,400,test_tick);board_snapshot(0,&snap);
+    assert(snap.temperature_observation==(400u|(400u<<12)|(54u<<24)));
+    assert(!(snap.alarms&4)); /* One completed hot median does not bypass the EMA. */
+    simulated_temperature=81;
+    for(unsigned i=0;i<64;i++)board_adc_sample(1,400,test_tick);
+    assert((servo_regs_arr[65]&4) && servo_regs_arr[63]==81);
+    simulated_temperature=75;
+    for(unsigned i=0;i<64;i++)board_adc_sample(1,400,test_tick);
     assert(servo_regs_arr[65]&4); /* Existing five-degree hysteresis is unchanged. */
-    simulated_temperature=74;board_adc_sample(1,400,test_tick);
+    simulated_temperature=74;
+    for(unsigned i=0;i<64;i++)board_adc_sample(1,400,test_tick);
     assert(!(servo_regs_arr[65]&4));
+    /* A genuinely hot boot is not hidden by a cold filter initializer. */
+    temperature_samples=0;simulated_temperature=100;
+    for(unsigned i=0;i<3;i++)board_adc_sample(1,400,test_tick);
+    assert(servo_regs_arr[63]==100 && (servo_regs_arr[65]&4));
     setup();
 }
 
