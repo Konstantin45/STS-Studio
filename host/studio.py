@@ -622,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
             "/overview.js": ("overview.js", "text/javascript"),
             "/overview.css": ("overview.css", "text/css"),
             "/controller-settings.js": ("controller-settings.js", "text/javascript"),
+            "/assets/servoproject/cascade-control-loop.png": ("assets/servoproject/cascade-control-loop.png", "image/png"),
+            "/assets/servoproject/full-control-loop.png": ("assets/servoproject/full-control-loop.png", "image/png"),
         }
         item = files.get(urlsplit(self.path).path)
         if not item:

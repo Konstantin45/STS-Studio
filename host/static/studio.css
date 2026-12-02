@@ -583,3 +583,7 @@ progress[hidden],
 #wizard-parameter-sections .table-scroll { max-height: 360px; overflow: auto; }
 #wizard-parameter-sections th, #wizard-parameter-sections td { font-variant-numeric: tabular-nums; }
 #wizard-parameter-sections thead { position: sticky; top: 0; background: var(--card, white); }
+#wizard-theory figure { margin: 16px 0; }
+.wizard-theory-diagram { overflow-x: auto; background: white; padding: 12px; border-radius: 6px; }
+.wizard-theory-diagram img { display: block; width: 100%; min-width: 680px; max-width: 1100px; height: auto; }
+#wizard-theory figcaption, .wizard-theory-credit { font-size: .85rem; line-height: 1.5; }

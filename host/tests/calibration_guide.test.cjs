@@ -507,7 +507,7 @@ test('source rail shows working stages and honest output-map preparation, with f
   assert.match(f.el('wizard-start-note').textContent,/Output map, backlash and clamped-output tests have not been performed in this profile/);
   f.selectStage('Output map');
   assert.equal(f.el('wizard-rerun').disabled,true);
-  assert.match(f.el('wizard-explanation').textContent,/constant opposing torque/);
+  assert.match(f.el('wizard-explanation').textContent,/constant clockwise torque/);
   assert.match(f.el('wizard-explanation').textContent,/six seconds/);
   assert.doesNotMatch(f.el('wizard-explanation').textContent,/remove the lever and load/);
   f.selectStage('Motor model');
@@ -535,6 +535,49 @@ test('active original source stages use their own completed criteria without leg
   assert.equal(f.stageButton('Encoders').dataset.tone,'green');
   f.selectStage('Encoders');assert.match(f.el('wizard-explanation').textContent,/Released paired acquisitions/);
   assert.doesNotMatch(f.el('wizard-explanation').textContent,/turns the shaft a short distance/);
+});
+
+test('source theory remains inside collapsed evidence and separates recorded timing from generic diagrams',()=>{
+  const f=fixture(),method='servoproject_7a80c914_sts_banks_v1';
+  const order=['preflight','encoders','range','drive','controller','rotor','returns','verify'];
+  f.device.source_calibration={sequence:order};
+  const record={method,uid:f.device.uid,guided:true,run_id:'theory-run',state:'completed',sequence:order,
+    steps:order.map(id=>({id,state:'completed'})),metrics:{source_model:{generator:{control_period_s:.0008},
+      cadence:{selected_period_s:.012,mean_device_period_s:.0127}},source_range:{minimum_pwm:55,maximum_pwm:160}}};
+  f.render(record);f.selectStage('Motor model');
+  assert.match(page,/<details id="wizard-stage-details">[\s\S]*?<div id="wizard-theory" hidden>/);
+  assert.equal(Boolean(f.el('wizard-stage-details').open),false);
+  assert.equal(f.el('wizard-theory').hidden,false);
+  const description=()=>f.el('wizard-theory-text').children.map(p=>p.textContent).join(' ');
+  assert.match(description(),/explicit experiment setting, not an automatically measured optimum/);
+  assert.match(description(),/Model\/control cycle time is the MCU controller period/);
+  assert.match(description(),/lower PWM bound comes from the range measurement/);
+  assert.equal(f.el('wizard-theory-image').src,'/assets/servoproject/cascade-control-loop.png');
+  assert.equal(f.el('wizard-theory-open').href,f.el('wizard-theory-image').src);
+  assert.match(f.el('wizard-theory-image').alt,/Kalman observer/);
+  assert.match(f.el('wizard-theory-source').href,/7a80c914.*Theory.md#system-identification/);
+  const facts=()=>f.el('wizard-facts').children.map(n=>n.textContent).join(' ');
+  assert.match(facts(),/Recorded model\/control period 0.800 ms/);
+  assert.match(facts(),/Selected capture period 12.000 ms/);
+  assert.match(facts(),/Measured mean capture period 12.700 ms/);
+  assert.match(facts(),/55 to 160 \/ 1023/);
+  assert.doesNotMatch(facts(),/0.600 ms|10.000 ms|40 to 120/);
+  f.guide.renderResult({...record,archive:{uid:f.device.uid,run_id:record.run_id,outcome:'completed'}},{},f.device.uid);
+  f.selectStage('Motor model');
+  assert.match(facts(),/Recorded model\/control period 0.800 ms/);
+  assert.match(facts(),/Measured mean capture period 12.700 ms/);
+  assert.match(facts(),/55 to 160 \/ 1023/);
+  f.selectStage('Gains');
+  assert.equal(f.el('wizard-theory-image').src,'/assets/servoproject/full-control-loop.png');
+  assert.match(description(),/does not measure the payload or prove stability/);
+  f.selectStage('Encoders');assert.match(description(),/disables ongoing position correction from the output encoder/);
+  f.selectStage('Output map');assert.match(description(),/under constant clockwise torque, then under constant counterclockwise torque/);
+  f.selectStage('Rotor map');assert.equal(f.el('wizard-theory-figure').hidden,true);
+  f.selectStage('Readback');assert.equal(f.el('wizard-theory').hidden,true);
+  record.metrics={};f.render(record);f.selectStage('Motor model');
+  assert.doesNotMatch(facts(),/capture period|Recorded PWM bounds/);
+  f.device.source_calibration=null;f.render({...record,method:undefined});f.selectStage('Motor model');
+  assert.equal(f.el('wizard-theory').hidden,true);
 });
 
 test('source plot artifacts are fetched once outside API and cached for their stage',async()=>{

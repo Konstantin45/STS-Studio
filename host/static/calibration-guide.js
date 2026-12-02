@@ -53,6 +53,45 @@ const CalibrationGuide = (() => {
   const railStages=stages.filter(([id])=>id!=='compare');
   const sourceSequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'];
   const sourceRail=new Set([...sourceSequence,'output_map']);
+  const sourceTheory={
+    encoders:{anchor:'backlash-control',image:'full',paragraphs:[
+      'The motor encoder supplies feedback before gearbox clearance; the output encoder observes the shaft after it. Keeping clearance outside the fast motor loop avoids adding its delay to that loop.',
+      'This STS uses MT6701 motor feedback and an AS5600 output sensor. Two working sensors do not mean output correction is active. A zero outer-loop speed disables ongoing position correction from the output encoder; inspect the saved outer-loop settings and output map.']},
+    range:{anchor:'system-identification',paragraphs:[
+      'Studio measures repeatable starts from rest to select the lower PWM bound. The upper bound is the configured ceiling, tested in both directions. Passing this range does not establish motor behavior at higher drive levels or under a different load.']},
+    drive:{anchor:'system-identification',image:'cascade',paragraphs:[
+      'The motor model connects PWM, speed and friction. Original capture steps down through drive levels with random signs; fitting estimates motor response and PWM nonlinearity.',
+      'Motor settle time is an explicit experiment setting, not an automatically measured optimum. It controls the duration of PWM segments and is separate from waiting for the released shaft to settle. The lower PWM bound comes from the range measurement; the upper bound is the configured tested ceiling.',
+      'Model/control cycle time is the MCU controller period. Capture period is how often the host requests measurements; they need not match. Measurement details show recorded periods when available. These are run-specific settings, not universal DS3225 values.']},
+    controller:{anchor:'calculating-the-control-parameters',image:'full',paragraphs:[
+      'Cascade control combines a position P loop with a velocity PI loop. A Kalman observer estimates motor state; feedforward adds model-based effort. Pole placement calculates gains from the motor model.',
+      'The inertia margin allows for increased load inertia in that gain calculation. It does not measure the payload or prove stability with a particular load.',
+      'This stage saves source coefficients and measures returns; it does not automatically optimize gains under load. Check saved inertia margin, feedforward and outer-loop parameters. Blocks shown in the complete design can be present in the software while their saved configuration leaves them inactive.']},
+    rotor:{anchor:'the-complete-control-loop',paragraphs:[
+      'Motor-angle tables compensate repeatable position-dependent force and friction. They are separate from output-encoder correction.',
+      'Original sweeps collect both directions. Phase coverage and saved tables identify the accepted measurement. The measured before/after returns remain an informational comparison, not an additional map-rejection criterion.']},
+    output_map:{anchor:'the-complete-control-loop',image:'full',paragraphs:[
+      'Output-encoder nonlinearity has its own correction. The outer output-feedback loop shifts the motor reference to take up gearbox clearance; this is separate from the inner motor loops.',
+      'The original measurement needs motion across the measurement range under constant clockwise torque, then under constant counterclockwise torque. A free shaft, a narrow arc or a lever whose torque changes with angle does not reproduce that experiment. An output map is accepted separately; completing the free-shaft sequence does not create one.']}
+  };
+  function renderTheory(step,item) {
+    const spec=item.method==='servoproject_7a80c914_sts_banks_v1'?sourceTheory[step.id]:null;
+    const panel=el('wizard-theory');panel.hidden=!spec;
+    if (!spec || panel.dataset.stage===step.id) return;
+    panel.dataset.stage=step.id;
+    el('wizard-theory-text').replaceChildren(...spec.paragraphs.map(value=>{
+      const p=document.createElement('p');p.textContent=value;return p;
+    }));
+    el('wizard-theory-source').href='https://github.com/adamb314/ServoProject/blob/7a80c914be54e71f6d608ed3854188e269883d7c/Doc/Theory.md#'+spec.anchor;
+    el('wizard-theory-figure').hidden=!spec.image;
+    if (spec.image) {
+      const src='/assets/servoproject/'+spec.image+'-control-loop.png';
+      el('wizard-theory-image').src=el('wizard-theory-open').href=src;
+      el('wizard-theory-image').alt=spec.image==='cascade'?
+        'Original ServoProject cascade: position P, velocity PI, motor-current model and Kalman observer.':
+        'Original ServoProject complete design with motor loops, force compensation, output-encoder correction and outer feedback.';
+    }
+  }
   function sourceScopeNote(item) {
     const missing=['output_map','backlash','fixed_output'].every(id=>
       ['unavailable','not_run','pending','outside','preparation'].includes(item.steps?.find(s=>s.id===id)?.state));
@@ -200,7 +239,7 @@ const CalibrationGuide = (() => {
       else if (mounted) setup='Support the joint even when torque is released and keep the allowed arc clear.';
       else if (loaded && s.id==='backlash') setup='Start with the pulley unloaded and support it during torque release. Apply, reverse and remove the selected mass when Studio prompts.';
       else if (loaded) setup='Secure the pulley, clear a full turn and support the load whenever torque is released. Start unloaded and change the load only when prompted.';
-      else if (s.id==='output_map' && tracker.item.method==='servoproject_7a80c914_sts_banks_v1') setup='A constant opposing torque is required in each direction. A free shaft cannot provide this measurement.';
+      else if (s.id==='output_map' && tracker.item.method==='servoproject_7a80c914_sts_banks_v1') setup='A constant torque is required first in one direction and then the other. A free shaft cannot provide this measurement.';
       else if (s.id==='backlash') setup='Record Output map with the constant-torque pulley at two different masses, then select the pulley here to compare reversals.';
       else setup=bareSetup;
       if (resume && el('guided-resume-drive').checked)
@@ -740,7 +779,7 @@ const CalibrationGuide = (() => {
         else row.detail='Outside the selected sequence.';
       }
       if (sourceView && id==='output_map' && ['unavailable','not_run','pending','outside'].includes(row.state))
-        Object.assign(row,{state:'preparation',criterion:'Record a full clockwise sweep under constant opposing torque, pause six seconds to reverse the load, then record the counterclockwise sweep.',
+        Object.assign(row,{state:'preparation',criterion:'Record motion across the full measurement range under constant clockwise torque, pause six seconds to reverse the load, then record motion under constant counterclockwise torque.',
           detail:'The original loaded-output capture is not connected to this Studio workflow yet.'});
       if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
       if (checking && !localStage && id==='preflight' && !inChain)
@@ -823,6 +862,7 @@ const CalibrationGuide = (() => {
     const disclosure=el('wizard-stage-details');
     const disclosureKey=uid+':'+key+':'+s.id;
     renderParameters(s,disclosureKey);
+    renderTheory(s,item);
     text('wizard-record-context',s.recordContext || '');
     el('wizard-record-context').hidden=!s.recordContext;
     if (disclosure.dataset.stage!==disclosureKey) {
@@ -843,6 +883,15 @@ const CalibrationGuide = (() => {
       measurements.push(['Observer','Included in the source controller; its coefficients come from the motor model.']);
       const ff=item.internal_feedforward ?? (item.saved_profile || item.archive?undefined:launchDevice?.source_profile?.internal_feedforward);
       measurements.push(['Feedforward',ff===true?'Enabled in the saved profile.':ff===false?'Disabled in the saved profile.':'Saved profile state has not been read.']);
+      const model=item.metrics?.source_model, cadence=model?.cadence, range=item.metrics?.source_range;
+      if (Number.isFinite(model?.generator?.control_period_s))
+        measurements.push(['Recorded model/control period',(model.generator.control_period_s*1000).toFixed(3)+' ms']);
+      if (Number.isFinite(cadence?.selected_period_s))
+        measurements.push(['Selected capture period',(cadence.selected_period_s*1000).toFixed(3)+' ms']);
+      if (Number.isFinite(cadence?.mean_device_period_s))
+        measurements.push(['Measured mean capture period',(cadence.mean_device_period_s*1000).toFixed(3)+' ms']);
+      if (Number.isFinite(range?.minimum_pwm) && Number.isFinite(range?.maximum_pwm))
+        measurements.push(['Recorded PWM bounds',range.minimum_pwm+' to '+range.maximum_pwm+' / 1023; measured lower bound, configured tested ceiling.']);
     }
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
