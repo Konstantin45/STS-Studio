@@ -1,0 +1,159 @@
+{
+  "source_commit": "c636474cf3c7ded95210d91914140b29ea16360e",
+  "equivalent_root_commit": "4ae14ef",
+  "complete_source_commit": "e9f796a",
+  "host_decoder_commit": "f0edddf",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.12",
+    "build_id": "3083b68288d7b900c7928ea68986ccb3",
+    "source_sha256": "3083b68288d7b900c7928ea68986ccb399c33ee5f08d395b7e36673e263d3e54",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25448,
+    "text": 25284,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873052,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2140,
+    "available_stack_bytes": 1956,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69240,
+        "sha256": "8c6e44d54e98843e7ce3298f1f49da93786de6f0ccc81ca22b9c3f491ac7b186"
+      },
+      "sts3215-reference.bin": {
+        "size": 25448,
+        "sha256": "abef7ad37f45c930a516809a7653a89c20e565dbf7ca7620309c1350c9d3c3e0"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "a281dc530333122e2335ee60c8aa60c6f2f49e09e1ff49e4209052604b3bc272"
+      }
+    }
+  },
+  "clean_rebuild": {
+    "elf_bin_enc_manifest_identical": true,
+    "archives": {
+      "release-0.5.12-source.zip": {
+        "sha256": "b9461f0e8499abf54646f326ae336d235bfc929d9932f61eb89bde75d35def19",
+        "bytes": 3221281,
+        "entries": 699,
+        "every_firmware_input_verified": true,
+        "licenses": [
+          "LICENSE",
+          "calibration/LICENSE-ServoProject.txt",
+          "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+          "firmware/licenses/ARM-CMSIS.txt",
+          "firmware/licenses/GCC-runtime-notices.txt",
+          "firmware/licenses/GPL-3.txt",
+          "firmware/licenses/GigaDevice.txt",
+          "firmware/licenses/firmware-base-MIT.txt",
+          "firmware/licenses/newlib.txt",
+          "research/servoproject_runtime/LICENSE.ServoProject.txt",
+          "research/servoproject_runtime/upstream/LICENSE.txt",
+          "research/servoproject_sts/upstream/LICENSE.txt"
+        ]
+      },
+      "release-0.5.12-complete-source.zip": {
+        "sha256": "080ffbb6eef2f7f979102500b63433a5547dec892cd82bb80b2f7662e2bb040f",
+        "bytes": 3223233,
+        "entries": 699,
+        "every_firmware_input_verified": true,
+        "licenses": [
+          "LICENSE",
+          "calibration/LICENSE-ServoProject.txt",
+          "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+          "firmware/licenses/ARM-CMSIS.txt",
+          "firmware/licenses/GCC-runtime-notices.txt",
+          "firmware/licenses/GPL-3.txt",
+          "firmware/licenses/GigaDevice.txt",
+          "firmware/licenses/firmware-base-MIT.txt",
+          "firmware/licenses/newlib.txt",
+          "research/servoproject_runtime/LICENSE.ServoProject.txt",
+          "research/servoproject_runtime/upstream/LICENSE.txt",
+          "research/servoproject_sts/upstream/LICENSE.txt"
+        ]
+      }
+    }
+  },
+  "unchanged_loaded_runtime_from_0511": {
+    "all_files_identical": true,
+    "files": 35
+  },
+  "first_failure_arm": {
+    "first_failures": [
+      {
+        "tick": 5960,
+        "first_mask": 128,
+        "snapshot": "00000000000000003e1700006e0500006e05000000000000201700000a0000000a00000000000000000000000100000000000000000000002a17000000000000000000000000000000000000030000000000010180000000"
+      },
+      {
+        "tick": 12980,
+        "first_mask": 4,
+        "snapshot": "0000000000000000aa320000681a0000681a0000000000008c3200000a0000000a0000000000000000000000010000000000000000000000963200000000000000000000e803000000000000030000000000010100000000"
+      }
+    ],
+    "later_stop_and_read_preserve_sample": true,
+    "elf_sha256": "8c6e44d54e98843e7ce3298f1f49da93786de6f0ccc81ca22b9c3f491ac7b186",
+    "scope": "Actual ARM inspect inputs and UART inline/AF receipts; modeled fresh sensors/ADC, no hardware"
+  },
+  "startup": {
+    "elf_sha256": "8c6e44d54e98843e7ce3298f1f49da93786de6f0ccc81ca22b9c3f491ac7b186",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456772,
+    "total_instructions": 458878,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b37353083b68288d7b900c7928ea68986ccb3302e352e3132000000000000e2",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "first_failure_c_vector": "535201060700000013000000020000006400000048840100a08601003f9c00007485010000000000ac8401002c010000c8000000e483010046000000130000000a0000000900000010850100ffffffff020800000c000000ff3f020807000000ecff010000000000a0860100464431000200000000000000",
+  "native_component_proof": "PASS ASan/UBSan; actual STS parser/router and Python codec; Cortex-M3 compile and snapshot88-byte layout assertions",
+  "candidate_hardware_tested": false,
+  "limits": [
+    "The current physical profile generation is3; offline generation1 fixture is never the installation restore image.",
+    "FD1 captures the exact first source-bank inspection, not a later diagnostic read.",
+    "An earlier board-local failure may already be latched in board_faults; FD1 cannot recreate that earlier board-local sample.",
+    "Motor/output timestamps and positions belong to the inspected completed control frame; acquisition error counters are live at inspection.",
+    "An explicit STOP without failed inspection emits no FD1 marker.",
+    "The actual earlier 0.5.11 SENSOR failure cannot be reconstructed retrospectively.",
+    "ARM peripheral models do not establish electrical timing or all-path stack bounds.",
+    "The complete source archive adds the matching host decoder; every firmware identity input is unchanged."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.12",
+    "python firmware/tests/test_source_banks.py build/first-failure-tests",
+    "python firmware/tests/test_reference_first_failure.py RELEASE SLOT",
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID"
+  ]
+}
