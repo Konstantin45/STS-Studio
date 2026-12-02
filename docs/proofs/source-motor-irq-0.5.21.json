@@ -1,0 +1,285 @@
+{
+  "version": "0.5.21",
+  "implementation_commit": "dc2a466",
+  "source_sha256": "5aaac48cadf345845365db5659f12b36836f65165c137d18d1b0f656e3174dcb",
+  "build_id": "5aaac48cadf345845365db5659f12b36",
+  "flash_bytes": 25540,
+  "application_limit": 25600,
+  "free_flash": 60,
+  "static_ram_bytes": 2060,
+  "available_stack_bytes": 2036,
+  "artifact_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-mt-irq\\build\\release-0.5.21",
+  "reproduction_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-mt-irq\\build\\release-0.5.21-repro",
+  "artifacts": {
+    "sts3215-reference.elf": {
+      "sha256": "bf67f19271506da4ba9bfeba6b9e125c8ea0a9df75ac156a46609b5ef482c173",
+      "bytes": 62300,
+      "reproduced": true
+    },
+    "sts3215-reference.bin": {
+      "sha256": "2976f2cd1a918e3eb9679eb8d340c23ee308da5daa553e18793c56f7d7639309",
+      "bytes": 25540,
+      "reproduced": true
+    },
+    "sts3215-reference.enc": {
+      "sha256": "85027c930bf4355c1ce956254dea8c12dab2f57f24ac8570a1c9c62ec3a79b3f",
+      "bytes": 25600,
+      "reproduced": true
+    }
+  },
+  "acquisition": {
+    "fault_cases": 16,
+    "successful_retries": 16,
+    "invalid_raw_angle_cases": 2,
+    "final_publication_deadline_cases": 2,
+    "atomic_sample_publication": true,
+    "adjacent_address_clear_phases": 2,
+    "normal_wrap_sign_sequences": true,
+    "normal_2k_1k_cadence": true,
+    "repeated_as_fault_fairness": true,
+    "same_scenarios_pass_baseline": true,
+    "motor_irq_negative_control": {
+      "irq_disabled": true,
+      "irq_does_not_advance": true
+    },
+    "enabled_i2c_irq": 23,
+    "irq_vector_routes_to_service": true,
+    "optional_as_diagnostics": "unsupported",
+    "conf_reads_writes": false,
+    "removed_symbols": [
+      "encoder_as_read",
+      "encoder_as_complete",
+      "as_boot",
+      "as_next",
+      "as_complete",
+      "as_command",
+      "as_profile_hyst",
+      "as_write_value",
+      "saved_hyst",
+      "last_diagnostic"
+    ],
+    "raw_angle_only_cases": 6,
+    "motor_gap_cases": [
+      {
+        "origin": 2000000,
+        "window": 8999,
+        "rejected": false
+      },
+      {
+        "origin": 2000000,
+        "window": 9000,
+        "rejected": false
+      },
+      {
+        "origin": 2000000,
+        "window": 9001,
+        "rejected": true
+      },
+      {
+        "origin": 4294959104,
+        "window": 8999,
+        "rejected": false
+      },
+      {
+        "origin": 4294959104,
+        "window": 9000,
+        "rejected": false
+      },
+      {
+        "origin": 4294959104,
+        "window": 9001,
+        "rejected": true
+      }
+    ],
+    "prior_transfer_duration": 5999,
+    "first_sample_exempt": true,
+    "rejected_sample_not_published": true,
+    "recovery_reseeds": true,
+    "completion_timestamp_unchanged": true,
+    "irq_vector": 23,
+    "irq_only_motor_bytes": 2,
+    "foreground_only_publication": true,
+    "no_event_preserves_irq": true,
+    "buffer_irq_enabled_only_for_single_rx": true,
+    "terminal_irq_error_accounted_once": true,
+    "after": {
+      "flash": 2527,
+      "bss": 264,
+      "elf_sha256": "f8242a4842040119d51b197310248f7adb6525f21128f0b53ce7caf753c43bb8"
+    },
+    "before": {
+      "flash": 2551,
+      "bss": 264,
+      "elf_sha256": "9745ade70347f93ac2c7a9d2dc7d67460241576a12ad0970dcac9443ec73959d"
+    }
+  },
+  "actual_full_arm": {
+    "uart": {
+      "elf_sha256": "bf67f19271506da4ba9bfeba6b9e125c8ea0a9df75ac156a46609b5ef482c173",
+      "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+      "response_bytes": [
+        50,
+        6,
+        38,
+        126,
+        50
+      ],
+      "delayed_tc_events": 10,
+      "final_tc_events": 5,
+      "full_flash_payload_matches": true,
+      "scope": "Actual ARM reset/parser/UART IRQ; modeled readiness, DMA count and delayed/final TC; no electrical timing"
+    },
+    "motor-gap": {
+      "elf_sha256": "bf67f19271506da4ba9bfeba6b9e125c8ea0a9df75ac156a46609b5ef482c173",
+      "negative_control": false,
+      "cases": [
+        {
+          "origin": 1000000,
+          "window": 8999,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 1000000,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 1000000,
+          "window": 9000,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 1000000,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 1000000,
+          "window": 9001,
+          "board_faults": 2,
+          "source_faults": 2,
+          "stopped": 1,
+          "leased": 0,
+          "count": 0,
+          "tick": 996998,
+          "total": 400,
+          "loops": 0,
+          "primask": 0
+        },
+        {
+          "origin": 4096,
+          "window": 8999,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 4096,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 4096,
+          "window": 9000,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 4096,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 4096,
+          "window": 9001,
+          "board_faults": 2,
+          "source_faults": 2,
+          "stopped": 1,
+          "leased": 0,
+          "count": 0,
+          "tick": 1094,
+          "total": 400,
+          "loops": 0,
+          "primask": 0
+        }
+      ],
+      "idle": {
+        "board_faults": 2,
+        "source_faults": 0,
+        "stopped": 0,
+        "leased": 0,
+        "count": 0,
+        "tick": 996998,
+        "total": 400,
+        "loops": 0,
+        "primask": 0
+      },
+      "reseed": {
+        "board_faults": 2,
+        "source_faults": 0,
+        "stopped": 0,
+        "leased": 0,
+        "count": 1,
+        "tick": 1003600,
+        "total": 23,
+        "loops": 0,
+        "primask": 0
+      },
+      "explicit_rearm": true,
+      "scope": "Actual reset/UART ARM/AE/main/board release/bind; explicit acquisition completion; no physical speed certification"
+    },
+    "cadence": {
+      "elf_sha256": "bf67f19271506da4ba9bfeba6b9e125c8ea0a9df75ac156a46609b5ef482c173",
+      "negative_control": false,
+      "fd1_now": 141007374,
+      "old_frame_motor_age": 18047,
+      "old_loop_age": 3592,
+      "completion_iteration": {
+        "source_faults": 0,
+        "board_faults": 0,
+        "stopped": 0,
+        "leased": 1,
+        "motor_count": 44556,
+        "motor_tick": 141007374,
+        "frame_motor_tick": 140989327,
+        "loops_advanced": 0,
+        "inspections": 0
+      },
+      "due_iteration": {
+        "source_faults": 0,
+        "board_faults": 0,
+        "stopped": 0,
+        "leased": 1,
+        "motor_count": 44556,
+        "motor_tick": 141007374,
+        "frame_motor_tick": 141007374,
+        "loops_advanced": 1,
+        "inspections": 1
+      },
+      "true_stale": {
+        "source_faults": 2,
+        "board_faults": 2,
+        "stopped": 1,
+        "leased": 0,
+        "motor_count": 44555,
+        "motor_tick": 140989327,
+        "frame_motor_tick": 140989327,
+        "loops_advanced": 0,
+        "inspections": 1
+      },
+      "scope": "Actual unchanged Reset/ARM1/read-only AE/leased main; explicit pending MT completion and frozen time; no electrical timing"
+    }
+  },
+  "build_command": "python firmware/reference/build.py --eigen EIGEN_INCLUDE --out EMPTY_OUTPUT_DIRECTORY",
+  "scope": "IRQ transaction progress only; same two MT reads, foreground publication, deadlines, 9000tick bound, controller math and tables. Peripheral event times are modeled; no physical latency claim.",
+  "hardware_qualified": false
+}
