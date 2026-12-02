@@ -36,6 +36,33 @@ class StreamWire:
 
 
 class StreamAdapterTests(unittest.TestCase):
+    def test_driver_ignoring_break_uses_slow_zero_and_restores_host_baud(self):
+        class SilentBreak(StreamWire):
+            def send_break(self,duration):pass
+            def write(self,data):
+                if self.baudrate==9600:
+                    self.assert_zero=data;self.control=True
+                    self.pending.extend(b'STS-CONTROL\n');return len(data)
+                return super().write(data)
+            def read_until(self,ending,limit):
+                assert self.baudrate==1000000
+                return super().read_until(ending,limit)
+        wire=SilentBreak()
+        identity=adapter_update._identity(wire)
+        self.assertEqual(identity['target'],'stream-v1')
+        self.assertEqual(wire.assert_zero,b'\0')
+        self.assertEqual((wire.baudrate,wire.timeout),(1000000,.008))
+        self.assertTrue(wire.sts_synthetic_break)
+        self.assertEqual(wire.commands,[adapter_update.INFO])
+
+    def test_synthetic_break_write_failure_restores_baud_and_timeout(self):
+        wire=StreamWire()
+        wire.send_break=lambda duration:None
+        wire.write=lambda data:0
+        with self.assertRaisesRegex(OSError,'Incomplete'):
+            adapter_update._control(wire)
+        self.assertEqual((wire.baudrate,wire.timeout),(1000000,.008))
+
     def test_transfer_switches_only_bus_and_uses_break_for_control(self):
         wire=StreamWire()
         with patch.object(servo_update.time,'sleep'):

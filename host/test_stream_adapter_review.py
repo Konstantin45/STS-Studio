@@ -19,6 +19,7 @@ class MigratingAdapter(MaintenanceAdapter):
         if self.streaming:
             self.control=True;self.pending.extend(b'STS-CONTROL\n')
     def write(self,data):
+        if self.baudrate==9600 and data==b'\0':return 1
         if self.streaming:
             if not self.control:raise AssertionError('Post-update management was sent without BREAK')
             self.control=False

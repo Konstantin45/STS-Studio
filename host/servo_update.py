@@ -110,7 +110,6 @@ def transfer(port, node, image, progress=None):
     def send(data):
         if port.write(data) != len(data):
             raise OSError("Incomplete firmware frame.")
-        port.flush()
 
     echo = None
     def ack(data, final=False):

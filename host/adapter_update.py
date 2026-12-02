@@ -36,7 +36,6 @@ def _maintenance_port(port):
 def _send(port, data):
     if port.write(data) != len(data):
         raise OSError("Incomplete adapter maintenance request.")
-    port.flush()
 
 
 def _control(port, *, optional=False):
@@ -48,8 +47,21 @@ def _control(port, *, optional=False):
     timeout=port.timeout
     try:
         port.timeout=.15
-        port.send_break(.002)
-        line=port.read_until(b'\n',120)
+        line=b''
+        if not getattr(port,'sts_synthetic_break',False):
+            port.send_break(.002)
+            line=port.read_until(b'\n',120)
+        if not line and getattr(port,'baudrate',None)==BAUD:
+            # Some CP210x drivers accept SetCommBreak without driving TX low.
+            # One slow zero makes a real BREAK at the adapter's fixed 1 Mbps.
+            try:
+                port.baudrate=9600
+                _send(port,b'\0')
+                port.flush()  # Finish the slow byte before restoring the UART clock.
+            finally:port.baudrate=BAUD
+            port.timeout=.4
+            line=port.read_until(b'\n',120)
+            if line.rstrip(b'\r\n')==b'STS-CONTROL':port.sts_synthetic_break=True
     finally:port.timeout=timeout
     if line.rstrip(b'\r\n')==b'STS-CONTROL':return True
     if optional and not line:return False
