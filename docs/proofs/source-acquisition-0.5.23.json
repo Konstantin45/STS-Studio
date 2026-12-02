@@ -372,8 +372,10 @@
   },
   "integrated_model": {
     "2": {
-      "elf_sha256": "8ca1e8df25782ad9686769cb9521c10ccc2c224d5c4a84589ae2c0faab3bc24f",
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
       "slot_sha256": "71fe3e6c48ded67dcc068ba2a9f5f9e500a86e3286b4dd7ea3c4fafb2156453c",
+      "acquisition_model_sha256": "5525f9f444bf5d077f9654b1259c218430411d7a119dc8279331f55665616550",
+      "bus_hz": 400000,
       "body_cycles_per_instruction_assumption": 2,
       "exception_entry_return_assumed_cycles": 24,
       "elapsed_ms": 100.0,
@@ -402,6 +404,7 @@
       "core_steps": 163,
       "max_core_entry_interval_ticks": 9620,
       "max_active_core_entry_interval_ticks": 5383,
+      "max_active_due_lateness_ticks": 2056,
       "minimum_sp": "0x20000d4c",
       "stack_bytes_from_top": 692,
       "core_costs": [
@@ -1222,11 +1225,13 @@
       "motor_errors": 0,
       "output_count": 101,
       "output_errors": 0,
-      "scope": "Actual full ARM main/core/IRQs with explicit 400k I2C and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification."
+      "scope": "Actual full ARM main/core/IRQs with explicit I2C events and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification."
     },
     "3": {
-      "elf_sha256": "8ca1e8df25782ad9686769cb9521c10ccc2c224d5c4a84589ae2c0faab3bc24f",
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
       "slot_sha256": "71fe3e6c48ded67dcc068ba2a9f5f9e500a86e3286b4dd7ea3c4fafb2156453c",
+      "acquisition_model_sha256": "5525f9f444bf5d077f9654b1259c218430411d7a119dc8279331f55665616550",
+      "bus_hz": 400000,
       "body_cycles_per_instruction_assumption": 3,
       "exception_entry_return_assumed_cycles": 24,
       "elapsed_ms": 100.0,
@@ -1263,6 +1268,7 @@
       "core_steps": 63,
       "max_core_entry_interval_ticks": 9527,
       "max_active_core_entry_interval_ticks": 4890,
+      "max_active_due_lateness_ticks": 2403,
       "minimum_sp": "0x20000d5c",
       "stack_bytes_from_top": 676,
       "core_costs": [
@@ -1588,7 +1594,7 @@
       "motor_errors": 0,
       "output_count": 101,
       "output_errors": 0,
-      "scope": "Actual full ARM main/core/IRQs with explicit 400k I2C and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification."
+      "scope": "Actual full ARM main/core/IRQs with explicit I2C events and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification."
     }
   },
   "integrated_scope": "Independent all-on performance-only model/rotor/outputmap/outer/backlash fixture. Reports retain their exact ELF hash; constant-CPI sensitivity is not a measured chip-cycle bound. CPI2 passes, CPI3 correctly stops CLOCK128. Physical deadline/UART qualification remains required.",
@@ -1602,5 +1608,6 @@
     "python firmware/tests/test_reference_tx_completion.py RELEASE SP4_SLOT"
   ],
   "hardware_qualified": false,
-  "reproduction_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-acquisition-scheduler\\build\\release-0.5.23-repro"
+  "reproduction_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-acquisition-scheduler\\build\\release-0.5.23-repro",
+  "integrated_test_commit": "79f47cf"
 }
