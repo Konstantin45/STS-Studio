@@ -89,7 +89,7 @@ class OverviewTests(unittest.TestCase):
             self.call('operating_mode_set',expected=0,value=2)
 
     def test_position_commands_publish_measured_feedback_before_returning(self):
-        with patch.object(studio.Session, "poll"):
+        with patch.object(studio.Session, "poll"), patch.object(studio.report_selection, "restore"):
             session = studio.Session()
         self.addCleanup(session.close)
         session.serial, session.selected, session.devices = Mock(), self.node, {self.node: self.device}

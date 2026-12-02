@@ -21,7 +21,7 @@ import report_selection
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
-STUDIO_VERSION = "0.1.36"
+STUDIO_VERSION = "0.1.37"
 STUDIO_BUILD = STUDIO_VERSION
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
@@ -123,6 +123,9 @@ class Session:
         self.seen_ids.clear()
         self.overview = {}
         self.next_overview = 0
+        self.details = {}
+        self.output_sample = None
+        self.error = ""
         self.profile = None
         self.registers = None
         self.joint = None
@@ -267,8 +270,12 @@ class Session:
             if live and args.get("compact"):
                 run = {k:v for k,v in run.items() if k!="metrics"}
             trace = self.trace.snapshot()
+            telemetry_fresh = bool(self.serial is not None and self.source == 'live' and not self.error and
+                self.output_sample and self.output_sample[:2] == (self.trace.capture_id, self.selected) and
+                time.monotonic() - self.output_sample[2] < 2)
             result = dict(
                 source=self.source,
+                telemetry_fresh=telemetry_fresh,
                 routed_moves=True,
                 actual_output_turns=self.actual_output_turns(),
                 relative_turn_moves=True,

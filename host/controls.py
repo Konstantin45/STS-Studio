@@ -3,7 +3,7 @@
 import secrets
 import struct
 
-from device import probe, read_registers, require_free_id, send_write, supports_relative_turns
+from device import probe, read_registers, require_free_id, send_write, send_write_ack, supports_relative_turns
 
 # (name, size, permitted interval). Raw bytes remain available for undocumented fields.
 FIELDS = {
@@ -63,9 +63,12 @@ FIELDS = {
 COMMANDS = ("registers", "register_set", "hold", "move", "move_routed", "release")
 
 
-def checked(port, node, address, value, length):
+def checked(port, node, address, value, length, *, ack_timeout=None):
     payload = value.to_bytes(length, "little")
-    send_write(port, node, address, payload)
+    if ack_timeout is None:
+        send_write(port, node, address, payload)
+    else:
+        send_write_ack(port, node, address, payload, timeout=ack_timeout)
     if read_registers(port, node, address, length) != payload:
         raise OSError(f"Register {address} readback differed.")
 
@@ -188,7 +191,10 @@ def execute(session, command, args):
     if command == "release":
         if read_registers(port,node,3,3,allow_alarm_status=True) != bytes((9,3,node)):
             raise ValueError("Torque release requires a responding STS3215 model 9.3.")
-        send_write(port,node,40,b'\x00')
+        if selected.get('source_firmware') and read_registers(port,node,8,1,allow_alarm_status=True)!=b'\0':
+            send_write_ack(port,node,40,b'\x00',allow_alarm_status=True)
+        else:
+            send_write(port,node,40,b'\x00')
         if read_registers(port,node,40,1,allow_alarm_status=True)!=b'\x00':
             raise OSError("Torque release did not verify.")
         return dict(id=node, torque=0)
@@ -271,9 +277,13 @@ def execute(session, command, args):
         uid = session.devices.get(node, {}).get("uid")
     identity = b""
     if uid is not None:
-        identity = read_registers(port, node, 0xA2, 40)
-        if (len(identity) != 40 or identity[:4] != b"SC\x01\0" or identity[35] != node
-                or identity[4:16].hex() != uid):
+        if selected.get('source_firmware'):
+            source_identity = read_registers(port, node, 0xA0, 44)
+            matches = len(source_identity) == 44 and source_identity[:4] == b'FW1\0' and source_identity[4:16].hex() == uid
+        else:
+            identity = read_registers(port, node, 0xA2, 40)
+            matches = len(identity) == 40 and identity[:4] == b"SC\x01\0" and identity[35] == node and identity[4:16].hex() == uid
+        if not matches:
             raise ValueError("Servo identity changed. Scan the bus again.")
     if (command != "hold") != bool(raw[40]):
         raise ValueError("Use Hold current position on a released servo before sending a move.")
@@ -295,12 +305,14 @@ def execute(session, command, args):
     if route and routed:
         return routed_move(port, node, identity[4:16], goal, speed, route, turns)
     try:
-        checked(port, node, 46, speed, 2)
-        checked(port, node, 42, goal, 2)
+        acknowledgement = {'ack_timeout': .065} if source_ram and raw[8] else {}
+        checked(port, node, 46, speed, 2, **acknowledgement)
+        checked(port, node, 42, goal, 2, **acknowledgement)
         if command == "hold":
-            checked(port, node, 40, 1, 1)
+            # Source enable rebuilds the observer before ACK, like source ARM.
+            checked(port, node, 40, 1, 1, **({'ack_timeout': 1.0} if acknowledgement else {}))
     except (OSError, ValueError):
-        checked(port, node, 40, 0, 1)
+        checked(port, node, 40, 0, 1, **acknowledgement)
         raise
     result = dict(id=node, torque=1, target=goal, speed=speed)
     if route:
