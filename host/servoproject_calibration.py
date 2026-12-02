@@ -196,15 +196,16 @@ class Run:
         if len(self.chain_id)!=32 or any(c not in '0123456789abcdef' for c in self.chain_id):raise ValueError('Invalid chain ID.')
         self.directory=root_directory()/'calibrations'/self.uid/f'id-{self.node}'/self.id
         self.first=args.get('test_stage') or args.get('start_stage') or 'preflight'
+        self.observation_only=self.first=='verify' and not args.get('chain_id')
         self.steps={s['id']:s for s in plan()}
         self.expected_slot=None
-        if self.first not in ('preflight','verify'):
+        if self.first!='preflight' and (self.first!='verify' or args.get('chain_id')):
             candidates=[]
             paths=list(self.directory.parent.glob('*/result.json'))
             paths.extend(p for p in self.directory.parent.glob('*/wizard-progress.json') if not p.with_name('result.json').exists())
             for path in paths:
                 value=json.loads(path.read_bytes())
-                if (value.get('method')==METHOD and value.get('chain_id')==self.chain_id
+                if (not value.get('observation_only') and value.get('method')==METHOD and value.get('chain_id')==self.chain_id
                         and value.get('uid')==self.uid and value.get('id')==self.node):candidates.append((path.stat().st_mtime_ns,path,value))
             if not candidates:raise ValueError('Begin this source chain with Preflight.')
             _,previous_path,previous=max(candidates,key=lambda pair:pair[0])
@@ -221,13 +222,15 @@ class Run:
         minutes=args.get('max_minutes',30)
         if type(minutes) not in (int,float) or not 0<minutes<=180:raise ValueError('Select a run limit of at most 180 minutes.')
         self.deadline=time.monotonic()+minutes*60
-        self.config=config;self.runtime=runner.Runtime(self,config,application,setup)
+        self.config=runner.effective_config(config,self.metrics)
+        self.runtime=runner.Runtime(self,self.config,application,setup)
         self.view=dict(state='running',method=METHOD,guided=True,stage='sequence',fixture=args.get('fixture','bare'),
             id=self.node,uid=self.uid,run_id=self.id,chain_id=self.chain_id,directory=str(self.directory),
             phase=self.first,current_stage=self.first,steps=list(self.steps.values()),wizard_plan=plan(),
             step_mode=args.get('step_mode','automatic'),test_stage=args.get('test_stage'),start_stage=args.get('start_stage'),
             sequence=list(TESTS),
             control_qualification=self.args['control_qualification'],
+            observation_only=self.observation_only,
             configuration_sha256=config['sha256'],metrics=self.metrics,progress=0,message='Preparing source acquisition.',
             test_plans={k:[k] for k in TESTS+MANUAL_TESTS},accepted_for_hardware=False)
         self.thread=threading.Thread(target=self.worker,daemon=False)
@@ -389,6 +392,13 @@ class Run:
             self.view['final_control']['envelope']=evidence['measurements']['envelope']
         elif key=='verify':
             rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
+            if self.observation_only:
+                self.view['observed_environment']=dict(pwm_max=int.from_bytes(rt.native[16:18],'little'),
+                    generation=rt.current['generation'],allowed_for_motion=False)
+                self.steps[key]['trial_report']=dict(title='Saved device environment',
+                    columns=['Observed setting','Value','Scope'],rows=[[
+                        ['PWM ceiling'],[str(self.view['observed_environment']['pwm_max'])+'/1000'],
+                        ['Read only; not motion permission']]])
 
     def capture_rotor(self,recipe):
         from servoproject_rotor import phase_samples
@@ -483,7 +493,7 @@ class Run:
             if self.expected_slot and hashlib.sha256(raw).hexdigest()!=self.expected_slot:
                 raise ValueError('Committed profile changed after the prerequisite chain; start a new chain.')
             if self.first!='preflight':
-                if int.from_bytes(self.runtime.current['native49'][16:18],'little')!=self.config['arm']['pwm_max']:
+                if not self.observation_only and int.from_bytes(self.runtime.current['native49'][16:18],'little')!=self.config['arm']['pwm_max']:
                     raise ValueError('Configured PWM ceiling differs from the saved native environment; begin a fresh Preflight.')
                 saved=profile.decode(self.runtime.current['body'][:4844])['provenance']
                 if self.first=='verify' and not self.args.get('chain_id'):
@@ -512,13 +522,15 @@ class Run:
                         raise
                     experiment_complete=True
                     base=accepted if key=='range' else bytes.fromhex(self.metrics['source_model']['body_hex']) if key=='drive' else candidate
-                    try:raw=self.persist_passes(None if self.args.get('reset') else key,base=base,reset=self.args.get('reset',False))
+                    try:
+                        raw=(self.runtime.snapshot()[0] if self.observation_only else
+                             self.persist_passes(None if self.args.get('reset') else key,base=base,reset=self.args.get('reset',False)))
                     except Exception as error:
                         self.metrics['persistence_error']=dict(error_type=type(error).__name__,message=str(error))
                         raise
                     with self.session.lock:
                         if self.args.get('reset'):self.steps={row['id']:row for row in plan()}
-                        else:self.steps[key].update(state='completed',detail=DETAILS[key],source_run=self.id)
+                        else:self.steps[key].update(state='recorded' if self.observation_only else 'completed',detail=DETAILS[key],source_run=self.id)
                     self.checkpoint(raw)
                     if self.args.get('step_mode','automatic')!='manual':break
                     self.action=None;self.wake.clear()
@@ -529,6 +541,7 @@ class Run:
             outcome='completed'
             message=('Calibration reset: neutral coefficients, zero maps and zero completed-stage bits read back from the servo.'
                 if self.args.get('reset') else 'Requested source experiments and completed-stage profile readback finished. External mechanical accuracy remains unqualified.')
+            if self.observation_only:message=f"Saved profile read back: PWM ceiling {self.view['observed_environment']['pwm_max']}/1000. Parameters and stage bits unchanged; no motion permission adopted."
         except Exception as error:
             if isinstance(error,SourceCycleRejected):
                 self.metrics['failure']=copy.deepcopy(dict(stage=key,run_id=self.id,

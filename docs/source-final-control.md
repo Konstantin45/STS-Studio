@@ -15,9 +15,52 @@ The request field is `control_qualification`:
   "automatic": true,
   "speed_mode": "measured",
   "position_span_deg": 30,
-  "max_position_span_deg": 120
+  "max_position_span_deg": 120,
+  "maximum_pwm": 1000
 }
 ```
+
+`maximum_pwm` defaults to 1000 (100%), an explicit upper allowance rather than
+the current operating ceiling. It must be at least the currently saved ceiling.
+The initial configured ceiling stays active until a measured upper-speed
+deficit has a positive signed tracking ratio below 0.88, a reached commanded
+peak, and at least half of the high-speed samples at the actual reachable
+capped PWM duty. An overspeed, mere missed speed, failed hold, or unknown
+acquisition-guard identity cannot request more power. Reachable duty is computed
+with the exact integer board LUT mapping; native/ARM ceilings above 970 still
+respect the physical board limit 970. No current threshold or ADC-to-ampere
+calibration is changed.
+
+When justified, the same candidate is tested at the next of 500, 700, 1000,
+clamped to the allowance. Every change uses the existing whole SP4 save/reboot,
+preserving the model, observer, maps, gains and all native bytes except R16/R17.
+The next ordinary snapshot reconciles the saved ceiling with effective ARM
+configuration before motion. Previous closed-loop attained points can seed a
+continuation; no neutral Preflight is needed. Original identification generates
+a full-range LUT using extrapolation beyond the fitted PWM interval: these
+higher-cap trials qualify that previously extrapolated operating region, not
+newly fitted coefficients or all speeds. Every cap trial retains its own report.
+
+`metrics.effective_environment` records the original configuration hash and
+base ceiling plus the explicitly saved effective ceiling. Original configuration
+bytes remain unchanged. Returns, manual measurements and chain-bound Verify
+restore this recorded environment and reject unrelated configuration changes
+or a conflicting saved native ceiling. The accepted report exposes the qualified
+`envelope.effective_pwm_max` separately from `maximum_pwm` allowance.
+
+Failure restores both the entry model body and exact native49 bytes and then the
+entry effective configuration. Stop triggers no new Flash write: a known saved
+ceiling remains explicit, with restoration required. Ambiguous writes retain
+`write_pending` and never claim that the intended ceiling became effective or
+replay the save. A fresh gain candidate resets to the entry ceiling and clears
+any transient higher-cap override.
+
+Standalone Verify without a chain is observation-only: it reads and displays
+the actual saved device ceiling and never changes profile/stage bits or adopts
+that ceiling as motion permission. Its Runtime cannot ARM. Ordinary chain-bound
+Verify retains the normal completion/readback behavior.
+Observation-only archives cannot replace calibration-lineage records used to
+authorize a later Returns or manual continuation.
 
 These are explicit Studio defaults, not a measured optimum or an upstream
 automatic tuning procedure. Inertia is rounded upward to the original 1/128
@@ -92,7 +135,8 @@ temperature and lease failures terminate the attempt. Every candidate's
 original requested/attained points and boundaries remain available; no claim
 that a failed higher point passed is made.
 
-The exact 0.5.20 build `31463ae3a6115827264d133361b0e0e4` is identified as
+The exact 0.5.20 build `31463ae3a6115827264d133361b0e0e4` and0.5.21 build
+`5aaac48cadf345845365db5659f12b36` are identified as
 enforcing the 9000-tick previous-MT-start to current-completion limit before
 unwrapping. This conservative 1.5ms window is not a measured maximum gap.
 Unknown identities receive no such claim; requests are capped using the

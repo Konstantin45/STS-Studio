@@ -116,8 +116,12 @@ class ControlTests(unittest.TestCase):
 
     def runtime(self):
         run=SimpleNamespace(args={},stop=threading.Event(),metrics={},steps={'returns':{}})
-        rt=Mock();rt.current={'body':body()};rt.install_pending=False;rt.setup=setup;run.runtime=rt
-        def save(raw,purpose):rt.current={'body':raw}
+        rt=Mock();native=bytearray(49);native[16:18]=(300).to_bytes(2,'little');native[28:30]=(310).to_bytes(2,'little')
+        rt.native=bytes(native);rt.current={'body':body(),'native49':rt.native};rt.install_pending=False;rt.setup=setup;run.runtime=rt
+        rt.config=dict(sha256='ab'*32,arm=dict(pwm_max=300));run.config=rt.config;run.plots=Mock()
+        def save(raw,purpose,*,native49=None):
+            if native49 is not None:rt.native=native49
+            rt.current={'body':raw,'native49':rt.native}
         rt.save.side_effect=save
         return run,rt
 
@@ -142,7 +146,7 @@ class ControlTests(unittest.TestCase):
     def test_cancel_never_flashes_restore_and_uncertain_save_never_replays(self):
         for uncertain in (False,True):
             run,rt=self.runtime()
-            def fail(*args):
+            def fail(*args,**kwargs):
                 if uncertain:rt.install_pending=True
                 else:run.stop.set()
                 raise runner.Stopped('Stopped')
@@ -150,6 +154,93 @@ class ControlTests(unittest.TestCase):
                 with self.assertRaises(runner.Stopped):control.qualify(run)
             self.assertEqual(rt.save.call_count,1)
             self.assertIn('restoration_required',run.metrics)
+
+    def saturated(self,ratio=.6,saturation=True):
+        rows=self.motion(ratio=ratio)
+        for row in rows:row['physical_pwm']=300 if saturation else 100
+        motion=control.assess_motion(rows,1,300,.001,.01)
+        hold=control.assess_hold(self.samples(),0,2*math.pi/4096,300)
+        return dict(passed=True,assessment='qualified_limited',legs=[dict(target_rad=0,motion=motion,hold=hold)],
+            speed_points=[dict(requested_speed_deg_s=60,attained=False,leg_indices=[0])],
+            envelope=dict(attained_requested_speeds_deg_s=[.2,1,20],effective_pwm_max=300,
+                          acquisition_guard=dict(build_id=control.GUARDED_BUILD)))
+
+    def test_power_extension_requires_real_upper_deficit_and_plateau_not_overspeed_or_mere_miss(self):
+        self.assertIsNotNone(control.saturation_boundary(self.saturated()))
+        for result in (self.saturated(ratio=1.15),self.saturated(saturation=False),self.saturated(ratio=-.6)):
+            self.assertIsNone(control.saturation_boundary(result))
+        result=self.saturated();result['passed']=False
+        self.assertIsNone(control.saturation_boundary(result))
+        # Table steps can make the exact reachable capped duty lower than the requested cap.
+        self.assertEqual(control.actuator_ceiling([0]*128+[1023]*128,300),126)
+        self.assertLessEqual(control.actuator_ceiling(profile.decode(body())['pwm'],1000),970)
+
+    def test_extended_save_preserves_model_and_all_native_fields_except_ceiling(self):
+        run,rt=self.runtime();original=rt.native;before=profile.decode(body())
+        passed=dict(passed=True,assessment='qualified',legs=[],envelope=dict(effective_pwm_max=500))
+        with patch.object(control,'measure',side_effect=[self.saturated(),passed]) as mock:
+            control.qualify(run)
+        self.assertEqual(rt.save.call_count,2);self.assertEqual(rt.config['arm']['pwm_max'],500)
+        self.assertEqual(rt.native[:16]+rt.native[18:],original[:16]+original[18:])
+        self.assertEqual(int.from_bytes(rt.native[16:18],'little'),500)
+        self.assertEqual(run.metrics['effective_environment']['base_pwm_max'],300)
+        self.assertEqual(run.metrics['effective_environment']['effective_pwm_max'],500)
+        self.assertEqual(mock.call_args.kwargs['search_seed'],60)
+        after=profile.decode(rt.current['body'])
+        for key in ('plant','pwm','force','friction','output','flags'):self.assertEqual(before[key],after[key])
+
+    def test_extension_fault_restores_body_native_and_effective_config_but_stop_never_writes_restore(self):
+        for stopped in (False,True):
+            run,rt=self.runtime();before=rt.current.copy();native=rt.native
+            calls=0
+            def fail(*args,**kwargs):
+                nonlocal calls
+                calls+=1
+                if calls==2:
+                    if stopped:run.stop.set()
+                    raise runner.Stopped('Stop') if stopped else TimeoutError('sensor receipt')
+                return self.saturated()
+            with patch.object(control,'measure',side_effect=fail):
+                with self.assertRaises((runner.Stopped,TimeoutError)):control.qualify(run)
+            if stopped:
+                self.assertEqual(rt.save.call_count,2);self.assertEqual(rt.config['arm']['pwm_max'],500)
+                self.assertEqual(run.metrics['effective_environment']['effective_pwm_max'],500)
+                self.assertIn('restoration_required',run.metrics)
+            else:
+                self.assertEqual(rt.current,before);self.assertEqual(rt.native,native)
+                self.assertEqual(rt.config['arm']['pwm_max'],300);self.assertNotIn('effective_environment',run.metrics)
+
+    def test_ambiguous_extension_write_is_not_replayed_and_not_claimed_effective(self):
+        run,rt=self.runtime();save=rt.save.side_effect
+        def uncertain(raw,purpose,**kwargs):
+            if 'pwm-500' in purpose:rt.install_pending=True;raise TimeoutError('FINISH ACK lost')
+            save(raw,purpose,**kwargs)
+        rt.save.side_effect=uncertain
+        with patch.object(control,'measure',return_value=self.saturated()):
+            with self.assertRaises(TimeoutError):control.qualify(run)
+        self.assertEqual(rt.save.call_count,2);self.assertEqual(rt.config['arm']['pwm_max'],300)
+        trial=run.metrics['source_control_qualification']['candidates'][0]['cap_trials'][-1]
+        self.assertEqual(trial['result'],'write_pending');self.assertNotIn('effective_pwm_max',trial)
+        self.assertIn('restoration_required',run.metrics)
+
+    def test_next_gain_candidate_restores_entry_environment_after_higher_cap_hold_rejection(self):
+        run,rt=self.runtime()
+        with patch.object(control,'measure',side_effect=[self.saturated(),
+                dict(passed=False,assessment='hold_quality',legs=[]),
+                dict(passed=True,assessment='qualified',legs=[])]):control.qualify(run)
+        self.assertEqual(rt.config['arm']['pwm_max'],300)
+        self.assertEqual(int.from_bytes(rt.native[16:18],'little'),300)
+        self.assertNotIn('effective_environment',run.metrics)
+
+    def test_allowance_and_identified_acquisition_guard_are_required_for_power_extension(self):
+        for guard,allowance in ((control.GUARDED_BUILD,300),('unknown',1000)):
+            run,rt=self.runtime();run.args={'control_qualification':{'maximum_pwm':allowance}}
+            result=self.saturated();result['envelope']['acquisition_guard']['build_id']=guard
+            with patch.object(control,'measure',return_value=result):control.qualify(run)
+            self.assertEqual(rt.save.call_count,1);self.assertEqual(rt.config['arm']['pwm_max'],300)
+        run,rt=self.runtime();run.args={'control_qualification':{'maximum_pwm':299}}
+        with self.assertRaisesRegex(ValueError,'below'):control.qualify(run)
+        rt.save.assert_not_called()
 
     def test_measured_seed_requires_three_complete_starts_each_way_and_options_have_no_ignored_speeds(self):
         selected=control.options()

@@ -4,6 +4,7 @@ Only the Studio worker calls this module. Host time schedules requests; device
 timestamps qualify and label every measurement. A failed AE is never replayed.
 """
 import ast
+import copy
 from dataclasses import asdict
 import hashlib
 import json
@@ -109,6 +110,19 @@ def delta(a,b):
     return value
 
 
+def effective_config(config,metrics):
+    """Apply only the explicitly archived native/ARM ceiling override."""
+    result=copy.deepcopy(config);saved=metrics.get('effective_environment')
+    if saved is not None:
+        cap=saved.get('effective_pwm_max')
+        if (saved.get('base_configuration_sha256')!=config['sha256'] or
+                saved.get('base_pwm_max')!=config['arm']['pwm_max'] or
+                type(cap) is not int or not 1<=cap<=1000):
+            raise ValueError('Saved effective PWM environment does not match this configuration.')
+        result['arm']['pwm_max']=cap
+    return result
+
+
 def cadence(receipts,period,tolerance):
     if len(receipts)<20:raise ValueError('At least twenty fresh paired receipts are required.')
     intervals=[]
@@ -176,6 +190,9 @@ class Runtime:
             self.identity_checked=True
         if status.model_bytes!=self.application.model_bytes:
             raise ValueError('Configured model size differs from firmware.')
+        observed_only=getattr(self.run,'observation_only',False)
+        if not allow_invalid and not observed_only and int.from_bytes(native[16:18],'little')!=self.config['arm']['pwm_max']:
+            raise ValueError('Saved native PWM ceiling differs from the recorded effective ARM environment; select its calibration chain.')
         if not allow_invalid and device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)!=b'\0':
             raise ValueError('Native alarm is active; source calibration is not permitted.')
         self.native=native
@@ -206,6 +223,7 @@ class Runtime:
         return receipt
 
     def arm(self,recipe,period=None):
+        if getattr(self.run,'observation_only',False):raise ValueError('Standalone Verify has no motion permission.')
         self.check();self.released();self.snapshot()
         capabilities=arm_sts(self.run.start_port,self.run.node,expected_uid=self.run.uid,
                              generation=self.current['generation'],**self.config['arm'])

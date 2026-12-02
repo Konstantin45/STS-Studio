@@ -22,6 +22,33 @@ UID='564a574c30343107484b3735'
 
 
 class RunnerTests(unittest.TestCase):
+    def test_effective_environment_preserves_original_config_and_rejects_unrelated_changes(self):
+        config=dict(sha256='ab'*32,_source_bytes=b'unchanged',arm=dict(pwm_max=300,current_max_native=310))
+        metrics=dict(effective_environment=dict(base_configuration_sha256='ab'*32,base_pwm_max=300,effective_pwm_max=500))
+        effective=runner.effective_config(config,metrics)
+        self.assertEqual(config['arm']['pwm_max'],300);self.assertEqual(effective['arm']['pwm_max'],500)
+        self.assertEqual(effective['_source_bytes'],b'unchanged');self.assertEqual(effective['arm']['current_max_native'],310)
+        for changed in (dict(config,sha256='cd'*32),dict(config,arm=dict(pwm_max=301))):
+            with self.assertRaisesRegex(ValueError,'does not match'):runner.effective_config(changed,metrics)
+
+    def test_snapshot_reconciles_saved_cap_for_motion_but_standalone_verify_only_observes(self):
+        for observed in (False,True):
+            rt=object.__new__(runner.Runtime)
+            rt.run=SimpleNamespace(uid=UID,node=1,start_port=object(),observation_only=observed)
+            rt.endpoint=Mock();rt.identity_checked=True;rt.setup=None
+            rt.config=dict(arm=dict(pwm_max=300));rt.application=SimpleNamespace(model_bytes=4844)
+            native=bytearray(49);native[16:18]=(500).to_bytes(2,'little')
+            status=SimpleNamespace(valid=True,model_bytes=4844)
+            with patch.object(runner.archive,'snapshot',return_value=(status,b'slot',bytes(native))),\
+                 patch.object(runner.slot,'decode',return_value={'body':b'model'}),\
+                 patch.object(runner.image,'validate_model'),\
+                 patch.object(runner.device,'read_registers',return_value=b'\0'):
+                if observed:
+                    self.assertEqual(rt.snapshot()[1],bytes(native))
+                    with self.assertRaisesRegex(ValueError,'no motion permission'):rt.arm(Mock())
+                else:
+                    with self.assertRaisesRegex(ValueError,'effective ARM'):rt.snapshot()
+            self.assertEqual(rt.config['arm']['pwm_max'],300)
     def test_pacing_sleeps_without_event_wait_and_checks_stop_before_next_command(self):
         for cancel in (False,True):
             port=object();stop=threading.Event();closed=threading.Event();clock=[0.0]
@@ -385,13 +412,13 @@ class WorkflowTests(unittest.TestCase):
         self.raw=slot.encode(body,native49=bytes(native),generation=3)
         self.args=dict(id=1,uid=UID,guided=True,ready=True,request_id='one')
         patch.object(runner,'load_config',return_value=(self.config,None,None)).start()
-        self.runtime=Mock();self.runtime.current=slot.decode(self.raw);self.runtime.install_pending=False
+        self.runtime=Mock();self.runtime.current=slot.decode(self.raw);self.runtime.install_pending=False;self.runtime.native=bytes(native)
         self.runtime.snapshot.side_effect=lambda **kw:(self.raw,bytes(native))
         def save(body,purpose,*,native49=None):
             if native49 is not None:native[:]=native49
-            if self.runtime.current and self.runtime.current['body']==body:return None
+            if self.runtime.current and self.runtime.current['body']==body and self.runtime.current['native49']==bytes(native):return None
             self.raw=slot.encode(body,native49=bytes(native),generation=self.runtime.current['generation']+1 if self.runtime.current else 1)
-            self.runtime.current=slot.decode(self.raw)
+            self.runtime.current=slot.decode(self.raw);self.runtime.native=bytes(native)
             return {'stored_profile_hex':body.hex(),'intended_profile_hex':body.hex()}
         self.runtime.save.side_effect=save
         def check():
@@ -616,6 +643,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(states['preflight'],'completed');self.assertEqual(states['encoders'],'completed');self.assertEqual(states['range'],'pending')
         rejected=self.run_job(request_id='three',chain_id=before['chain_id'],test_stage='drive')
         self.assertEqual(rejected['state'],'failed');self.assertIn('prerequisite range',rejected['message'])
+
+    def test_recorded_effective_cap_follows_returns_and_manual_continuation_without_config_rewrite(self):
+        def perform(run,key):
+            self.perform(run,key)
+            if key=='returns':
+                native=bytearray(self.runtime.native);native[16:18]=(500).to_bytes(2,'little')
+                self.runtime.save(self.runtime.current['body'],'extended-cap',native49=bytes(native))
+                run.config['arm']['pwm_max']=500
+                run.metrics['effective_environment']=dict(base_configuration_sha256=self.config['sha256'],base_pwm_max=120,effective_pwm_max=500)
+        with patch.object(workflow.Run,'perform',perform):before=self.run_job()
+        self.assertEqual(before['state'],'completed');self.assertEqual(self.config['arm']['pwm_max'],120)
+        self.runtime.endpoint.assert_released=Mock()
+        with patch.object(workflow.Run,'perform',self.real_perform):observed=self.run_job(request_id='observe',test_stage='verify')
+        self.assertEqual(observed['state'],'completed');self.assertTrue(observed['observation_only'])
+        after=self.run_job(request_id='same-model',chain_id=before['chain_id'],test_stage='returns')
+        self.assertEqual(after['state'],'completed');self.assertEqual(self.session.calibration_run.config['arm']['pwm_max'],500)
+        manual=workflow.Run(self.session,dict(self.args,chain_id=before['chain_id'],test_stage='lever_load'),self.config,None,None)
+        self.assertEqual(manual.config['arm']['pwm_max'],500);self.assertFalse(manual.observation_only)
+        self.assertEqual(manual.config['sha256'],self.config['sha256'])
+
+    def test_unscoped_verify_reads_actual_ceiling_without_writing_profile_or_adopting_motion_permission(self):
+        native=bytearray(self.runtime.native);native[16:18]=(500).to_bytes(2,'little')
+        self.runtime.save(self.runtime.current['body'],'external-cap',native49=bytes(native))
+        before=self.raw;self.runtime.save.reset_mock()
+        self.runtime.endpoint.assert_released=Mock()
+        with patch.object(workflow.Run,'perform',self.real_perform):result=self.run_job(test_stage='verify')
+        self.assertEqual(result['state'],'completed',result.get('message'));self.assertEqual(self.raw,before)
+        self.runtime.save.assert_not_called()
+        self.assertEqual(result['observed_environment']['pwm_max'],500)
+        self.assertFalse(result['observed_environment']['allowed_for_motion'])
+        self.assertEqual(self.session.calibration_run.config['arm']['pwm_max'],120)
 
     def test_profile_changed_after_prerequisite_fails_before_any_stage(self):
         before=self.run_job(test_stage='preflight')

@@ -1,5 +1,6 @@
 """Bounded final dual-feedback qualification using the original ARM setup and moves."""
 from dataclasses import asdict
+import copy
 import math
 import statistics
 import struct
@@ -14,8 +15,9 @@ from research.servoproject_sts.adapter import DeviceClock
 MAX_INERTIA=1+255/128
 DEFAULTS=dict(inertia_margin=2.0,outer_speed=2,automatic=True,
               position_span_deg=30.0,max_position_span_deg=120.0,speed_mode='measured',
-              speeds_deg_s=[5.0,20.0,50.0])
+              speeds_deg_s=[5.0,20.0,50.0],maximum_pwm=1000)
 GUARDED_BUILD='31463ae3a6115827264d133361b0e0e4'
+GUARDED_BUILDS={GUARDED_BUILD,'5aaac48cadf345845365db5659f12b36'}
 
 
 class QualityRejected(ValueError):
@@ -37,6 +39,8 @@ def options(value=None):
     if type(out['outer_speed']) is not int or not 1<=out['outer_speed']<=50:
         raise ValueError('Outer-loop speed must be an original GUI integer in 1..50.')
     if type(out['automatic']) is not bool:raise ValueError('Select automatic qualification explicitly.')
+    if type(out['maximum_pwm']) is not int or not 1<=out['maximum_pwm']<=1000:
+        raise ValueError('Maximum physical PWM allowance must be an integer in 1..1000.')
     if not number(out['position_span_deg']) or not 0<out['position_span_deg']<=360:
         raise ValueError('Qualification position span must be in (0,360] degrees.')
     if not number(out['max_position_span_deg']) or not out['position_span_deg']<=out['max_position_span_deg']<=360:
@@ -118,6 +122,17 @@ def candidates(body,selected,derive):
 def _rms(values):return math.sqrt(statistics.fmean(v*v for v in values))
 
 
+def actuator_ceiling(table,cap):
+    """Exact board_pwm_value integers, for classifying its reachable capped duty."""
+    values=[]
+    for nominal in range(1024):
+        t=nominal*255;i=min(t//1023,254);t-=i*1023
+        value=(table[i]*(1023-t)+table[i+1]*t+511)//1023
+        duty=(value*1000+511)//1023
+        if duty<=min(cap,970):values.append(duty)
+    return max(values)
+
+
 def assess_hold(samples,target,quantum,pwm_cap):
     if len(samples)<20 or any(not math.isfinite(s[k]) for s in samples for k in
             ('output_rad','motor_rad','motor_control_error_rad','velocity_rad_s','physical_pwm')):
@@ -165,6 +180,8 @@ def assess_motion(samples,requested,pwm_cap,motor_rad_per_count,output_rad_per_c
         original_output_tracking_rms_rad=_rms([s['output_control_error_rad'] for s in samples]),
         original_output_tracking_max_rad=max(abs(s['output_control_error_rad']) for s in samples),
         speed_ratio=measured/reference,minimum_speed_ratio=.88,maximum_speed_ratio=1.12,
+        near_peak_samples=len(near),near_peak_saturation_fraction=statistics.fmean(abs(s['physical_pwm'])>=pwm_cap for s in near),
+        actuator_pwm_ceiling=pwm_cap,
         physical_pwm_peak=max(abs(s['physical_pwm']) for s in samples),
         saturation_fraction=statistics.fmean(abs(s['physical_pwm'])>=pwm_cap for s in samples),
         attained=quantized>0 and peak>=.88*quantized and .88<=measured/reference<=1.12)
@@ -175,7 +192,7 @@ class ControlObserve(Observe):
         super().send();self.servo.getControlError(False);self.servo.getControlError(True)
 
 
-def measure(rt,selected,name):
+def measure(rt,selected,name,*,search_seed=None):
     """Same source trajectory/feedback runner for one immutable profile; no saves."""
     p=profile.decode(rt.current['body'][:4844]);rows=[];receipts=[];legs=[];failure=None
     result=dict(legs=legs,passed=False,fixture=rt.run.args.get('fixture','bare'),
@@ -200,11 +217,12 @@ def measure(rt,selected,name):
             limits.append(sorted(((lo-anchor)/factor,(hi-anchor)/factor)))
         allowed_lo=max(v[0] for v in limits);allowed_hi=min(v[1] for v in limits)
         result.update(center_rad=center,arm_limits=rt.config['arm'],gains=p['initial_gains'])
-        quantum=abs(16*scale*source_scale);cap=rt.config['arm']['pwm_max']
+        quantum=abs(16*scale*source_scale);cap=actuator_ceiling(p['pwm'],rt.config['arm']['pwm_max'])
         seed,level=range_seed(rt.run.metrics.get('source_range',{})) if selected['speed_mode']=='measured' else (min(selected['speeds_deg_s']),None)
+        if search_seed is not None:seed=max(seed,search_seed)
         ceiling=math.degrees(min(p['maximum_velocity']*abs(source_scale),32767/servo.velocityUpscaling*abs(source_scale)))
         identity=getattr(rt,'identity',{})
-        guarded=identity.get('build_id')==GUARDED_BUILD
+        guarded=identity.get('build_id') in GUARDED_BUILDS
         # The conservative age bound is not a measurement of every internal acquisition gap.
         gap_s=.0015 if guarded else rt.config['arm'].get('sensor_age_ticks',18000)/6_000_000
         alias_ceiling=180/345/gap_s
@@ -214,6 +232,8 @@ def measure(rt,selected,name):
             boundaries=[],tested_position_span_deg=0,full_physical_range_verified=False,
             coverage='Discrete bidirectional speed points, not every intervening speed.',
             search_seed_deg_s=seed,search_seed_pwm=level,source_request_ceiling_deg_s=ceiling,
+            search_seed_origin='Prior measured closed-loop point' if search_seed is not None else 'Range short-burst tail',
+            effective_pwm_max=rt.config['arm']['pwm_max'],maximum_pwm=selected['maximum_pwm'],actuator_pwm_ceiling=cap,
             acquisition_guard=dict(build_id=identity.get('build_id'),ticks=9000 if guarded else None,
                 kind='enforced_window' if guarded else 'not_identified',measured_max_gap_s=None),
             seed_limitation='Short-burst Range tail is only the initial search point, not a sustainable maximum.')
@@ -235,7 +255,7 @@ def measure(rt,selected,name):
             rows.append(row);return row
         def leg(offset,speed_deg,qualifying):
             target=center+math.radians(offset);speed=math.radians(speed_deg)
-            rt.run.progress('returns',None,message=f'Final control: {speed_deg:g} degrees/s, target {math.degrees(target):.2f} degrees.')
+            rt.run.progress('returns',None,message=f"Final control: PWM ceiling {rt.config['arm']['pwm_max']}/1000, {speed_deg:g} degrees/s, target {math.degrees(target):.2f} degrees.")
             motion=[];move.set(target,speed)
             for _ in range(math.ceil(120/rt.period)):
                 pos,vel=move.getNextRef(rt.period);motion.append(cycle(pos,vel,'motion' if qualifying else 'positioning'))
@@ -295,24 +315,72 @@ def measure(rt,selected,name):
             rt.run.directory/(name+'-capture.json'),dict(result=result,samples=rows))))
 
 
+def saturation_boundary(measured):
+    """Raise power only for a measured upper deficit at the actual actuator ceiling."""
+    if not measured.get('passed'):return None
+    highest=max(measured.get('envelope',{}).get('attained_requested_speeds_deg_s',[]),default=0)
+    for point in measured.get('speed_points',[]):
+        if point['attained'] or point['requested_speed_deg_s']<=highest:continue
+        for index in point['leg_indices']:
+            m=measured['legs'][index]['motion']
+            if (0<m['speed_ratio']<.88 and m['commanded_peak_speed_deg_s']>=.88*m['quantized_requested_peak_speed_deg_s']
+                    and m['near_peak_samples']>=3 and m['near_peak_saturation_fraction']>=.5):
+                return dict(requested_speed_deg_s=point['requested_speed_deg_s'],leg_index=index,
+                    speed_ratio=m['speed_ratio'],saturation_fraction=m['near_peak_saturation_fraction'],
+                    actuator_pwm_ceiling=m['actuator_pwm_ceiling'])
+    return None
+
+
 def qualify(run):
-    rt=run.runtime;before=rt.current['body'][:4844];selected=options(run.args.get('control_qualification'))
+    rt=run.runtime;before=rt.current['body'][:4844];native_before=rt.native
+    selected=options(run.args.get('control_qualification'));entry_cap=rt.config['arm']['pwm_max']
+    environment_before=copy.deepcopy(run.metrics.get('effective_environment'))
+    if selected['maximum_pwm']<entry_cap:raise ValueError('Maximum PWM allowance is below the saved effective ceiling.')
+    prior=run.metrics.get('source_control_qualification',{}).get('measurements',{}).get('envelope',{})
+    seed=max(prior.get('attained_requested_speeds_deg_s',[]),default=None)
     if rt.setup is None:raise ValueError('Final dual feedback requires the pinned original ARM setup calculator.')
     choices=candidates(before,selected,rt.setup)
     evidence=run.metrics['source_control_qualification']=dict(settings=selected,candidates=[],qualified=False,
         method='Fixed bounded candidate order, exact original ARM gain setup, original SmoothMoveHandler.',
         claim='Only the measured bare-shaft position/speed envelope; not every parameter optimized or loaded stability.',
-        loaded_verification='not_tested',original_profile_hex=before.hex())
+        loaded_verification='not_tested',original_profile_hex=before.hex(),original_native49_hex=native_before.hex(),
+        original_pwm_max=entry_cap,maximum_pwm=selected['maximum_pwm'],
+        power_extension='Only an upper tracking deficit with at least half the high-speed samples at the reachable duty ceiling. Higher PWM uses original extrapolated LUT/model until measured.')
     accepted=False;failure=None
+    def install(raw,purpose,cap):
+        native=bytearray(native_before);native[16:18]=cap.to_bytes(2,'little')
+        rt.released();rt.save(raw,purpose,native49=bytes(native))
+        rt.config['arm']['pwm_max']=cap
+        if environment_before is not None or cap!=entry_cap:
+            old=environment_before or {}
+            run.metrics['effective_environment']=dict(base_configuration_sha256=rt.config['sha256'],
+                base_pwm_max=old.get('base_pwm_max',entry_cap),effective_pwm_max=cap,
+                native_fields=['R16_R17_maximum_torque'],current_limit_native=int.from_bytes(native[28:30],'little'),
+                method='Acknowledged whole SP4 write/reboot; next snapshot reconciles saved native and effective ARM ceiling.')
+        else:run.metrics.pop('effective_environment',None)
     try:
         for i,choice in enumerate(choices):
-            item={k:v for k,v in choice.items() if k!='body'};item.update(index=i+1,result='not_measured')
+            item={k:v for k,v in choice.items() if k!='body'};item.update(index=i+1,result='not_measured',cap_trials=[])
             evidence['candidates'].append(item)
-            rt.released();rt.save(choice['body'],'final-control-'+str(i+1))
-            measured=measure(rt,selected,'final-control-'+str(i+1));item.update(measurements=measured,result=measured['assessment'])
-            run.steps['returns']['trial_report']=report(dict(gains=choice['gains'],measurements=measured))
-            bundle=plots(measured)
-            if bundle['plots']:run.plots('returns',bundle)
+            cap=entry_cap;candidate_seed=seed
+            while True:
+                name=f'final-control-{i+1}-pwm-{cap}'
+                trial=dict(requested_pwm_max=cap,result='write_pending');item['cap_trials'].append(trial)
+                install(choice['body'],name,cap)
+                trial.update(effective_pwm_max=cap,result='not_measured')
+                measured=measure(rt,selected,name,search_seed=candidate_seed)
+                trial.update(measurements=measured,result=measured['assessment'])
+                item.update(measurements=measured,result=measured['assessment'])
+                run.steps['returns']['trial_report']=report(dict(gains=choice['gains'],measurements=measured))
+                bundle=plots(measured)
+                if bundle['plots']:run.plots('returns',bundle)
+                cause=saturation_boundary(measured)
+                next_caps=[min(v,selected['maximum_pwm']) for v in (500,700,1000) if min(v,selected['maximum_pwm'])>cap]
+                if not cause or not next_caps:break
+                if measured['envelope']['acquisition_guard']['build_id'] not in GUARDED_BUILDS:
+                    trial['extension_blocked']='No identified 0.5.20 acquisition-window guard.';break
+                trial['extension_reason']=cause
+                candidate_seed=cause['requested_speed_deg_s'];cap=min(next_caps)
             if measured['assessment']=='operating_envelope':
                 raise EnvelopeRejected('Fewer than two bidirectional speeds qualified; the recorded boundary is not a gain-tuning result.')
             if not measured['passed']:continue
@@ -326,7 +394,11 @@ def qualify(run):
         rt._cleanup('final-control',failure)
         if not accepted:
             if not rt.install_pending and not run.stop.is_set():
-                try:rt.save(before,'final-control-restore')
+                try:
+                    rt.save(before,'final-control-restore',native49=native_before)
+                    rt.config['arm']['pwm_max']=entry_cap
+                    if environment_before is None:run.metrics.pop('effective_environment',None)
+                    else:run.metrics['effective_environment']=environment_before
                 except Exception as error:
                     run.metrics['restoration_required']=str(error)
                     if failure is None:raise
