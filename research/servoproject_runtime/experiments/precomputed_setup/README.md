@@ -33,7 +33,8 @@ and complete calibration admission remain host responsibilities.
 
 ## Current complete application
 
-The SP4 complete-app build loads only the persisted initial 48-byte setup.
+The SP4 complete-app build reads the initial gains and 48-byte setup directly
+from its bound immutable profile, without retaining a temporary RAM copy.
 Temporary A5 setup staging is unsupported. Source gain writes retain their
 upstream pending-setting behavior, but a LOAD with a tuple differing from the
 persisted setup trips before enabling output. Selecting different gains requires
@@ -42,8 +43,10 @@ original ARM host calculator and the runtime equations remain unchanged.
 
 `check_full_path.py` checks both signed profiles, successful use of the persisted
 tuple, rejection of each changed wire gain field at LOAD, and actual linked A5
-rejection without changes to static RAM, GPIO or Flash. Its deterministic I/O
-fixture does not establish physical motion or serial timing.
+rejection without changes to static RAM, GPIO or Flash. CRC-valid malformed
+initial payloads (NaN, out-of-range clock/filter constants and a mismatched
+backlash value) cannot initialize or enable the controller. Its deterministic
+I/O fixture does not establish physical motion or serial timing.
 
 ## Recorded result
 

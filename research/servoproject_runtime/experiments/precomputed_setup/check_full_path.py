@@ -75,11 +75,22 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
         m.call('core_test_init_units',0x08100010,0x2003d000,units);assert healthy(m)
         m.call('core_test_step',600,0x2003d000);assert healthy(m)
         # A CRC-valid persisted payload still cannot contain invalid setup math.
-        for offset,value in ((4844,0x7fc00000),(4844+40,199)):
-            bad=bytearray(body);struct.pack_into('<I',bad,offset,value)
+        rejected_initial=[]
+        m.uc.mem_write(0x2003d200,bytes(32));m.uc.mem_write(0x2003d240,bytes(16))
+        for label,offset,value in (
+            ('nan_l',0,0x7fc00000),('nan_observer',28,0x7fc00000),
+            ('cycle_below_min',40,199),('cycle_above_max',40,16001),
+            ('complementary_negative',44,0xffffffff),('complementary_above_max',44,512),
+            ('backlash_mismatch',24,0x3f800000)):
+            bad=bytearray(body);struct.pack_into('<I',bad,4844+offset,value)
             m.uc.mem_write(0x08100000,slot_image(bad))
             m.call('test_slot',0x08100000);assert r0(m)==1
-            m.call('core_test_init_units',0x08100010,0x2003d000,units);assert not healthy(m)
+            m.call('core_test_init_units',0x08100010,0x2003d000,units);assert not healthy(m),label
+            m.call('sp_cpp_receive_bank',0,0x2003d200,0x2003d240,1,0)
+            m.call('core_test_step',600,0x2003d000);assert not healthy(m),label
+            requested,limited,_,_,faults,loops,_=diagnostics(m)
+            assert requested==limited==loops==0 and faults,(label,diagnostics(m))
+            rejected_initial.append(label)
         m.uc.mem_write(0x08100000,slot)
         # The ordinary source gain tuple may enable only when it matches the
         # persisted initial setup. Unmatched settings remain pending until LOAD.
@@ -154,7 +165,7 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             assert bytes(full.uc.mem_read(address,1))==b'\0'
         assert bytes(full.uc.mem_read(0x08100000,5120))==slot
         cases.append(dict(direction=direction,body_sha256=hashlib.sha256(body).hexdigest(),body_crc=crc,status_instructions_valid_invalid=status_instructions,
-                          unmatched_gain_byte_indices_rejected=rejected_gains,a5_rejections=6,
+                          malformed_initial_setup_rejected=rejected_initial,unmatched_gain_byte_indices_rejected=rejected_gains,a5_rejections=6,
                           verified=['SP4-only','CRC covers initial48 and native49','commit marker required','native initial core construction','CRC-valid invalid initial setup rejected','persisted source gain tuple enables','unmatched gain LOAD trips before output or loop','actual full-ELF A5 rejects without RAM GPIO or Flash mutation','RAM config persist unbinds controller/session without changing Flash']))
     manifest=json.loads((data/'manifest.json').read_text())
     result=dict(passed=True,cases=cases,full_elf_sha256=proof['elf_sha256'],fixture_elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),

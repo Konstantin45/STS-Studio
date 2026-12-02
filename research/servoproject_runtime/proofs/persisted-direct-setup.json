@@ -1,0 +1,89 @@
+{
+  "passed": true,
+  "cases": [
+    {
+      "direction": "positive",
+      "body_sha256": "7c294f3d4661b1faca3cc58c2d6b653d26c48ea185bda9ee44c3b86e1bf217b1",
+      "body_crc": 1497606954,
+      "status_instructions_valid_invalid": [
+        88,
+        75
+      ],
+      "malformed_initial_setup_rejected": [
+        "nan_l",
+        "nan_observer",
+        "cycle_below_min",
+        "cycle_above_max",
+        "complementary_negative",
+        "complementary_above_max",
+        "backlash_mismatch"
+      ],
+      "unmatched_gain_byte_indices_rejected": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        10
+      ],
+      "a5_rejections": 6,
+      "verified": [
+        "SP4-only",
+        "CRC covers initial48 and native49",
+        "commit marker required",
+        "native initial core construction",
+        "CRC-valid invalid initial setup rejected",
+        "persisted source gain tuple enables",
+        "unmatched gain LOAD trips before output or loop",
+        "actual full-ELF A5 rejects without RAM GPIO or Flash mutation",
+        "RAM config persist unbinds controller/session without changing Flash"
+      ]
+    },
+    {
+      "direction": "negative",
+      "body_sha256": "8e39219656af848ba282f9b4e6058b455a3d5c7dcdfeaf8fe589ecfaa63ad37d",
+      "body_crc": 918613451,
+      "status_instructions_valid_invalid": [
+        88,
+        75
+      ],
+      "malformed_initial_setup_rejected": [
+        "nan_l",
+        "nan_observer",
+        "cycle_below_min",
+        "cycle_above_max",
+        "complementary_negative",
+        "complementary_above_max",
+        "backlash_mismatch"
+      ],
+      "unmatched_gain_byte_indices_rejected": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        10
+      ],
+      "a5_rejections": 6,
+      "verified": [
+        "SP4-only",
+        "CRC covers initial48 and native49",
+        "commit marker required",
+        "native initial core construction",
+        "CRC-valid invalid initial setup rejected",
+        "persisted source gain tuple enables",
+        "unmatched gain LOAD trips before output or loop",
+        "actual full-ELF A5 rejects without RAM GPIO or Flash mutation",
+        "RAM config persist unbinds controller/session without changing Flash"
+      ]
+    }
+  ],
+  "full_elf_sha256": "58cee1e2b4660781d209dc57adc5a1d467ea8429f11a659ba77508c770be5303",
+  "fixture_elf_sha256": "01ce43e5006bfb5dd3ee4dd9d2bd820d356bbcd271ca7476cd20a685314411e3",
+  "payload_directory": "/mnt/c/Users/user/Documents/ChatGPT/Youtube/STS-Studio-precomputed-unused-model/build/bootstrap-payloads",
+  "payload_manifest_sha256": "7152d850b378dbd97bffba45743d9e358f6d9c6dc1875ee3337d8d938f9922e7",
+  "calculator_elf_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
+  "scope": "Same compiled core/store objects with deterministic core I/O; actual linked extension function with explicit released register fixture. Not a hardware boot, serial timing or electrical test. Malformed payloads have recomputed valid SP4 CRC; checks establish numeric-domain rejection, not correctness of arbitrary finite in-range coefficients. The latter remains exact host calculator admission."
+}
