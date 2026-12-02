@@ -60,3 +60,13 @@ test('chart grid has two desktop columns and one narrow column; elapsed time is 
   assert.match(css,/@media\(max-width:979px\)\s*\{\s*#calibration \.result-plots\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
   assert.match(css,/#guided-time\s*\{[^}]*margin-inline-start:auto[^}]*font-size:16px[^}]*font-variant-numeric:tabular-nums/);
 });
+
+test('narrow calibration rail wraps later groups instead of hiding manual checks offscreen',()=>{
+  const tablet=css.match(/@media\(max-width:979px\)\s*\{\s*#wizard-rail\s*\{([^}]+)\}/)?.[1];
+  assert.match(tablet,/grid-auto-flow:row/);
+  assert.match(tablet,/grid-template-columns:repeat\(auto-fit,minmax\(min\(135px,100%\),1fr\)\)/);
+  assert.match(tablet,/overflow-x:visible/);
+  const phone=css.match(/@media\(max-width:640px\)\s*\{\s*#wizard-rail\s*\{([^}]+)\}/)?.[1];
+  assert.match(phone,/grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.doesNotMatch(tablet+phone,/grid-auto-columns/);
+});
