@@ -1,0 +1,110 @@
+{
+  "source_commit": "3cb914b448d6afe290efe4980596296d9b392f61",
+  "equivalent_main_commit": "41eab11",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.5",
+    "build_id": "ef7565c4b2c3ffb0f74bdeba5a909bd6",
+    "source_sha256": "ef7565c4b2c3ffb0f74bdeba5a909bd61292b98f15db69588305d51cd99e8337",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25460,
+    "text": 25296,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873056,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2144,
+    "available_stack_bytes": 1952,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69124,
+        "sha256": "e13770e080bc47ed995c61917ba5ba2ed367e0eb7c46f870778a127d3dcb5c2d"
+      },
+      "sts3215-reference.bin": {
+        "size": 25460,
+        "sha256": "d52d658b27b552fce466814ffe245f6515c9164c2bccebca138274c4d06e3ff9"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "3ba4b9369adf31731d718efbaceeb02573bbfeaa1fc91e10be665dc674f56c53"
+      }
+    }
+  },
+  "clean_source_rebuild": {
+    "elf_bin_enc_and_manifest_identical": true,
+    "archive_sha256": "bb1c28ed7fa215aeeae268789347aade0652d0b5703d4a06e49ccdb4e8832ebe",
+    "archive_bytes": 3140539,
+    "archive_entries": 673,
+    "every_source_hash_verified": true,
+    "licenses": [
+      "LICENSE",
+      "calibration/LICENSE-ServoProject.txt",
+      "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+      "firmware/licenses/",
+      "research/servoproject_runtime/LICENSE.ServoProject.txt",
+      "research/servoproject_runtime/upstream/LICENSE.txt",
+      "research/servoproject_sts/upstream/LICENSE.txt"
+    ]
+  },
+  "unchanged_loaded_runtime_from_053": true,
+  "hardware_tested": false,
+  "startup": {
+    "elf_sha256": "e13770e080bc47ed995c61917ba5ba2ed367e0eb7c46f870778a127d3dcb5c2d",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456778,
+    "total_instructions": 458866,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b3735ef7565c4b2c3ffb0f74bdeba5a909bd6302e352e350000000000000048",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "tx_order": {
+    "elf_sha256": "e13770e080bc47ed995c61917ba5ba2ed367e0eb7c46f870778a127d3dcb5c2d",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456778,
+    "total_instructions": 458834,
+    "minimum_stack": "0x20000eb0",
+    "uart_dma_reply": "ffff012e0046573100000102030405060708090a0bef7565c4b2c3ffb0f74bdeba5a909bd6302e352e3500000000000000e4",
+    "early_tc_injected": false,
+    "scope": "TE activation sets TC in peripheral model; Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "limits": [
+    "Clock/ADC readiness and TE-idle-TC modeled; no real peripheral timing claim.",
+    "1952B available stack is capacity, not measured full runtime maximum.",
+    "Installed055 communication/motion validation belongs to the hardware operator."
+  ],
+  "build_command": "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.5",
+  "focused_commands": [
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID --out PROOF",
+    "python firmware/tests/test_reference_tx_start.py RELEASE SLOT"
+  ]
+}
