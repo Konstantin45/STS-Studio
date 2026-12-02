@@ -15,15 +15,18 @@
   "artifacts": {
     "sts3215-reference.elf": {
       "size": 62284,
-      "sha256": "f73c436e310f638eb4f44e6bdbcf53000d4d290cb44a7db083bbb77c8f5a908a"
+      "sha256": "f73c436e310f638eb4f44e6bdbcf53000d4d290cb44a7db083bbb77c8f5a908a",
+      "reproduced": true
     },
     "sts3215-reference.bin": {
       "size": 25592,
-      "sha256": "8c8cfe3328955e0a2064117b67bfd028a9d311e5162a2bcc0a2fc899607a1621"
+      "sha256": "8c8cfe3328955e0a2064117b67bfd028a9d311e5162a2bcc0a2fc899607a1621",
+      "reproduced": true
     },
     "sts3215-reference.enc": {
       "size": 25600,
-      "sha256": "3ee4d93bf6d420c38324252fe35b08b0d2d19cca439423f8dde5f9183c7f6074"
+      "sha256": "3ee4d93bf6d420c38324252fe35b08b0d2d19cca439423f8dde5f9183c7f6074",
+      "reproduced": true
     }
   },
   "changed_build_inputs": [
@@ -32,7 +35,7 @@
     "research/servoproject_runtime/test_board_control.c",
     "research/servoproject_runtime/test_profile_validate.c"
   ],
-  "reproduction_pending": true,
+  "reproduction_pending": false,
   "hardware_qualified": false,
   "checks": {
     "sanitized_board": "PASS ASan/UBSan/float-cast-overflow; full nominal/sign/cap sweep for endpoint1025, linear65535, step65535, real native/source/R16 paths",
@@ -226,5 +229,6 @@
     "hardware_drive_maximum": 970,
     "table_requirements": "uint16, first0, monotonic nondecreasing"
   },
-  "unchanged": "I2C400kHz, MT2k/AS1k IRQ scheduling,9000tick window,ADC/NTC/current protection,600us source loop,original runtime math,full tables,4892 profile ABI and48B setup unchanged. No source LUT clipping."
+  "unchanged": "I2C400kHz, MT2k/AS1k IRQ scheduling,9000tick window,ADC/NTC/current protection,600us source loop,original runtime math,full tables,4892 profile ABI and48B setup unchanged. No source LUT clipping.",
+  "reproduction_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-pwm-table-admission\\build\\release-0.5.24-repro"
 }
