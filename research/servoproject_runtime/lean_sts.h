@@ -1,5 +1,5 @@
-/* Board-neutral native STS framing for the reference-runtime candidate.
- * Not linked into the released application. No motor/flash/UART registers.
+/* Native STS framing used by the reference application.
+ * Hardware effects are supplied by the board callbacks below.
  */
 #pragma once
 #include <stdbool.h>

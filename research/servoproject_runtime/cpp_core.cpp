@@ -1,6 +1,6 @@
 /* Hardware/ownership seam only. Control and communication method bodies
  * compile from the pinned ServoProject source, with their source hashes saved.
- * Nonflashable until the board safety/acquisition/transaction path is complete.
+ * The reference application supplies board safety, acquisition and transport.
  */
 #include <Arduino.h>
 #include <Eigen/Dense>
