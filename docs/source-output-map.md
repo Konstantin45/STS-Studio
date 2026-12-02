@@ -14,7 +14,8 @@ map. Recorded load mass and radius describe the fixture; they do not prove
 that the applied torque is constant or that a loaded controller is stable.
 
 Start with the existing `calibrate` command, exact servo UID and chain, and
-`guided:true`, `ready:true`, `test_stage:"output_map"`,
+`guided:true`, `ready:true`, `test_stage:"output_map"`. This opens the released
+prepare gate; fixture fields are not required to open it. At Ready, supply
 `fixture:"drum"` or `"external_constant_torque"`, positive `load_mass_g`,
 positive `pulley_radius_mm`, and `release_supported:true`: "The hanging load is
 supported during torque-off preparation and direction changes."

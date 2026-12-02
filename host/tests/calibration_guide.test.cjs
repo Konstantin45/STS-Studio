@@ -555,17 +555,14 @@ function sourceFixture() {
   return f;
 }
 
-test('source output launch requires its actual fixture and never sends the legacy map request',async()=>{
-  const f=sourceFixture();f.selectStage('Output map');f.runTest();
-  assert.equal(f.calls.length,0);assert.equal(f.el('cal-setup-view').open,true);
-  f.el('guided-source-supported').checked=true;
-  f.el('guided-source-fixture-type').value='lever';f.el('guided-load-mass').value='200';f.el('guided-load-radius').value='111';
-  f.runTest();assert.equal(f.calls.length,0);assert.match(f.el('guided-error').textContent,/separate Lever \+ weight/);
-  f.el('guided-source-fixture-type').value='drum';f.runTest();
+test('source output launch opens preparation without fabricating a fixture or sending the legacy map request',async()=>{
+  const f=sourceFixture();f.selectStage('Output map');
+  f.el('guided-source-supported').checked=false;
+  f.el('guided-source-fixture-type').value='lever';f.el('guided-load-mass').value='';f.el('guided-load-radius').value='';
+  f.runTest();assert.equal(f.calls.length,1);
   const args=f.calls.at(-1).args;
-  assert.equal(args.test_stage,'output_map');assert.equal(args.fixture,'drum');
-  assert.equal(args.load_mass_g,200);assert.equal(args.pulley_radius_mm,111);assert.equal(args.release_supported,true);
-  for (const key of ['output_only','full_turn_output','loaded_output','center_bare_shaft']) assert.equal(args[key],undefined);
+  assert.equal(args.test_stage,'output_map');
+  for (const key of ['fixture','load_mass_g','pulley_radius_mm','release_supported','output_only','full_turn_output','loaded_output','center_bare_shaft']) assert.equal(args[key],undefined);
   await f.complete();
 });
 

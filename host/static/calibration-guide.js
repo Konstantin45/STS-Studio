@@ -1684,13 +1684,9 @@ const CalibrationGuide = (() => {
     const invalid=message=>{ CalibrationSettings.open({trigger:button,error:message}); showError(message); };
     if (!source && !single && stage==='output_map' && !args.full_turn_output)
       return invalid('Confirm full-turn clearance to continue from Output map.');
-    if (sourceOutput || manual) {
+    if (manual) {
       if (!el('guided-source-supported').checked) return invalid('Confirm that the load and fixture are supported while torque is off.');
-      if (sourceOutput) {
-        args.fixture=el('guided-source-fixture-type').value;
-        if (!['drum','external_constant_torque'].includes(args.fixture))
-          return invalid('Choose a drum or external constant torque for a full-turn map. A rigid lever belongs in the separate Lever + weight diagnostic.');
-      } else args.fixture=stage==='lever_load'?'lever':'clamped_output';
+      args.fixture=stage==='lever_load'?'lever':'clamped_output';
       args.release_supported=true;
       if (stage==='fixed_output') {
         if (!el('guided-source-clamped').checked) return invalid('Confirm that the output is securely clamped in both directions.');
@@ -1700,15 +1696,12 @@ const CalibrationGuide = (() => {
         if (!(Number.isFinite(mass) && mass>0 && Number.isFinite(distance) && distance>0))
           return invalid('Enter positive load mass and shaft-to-load distance or drum radius.');
         args.load_mass_g=mass;
-        if (sourceOutput) args.pulley_radius_mm=distance;
-        else {
-          args.lever_distance_mm=distance;
-          const amplitude=Number(el('guided-source-amplitude').value);
-          if (!Number.isFinite(amplitude) || amplitude<=0 || amplitude>10) return invalid('Choose lever travel above zero and at most 10 degrees each side.');
-          args.amplitude_deg=amplitude;
-        }
+        args.lever_distance_mm=distance;
+        const amplitude=Number(el('guided-source-amplitude').value);
+        if (!Number.isFinite(amplitude) || amplitude<=0 || amplitude>10) return invalid('Choose lever travel above zero and at most 10 degrees each side.');
+        args.amplitude_deg=amplitude;
       }
-    } else if (loaded) {
+    } else if (loaded && !sourceOutput) {
       const mass=Number(el('guided-load-mass').value), radius=Number(el('guided-load-radius').value);
       if (!Number.isFinite(mass) || !Number.isFinite(radius) || mass<=0 || radius<=0)
         return invalid('Enter the hanging mass in grams and the pulley radius in millimetres.');
@@ -1724,7 +1717,7 @@ const CalibrationGuide = (() => {
       args.control_qualification={inertia_margin:inertia,outer_speed:outer,automatic:el('guided-control-auto').checked,
         speed_mode:'measured',position_span_deg:30,max_position_span_deg:120,maximum_pwm:maximum};
     }
-    if (sourceOutput) sourceFixtureDraft={fixture:args.fixture,load_mass_g:args.load_mass_g,pulley_radius_mm:args.pulley_radius_mm};
+    if (sourceOutput) sourceFixtureDraft=null;
     else if (source && !single && stage==='preflight') sourceFixtureDraft=null;
     if (single && stage==='returns' && !device.source_calibration) {
       const degrees=Number(el('guided-arc').value), counts=Math.round(degrees*4096/360);

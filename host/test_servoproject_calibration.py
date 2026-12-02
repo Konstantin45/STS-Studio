@@ -945,12 +945,44 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.performed,[])
 
     def test_config_failure_and_manual_stage_fail_before_worker_or_device(self):
-        with self.assertRaisesRegex(ValueError,'fixture'):
+        with self.assertRaisesRegex(ValueError,'paired snapshot'):
             workflow.execute(self.session,'calibrate',dict(self.args,test_stage='output_map'))
         self.runtime.snapshot.assert_not_called()
         with patch.object(runner,'load_config',side_effect=ValueError('Missing preservation proof')):
             with self.assertRaisesRegex(ValueError,'preservation'):workflow.execute(self.session,'calibrate',self.args)
         self.runtime.snapshot.assert_not_called()
+
+    def test_single_output_opens_released_prepare_without_fixture_but_ready_requires_actual_setup(self):
+        before=self.run_job();self.session.devices[1]['source_paired_snapshot']=True
+        for index,fields in enumerate(({},dict(fixture='bare'))):
+            with self.subTest(fields=fields),patch.object(workflow.Run,'perform',self.real_perform):
+                self.runtime.arm.side_effect=RuntimeError('Test stopped after valid Ready')
+                self.runtime.arm.reset_mock();self.runtime.save.reset_mock();self.runtime.released.reset_mock()
+                workflow.execute(self.session,'calibrate',dict(self.args,request_id='output-prepare-'+str(index),
+                    chain_id=before['chain_id'],test_stage='output_map',**fields))
+                run=self.session.calibration_run
+                try:
+                    for _ in range(200):
+                        if run.view.get('waiting_step') or not run.thread.is_alive():break
+                        threading.Event().wait(.005)
+                    pending=copy.deepcopy(run.view['waiting_step'])
+                    self.assertEqual((pending['stage'],pending['phase']),('output_map','prepare'))
+                    self.assertTrue(pending['released']);self.assertTrue(pending['requires_fixture'])
+                    self.runtime.released.assert_called_once();self.runtime.arm.assert_not_called();self.runtime.save.assert_not_called()
+                    for invalid in ({},dict(fixture='drum',load_mass_g=200,pulley_radius_mm=20),
+                                    dict(fixture='lever',load_mass_g=200,pulley_radius_mm=20,release_supported=True)):
+                        with self.assertRaises(ValueError):
+                            workflow.execute(self.session,'calibrate_step',dict(pending,action='continue',**invalid))
+                        self.assertEqual(run.view['waiting_step'],pending);self.assertFalse(run.wake.is_set())
+                        self.runtime.arm.assert_not_called();self.runtime.save.assert_not_called()
+                    workflow.execute(self.session,'calibrate_step',dict(pending,action='continue',fixture='drum',
+                        load_mass_g=200,pulley_radius_mm=20,release_supported=True))
+                    run.thread.join(2)
+                    self.assertFalse(run.thread.is_alive());self.runtime.arm.assert_called_once()
+                    self.assertEqual(run.metrics['source_output']['fixture']['mass_g'],200)
+                    self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],255)
+                finally:
+                    run.stop.set();run.wake.set();run.thread.join(2)
 
     def test_progress_never_waits_for_the_ui_lock(self):
         run=workflow.Run(self.session,self.args,self.config,None,None)

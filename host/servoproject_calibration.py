@@ -187,8 +187,6 @@ def execute(session,command,args):
         if not session.devices[session.selected].get('source_paired_snapshot'):
             raise ValueError('Manual measurements require source paired snapshots in firmware 0.5.19 or newer.')
     elif args.get('test_stage')=='output_map':
-        from servoproject_output import fixture
-        fixture(args)
         if not session.devices[session.selected].get('source_paired_snapshot'):
             raise ValueError('Released output pauses require the source paired snapshot in firmware 0.5.19 or newer.')
     elif args.get('fixture','bare')!='bare' or any(args.get(k) for k in ('loaded_output','loaded_backlash','output_only','resume_drive_run')):
