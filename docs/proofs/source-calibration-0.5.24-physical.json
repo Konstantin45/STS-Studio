@@ -37,14 +37,6 @@
     "controller",
     "rotor"
   ],
-  "final_readback": {
-    "body_crc32": 637933912,
-    "generation": 67,
-    "mechanical_accuracy": "external_reference_required",
-    "slot_sha256": "e5adf71fe06b6bf33f9031c5f5bbe43796298c68d7a9415b7d6d615232aca44f",
-    "stage_mask": 63,
-    "torque": 0
-  },
   "rotor_holdout": [
     {
       "baseline_rms": 21.81810091098885,
@@ -448,5 +440,19 @@
     "pwm_table": "Original monotonic uint16 lookup preserved; physical PWM cap remains.",
     "output_gate": "Standalone Output map opens preparation before asking for fixture values.",
     "settling": "After a failed complete six-second window, allow up to six additional device seconds; unchanged quality limits and full six-second reassessment."
+  },
+  "last_completed_stage_readback": {
+    "body_crc32": 637933912,
+    "generation": 67,
+    "mechanical_accuracy": "external_reference_required",
+    "slot_sha256": "e5adf71fe06b6bf33f9031c5f5bbe43796298c68d7a9415b7d6d615232aca44f",
+    "stage_mask": 63,
+    "torque": 0
+  },
+  "final_restored_profile": {
+    "generation": 73,
+    "state": "acknowledged",
+    "slot_sha256": "5acc63e334971e2c99bd8975d25899bd91a6bd8cddbaa1a450ee7930c584f4e6",
+    "readback": false
   }
 }
