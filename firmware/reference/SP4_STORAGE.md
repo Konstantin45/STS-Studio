@@ -33,7 +33,7 @@ window: operation6 is relative to this5120-byte record; operation7 is relative
 to the full32768-byte Flash. No BEGIN/CHUNK/COMMIT/ABORT writer remains in the
 main application. Raw reads allow exact application/slot/loader archival.
 
-Native ID, baud, limits and other configuration writes remain usable in RAM,
+Native ID, limits and other configuration writes remain usable in RAM,
 subject to the usual unlock/released checks. A successful STS WRITE now means
 that RAM accepted the value; it does **not** promise EEPROM persistence. Studio
 labels that distinction. Explicit save archives the previous application, stored
@@ -43,6 +43,13 @@ Factory-reset opcode6 and automatic-offset opcode11 are unsupported. Reset8,
 SYNC_WRITE, REG_WRITE/ACTION, native motion and the source banks are unchanged.
 AS5600 RAW_ANGLE and MT6701 angle acquisition remain; optional AS5600 CONF,
 hysteresis and diagnostic-register operations are absent.
+
+The application bus is fixed at 1 Mbps (register6=0); other baud indices are
+rejected without changing settings. The unchanged resident loader uses its
+own 500 kbps transfer rate. A5 temporary setup upload is unsupported: the
+controller reads its exact setup directly from the committed SP4 record.
+Changing gains requires deriving a new setup, provisioning the whole profile
+and restarting the application. Runtime equations and all tables are unchanged.
 
 ## C3 deployment boundary
 
@@ -61,7 +68,7 @@ writes retain the untouched resident loader, but recovery requires the archived
 application and a new explicit provisioning operation from the host. A computer
 backup is not an on-device redundant copy.
 
-The complete loaded image still exceeds its allocation by676 bytes. Offline
+The complete loaded image still exceeds its allocation by72 bytes. Offline
 codec, ARM, parser and provisioning tests do not make it flashable. Existing
 native-mode compatibility gaps are tracked separately in
 `docs/native-compatibility-audit.md`.

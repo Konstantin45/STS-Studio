@@ -23,14 +23,13 @@ struct lean_register_io {
      * False leaves native RAM unchanged. */
     bool (*persist)(void *,const uint8_t primary[49]);
     void (*release)(void *); /* unconditional physical STOP + source inhibit */
-    void (*baud_after_tx)(void *,uint8_t index);
 };
 
 struct lean_registers {
     const struct lean_register_io *io;
     void *context;
-    uint8_t regs[LR_BYTES],deferred_baud;
-    bool baud_pending,recovered_settings;
+    uint8_t regs[LR_BYTES];
+    bool recovered_settings;
 };
 struct ns_store;
 
@@ -52,9 +51,5 @@ void lean_registers_pending(void *,bool);
 uint8_t lean_registers_id(void *);
 uint8_t lean_registers_status(void *);
 uint8_t lean_registers_reply_level(void *);
-/* Call AFTER UART transmission-complete, not DMA-empty; also call when no ACK
- * was requested. The parser must not dispatch another frame before this. */
-void lean_registers_after_tx(struct lean_registers *);
-
 /* SP4 configuration loads from the combined image; absent data starts released. */
 bool lean_registers_load(struct lean_registers *,const uint8_t *primary,const struct lean_register_io *,void *context);

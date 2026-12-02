@@ -17,11 +17,11 @@ struct sb_sts_router {
 };
 /* Initializes only the parser/router. Does NOT authorize motion, initialize
  * the source core, call sb_init, or supply an implicit calibration envelope.
- * Optional native reset/boot/factory handler uses native->context. */
+ * Optional native reset handler uses native->context. */
 void sb_sts_init(struct sb_sts_router *,struct sb_state *,struct lean_registers *,
                  struct lean_sts *,uint32_t gap_ticks,
                  bool (*native_command)(void *,uint8_t,const uint8_t *,unsigned));
 /* Same foreground owner, after physical TX complete (or no reply requested).
- * Preserves existing native deferred commands and baud semantics. */
+ * Completes deferred reset; the application baud stays at 1 Mbps. */
 void sb_sts_after_tx(struct sb_sts_router *);
 #endif

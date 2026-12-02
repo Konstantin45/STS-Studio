@@ -121,11 +121,13 @@ void i2c_configure(uint8_t *);uint8_t i2c_get_state(uint8_t *);uint16_t i2c_read
 #include "encoder_bus.h"
 #define DMA_CH3_BASE 0x40020044U
 extern uint8_t encoder_i2c_arr[];
-extern const uint32_t baud_rate_config[];
 '''
     hardware+='\n'.join(function(main,n) for n in ['SystemInit','gpio_config_pin','timer0_hw_init'])
     hardware+=function(encoder,'encoder_init')
-    hardware+=function(motor,'usart1_dma_init')
+    uart=function(motor,'usart1_dma_init')
+    a=uart.index('    /* Look up baud rate */');b=uart.index('    /* Enable USART1 clock */',a)
+    uart=uart[:a]+'    (void)baud_idx;\n    const uint32_t baud=1000000;\n\n'+uart[b:]
+    hardware+=uart
     hardware+=function(i2c,'i2c_hw_init')
     (out/'hardware_init.c').write_text(hardware)
     # Existing ADC conversion/filter/protection inputs remain in their native

@@ -41,29 +41,7 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     replace(header,'SP_BODY_BYTES=4844','SP_BODY_BYTES=4892')
     replace(header,'    uint8_t flags,reserved[3];','    uint8_t flags,reserved[3];\n    struct SetupValues initial_setup;')
     (core/'profile_store.h').write_text(header.read_text().replace('_Static_assert','static_assert'))
-    declaration='bool sp_setup_prepare(const struct sp_profile *,const struct sp_gains *,const struct SetupValues *,uint32_t);'
-    for directory in (runtime,core):
-        h=directory/'cpp_core.h';replace(h,'struct sp_profile;','struct sp_profile;\nstruct sp_gains;\nstruct SetupValues;')
-        replace(h,'bool sp_cpp_healthy(void);','bool sp_cpp_healthy(void);\n'+declaration)
     setup.prepare_loaded(core,persisted=True)
-    (core/'loader.inc').write_text((HERE/'loader.inc').read_text().replace(
-        'Generated experiment only: no profile or wire-format change.',
-        'Generated SP4 prototype: exact setup values, unchanged runtime.'))
-    app=reference/'app.c'
-    staging='''static bool stage_setup(const uint8_t *p,unsigned n)
-{
-    if(n!=100 || memcmp(p,"SV01",4) || memcmp(p+4,uid,12) || memcmp(p+24,build_id,16) ||
-       parser.has_staged || !profile_bound || !board_released() ||
-       !profiles.valid || get32(p+16)!=sp_store_generation(&profiles))return false;
-    struct sp_gains gains;struct SetupValues values;
-    memcpy(&gains,p+40,sizeof gains);memcpy(&values,p+52,sizeof values);
-    return sp_setup_prepare(sp_store_active(&profiles),&gains,&values,get32(p+20));
-}
-
-'''
-    replace(app,'static bool extension_write(',staging+'static bool extension_write(')
-    replace(app,'    if(address==PW_COMMAND)return profile_wire_write(&profile_endpoint,p,n);',
-        '    if(address==0xa5)return stage_setup(p,n);\n    if(address==PW_COMMAND)return profile_wire_write(&profile_endpoint,p,n);')
     # Retain actual route ownership and every runtime guard; no artificial roots.
     flags=proof['command'][1:proof['command'].index(proof['objects'][0])]
     includes=json.loads((base/'storage/include-paths.json').read_text());includes[0]='-I'+str(core)
@@ -87,7 +65,7 @@ _Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
     assert not any(x in nm for x in ('__ieee754_expf','__ieee754_logf','calculateNewKVector','setFilterSpeed'))
     assert '__ieee754_sqrtf' in nm
     result=dict(nonflashable=True,full_application_route_linked=True,experimental_schema=4,profile_body=4892,initial_setup_bytes=48,
-        profile_header=16,profile_slot=5120,native_settings_bytes=64,profile_tail=140,temporary_stage_bytes=100,
+        profile_header=16,profile_slot=5120,native_settings_bytes=64,profile_tail=140,temporary_stage_bytes=0,application_baud=1000000,
         flash=sym['__application_end']-0x08000000,static_ram=sym['_ebss']-0x20000000,
         base_artifact_flash=original['flash_span'],base_artifact_elf_sha256=original['elf_sha256'],
         elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),link=list(map(str,link)),

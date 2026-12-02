@@ -6,8 +6,8 @@
 
 struct fixture {
     struct lean_registers table;
-    uint8_t payload[49],status[22],last[88],torque,baud;
-    unsigned saves,applies,stops,baud_changes,validations,last_kind;
+    uint8_t payload[49],status[22],last[88],torque;
+    unsigned saves,applies,stops,validations,last_kind;
     bool owned,fail_read,fail_save,reject;
 };
 static bool released(void *v) { return !((struct fixture *)v)->torque; }
@@ -37,15 +37,14 @@ static bool persist(void *v,const uint8_t primary[49])
     memcpy(f->payload,primary,49);return true;
 }
 static void stop(void *v) { struct fixture *f=v;f->stops++;f->torque=0;f->owned=false; }
-static void baud(void *v,uint8_t value) { struct fixture *f=v;f->baud=value;f->baud_changes++; }
 static void init(struct fixture *f)
 {
     uint8_t regs[88]={0};memset(f,0,sizeof(*f));memset(f->payload,0xa5,sizeof(f->payload));
-    regs[0]=3;regs[1]=10;regs[3]=9;regs[4]=3;regs[5]=1;regs[6]=1;regs[7]=2;regs[8]=1;
+    regs[0]=3;regs[1]=10;regs[3]=9;regs[4]=3;regs[5]=1;regs[6]=0;regs[7]=2;regs[8]=1;
     regs[11]=255;regs[12]=15;regs[16]=232;regs[17]=3;regs[30]=1;regs[31]=85;
     for(unsigned i=78;i<87;i++)regs[i]=(uint8_t)(i+1);
-    lean_registers_encode(f->payload,regs);f->baud=1;
-    static const struct lean_register_io io={released,owned,snapshot,validate,apply,persist,stop,baud};
+    lean_registers_encode(f->payload,regs);
+    static const struct lean_register_io io={released,owned,snapshot,validate,apply,persist,stop};
     assert(lean_registers_init(&f->table,f->payload,&io,f));
 }
 static bool write_bytes(struct fixture *f,uint8_t a,const uint8_t *p,unsigned n)
@@ -110,7 +109,7 @@ static unsigned transact(struct lean_sts *parser,uint8_t node,uint8_t op,const u
     for(unsigned i=0;i<size;i++)assert(lean_sts_feed(parser,wire[i],i*60)==(i==size-1));
     return lean_sts_dispatch(parser);
 }
-static void parser_and_deferred_baud(void)
+static void parser_and_fixed_baud(void)
 {
     struct fixture f;struct lean_sts parser;uint8_t old[88];init(&f);
     static const struct lean_sts_io io={lean_registers_id,lean_registers_status,lean_registers_reply_level,
@@ -119,11 +118,15 @@ static void parser_and_deferred_baud(void)
     assert(transact(&parser,1,3,(uint8_t[]){55,0},2)==6);
     assert(transact(&parser,1,3,(uint8_t[]){5,9},2)==6);
     assert(parser.tx[2]==1&&f.table.regs[5]==9&&f.payload[5]==9);
-    assert(transact(&parser,9,3,(uint8_t[]){6,2},2)==6);
-    assert(f.table.regs[6]==2&&f.baud==1&&!f.baud_changes);
-    assert(one(&f,40,0)); /* urgent STOP still available during deferred baud */
-    lean_sts_after_tx(&parser);lean_registers_after_tx(&f.table);
-    assert(f.baud==2&&f.baud_changes==1);lean_registers_after_tx(&f.table);assert(f.baud_changes==1);
+    unsigned saves=f.saves,applies=f.applies;
+    for(unsigned baud=1;baud<256;baud++){
+        assert(transact(&parser,9,3,(uint8_t[]){6,(uint8_t)baud},2)==6&&parser.tx[4]==0x40);
+        assert(!f.table.regs[6]&&f.saves==saves&&f.applies==applies);
+    }
+    assert(transact(&parser,9,4,(uint8_t[]){6,2},2)==6&&parser.tx[4]==0x40&&!parser.has_staged);
+    assert(transact(&parser,9,0x83,(uint8_t[]){6,1,9,2},4)==6&&parser.tx[4]==0x40&&!f.table.regs[6]);
+    assert(transact(&parser,9,3,(uint8_t[]){6,0},2)==6&&!parser.tx[4]&&f.saves==saves);
+    assert(one(&f,40,0));lean_sts_after_tx(&parser);
     memcpy(old,f.table.regs,88);
     assert(transact(&parser,9,4,(uint8_t[]){42,0xdf,9},3)==6);
     assert(f.table.regs[64]==1&&f.table.regs[42]==old[42]);
@@ -140,7 +143,7 @@ static void parser_and_deferred_baud(void)
 
 int main(void)
 {
-    codec_and_permissions();validation_and_controls();parser_and_deferred_baud();
-    puts("PASS native49 settings grouping, permissions/lock, atomic validation, ownership STOP, source callback, native parser ID/baud/ACTION/readback");
+    codec_and_permissions();validation_and_controls();parser_and_fixed_baud();
+    puts("PASS native49 settings grouping, permissions/lock, atomic validation, ownership STOP, source callback, native parser ID/fixed-1M/ACTION/readback");
     return 0;
 }

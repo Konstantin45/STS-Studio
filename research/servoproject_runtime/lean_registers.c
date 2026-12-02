@@ -8,7 +8,7 @@ static bool writable(unsigned a) { return (a>=5 && a<56) || (a>=78 && a<87); }
 static bool valid_config(const uint8_t *p)
 {
     uint16_t low=word(p+9),high=word(p+11);
-    return p[0]==3 && p[3]==9 && p[4]==3 && p[5]<254 && p[6]<8 && p[8]<=2 &&
+    return p[0]==3 && p[3]==9 && p[4]==3 && p[5]<254 && p[6]==0 && p[8]<=2 &&
            low<=4095 && high<=4095 && (p[33] ? low<=high : low<high) &&
            word(p+16)<=1000 && p[33]<=4;
 }
@@ -30,7 +30,7 @@ bool lean_registers_init(struct lean_registers *s,const uint8_t payload[49],cons
 {
     memset(s,0,sizeof(*s));s->io=io;s->context=context;
     if (!io || !io->released || !io->source_owned || !io->snapshot || !io->validate || !io->apply ||
-        !io->persist || !io->release || !io->baud_after_tx) return false;
+        !io->persist || !io->release) return false;
     return lean_registers_decode(s->regs,payload);
 }
 
@@ -81,7 +81,6 @@ bool lean_registers_write(void *ctx,uint8_t address,const uint8_t *data,unsigned
         if (apply) { s->io->release(s->context);s->regs[40]=0; }
         return true;
     }
-    if (s->baud_pending) return false;
     for(a=address;a<address+length;a++) {
         if (!writable(a)) return false;
         if (persistent(a)) save=true;
@@ -103,9 +102,6 @@ bool lean_registers_write(void *ctx,uint8_t address,const uint8_t *data,unsigned
     }
     if (changed || (kind&LR_CONTROL))
         s->io->apply(s->context,candidate,address,length,kind);
-    if (candidate[6]!=s->regs[6]) {
-        s->deferred_baud=candidate[6];s->baud_pending=true;
-    }
     memcpy(s->regs,candidate,LR_BYTES);
     return true;
 }
@@ -118,10 +114,3 @@ uint8_t lean_registers_status(void *ctx)
     return refresh(s) ? s->regs[65] : 0x40;
 }
 uint8_t lean_registers_reply_level(void *ctx) { return ((struct lean_registers *)ctx)->regs[8]; }
-void lean_registers_after_tx(struct lean_registers *s)
-{
-    if (s->baud_pending) {
-        uint8_t index=s->deferred_baud;s->baud_pending=false;
-        s->io->baud_after_tx(s->context,index);
-    }
-}

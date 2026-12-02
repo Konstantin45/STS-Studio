@@ -1,6 +1,19 @@
 # Full application setup-loading size experiment
 
-## Current SP4 selection
+## Current SP4 selection: fixed baud and persisted setup
+
+The complete link is **25,672 bytes Flash / 2,144 static SRAM**. Removing variable
+application baud, temporary A5 upload and its redundant setup cache saves 604
+Flash bytes and 72 SRAM bytes against the checkpoint below. **72 Flash bytes
+still exceed the 25,600-byte application region.** It remains NONFLASHABLE.
+
+`prepare_loaded(persisted=True)` uses `persisted_loader.inc` and reads immutable
+initial gains/setup directly from SP4. The original `loader.inc` remains only for
+offline component/reference comparisons; it is not linked into the full app.
+The pinned host calculator and original runtime equations are unchanged. See
+`../../proofs/selected-3-8-size.json` and `../../proofs/persisted-direct-setup.json`.
+
+## Previous SP4 selection
 
 After the selected 7/1/3/6 reductions, the full loaded link is **26,276 bytes
 Flash / 2,216 static SRAM** against a **25,600-byte application region**. It is

@@ -1,5 +1,26 @@
 # Full application size checkpoints
 
+## Fixed 1 Mbps and persisted coefficients only (0.5.2)
+
+The selected additional cuts 3/8 give **25,672 bytes Flash / 2,144 static SRAM**.
+Against the previous 26,276 / 2,216 link they save **604 Flash bytes and 72 SRAM
+bytes**. The application is still **72 bytes over its 25,600-byte allocation**;
+this is a NONFLASHABLE complete-link measurement, not an installed release.
+
+The application baud is fixed at 1 Mbps. Unsupported baud writes fail without
+altering native settings; loader transfers remain at 500 kbps. A5 temporary setup
+upload and its redundant RAM cache are removed. The controller loads exact setup
+values from the immutable committed profile. Changing gains now requires a full
+profile save and restart. Original runtime arithmetic, Eigen order, all tables,
+native motion and group commands remain unchanged.
+
+Actual ARM checks cover persisted setup activation for both encoder signs,
+invalid setup rejection, mismatched gain rejection before output and A5 rejection
+without RAM/GPIO/Flash changes. Host checks bind the committed profile and reject
+changed encoded gains before sending source commands. Evidence is in
+`proofs/selected-3-8-size.json` and `proofs/persisted-direct-setup.json`.
+Electrical tests and C3 preservation of the new profile boundary remain pending.
+
 
 ## Selected feature reductions: 7, 1, 3, 6 (SP4)
 

@@ -19,7 +19,7 @@
 ALIGNED uint8_t servo_regs_arr[88],encoder_i2c_arr[28],encoder_ctrl_arr[36],i2c_ctrl_arr[48];
 volatile uint8_t *const servo_regs=servo_regs_arr;
 uint32_t servo_pwm_ticks;
-const uint32_t baud_rate_config[]={1000000,10,500000,20,250000,40,128000,78,115200,87,76800,130,57600,174,38400,260};
+enum { APP_BAUD=1000000 };
 uint16_t position_lut[32]={592,534,477,423,373,327,286,249,216,188,163,142,123,107,94,82,72,63,56,49,43,39,34,31,27,25,22,20,18,16,15,0};
 struct sb_state source_bank;
 static struct lean_sts parser;
@@ -50,12 +50,6 @@ static bool persist(void *unused,const uint8_t p[49])
     (void)unused;(void)p;
     /* Rebind after apply so direction/offset changes start in the new frame. */
     source_bank.ready=0;board_unbind();profile_bound=false;return true;
-}
-
-static void baud_after_tx(void *unused,uint8_t index)
-{
-    (void)unused;UART[0]&=~1u;UART[3]=48000000u/baud_rate_config[index*2];UART[0]|=1;
-    parser.gap_ticks=LEAN_CLOCK_HZ*20u/baud_rate_config[index*2];
 }
 
 /* A bounded session is explicitly prepared by the host before source cycles.
@@ -122,9 +116,7 @@ void USART1_IRQHandler(void)
         if(!wire_busy && !(flags&0x0fu) && lean_sts_feed(&parser,byte,encoder_ticks()))wire_busy=1;
     }
     if((flags&0x40u) && (UART[0]&0x40u)){
-        /* A new READ can begin immediately after our ACK. Baud adjustment is
-         * bounded register I/O; do it before opening the receiver. */
-        lean_registers_after_tx(&native);
+        /* A new READ can begin immediately after our ACK. */
         UART[0]=(UART[0]&~(0x40u|8u))|4u;UART[8]=0x40u;tx_done=1;
         if(!parser.reset_after_tx)wire_busy=0;
     }
@@ -135,7 +127,7 @@ static void uart_init(void)
     REG(0x48000020)=(REG(0x48000020)&~0xf00u)|0x100u;
     REG(0x48000000)=(REG(0x48000000)&~0x30u)|0x20u;REG(0x48000008)|=0x10;
     REG(0x4002101c)|=0x20000u;
-    UART[0]=4;UART[2]=0x88;UART[3]=48000000u/baud_rate_config[native.regs[6]*2];
+    UART[0]=4;UART[2]=0x88;UART[3]=48000000u/APP_BAUD;
     UART[8]=0xffffffffu;UART[0]=0x25; /* half duplex, RX byte IRQ, DMA TX */
     NVIC_SetPriority(USART1_IRQn,1);NVIC_EnableIRQ(USART1_IRQn);
 }
@@ -150,10 +142,9 @@ static void uart_poll(void)
         if(tx_done)return; /* Finish the preceding reply before dispatching this packet. */
         tx_length=(uint16_t)lean_sts_dispatch(&parser);
         if(!tx_length){sb_sts_after_tx(&router);wire_busy=0;return;}
-        uint32_t baud=baud_rate_config[native.regs[6]*2];
         tx_due=parser.received_tick+(uint32_t)native.regs[7]*12u;
         if(parser.scheduled_reply)
-            tx_due+=(uint32_t)parser.slot*(parser.read_size+8u)*10u*(LEAN_CLOCK_HZ/baud);
+            tx_due+=(uint32_t)parser.slot*(parser.read_size+8u)*10u*(LEAN_CLOCK_HZ/APP_BAUD);
         wire_busy=2;
     }
     if(wire_busy==2 && (int32_t)(encoder_ticks()-tx_due)>=0){
@@ -172,10 +163,10 @@ int main(void)
     board_init();
     sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid);
     static const struct lean_register_io rio={released,source_owned,board_native_snapshot,board_native_validate,
-        board_native_apply,persist,release,baud_after_tx};
+        board_native_apply,persist,release};
     lean_registers_load(&native,sp_store_native(&profiles),&rio,0);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
-    sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/baud_rate_config[native.regs[6]*2],native_command);
+    sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/APP_BAUD,native_command);
     router.extension_read=extension_read;router.extension_write=extension_write;
     uart_init();
     REG(0x40003000)=0x5555;REG(0x40003004)=6;REG(0x40003008)=150;

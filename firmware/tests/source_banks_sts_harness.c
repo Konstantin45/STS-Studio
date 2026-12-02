@@ -9,8 +9,7 @@ struct bridge {
     struct lean_sts parser;
     struct lean_registers native;
     struct sb_sts_router router;
-    unsigned native_reads,native_applies,native_saves,baud_changes;
-    uint8_t baud;
+    unsigned native_reads,native_applies,native_saves;
     bool fail_native_read;
 };
 static bool native_released(void *v) { return ((struct bridge *)v)->board.physical.released; }
@@ -42,16 +41,14 @@ static void native_release(void *v)
     b->board.physical.physical_pwm=0;b->board.physical.released=1;
     sb_stop(&b->board.state);
 }
-static void native_baud(void *v,uint8_t value)
-{ struct bridge *b=v;b->baud_changes++;b->baud=value; }
 static void bridge_init(struct bridge *b)
 {
     uint8_t payload[49]={0};
     memset(b,0,sizeof(*b));prepare(&b->board);
-    payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[6]=1;payload[8]=1;
-    payload[11]=255;payload[12]=15;payload[16]=232;payload[17]=3;b->baud=1;
+    payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[6]=0;payload[8]=1;
+    payload[11]=255;payload[12]=15;payload[16]=232;payload[17]=3;
     static const struct lean_register_io io={native_released,native_owned,native_snapshot,native_validate,
-        native_apply,native_persist,native_release,native_baud};
+        native_apply,native_persist,native_release};
     assert(lean_registers_init(&b->native,payload,&io,b));
     sb_sts_init(&b->router,&b->board.state,&b->native,&b->parser,6000,0);
 }
@@ -158,7 +155,7 @@ int main(void)
     native_reply(&b,wire_request(&b,1,3,(uint8_t[]){40,0},2),0,0);
     assert(b.board.state.stopped&&!b.board.state.leased&&b.board.physical.released);
     assert(!sb_output_cap_now(&b.board.state));
-    /* Ordinary persistent native semantics are unchanged outside a session. */
+    /* Ordinary writes remain addressed; the application baud is fixed. */
     bridge_init(&b);memset(&b.board.state,0,sizeof(b.board.state));
     sb_sts_init(&b.router,&b.board.state,&b.native,&b.parser,6000,0);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AD,40},2),0,0x40);
@@ -167,9 +164,10 @@ int main(void)
     native_reply(&b,wire_request(&b,1,8,params,0),0,0x40);
     assert(!b.parser.reset_after_tx);
     native_reply(&b,wire_request(&b,1,3,(uint8_t[]){55,0},2),0,0);
-    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){6,2},2),0,0);
-    assert(b.native_saves==1&&b.baud==1&&!b.baud_changes);
-    sb_sts_after_tx(&b.router);assert(b.baud==2&&b.baud_changes==1);
+    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){6,2},2),0,0x40);
+    sb_sts_after_tx(&b.router);assert(!b.native_saves&&!b.native.regs[6]);
+    native_reply(&b,wire_request(&b,1,3,(uint8_t[]){6,0},2),0,0);
+    assert(!b.native_saves);
     puts("PASS actual native STS parser to source-bank dispatcher, AE84/AF120, admission, duplicate, checksum, read count and scheduled error slot");
     return 0;
 }

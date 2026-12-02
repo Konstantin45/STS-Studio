@@ -35,8 +35,7 @@ def prepare_loaded(source, *, persisted=False):
 }''')
     start=text.index('    // Positive roundf bins')
     end=text.index('\n    servo=placed<DCServo>',start)
-    prepare='sp_setup_prepare(p,&p->initial_gains,&p->initial_setup,sp_store_crc(p,sizeof(*p))) && ' if persisted else ''
-    text=text[:start]+'    if(!('+prepare+'setup_bind(p))){trip();return;}'+text[end:]
+    text=text[:start]+'    if(!setup_bind(p)){trip();return;}'+text[end:]
     replacements={
         'Eigen::Matrix3f a,ai;Eigen::Vector3f b;Eigen::Matrix<float,3,7> poly;':'Eigen::Matrix3f a;Eigen::Vector3f b;',
         'for(int j=0;j<3;j++){a(i,j)=p->plant.a[i*3+j];ai(i,j)=p->plant.a_inverse[i*3+j];}\n        for(int j=0;j<7;j++)poly(i,j)=p->plant.poly_k[i*7+j];':'for(int j=0;j<3;j++)a(i,j)=p->plant.a[i*3+j];',
@@ -45,7 +44,7 @@ def prepare_loaded(source, *, persisted=False):
     for old,new in replacements.items():
         assert text.count(old)==1,old;text=text.replace(old,new)
     core.write_text(text)
-    (source/'loader.inc').write_text((HERE/'loader.inc').read_text())
+    (source/'loader.inc').write_text((HERE/('persisted_loader.inc' if persisted else 'loader.inc')).read_text())
     servo=source/'Control/DCServo.cpp';text=servo.read_text()
     text='extern bool sp_setup_apply(class DCServo*);\nextern unsigned int sp_setup_cycle();\n'+text
     text=body(text,'void DCServo::calculateAndUpdateLVector()', '{ sp_setup_apply(this); }')

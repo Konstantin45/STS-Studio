@@ -44,7 +44,6 @@ bool lean_settings_persist(void *unused,const uint8_t primary[49]){
 uint8_t servo_regs_arr[88],encoder_i2c_arr[28],encoder_ctrl_arr[36],i2c_ctrl_arr[48];
 volatile uint8_t *const servo_regs=servo_regs_arr;
 uint32_t servo_pwm_ticks;
-const uint32_t baud_rate_config[]={1000000,10,500000,20,250000,40,128000,78,115200,87,76800,130,57600,174,38400,260};
 const uint16_t position_lut[32]={592,534,477,423,373,327,286,249,216,188,163,142,123,107,92,80,72,63,56,49,43,39,34,31,27,25,22,20,18,16,15,0};
 static volatile uint32_t interrupt_fault;
 void lean_deadline_irq(uint32_t now){
@@ -79,7 +78,7 @@ int motion_exclusive(void){return source_bank.leased;}
         'encoder_bus_init','encoder_bus_tick','encoder_read_complete','encoder_start_read','lean_sensor_snapshot','encoder_pwm_update',
         'SystemInit','timer0_hw_init','encoder_init','usart1_dma_init','i2c_hw_init','update_temperature','adc_read_voltage','adc_read_current',
         'serial_parser','profile_store','source_bank',
-        'lean_registers_init','lean_registers_decode','lean_registers_encode','lean_registers_read','lean_registers_write','lean_registers_pending','lean_registers_id','lean_registers_status','lean_registers_reply_level','lean_registers_after_tx','native_registers']
+        'lean_registers_init','lean_registers_decode','lean_registers_encode','lean_registers_read','lean_registers_write','lean_registers_pending','lean_registers_id','lean_registers_status','lean_registers_reply_level','native_registers']
     linker=out/'NONFLASHABLE.ld';linker.write_text((core/'NONFLASHABLE.ld').read_text())
     elf=out/'NONFLASHABLE-lean-components.elf'
     command=['arm-none-eabi-gcc',*flags,*map(str,objects),'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(linker),'-Wl,-Map,'+str(out/'NONFLASHABLE.map'),*['-Wl,-u,'+r for r in roots],'-lm','-lnosys','-o',str(elf)]

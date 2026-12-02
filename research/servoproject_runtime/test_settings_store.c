@@ -12,7 +12,7 @@ struct fixture {
     struct lean_sts parser;
     bool held,powered,owned,torque,recovery,lost_marker;
     int cut;
-    unsigned steps,erases,applies,baud_changes;
+    unsigned steps,erases,applies;
     uint8_t baud;
 };
 static bool enter(void *v){struct fixture *f=v;if(!f->powered||f->held||f->owned||f->torque)return false;f->held=true;return true;}
@@ -49,13 +49,12 @@ static void apply(void *v,const uint8_t *p,unsigned a,unsigned n,unsigned kind)
 {struct fixture *f=v;(void)a;(void)n;f->applies++;if(kind&LR_CONTROL)f->torque=p[40];}
 static bool persist(void *v,const uint8_t p[49]){return ns_store_write(&((struct fixture *)v)->store,p);}
 static void release(void *v){struct fixture *f=v;f->torque=false;}
-static void baud(void *v,uint8_t index){struct fixture *f=v;f->baud=index;f->baud_changes++;}
 static void boot(struct fixture *f)
 {
     f->held=f->owned=f->torque=false;f->powered=true;f->cut=-1;f->steps=0;
     struct ns_store_io io={enter,quiescent,erase,program,finish,f};
     ns_store_boot(&f->store,f->page,io);
-    static const struct lean_register_io native={released,owned,snapshot,validate,apply,persist,release,baud};
+    static const struct lean_register_io native={released,owned,snapshot,validate,apply,persist,release};
     assert(lean_registers_boot(&f->native,&f->store,&native,f));f->baud=f->native.regs[6];
     static const struct lean_sts_io parser={.id=lean_registers_id,.status=lean_registers_status,.reply_level=lean_registers_reply_level,
         .read=lean_registers_read,.write=lean_registers_write,.pending=lean_registers_pending};
@@ -108,9 +107,10 @@ static void standard_recovery_and_ack(void)
     assert(!f.native.recovered_settings&&ns_store_read(&f.store,p)&&p[5]==1);
     assert(transact(&f,1,3,(uint8_t[]){5,9},2)==6&&f.parser.tx[2]==1&&!f.parser.tx[4]);
     assert(f.native.regs[5]==9);f.lost_marker=true;
-    assert(transact(&f,9,3,(uint8_t[]){6,2},2)==6&&!f.parser.tx[4]&&f.baud==0);
-    lean_sts_after_tx(&f.parser);lean_registers_after_tx(&f.native);assert(f.baud==2);
-    f.lost_marker=false;boot(&f);assert(f.native.regs[5]==9&&f.baud==2&&!f.native.recovered_settings&&!f.torque);
+    assert(transact(&f,9,3,(uint8_t[]){6,2},2)==6&&f.parser.tx[4]&&f.baud==0);
+    assert(transact(&f,9,3,(uint8_t[]){21,19},2)==6&&!f.parser.tx[4]);
+    lean_sts_after_tx(&f.parser);assert(f.baud==0);
+    f.lost_marker=false;boot(&f);assert(f.native.regs[5]==9&&f.native.regs[21]==19&&f.baud==0&&!f.native.recovered_settings&&!f.torque);
     /* Invalidate then interrupt at the end of erase; no old-record fallback. */
     primary(&f,p,77);f.cut=513;f.steps=0;assert(!ns_store_write(&f.store,p));boot(&f);
     assert(f.native.recovered_settings&&f.native.regs[5]==1&&f.baud==0&&!f.torque);
@@ -118,7 +118,7 @@ static void standard_recovery_and_ack(void)
     assert(transact(&f,1,3,(uint8_t[]){55,0},2)==6&&!f.parser.tx[4]);
     assert(transact(&f,1,3,(uint8_t[]){5,12},2)==6&&f.parser.tx[2]==1&&!f.parser.tx[4]);
     boot(&f);assert(f.native.regs[5]==12&&f.baud==0&&!f.native.recovered_settings);guards(&f);
-    puts("PASS blank/erased boot -> native PING/READ/unlock/WRITE -> verified reboot, old-ID ACK and deferred baud");
+    puts("PASS blank/erased boot -> native PING/READ/unlock/WRITE -> verified reboot, old-ID ACK and fixed baud");
 }
 static void ownership_failure_and_idempotence(void)
 {

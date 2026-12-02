@@ -43,5 +43,4 @@ void sb_sts_init(struct sb_sts_router *r,struct sb_state *source,struct lean_reg
 void sb_sts_after_tx(struct sb_sts_router *r)
 {
     lean_sts_after_tx(r->parser);
-    lean_registers_after_tx(r->native);
 }
