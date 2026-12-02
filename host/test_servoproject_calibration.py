@@ -55,6 +55,28 @@ class RunnerTests(unittest.TestCase):
             saved=json.loads((Path(folder)/'drive-capture.json').read_bytes())
             self.assertFalse(saved['complete']);self.assertEqual(saved['rows'],[[1,2,3,4]])
 
+    def test_failed_observation_keeps_received_tail_without_replay(self):
+        servo=Servo();servo.scale=2*math.pi/4096
+        base=receipt(servo,.006)
+        rows=[replace(base,cycle_tick=10000),replace(base,cycle_tick=46000)]
+        rt=object.__new__(runner.Runtime);rt.cycle=Mock(side_effect=[*rows,TimeoutError('AF lost')])
+        recorded=[]
+        with self.assertRaisesRegex(TimeoutError,'AF lost'):rt.observe(1,record=recorded)
+        self.assertEqual(recorded,rows);self.assertEqual(rt.cycle.call_count,3)
+
+    def test_sensor_failure_writes_partial_capture_after_release(self):
+        servo=Servo();servo.scale=2*math.pi/4096;sample=receipt(servo,.006)
+        with tempfile.TemporaryDirectory() as folder:
+            rt=object.__new__(runner.Runtime);rt.run=SimpleNamespace(directory=Path(folder));rt.period=.006
+            rt.current={'body':bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)[0]}
+            rt.arm=Mock();rt.released=Mock()
+            def fail(duration,*,record):record.append(sample);raise TimeoutError('interrupted')
+            rt.observe=fail
+            with self.assertRaises(TimeoutError):rt.sensors()
+            rt.released.assert_called_once()
+            saved=json.loads((Path(folder)/'encoders-capture.json').read_bytes())
+            self.assertEqual(len(saved),1);self.assertEqual(saved[0]['cycle_tick'],sample.cycle_tick)
+
     def test_release_uses_native_zero_without_legacy_a5(self):
         rt=object.__new__(runner.Runtime);rt.run=SimpleNamespace(start_port=object(),node=1)
         rt.endpoint=Mock(spec=['assert_released']);rt.source=object()

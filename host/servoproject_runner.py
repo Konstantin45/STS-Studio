@@ -220,11 +220,12 @@ class Runtime:
         self.previous=receipt
         return receipt
 
-    def observe(self,duration,command=None):
+    def observe(self,duration,command=None,*,record=None):
         rows=[];ticks=0;last=None
         while ticks<duration*6000000:
             if command:command(self.source.servo)
             r=self.cycle();rows.append(r)
+            if record is not None:record.append(r)
             if last is not None:ticks+=delta(r.cycle_tick,last)
             last=r.cycle_tick
         return rows
@@ -248,9 +249,9 @@ class Runtime:
                     rows=recipe.state().get('out',[]),receipts=[asdict(r) for r in receipts],provenance=recipe.provenance))
 
     def sensors(self):
-        gains=profile.decode(self.current['body'][:4844])['initial_gains']
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[]
         try:
-            self.arm(Observe(gains));rows=self.observe(max(1.,30*self.period))
+            self.arm(Observe(gains));self.observe(max(1.,30*self.period),record=rows)
             timing=cadence(rows,self.period,self.config['cadence_tolerance'])
             if any(r.physical_pwm for r in rows):raise ValueError('Released sensor acquisition reported PWM.')
             spans={key:max(getattr(r,key) for r in rows)-min(getattr(r,key) for r in rows)
@@ -260,8 +261,9 @@ class Runtime:
             for a,b in zip(rows,rows[1:]):output.append(output[-1]+((b.output_raw-a.output_raw+2048)%4096-2048))
             spans['output_raw']=max(output)-min(output)
             result=dict(cadence=timing,noise_span=spans,as5600_magnet_diagnostics='unavailable',state='fresh_paired_acquisition')
-        finally:self.released()
-        archive.durable_json(self.run.directory/'encoders-capture.json',[asdict(r) for r in rows])
+        finally:
+            try:self.released()
+            finally:archive.durable_json(self.run.directory/'encoders-capture.json',[asdict(r) for r in rows])
         return result
 
     def range(self,noise):
@@ -272,13 +274,15 @@ class Runtime:
                 passed=True
                 for repeat in range(3):
                     for sign in (1,-1):
-                        rest=self.observe(self.config['settle_time_s'],lambda s:s.setOpenLoopControlSignal(0,True))
+                        trial=dict(level=level,sign=sign,repeat=repeat,complete=False,rest=[],receipts=[])
+                        trials.append(trial)
+                        rest=self.observe(self.config['settle_time_s'],lambda s:s.setOpenLoopControlSignal(0,True),record=trial['rest'])
                         if any(r.physical_pwm for r in rest[-5:]):raise ValueError('PWM did not return to zero before a start.')
                         # Reject coast rather than counting residual motion as a fresh start.
                         if abs(rest[-1].motor_unwrapped-rest[-5].motor_unwrapped)>noise['motor_unwrapped']+2:
                             raise ValueError('Motor has not settled before the next threshold trial.')
                         start=self.source.servo.getPosition(False)
-                        rows=self.observe(self.config['probe_time_s'],lambda s:s.setOpenLoopControlSignal(sign*level,True))
+                        rows=self.observe(self.config['probe_time_s'],lambda s:s.setOpenLoopControlSignal(sign*level,True),record=trial['receipts'])
                         motor=rows[-1].motor_unwrapped-rest[-1].motor_unwrapped
                         output=0;last=rest[-1].output_raw
                         for r in rows:output+=(r.output_raw-last+2048)%4096-2048;last=r.output_raw
@@ -290,8 +294,7 @@ class Runtime:
                             if directions is None:directions=observed
                             elif directions!=observed:raise ValueError('Motor/output physical directions changed between threshold trials.')
                         passed &= moved
-                        trials.append(dict(level=level,sign=sign,repeat=repeat,motor_delta=motor,output_delta=output,
-                                           source_delta_rad=source_delta,moved=bool(moved),rest=rest,receipts=rows))
+                        trial.update(complete=True,motor_delta=motor,output_delta=output,source_delta_rad=source_delta,moved=bool(moved))
                 if passed:working.append(level)
             if len(working)<2 or working[-1]!=self.config['pwm_levels'][-1]:
                 raise ValueError('Two reproducible bidirectional PWM levels, including the ceiling, were not measured.')
@@ -321,7 +324,7 @@ class Runtime:
                         r=self.cycle();rows.append(r);count+=1
                         if pos==target and abs(vel)<1e-12:break
                         if count*self.period>120:raise ValueError('Source return trajectory did not finish.')
-                    settled=self.observe(self.config['settle_time_s'],lambda s:s.setReference(target,0,0));rows.extend(settled)
+                    settled=self.observe(self.config['settle_time_s'],lambda s:s.setReference(target,0,0),record=rows)
                     error=servo.getPosition(False)-target;errors.append(error)
                     if abs(error)>self.config['return_error_rad']:
                         raise ValueError('Measured motor tracking error exceeds the explicit source return criterion.')
