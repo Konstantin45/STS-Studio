@@ -101,7 +101,7 @@ class RunnerTests(unittest.TestCase):
         recipe=runner.IdentificationRecipe(minimum_pwm=45,maximum_pwm=120,seed=1,acquisition_period_s=.006)
         body,_=bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)
         preparation=runner._IdentificationPreparation(recipe)
-        with patch.object(adapter.device,'read_registers',side_effect=firmware.read),patch.object(adapter.device,'send_write_ack',side_effect=firmware.send):
+        with patch.object(adapter.device,'read_registers',side_effect=firmware.read),patch.object(adapter.device,'send_write_reply',side_effect=firmware.exchange):
             source=session.SourceSession(object(),1,adapter.Capabilities(UID,19,6000000,6000,600000),
                 committed_model=body,lease_ticks=600000,recipe=preparation)
             for _ in range(100):

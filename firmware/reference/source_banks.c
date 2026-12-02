@@ -189,7 +189,7 @@ int sb_read(const struct sb_state *s, unsigned address, uint8_t *out, size_t siz
         put32(out+16,s->config.generation); put32(out+20,s->config.clock_hz);
         put32(out+24,s->config.loop_ticks); put32(out+28,s->config.max_lease_ticks);
         put16(out+32,SB_REQUEST_SIZE); put16(out+34,SB_REPLY_SIZE);
-        put32(out+36,SB_CAP_ATOMIC_BANK|SB_CAP_DEVICE_CLOCKS|SB_CAP_STS_ONLY);
+        put32(out+36,SB_CAP_ATOMIC_BANK|SB_CAP_DEVICE_CLOCKS|SB_CAP_STS_ONLY|SB_CAP_INLINE_RECEIPT);
         return 1;
     }
     if (address!=SB_AF || size!=SB_REPLY_SIZE) return 0;

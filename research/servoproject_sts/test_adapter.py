@@ -21,8 +21,8 @@ def reply(sequence=7, generation=19, *, ints=None, chars=None):
                            300, 150, 596_400, 80)
 
 
-def status(node, data):
-    body = bytes((node, len(data)+2, 0))+data
+def status(node, data, error=0):
+    body = bytes((node, len(data)+2, error))+data
     return b'\xff\xff'+body+bytes((~sum(body)&255,))
 
 
@@ -32,7 +32,7 @@ class Wire:
         self.sent = []
         self.frozen = reply()
         self.fail_read = 0
-        self.pending_ack = False
+        self.pending_reply = False
 
     def reset_input_buffer(self):
         self.rx.clear()
@@ -49,22 +49,23 @@ class Wire:
         assert packet[:2] == b'\xff\xff' and sum(packet[2:]) % 256 == 255
         assert packet[2] == 1
         if packet[4] == 2:
-            assert not self.pending_ack, 'READ collided with the half-duplex WRITE ACK'
+            assert not self.pending_reply, 'READ collided with the half-duplex WRITE receipt'
             assert packet[5:7] == bytes((a.REPLY, a.RESPONSE.size))
             self.rx.extend(packet+status(1, b'')+status(1, self.frozen))
         elif packet[4] == 3:
-            self.pending_ack = True
-            self.rx.extend(packet+status(1, b''))
+            self.pending_reply = True
+            self.rx.extend(packet+status(1, b'')+status(1, self.frozen))
         return len(packet)
 
     def read(self, size):
-        if self.fail_read and not self.pending_ack:
+        if self.fail_read:
             self.fail_read -= 1
+            self.rx.clear(); self.pending_reply = False
             raise TimeoutError('Lost USB delivery after command accepted.')
         size = min(size, 3)  # Fragment even headers/checksums.
         result, self.rx = self.rx[:size], self.rx[size:]
         if not self.rx:
-            self.pending_ack = False
+            self.pending_reply = False
         return bytes(result)
 
 
@@ -90,7 +91,7 @@ class AdapterTests(unittest.TestCase):
         self.assertLessEqual(a.REQUEST.size+7, 128)
         self.assertLessEqual(a.RESPONSE.size+6, 128)
         descriptor = a.DESCRIPTOR.pack(b'SB\1\0', bytes.fromhex(UID), 19, 6_000_000,
-                                        3600, 360_000, 84, 120, 3)
+                                        3600, 360_000, 84, 120, CAPS.flags)
         self.assertEqual(a.Capabilities.decode(descriptor, UID), CAPS)
         with self.assertRaises(ValueError):
             a.Capabilities.decode(descriptor, '00'*12)
@@ -118,6 +119,62 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(bus.getLastReadInt(0), 0)
         self.assertEqual(bus.last_receipt.motor_unwrapped, -1)
         self.assertEqual(bus.last_receipt.physical_pwm, -120)
+        self.assertEqual(len(wire.sent), 1)
+        self.assertFalse(wire.pending_reply)
+
+    def test_old_ack_only_firmware_rejected_before_ae(self):
+        wire=Wire()
+        with self.assertRaisesRegex(ValueError, 'inline cycle receipts'):
+            a.STSReferenceBus(wire,1,a.Capabilities(UID,19,6_000_000,3600,360_000,flags=7),lease_ticks=180_000)
+        self.assertEqual(wire.sent,[])
+
+    def test_explicit_short_rejection_is_terminal_without_af_or_replay(self):
+        wire,bus=self.bus();write=wire.write
+        def rejected(packet):
+            count=write(packet)
+            wire.rx=bytearray(packet+status(1,b'',0x40))
+            return count
+        wire.write=rejected
+        with self.assertRaisesRegex(ValueError,'STS status 0x40'):bus.execute()
+        self.assertEqual([packet[4] for packet in wire.sent],[3])
+        self.assertTrue(bus.failed)
+        self.assertIsNone(bus.last_receipt)
+
+    def test_inline_source_fault_preserves_cause_without_af_or_replay(self):
+        wire,bus=self.bus()
+        raw=bytearray(reply());raw[3]=6;struct.pack_into('<I',raw,12,2|256)
+        wire.frozen=bytes(raw)
+        with self.assertRaises(a.SourceCycleRejected) as caught:bus.execute()
+        self.assertEqual((caught.exception.result,caught.exception.faults),(6,258))
+        self.assertIn('sensor, lease expired',str(caught.exception))
+        self.assertEqual([packet[4] for packet in wire.sent],[3])
+        self.assertTrue(bus.failed);self.assertIsNone(bus.last_receipt)
+        raw[3]=5;struct.pack_into('<I',raw,12,0)
+        with self.assertRaisesRegex(a.SourceCycleRejected,'no decoded fault cause reported'):
+            a.Receipt.decode(raw,7,19)
+
+    def test_sts_alarm_keeps_structured_cause_but_never_publishes_success(self):
+        for result in (0,6):
+            wire,bus=self.bus();raw=bytearray(reply());raw[3]=result
+            if result:struct.pack_into('<I',raw,12,32)
+            def alarm(packet):
+                wire.sent.append(packet);wire.rx.extend(status(1,bytes(raw),1))
+                return len(packet)
+            wire.write=alarm
+            kind=a.SourceCycleRejected if result else a.device.STSWriteError
+            with self.subTest(result=result),self.assertRaises(kind):bus.execute()
+            self.assertTrue(bus.failed);self.assertIsNone(bus.last_receipt)
+            self.assertEqual(len(wire.sent),1)
+
+    def test_af_diagnostic_after_lost_inline_reply_keeps_latched_cause(self):
+        wire,bus=self.bus();raw=bytearray(reply());raw[3]=6
+        struct.pack_into('<I',raw,12,256)
+        error=a.device.STSReadError(1,a.REPLY,120,status(1,bytes(raw),1))
+        with patch.object(a.device,'send_write_reply',side_effect=TimeoutError()) as write,\
+             patch.object(a.device,'read_registers',side_effect=error) as read:
+            with self.assertRaisesRegex(a.SourceCycleRejected,'lease expired'):bus.execute()
+        write.assert_called_once();read.assert_called_once_with(wire,1,a.REPLY,120)
+        self.assertTrue(bus.failed);self.assertIsNone(bus.last_receipt)
 
     def test_lost_read_retries_inside_original_caller_without_second_command(self):
         wire, bus = self.bus()
@@ -127,7 +184,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(bus.getLastReadInt(2), 2)
         self.assertEqual(comm.intReadBuffer[2], 2)
         self.assertEqual(sum(p[4] == 3 for p in wire.sent), 1)
-        self.assertEqual(sum(p[4] == 2 for p in wire.sent), 2)
+        self.assertEqual(sum(p[4] == 2 for p in wire.sent), 1)
         self.assertIsNone(bus.pending)
 
     def test_exhausted_read_ends_segment_and_external_recovery_is_archival(self):
@@ -143,6 +200,20 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Interrupted'):
             comm.run()
         self.assertEqual(sum(p[4] == 3 for p in wire.sent), 1)
+
+    def test_partial_inline_receipt_recovers_only_through_af(self):
+        wire,bus=self.bus();read=wire.read;received=[0]
+        def interrupted(size):
+            if wire.pending_reply and received[0]>=110:
+                wire.rx.clear();wire.pending_reply=False
+                raise TimeoutError('Partial direct receipt')
+            data=read(size);received[0]+=len(data)
+            return data
+        wire.read=interrupted
+        bus.requestReadInt(2);bus.execute()
+        self.assertEqual(bus.getLastReadInt(2),2)
+        self.assertEqual([packet[4] for packet in wire.sent],[3,2])
+        self.assertFalse(wire.pending_reply)
 
     def test_old_profile_or_old_cycle_never_replaces_cached_values(self):
         for wrong in (reply(sequence=6), reply(generation=18)):
@@ -194,7 +265,7 @@ class AdapterTests(unittest.TestCase):
         wire, bus = self.bus()
         bus.requestReadInt(2)
         with patch.object(a.time, 'monotonic', side_effect=[0., .04, .04]):
-            with patch.object(a.device, 'read_registers', return_value=reply()), patch.object(a.device, 'send_write_ack'):
+            with patch.object(a.device, 'send_write_reply', return_value=reply()):
                 with self.assertRaisesRegex(TimeoutError, 'lease'):
                     bus.execute()
         self.assertEqual(bus.getLastReadInt(2), 0)

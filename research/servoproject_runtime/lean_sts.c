@@ -81,7 +81,10 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
         extension_reply=n&&p[0]>=LS_NATIVE_BYTES;
         if(n<2)break;
         if(broadcast&&!native_range(p[0],n-1))return 0;
-        if(write(s,p[0],p+1,n-1,true))goto status;
+        if(write(s,p[0],p+1,n-1,true)){
+            if(s->read_size>LS_REPLY_DATA)break;
+            goto status;
+        }
         break;
     case 4: /* REG_WRITE: only ordinary native registers may be staged */
         if(n<2||!native_range(p[0],n-1)||!write(s,p[0],p+1,n-1,false))break;
@@ -112,7 +115,7 @@ unsigned lean_sts_dispatch(struct lean_sts *s)
     }
     error=0x40;
 status:
-    if(!broadcast&&(extension_reply||s->io->reply_level(s->context)))return reply(s,0,error);
+    if(!broadcast&&(extension_reply||s->io->reply_level(s->context)))return reply(s,error?0:s->read_size,error);
     return 0;
 }
 

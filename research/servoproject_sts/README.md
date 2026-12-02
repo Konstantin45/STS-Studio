@@ -4,11 +4,10 @@ The selected replacement architecture is **STS only on the MCU**, using the
 original ServoProject communicator and capture callbacks through
 `session.select_sts()` / `STSReferenceBus`. The native half-duplex experiment
 remains an unselected [research checkpoint](../../docs/servoproject-native-half-duplex.md).
-Nothing here is installed; source-bank capability discovery must succeed first.
-
-This is an **offline adapter and protocol contract**, not a released firmware
-capability. Studio 0.1.18 and servo firmware 0.4.10 do not use it. Nothing here
-changes a connected device automatically. The adapter cannot fall back to a
+Source-bank capability discovery must succeed first. This revision requires
+the new inline-receipt capability; earlier source firmware advertising only
+flags 7 is rejected before AE. Nothing here changes a connected device
+automatically. The adapter cannot fall back to a
 native angle/speed command: that command does not carry the upstream reference.
 
 `upstream/Communication.py` is an unchanged copy from Adam Backstrom's
@@ -24,8 +23,9 @@ signed effort, scaling, wrapping and control-parameter conversions unchanged.
 All messages use addressed native STS READ/WRITE, ID, length and checksum. No
 ASCII envelope, second serial protocol or unsolicited half-duplex stream is
 introduced. One port owner must serialize the calibration and UI traffic.
-The source banks use AD, AE and AF. SP2 profiles use A1 status, A2 commands and
-A3 raw read windows; the old B0..FF profile chunks are not a source fallback.
+The source banks use AD, AE and AF. SP4 profiles use A1 status and A2/A3 read
+windows; runtime profile upload is unavailable. The old B0..FF profile chunks
+are not a source fallback.
 
 AD is a 40-byte descriptor, little-endian:
 
@@ -38,7 +38,7 @@ AD is a 40-byte descriptor, little-endian:
 | 24 | Reference control-loop period in device ticks, u32 |
 | 28 | Maximum command lease in ticks, u32 |
 | 32, 34 | Request and receipt lengths, u16: 84 and 120 |
-| 36 | Capability bits: 0 atomic source-bank bundle; 1 frozen device clocks; 2 STS-only. Required selected descriptor: 7. Reserved timed/group bits 3/4 remain off. |
+| 36 | Capability bits: 0 atomic source-bank bundle; 1 frozen device clocks; 2 STS-only; 5 inline AE receipt. Required selected descriptor: 39. Reserved timed/group bits 3/4 remain off. |
 
 AE accepts one 84-byte cycle request (91 bytes including native STS framing):
 
@@ -76,7 +76,27 @@ call. Release and initialize a new communicator before new movement. A new AE
 cycle must not interleave with a partly
 written configuration or profile. Broadcast/staged writes cannot invoke AE.
 
-AF returns the frozen 120-byte receipt for that sequence:
+Addressed AE WRITE returns the frozen 120-byte receipt immediately
+in its one 126-byte STS status frame. It sends no preceding empty ACK. Rejected
+source requests return `SR` with a nonzero result and latched fault bits at
+offset 12 (replacing loop number in error receipts only); the host surfaces
+the result and named faults immediately without another command. A short
+six-byte status with error 0x40 still rejects a request immediately when the
+parser or unavailable source bank cannot provide a structured receipt.
+Native writes retain their empty ACK. An empty stale
+ACK cannot satisfy an expected inline receipt; echo, checksum and sequence
+checks still apply. Input is cleared only before sending AE, never between the
+write and its response. AF remains a read-only recovery request for the exact
+same receipt; it does not renew the command lease or execute the source again.
+
+At 1 Mbps, a normal cycle changes from 231 wire bytes (AE 91, ACK 6, READ 8,
+receipt 126) to 217 (AE 91, receipt 126). The ideal wire saving is 0.14 ms; the larger
+potential saving is one host/USB round trip and must be measured on hardware.
+The existing 128-byte MCU TX buffer is reused without another RAM buffer.
+The receipt is still the snapshot **before** the new reference, not proof
+that the new command has already produced physical PWM.
+
+AE's status body and AF both expose this frozen 120-byte receipt:
 
 | Offset | Value |
 | --- | --- |
@@ -156,6 +176,14 @@ open-loop modes. Other cases exercise binary framing/echo/fragmentation,
 incorrect sequence/profile receipts, lost-reply retry inside the source caller
 without another command, terminal interrupted segments, signed values, invalid
 timestamps and device clock wrap.
+
+`python firmware/tests/test_inline_bridge.py PATH_TO_STS_BENCH_ADAPTER` compiles
+the actual unchanged C3 `native_transport.h` from pinned commit
+`7ea2d9feddd89f60aaed8c0fd70757f967dbf76f` and verifies its SHA-256 before testing.
+It checks the 91-byte WRITE/126-byte response boundary, checksum rejection,
+fragmentation, USB backpressure and short native ACK/NACK handling under
+ASan/UBSan. This is source compatibility evidence, not a physical transport
+measurement or proof of the installed adapter binary.
 
 These tests demonstrate host register semantics, **not** full controller or
 physical calibration equivalence. The firmware bank implementation, source

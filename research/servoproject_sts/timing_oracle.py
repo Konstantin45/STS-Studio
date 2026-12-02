@@ -74,7 +74,7 @@ class TimingFixture:
             self.next_loop += 600
         self.now = now
 
-    def send_write(self, port, node, register, payload, **kwargs):
+    def send_write_reply(self, port, node, register, payload, reply_length, **kwargs):
         assert (port, node, register) == (None, 1, adapter.CYCLE)
         packet = adapter.REQUEST.unpack(payload)
         sequence, generation = packet[2:4]
@@ -108,6 +108,7 @@ class TimingFixture:
             self.loaded_sequence, self.loaded_tick = sequence, self.now
         record['receive_us'] = self.now
         self.cycles.append(record)
+        return self.read_registers(port,node,adapter.REPLY,reply_length)
 
     def read_registers(self, port, node, register, size):
         assert (port, node, register, size) == (None, 1, adapter.REPLY, adapter.RESPONSE.size)
@@ -115,7 +116,7 @@ class TimingFixture:
         self.receive_attempts += 1
         if self.lose_one_reply:
             self.lose_one_reply = False
-            raise TimeoutError('Fixture drops one AF delivery, after AE execution.')
+            raise TimeoutError('Fixture drops one receipt delivery, after AE execution.')
         return self.frozen
 
     def run(self, *, handshake=False):
@@ -124,7 +125,7 @@ class TimingFixture:
         self.host_start = self.now if handshake else self.host_start+self.period
         self.advance(self.host_start)
         with ExitStack() as stack:
-            stack.enter_context(patch.object(adapter.device, 'send_write_ack', self.send_write))
+            stack.enter_context(patch.object(adapter.device, 'send_write_reply', self.send_write_reply))
             stack.enter_context(patch.object(adapter.device, 'read_registers', self.read_registers))
             stack.enter_context(patch.object(adapter, 'time', SimpleNamespace(
                 monotonic=lambda: self.now / 1_000_000)))

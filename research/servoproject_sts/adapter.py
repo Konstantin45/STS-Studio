@@ -1,6 +1,6 @@
 """Candidate ServoProject register-bank transport inside ordinary STS packets.
 
-Offline integration seam, not advertised by released firmware. The mathematical
+Requires the explicitly advertised inline-receipt firmware capability. The
 controller and DCServoCommunicator are upstream; this class replaces only its
 SerialBus API. See README.md for the required firmware transaction ordering.
 """
@@ -14,9 +14,23 @@ from host import device
 CAPABILITIES, CYCLE, REPLY = 0xAD, 0xAE, 0xAF
 CAP_ATOMIC_BANK, CAP_DEVICE_CLOCKS, CAP_STS_ONLY = 1, 2, 4
 CAP_TIMED_REFERENCE, CAP_GROUP_REFERENCE = 8, 16  # Reserved; no host execution API.
+CAP_INLINE_RECEIPT = 32
 DESCRIPTOR = struct.Struct('<4s12sIIIIHHI')
 REQUEST = struct.Struct('<4s12sIIIHHHH16H16B')
 RESPONSE = struct.Struct('<4s10I16H16BihHHHIIII')
+
+
+class SourceCycleRejected(ValueError):
+    def __init__(self,result,faults):
+        self.result,self.faults=result,faults
+        reason={1:'PACKET',2:'IDENTITY',3:'SEQUENCE',4:'LEASE',5:'SAFETY',
+                6:'INACTIVE',7:'NO_RECEIPT'}.get(result,'UNKNOWN')
+        names=[name for bit,name in ((1,'profile'),(2,'sensor'),(4,'current'),
+            (8,'position'),(16,'PWM'),(32,'alarm'),(128,'clock'),
+            (256,'lease expired'),(512,'released')) if faults&bit]
+        detail=', '.join(names) if names else 'no decoded fault cause reported'
+        super().__init__(f'Reference cycle rejected by servo: {reason} ({result}); '
+                         f'latched faults 0x{faults:X} ({detail}).')
 
 
 @dataclass(frozen=True)
@@ -26,7 +40,7 @@ class Capabilities:
     clock_hz: int
     loop_ticks: int
     max_lease_ticks: int
-    flags: int = CAP_ATOMIC_BANK | CAP_DEVICE_CLOCKS
+    flags: int = CAP_ATOMIC_BANK | CAP_DEVICE_CLOCKS | CAP_INLINE_RECEIPT
 
     @classmethod
     def decode(cls, raw, expected_uid):
@@ -75,7 +89,7 @@ class Receipt:
         if fields[1:3] != (sequence, generation):
             raise ValueError('Reference receipt belongs to another command or profile.')
         if magic[3]:
-            raise ValueError(f'Reference cycle rejected by servo: {magic[3]}.')
+            raise SourceCycleRejected(magic[3],fields[3])
         values = fields[1:11]
         ints, chars, tail = fields[11:27], fields[27:43], fields[43:]
         result = cls(*values, ints, chars, *tail)
@@ -115,6 +129,8 @@ class STSReferenceBus:
             raise ValueError('Reference cycles require one unicast STS ID.')
         if not capabilities.loop_ticks <= lease_ticks <= capabilities.max_lease_ticks:
             raise ValueError('Reference lease exceeds the advertised device range.')
+        if not capabilities.flags & CAP_INLINE_RECEIPT:
+            raise ValueError('Source firmware must advertise inline cycle receipts before any AE command.')
         self.port, self.nodeNr, self.capabilities = port, node, capabilities
         self.lease_ticks = lease_ticks
         self.sequence = secrets.randbelow(2**32-1)+1 if first_sequence is None else first_sequence
@@ -178,18 +194,20 @@ class STSReferenceBus:
         # Mark pending before any I/O: even a partial OS write is ambiguous.
         deadline = time.monotonic() + self.lease_ticks/self.capabilities.clock_hz
         try:
-            device.send_write_ack(self.port, self.nodeNr, CYCLE, payload,
-                                  timeout=self.lease_ticks/self.capabilities.clock_hz)
-            for attempt in range(2):
-                try:
-                    receipt = self._receive()
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError('Reference cycle exceeded its lease; end this recording segment.')
-                    self._publish(receipt)
-                    return
-                except OSError:
-                    if attempt or time.monotonic() >= deadline:
-                        raise
+            try:
+                raw=device.send_write_reply(self.port,self.nodeNr,CYCLE,payload,RESPONSE.size,
+                    timeout=min(.065,self.lease_ticks/self.capabilities.clock_hz))
+                receipt=Receipt.decode(raw,self.sequence,self.capabilities.generation)
+            except device.STSWriteError as error:
+                if error.data:Receipt.decode(error.data,self.sequence,self.capabilities.generation)
+                raise  # A valid success body cannot clear an STS alarm/rejection.
+            except OSError:
+                if time.monotonic()>=deadline:raise
+                receipt=self._receive()  # Recover the frozen response only; never repeat AE.
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Reference cycle exceeded its lease; end this recording segment.')
+            self._publish(receipt)
+            return
         except Exception:
             self.failed = True
             raise
@@ -203,7 +221,11 @@ class STSReferenceBus:
 
     def _receive(self):
         sequence, masks, _ = self.pending
-        raw = device.read_registers(self.port, self.nodeNr, REPLY, RESPONSE.size)
+        try:
+            raw = device.read_registers(self.port, self.nodeNr, REPLY, RESPONSE.size)
+        except device.STSReadError as error:
+            if error.data_reply:Receipt.decode(error.frame[5:-1],sequence,self.capabilities.generation)
+            raise
         return Receipt.decode(raw, sequence, self.capabilities.generation)
 
     def _publish(self, receipt):

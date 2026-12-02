@@ -30,6 +30,12 @@ class STSReadError(ValueError):
                          f"{field} 0x{self.status:02X}, received {len(packet)} bytes, expected {length+6}; {detail}.")
 
 
+class STSWriteError(ValueError):
+    def __init__(self,node,address,packet):
+        self.status,self.data=packet[4],packet[5:-1]
+        super().__init__(f'ID {node} rejected WRITE 0x{address:02X}: STS status 0x{self.status:02X}.')
+
+
 def ports():
     try:
         from serial.tools.list_ports import comports
@@ -122,6 +128,7 @@ def _send_write_frame(port, node, address, payload):
     packet = b"\xff\xff" + body + bytes((~sum(body) & 255,))
     if port.write(packet) != len(packet):
         raise OSError("Incomplete STS register write.")
+    return packet
 
 
 def send_write(port, node, address, payload, *, guard_readback=False):
@@ -138,12 +145,19 @@ def send_write_ack(port, node, address, payload, *, timeout=0.065, allow_alarm_s
     Source extensions always acknowledge addressed writes, independently of the
     native reply level. A lost ACK remains ambiguous; this helper never replays.
     """
+    send_write_reply(port,node,address,payload,0,timeout=timeout,allow_alarm_status=allow_alarm_status)
+
+
+def send_write_reply(port, node, address, payload, reply_length, *, timeout=0.065, allow_alarm_status=False):
+    """One write and its complete status body; never send or flush another request."""
+    if type(reply_length) is not int or not 0<=reply_length<=250:
+        raise ValueError('Invalid WRITE response length.')
     if timeout <= 0:
         raise ValueError('A positive acknowledgement timeout is required.')
     port.reset_input_buffer()
     deadline = time.monotonic() + timeout
     # The complete ACK proves transmission; Windows flush() can sleep 50 ms before reading it.
-    _send_write_frame(port, node, address, payload)
+    sent = _send_write_frame(port, node, address, payload)
     buffer = bytearray()
     while time.monotonic() < deadline:
         buffer.extend(port.read(max(1, min(512, port.in_waiting))))
@@ -159,11 +173,11 @@ def send_write_ack(port, node, address, payload, *, timeout=0.065, allow_alarm_s
                 del buffer[0]
                 continue
             del buffer[:size]
-            if packet[2] != node or size != 6:
-                continue  # A complete adapter echo is not a write ACK.
+            if packet==sent or packet[2]!=node or size not in (6,reply_length+6):
+                continue
             if packet[4] & 0x40 or (packet[4] and not allow_alarm_status):
-                raise ValueError(f'ID {node} rejected WRITE 0x{address:02X}: STS status 0x{packet[4]:02X}.')
-            return
+                raise STSWriteError(node,address,packet)
+            if size==reply_length+6:return packet[5:-1]
     raise TimeoutError(f'No WRITE acknowledgement from ID {node} for 0x{address:02X}; do not replay the write.')
 
 

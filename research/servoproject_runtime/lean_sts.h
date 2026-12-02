@@ -15,7 +15,9 @@ struct lean_sts_io {
     /* Validate the ENTIRE write before any effect. apply=false is side-effect
      * free. Native torque/target writes must enter the source controller, never
      * the old PID/planner. Board adapter owns lock/EEPROM/ownership semantics.
-     * Extensions are admitted only as addressed immediate writes. */
+     * Extensions are admitted only as addressed immediate writes. A successful
+     * immediate extension may fill parser.tx+5 and set parser.read_size for its
+     * single status response; native/staged writes leave read_size zero. */
     bool (*write)(void *,uint8_t address,const uint8_t *,unsigned length,bool apply);
     void (*pending)(void *,bool);
     /* Reset8 is deferred until UART TX completes. Factory6 and offset11 are absent.

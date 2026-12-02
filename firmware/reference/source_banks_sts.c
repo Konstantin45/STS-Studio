@@ -21,8 +21,11 @@ static bool write_bank(void *v,uint8_t address,const uint8_t *data,unsigned leng
     if(address<SB_AD && apply && r->extension_write)return r->extension_write(address,data,length);
     /* lean_sts admits nonnative writes ONLY by checked unicast immediate WRITE.
      * It must never route REG_WRITE, ACTION or SYNC_WRITE here as an extension. */
-    return address==SB_AE&&apply&&sb_write(r->source,address,data,length,
-                r->parser->received_tick,1)==SB_OK;
+    if(address!=SB_AE || !apply)return false;
+    sb_write(r->source,address,data,length,r->parser->received_tick,1);
+    if(!sb_read(r->source,SB_AF,r->parser->tx+5,SB_REPLY_SIZE))return false;
+    r->parser->read_size=SB_REPLY_SIZE;
+    return true;
 }
 static void pending(void *v,bool set)
 { lean_registers_pending(((struct sb_sts_router *)v)->native,set); }

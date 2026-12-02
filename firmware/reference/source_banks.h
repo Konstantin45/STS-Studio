@@ -14,7 +14,8 @@ enum { SB_AD=0xad, SB_AE=0xae, SB_AF=0xaf,
 /* Descriptor flags are capabilities, not instructions. Future timed/group
  * reference bits remain OFF until their board execution path is implemented. */
 enum { SB_CAP_ATOMIC_BANK=1u, SB_CAP_DEVICE_CLOCKS=2u, SB_CAP_STS_ONLY=4u,
-       SB_CAP_TIMED_REFERENCE=8u, SB_CAP_GROUP_REFERENCE=16u };
+       SB_CAP_TIMED_REFERENCE=8u, SB_CAP_GROUP_REFERENCE=16u,
+       SB_CAP_INLINE_RECEIPT=32u };
 enum sb_result { SB_OK=0, SB_PACKET=1, SB_IDENTITY=2, SB_SEQUENCE=3,
                  SB_LEASE=4, SB_SAFETY=5, SB_INACTIVE=6, SB_NO_RECEIPT=7 };
 enum sb_fault { SB_F_PROFILE=1u, SB_F_SENSOR=2u, SB_F_CURRENT=4u,

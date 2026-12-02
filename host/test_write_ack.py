@@ -6,6 +6,10 @@ def ack(node,status):
     body=bytes((node,2,status))
     return b'\xff\xff'+body+bytes((~sum(body)&255,))
 
+def reply(node,data,status=0):
+    body=bytes((node,len(data)+2,status))+data
+    return b'\xff\xff'+body+bytes((~sum(body)&255,))
+
 class Port:
     def __init__(self,status=0):
         self.rx=bytearray();self.sent=[];self.status=status
@@ -21,6 +25,38 @@ class Port:
         result=self.rx[:min(n,2)];del self.rx[:len(result)];return result
 
 class WriteAckTests(unittest.TestCase):
+    def test_inline_receipt_ignores_echo_stale_ack_foreign_and_bad_checksum(self):
+        port=Port();data=bytes(range(120));port.flush=Mock()
+        port.reset_input_buffer=Mock(wraps=port.reset_input_buffer)
+        write=port.write
+        def respond(packet):
+            count=write(packet)  # Echo, foreign ACK and stale empty ACK.
+            bad=bytearray(reply(1,data));bad[-1]^=1
+            port.rx.extend(reply(2,data)+bad+reply(1,data))
+            return count
+        port.write=respond
+        self.assertEqual(device.send_write_reply(port,1,0xae,bytes(84),120),data)
+        self.assertEqual(len(port.sent),1);self.assertFalse(port.rx)
+        port.reset_input_buffer.assert_called_once();port.flush.assert_not_called()
+
+    def test_short_protocol_rejection_surfaces_without_waiting_for_inline_data(self):
+        port=Port(0x40)
+        with self.assertRaisesRegex(ValueError,'STS status 0x40'):
+            device.send_write_reply(port,1,0xae,bytes(84),120)
+        self.assertEqual(len(port.sent),1);self.assertFalse(port.rx)
+
+    def test_stale_empty_ack_alone_cannot_satisfy_inline_receipt(self):
+        port=Port();now=[0.0];read=port.read
+        def receive(n):
+            result=read(n)
+            if not result:now[0]=1.0
+            return result
+        port.read=receive
+        with patch.object(device.time,'monotonic',side_effect=lambda:now[0]):
+            with self.assertRaisesRegex(TimeoutError,'do not replay'):
+                device.send_write_reply(port,1,0xae,bytes(84),120)
+        self.assertEqual(len(port.sent),1)
+
     def test_ack_does_not_wait_for_windows_fifty_ms_flush_poll(self):
         port=Port();now=[0.0]
         port.flush=Mock(side_effect=lambda:now.__setitem__(0,now[0]+.05))
