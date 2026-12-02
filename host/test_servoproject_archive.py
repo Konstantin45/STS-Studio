@@ -27,8 +27,10 @@ def native():
 
 
 def application(tag=18, model_bytes=4844):
-    raw=struct.pack('<II',0x20001000,0x08000009)+bytes([tag])*56
-    return image.Application(raw,(bytes([tag])*16).hex(),model_bytes)
+    raw=bytearray(bytes([tag])*256)
+    struct.pack_into('<II',raw,0,0x20001000,0x08007801)
+    struct.pack_into('<HHI',raw,0xcc,0x4800,0x4685,0x20001000)
+    return image.Application(bytes(raw),(bytes([tag])*16).hex(),model_bytes)
 
 
 class Endpoint:

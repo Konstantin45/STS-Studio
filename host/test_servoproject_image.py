@@ -41,5 +41,15 @@ class ImageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             image.prepare_bundle(application(model_bytes=4892),body(),native49=native(),generation=1)
 
+    def test_resident_loader_vectors_and_fixed_cc_startup_are_required(self):
+        raw=application().image
+        for offset,value in ((0,0x20000ff8),(4,0x080000cd),(4,0x08007800),(0xcc,0xffffffff),(0xd0,0x20000ff8)):
+            bad=bytearray(raw);struct.pack_into('<I',bad,offset,value)
+            with self.subTest(offset=offset),self.assertRaises(ValueError):image.Application(bytes(bad),'12'*16,4844)
+        pv=bytearray(raw)
+        struct.pack_into('<HHH',pv,0xcc,0xb672,0x4801,0x4685)
+        struct.pack_into('<I',pv,0xd4,0x20001000)
+        image.validate_boot(bytes(pv))
+
 
 if __name__=='__main__':unittest.main()

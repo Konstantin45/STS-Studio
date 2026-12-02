@@ -13,6 +13,20 @@ APP_BYTES = 0x6400
 IMAGE_BYTES = APP_BYTES + slot.SLOT_BYTES
 
 
+def validate_boot(image):
+    """Resident loader starts at 0x7800 and enters the application at 0xCC."""
+    if (not isinstance(image,bytes) or len(image)<0xd4
+            or struct.unpack_from('<II',image)!=(0x20001000,0x08007801)):
+        raise ValueError('Expected the STS resident-loader vectors and application entry at 0xCC.')
+    offset=0xcc
+    if struct.unpack_from('<H',image,offset)[0]==0xb672:offset+=2  # PV1 gates interrupts before startup.
+    load,move=struct.unpack_from('<HH',image,offset)
+    literal=((offset+4)&~3)+(load&255)*4
+    if (load&0xff00!=0x4800 or move!=0x4685 or literal+4>len(image)
+            or struct.unpack_from('<I',image,literal)[0]!=0x20001000):
+        raise ValueError('Unsupported startup/stack initialization at application entry 0xCC.')
+
+
 @dataclass(frozen=True)
 class Application:
     image: bytes
@@ -20,15 +34,12 @@ class Application:
     model_bytes: int
 
     def __post_init__(self):
-        if (not isinstance(self.image, bytes) or not 8 <= len(self.image) <= APP_BYTES
+        if (not isinstance(self.image, bytes) or not 0xd4 <= len(self.image) <= APP_BYTES
                 or type(self.model_bytes) is not int or self.model_bytes not in slot.MODEL_BYTES
                 or not isinstance(self.build_id, str) or len(self.build_id) != 32
                 or len(bytes.fromhex(self.build_id)) != 16):
             raise ValueError('Expected a source application, exact build ID and explicit model size.')
-        stack, entry = struct.unpack_from('<II', self.image)
-        if not 0x20000000 < stack <= 0x20001000 or stack % 8 or not entry & 1 or not (
-                0x08000008 <= entry - 1 < 0x08000000 + len(self.image)):
-            raise ValueError('Application vectors do not target the supported flash/RAM bounds.')
+        validate_boot(self.image)
         object.__setattr__(self, 'build_id', self.build_id.lower())
 
     @property
