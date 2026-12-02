@@ -1,10 +1,12 @@
 """Offline physical-driver boundaries and generated-profile numerical checks."""
 from pathlib import Path
+import shutil
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from test_source_banks import ROOT,native_path,run
 from host.test_servoproject_profile import fixture
 from host.servoproject_profile import from_artifacts
+from research.servoproject_runtime.experiments.precomputed_setup.build import prepare_persisted
 
 def main():
     out=ROOT/'build/reference-storage-tests';out.mkdir(parents=True,exist_ok=True)
@@ -29,5 +31,24 @@ def main():
             assert all('.ramfunc' in line or 'timeout_reset' in line for line in section.splitlines() if 'R_ARM_' in line),section
             (out/'flash-disassembly.txt').write_text(run(['arm-none-eabi-objdump','-d',obj]))
             print('PASS RAM Flash operation has no Flash-function/data relocations')
+    # Compile the same validator against the production-generated loaded ABI.
+    runtime=out/'loaded';core=out/'source-core'
+    runtime.mkdir(exist_ok=True);(core/'Control').mkdir(parents=True,exist_ok=True)
+    original=ROOT/'research/servoproject_runtime'
+    for name in ('runtime.h','profile_store.h','profile_validate.h','profile_validate.c','test_profile_validate.c'):
+        shutil.copyfile(original/name,runtime/name)
+    shutil.copyfile(original/'cpp_core.cpp',core/'cpp_core.cpp')
+    for name in ('DCServo.cpp','KalmanFilter.cpp','KalmanFilter.h'):
+        shutil.copyfile(original/'upstream/ArduinoSketch/src/Control'/name,core/'Control'/name)
+    prepare_persisted(runtime,core)
+    path=out/'loaded-profile.bin';path.write_bytes(body+bytes(48))
+    exe=native_path(out/'loaded-profile')
+    run(['cc',*common,'-fsanitize=address,undefined',native_path(runtime/'profile_validate.c'),
+         native_path(runtime/'test_profile_validate.c'),'-lm','-o',exe])
+    print('Loaded ABI: '+run([exe,native_path(path)]).strip())
+    obj=native_path(out/'loaded-profile.o')
+    run(['arm-none-eabi-gcc',*common,'-Os','-mcpu=cortex-m3','-mthumb','-ffunction-sections','-fdata-sections',
+         '-c',native_path(runtime/'profile_validate.c'),'-o',obj])
+    print(run(['arm-none-eabi-size',obj]).strip())
 
 if __name__=='__main__':main()

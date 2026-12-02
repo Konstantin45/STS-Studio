@@ -47,6 +47,15 @@ def invalid_profiles():
 
 
 class ValidationTests(unittest.TestCase):
+    def test_host_still_rejects_unused_loaded_setup_matrix_nonfinite_values(self):
+        base=bootstrap_profile(maximum_velocity=2000,chain_id='11'*16)[0]
+        for name,count in (('a_inverse',9),('poly_k',21)):
+            for index in range(count):
+                for bits in (0x7fc00000,0x7f800000):
+                    raw=bytearray(base)
+                    struct.pack_into('<I',raw,p.OFFSETS['plant']+p.PLANT_OFFSETS[name]+4*index,bits)
+                    with self.subTest(name=name,index=index,bits=bits),self.assertRaises(ValueError):p.validate(bytes(raw))
+
     def test_full_numeric_domains_and_initial_gain_conversion_reject_invalid_bodies(self):
         for name,body in invalid_profiles():
             with self.subTest(name=name),self.assertRaises(ValueError):p.validate(body)

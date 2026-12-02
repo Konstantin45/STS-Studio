@@ -9,6 +9,18 @@ int main(int argc,char **argv)
     assert(argc==2);FILE *f=fopen(argv[1],"rb");assert(f);
     assert(fread(&valid,1,sizeof valid,f)==sizeof valid);fclose(f);
     assert(sp_profile_validate(&valid));
+    for(unsigned i=0;i<30;i++)for(unsigned v=0;v<2;v++){
+        p=valid;
+        if(i<9)p.plant.a_inverse[i]=v?INFINITY:NAN;
+        else p.plant.poly_k[i-9]=v?INFINITY:NAN;
+        assert(sp_profile_validate(&p)==(SP_BODY_BYTES==4892));
+    }
+    for(unsigned i=0;i<12;i++){
+        p=valid;
+        if(i<9)p.plant.a[i]=NAN;
+        else p.plant.b[i-9]=NAN;
+        assert(!sp_profile_validate(&p));
+    }
     /* Storage shape is separate from host admission and actual core enable. */
     p=valid;p.stall_current=0;assert(sp_profile_validate(&p));
     p=valid;p.maximum_velocity=20000;assert(sp_profile_validate(&p));
