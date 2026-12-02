@@ -215,10 +215,12 @@
               <div class="guided-fields">
                 <label>Outer-loop response (1/s)<input id="guided-outer-speed" type="number" min="1" max="50" step="1" value="2"></label>
                 <label>Inertia margin<input id="guided-inertia-margin" type="number" min="1" max="2.9921875" step="any" value="2"></label>
+                <label>Maximum PWM (%)<input id="guided-maximum-pwm" type="number" min="0.1" max="100" step="0.1" value="100"></label>
                 <label class="check"><input id="guided-control-auto" type="checkbox" checked> Automatically qualify up to three bounded gain candidates</label>
               </div>
               <p>These are starting choices. Outer response must be below the position-loop response. The search tests at most eight requested speeds, from slow motion toward a measured boundary. Position tests span 30°, with adaptive travel up to 120°. Only recorded points and travel are confirmed.</p>
               <p>Each six-second hold uses Studio references of two output-encoder counts for median error and peak-to-peak span. Turning off automatic gain selection keeps the chosen gains and still measures their speed envelope.</p>
+              <p>Maximum PWM is an upper allowance. Testing starts at the saved limit; increases require stable holds and a measured speed boundary caused by saturation.</p>
             </fieldset>
           </section>
 <section id="guided-options" hidden><h3>Selected test</h3>

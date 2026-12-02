@@ -631,7 +631,7 @@ test('source manual checks send declared geometry and remain recorded evidence r
 test('source control choices are explicit and final readback reports scope without claiming a loaded result',async()=>{
   const f=sourceFixture();f.selectStage('Returns');
   f.el('guided-inertia-margin').value='1.3';f.el('guided-outer-speed').value='4';f.el('guided-control-auto').checked=false;f.runTest();
-  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),{inertia_margin:1.3,outer_speed:4,automatic:false,speed_mode:'measured',position_span_deg:30,max_position_span_deg:120});
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),{inertia_margin:1.3,outer_speed:4,automatic:false,speed_mode:'measured',position_span_deg:30,max_position_span_deg:120,maximum_pwm:1000});
   await f.complete();
   f.render({...f.record,final_control:{gains:{outer_speed:4,inertia:1.3046875,filter_speed:640},outer_coefficient:.0024,
     complementary_a:.0048,loaded_verification:'not_tested',qualification_scope:'Measured bare-shaft envelope only'}});
@@ -639,6 +639,34 @@ test('source control choices are explicit and final readback reports scope witho
   assert.match(facts,/Saved inertia margin 1.3046875/);assert.match(facts,/Saved outer-loop response 4/);
   assert.match(facts,/Saved complementary coefficient 0.0048/);assert.match(facts,/Measured bare-shaft envelope only/);
   assert.match(facts,/Not part of this qualification/);assert.doesNotMatch(facts,/Loaded.*passed/i);
+});
+
+test('source PWM allowance is displayed in percent and submitted once in physical per-mille units',async()=>{
+  const f=sourceFixture();f.selectStage('Returns');
+  for (const invalid of ['', '-1', '0', '0.05', '100.1', '73.55', 'NaN']) {
+    f.el('guided-maximum-pwm').value=invalid;f.runTest();assert.equal(f.calls.length,0);
+    assert.match(f.el('guided-error').textContent,/Maximum PWM/);
+  }
+  f.el('guided-maximum-pwm').value='73.5';f.runTest();
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].args.control_qualification.maximum_pwm,735);
+  await f.complete();
+  assert.match(page,/Maximum PWM \(%\)/);
+  assert.match(page,/Maximum PWM is an upper allowance/);
+});
+
+test('qualified PWM display uses accepted envelope evidence, not the requested or transient cap',()=>{
+  const f=sourceFixture(),facts=()=>f.el('wizard-facts').children.map(n=>n.textContent).join(' ');
+  const record={...f.record,control_qualification:{maximum_pwm:1000},
+    metrics:{effective_environment:{effective_pwm_max:700}},
+    final_control:{envelope:{effective_pwm_max:500}}};
+  f.render(record);f.selectStage('Returns');
+  assert.match(facts(),/Requested PWM allowance 100\.0%/);
+  assert.match(facts(),/Qualified PWM limit 50\.0%/);
+  assert.doesNotMatch(facts(),/Qualified PWM limit (70|100)\.0%/);
+  f.guide.renderResult({...record,archive:{uid:f.device.uid,run_id:f.record.run_id,outcome:'completed'}},{},f.device.uid);
+  f.selectStage('Readback');assert.match(facts(),/Qualified PWM limit 50\.0%/);
+  f.render({...record,final_control:undefined});f.selectStage('Returns');
+  assert.match(facts(),/Requested PWM allowance 100\.0%/);assert.doesNotMatch(facts(),/Qualified PWM limit/);
 });
 
 test('adaptive qualification shows accepted measured points and boundaries without rejecting the saved stage',()=>{
@@ -694,7 +722,7 @@ test('a fresh source sequence sends bounded defaults and a skipped optional map 
   const f=sourceFixture();f.record.steps.forEach(s=>s.state='pending');f.render(f.record);f.selectStage('Preflight');
   f.start();assert.equal(f.calls.at(-1).name,'calibrate');
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),
-    {inertia_margin:2,outer_speed:2,automatic:true,speed_mode:'measured',position_span_deg:30,max_position_span_deg:120});
+    {inertia_margin:2,outer_speed:2,automatic:true,speed_mode:'measured',position_span_deg:30,max_position_span_deg:120,maximum_pwm:1000});
   assert.equal(f.calls.at(-1).args.fixture,undefined);await f.complete();
   f.record.steps.forEach(s=>s.state=s.id==='output_map'?'skipped':'completed');f.render(f.record);f.selectStage('Lever + weight');
   assert.equal(f.el('guided-open').disabled,true);assert.match(f.el('wizard-start-note').textContent,/Output map was skipped/);

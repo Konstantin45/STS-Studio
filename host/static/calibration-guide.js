@@ -1000,8 +1000,13 @@ const CalibrationGuide = (() => {
         measurements.push(['Recorded PWM bounds',range.minimum_pwm+' to '+range.maximum_pwm+' / 1023; measured lower bound, configured tested ceiling.']);
     }
     if (sourceMethod && ['returns','verify'].includes(s.id)) {
+      const settings=item.control_qualification || item.metrics?.source_control_qualification?.settings;
+      if (Number.isInteger(settings?.maximum_pwm))
+        measurements.push(['Requested PWM allowance',(settings.maximum_pwm/10).toFixed(1)+'%']);
       const envelope=item.final_control?.envelope || item.metrics?.source_control_qualification?.measurements?.envelope;
       if (envelope) {
+        if (Number.isInteger(envelope.effective_pwm_max))
+          measurements.push(['Qualified PWM limit',(envelope.effective_pwm_max/10).toFixed(1)+'%']);
         const speedRange=envelope.measured_speed_range_deg_s,requested=envelope.attained_requested_speeds_deg_s;
         if (Array.isArray(speedRange) && speedRange.length===2 && speedRange.every(Number.isFinite))
           measurements.push(['Accepted measured speeds (magnitude)',speedRange.map(v=>v.toFixed(3)).join('–')+' °/s']);
@@ -1394,6 +1399,7 @@ const CalibrationGuide = (() => {
       launchUid=viewUid;
       sourceFixtureDraft=null;
       el('guided-outer-speed').value='2';el('guided-inertia-margin').value='2';el('guided-control-auto').checked=true;
+      el('guided-maximum-pwm').value='100';
       liveContext={}; sequenceForUnit=null; resetView=null; lastRunId=null;fullTurnPreference=null;
       chain=null;
       try { resetView=JSON.parse(sessionStorage.getItem('sts-calibration-view:'+viewUid)); } catch (_) {}
@@ -1712,8 +1718,11 @@ const CalibrationGuide = (() => {
       const inertia=Number(el('guided-inertia-margin').value),outer=Number(el('guided-outer-speed').value);
       if (!Number.isFinite(inertia) || inertia<1 || inertia>1+255/128 || !Number.isInteger(outer) || outer<1 || outer>50)
         return invalid('Choose an inertia margin from 1 to 2.9921875 and an integer outer response from 1 to 50 per second.');
+      const pwm=Number(el('guided-maximum-pwm').value),maximum=Math.round(pwm*10);
+      if (!el('guided-maximum-pwm').value.trim() || !Number.isFinite(pwm) || pwm<.1 || pwm>100 || Math.abs(maximum-pwm*10)>1e-9)
+        return invalid('Choose Maximum PWM from 0.1 to 100 percent in steps of 0.1 percent.');
       args.control_qualification={inertia_margin:inertia,outer_speed:outer,automatic:el('guided-control-auto').checked,
-        speed_mode:'measured',position_span_deg:30,max_position_span_deg:120};
+        speed_mode:'measured',position_span_deg:30,max_position_span_deg:120,maximum_pwm:maximum};
     }
     if (sourceOutput) sourceFixtureDraft={fixture:args.fixture,load_mass_g:args.load_mass_g,pulley_radius_mm:args.pulley_radius_mm};
     else if (source && !single && stage==='preflight') sourceFixtureDraft=null;
