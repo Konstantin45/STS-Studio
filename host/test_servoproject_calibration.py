@@ -359,7 +359,7 @@ class WorkflowTests(unittest.TestCase):
         patch.object(workflow,'root_directory',return_value=self.root).start()
         self.session=SimpleNamespace(serial=object(),selected=1,devices={1:dict(uid=UID,source_firmware={"version":"0.5.3"})},
             scanning=[],closed=threading.Event(),maintenance={'state':'idle'},lock=threading.RLock())
-        self.config=dict(sha256='cc'*32,acquisition_period_s=.006,drive_acquisition_period_s=.006)
+        self.config=dict(sha256='cc'*32,acquisition_period_s=.006,drive_acquisition_period_s=.006,arm={'pwm_max':120})
         body,_=bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)
         native=bytearray(49);native[0]=3;native[3:6]=bytes((9,3,1));native[11:13]=(4095).to_bytes(2,'little');native[16:18]=(120).to_bytes(2,'little')
         self.raw=slot.encode(body,native49=bytes(native),generation=3)
@@ -367,7 +367,8 @@ class WorkflowTests(unittest.TestCase):
         patch.object(runner,'load_config',return_value=(self.config,None,None)).start()
         self.runtime=Mock();self.runtime.current=slot.decode(self.raw);self.runtime.install_pending=False
         self.runtime.snapshot.side_effect=lambda **kw:(self.raw,bytes(native))
-        def save(body,purpose):
+        def save(body,purpose,*,native49=None):
+            if native49 is not None:native[:]=native49
             if self.runtime.current and self.runtime.current['body']==body:return None
             self.raw=slot.encode(body,native49=bytes(native),generation=self.runtime.current['generation']+1 if self.runtime.current else 1)
             self.runtime.current=slot.decode(self.raw)
@@ -381,6 +382,9 @@ class WorkflowTests(unittest.TestCase):
         self.performed=[]
         def perform(run,key):
             self.performed.append(key);run.metrics[key]={'observed':True}
+            if key=='output_map' and not run.args.get('test_stage'):
+                from servoproject_output import Skipped
+                raise Skipped('No full-turn fixture selected.')
             if key=='preflight':
                 p=profile.decode(self.runtime.current['body']);p['provenance'].update(chain_id=run.chain_id,stage_mask=0)
                 self.raw=slot.encode(profile.encode(p),native49=bytes(native),generation=3)
@@ -399,19 +403,19 @@ class WorkflowTests(unittest.TestCase):
 
     def test_full_sequence_is_real_order_and_never_marks_manual_stages_green(self):
         result=self.run_job()
-        self.assertEqual(self.performed,list(workflow.PLAN))
+        self.assertEqual(self.performed,list(workflow.TESTS))
         self.assertEqual(result['state'],'completed')
         self.assertFalse(result['accepted_for_hardware'])
         self.assertEqual(result['metrics']['completed_stage_mask'],255)
         self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],255)
         for step in result['steps']:
-            self.assertEqual(step['state'],'completed' if step['id'] in workflow.PLAN else 'pending' if step['id']=='output_map' else 'unavailable')
+            self.assertEqual(step['state'],'completed' if step['id'] in workflow.PLAN else 'skipped' if step['id']=='output_map' else 'pending' if step['id'] in workflow.MANUAL_TESTS else 'unavailable')
         saved=json.loads((Path(result['directory'])/'result.json').read_bytes())
         self.assertEqual(saved['committed_slot_sha256'],hashlib.sha256(self.raw).hexdigest())
         self.runtime.released.assert_called_once()
         # Duplicate HTTP request returns the same completed run, without any repeat.
         again=workflow.execute(self.session,'calibrate',self.args)
-        self.assertEqual(again['run_id'],result['run_id']);self.assertEqual(len(self.performed),len(workflow.PLAN))
+        self.assertEqual(again['run_id'],result['run_id']);self.assertEqual(len(self.performed),len(workflow.TESTS))
 
     def test_every_stage_is_saved_and_read_before_green_or_the_next_stage_without_duplicate_snapshot(self):
         events=[];save=self.runtime.save.side_effect;snapshot=self.runtime.snapshot.side_effect
@@ -426,6 +430,7 @@ class WorkflowTests(unittest.TestCase):
                 events.append(('read',key))
             return snapshot(**kw)
         def perform(run,key):
+            if key=='output_map':return self.perform(run,key)
             index=workflow.PLAN.index(key)
             if index:
                 previous=workflow.PLAN[index-1]
@@ -504,6 +509,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(bytes.fromhex(before['slot_hex']),b'\xff'*5120)
         self.assertEqual(self.runtime.current['generation'],1)
         self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],1)
+
+    def test_preflight_persists_configured_native_ceiling_after_archiving_original(self):
+        self.config.update(maximum_velocity=1000,output_direction=1,pwm_invert=False)
+        self.config['arm']['pwm_max']=300
+        original=self.raw;native_before=self.runtime.current['native49']
+        self.runtime.endpoint.identity.return_value={'uid':UID}
+        with patch.object(workflow.Run,'perform',self.real_perform):result=self.run_job(test_stage='preflight')
+        self.assertEqual(result['state'],'completed')
+        backup=json.loads((Path(result['directory'])/'before.json').read_bytes())
+        self.assertEqual(bytes.fromhex(backup['slot_hex']),original)
+        self.assertEqual(bytes.fromhex(backup['native49_hex']),native_before)
+        expected=bytearray(native_before);expected[16:18]=(300).to_bytes(2,'little')
+        self.assertEqual(self.runtime.current['native49'],bytes(expected))
+        self.assertEqual(self.runtime.save.call_count,1)
+        self.assertEqual(result['metrics']['native_environment']['pwm_ceiling_before'],120)
+        self.assertEqual(result['metrics']['native_environment']['pwm_ceiling_after'],300)
+        self.config['arm']['pwm_max']=120
+        continuation=self.run_job(request_id='wrong-cap',chain_id=result['chain_id'],test_stage='encoders')
+        self.assertEqual(continuation['state'],'failed')
+        self.assertIn('fresh Preflight',continuation['message'])
+        self.assertEqual(self.runtime.save.call_count,1)
+
+    def test_manual_route_records_without_profile_save_or_stage_bits(self):
+        before=self.run_job();self.session.devices[1]['source_paired_snapshot']=True
+        self.runtime.save.reset_mock();raw=self.raw
+        with patch('servoproject_manual.perform') as perform:
+            result=self.run_job(request_id='manual-lever',chain_id=before['chain_id'],test_stage='lever_load',
+                fixture='lever',load_mass_g=200,lever_distance_mm=111,amplitude_deg=3,release_supported=True)
+        self.assertEqual(result['state'],'recorded');self.assertEqual(self.raw,raw)
+        perform.assert_called_once();self.runtime.save.assert_not_called()
+        self.assertNotIn('lever_load',workflow.STAGE_BITS)
 
     def test_local_range_restores_accepted_model_and_preserves_saved_downstream_stages(self):
         before=self.run_job();accepted=profile.decode(self.runtime.current['body'])

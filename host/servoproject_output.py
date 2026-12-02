@@ -106,14 +106,14 @@ def fit(rows,units_per_rev=4096):
     return model,table
 
 
-def ready(run,phase,message,capture=None):
+def ready(run,phase,message,capture=None,*,stage='output_map',requires_fixture=False):
     import secrets
     rt=run.runtime;rt.released();run.action=None;run.wake.clear()
     deadline=run.deadline;paused=time.monotonic();run.deadline=math.inf
     with run.session.lock:
-        run.view['waiting_step']=dict(id=run.node,uid=run.uid,run_id=run.id,stage='output_map',phase=phase,
+        run.view['waiting_step']=dict(id=run.node,uid=run.uid,run_id=run.id,stage=stage,phase=phase,
             token=secrets.token_hex(16),can_continue=True,can_repeat=False,can_skip=True,can_cancel=True,
-            released=True,message=message)
+            released=True,requires_fixture=requires_fixture,message=message)
     last=0
     try:
         while not run.wake.wait(.1):
@@ -148,7 +148,7 @@ def _resume(rt,capture,gains):
 
 def perform(run):
     rt=run.runtime;before=rt.current['body'][:4844];p=profile.decode(before)
-    evidence=run.metrics['source_output']=dict(fixture=fixture(run.args),accepted=False,original_profile_hex=before.hex())
+    evidence=run.metrics['source_output']=dict(accepted=False,original_profile_hex=before.hex())
     period=min(run.config['acquisition_period_s'],run.config['drive_acquisition_period_s'])
     prepared=profile.decode(before);prepared['output']=[0]*1025
     prepared['initial_gains'].update(outer_speed=0,outer_velocity_gain=1,backlash_size=0)
@@ -156,7 +156,8 @@ def perform(run):
     capture=OutputCapture(prepared,period=period,reversed_motor=bool(rt.native[18]&128))
     receipts=[];segments=[];failure=None;accepted=False
     try:
-        ready(run,'prepare','Support the load and confirm a full-turn constant-torque fixture. The shaft will initially have zero commanded PWM.')
+        ready(run,'prepare','Optional full-turn output map: configure a constant-torque fixture and support the load, or Skip. No fixture motion starts before Ready.',requires_fixture=True)
+        evidence['fixture']=fixture(run.args)
         rt.save(profile.encode(prepared),'output-preparation')
         rt.arm(capture,period)
         gates=set()

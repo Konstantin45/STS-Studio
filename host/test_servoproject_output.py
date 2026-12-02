@@ -167,7 +167,7 @@ class OutputTests(unittest.TestCase):
                     return Mock()
                 rt.cycle.side_effect=cycle
                 gates=[]
-                def gate(run,phase,*args):
+                def gate(run,phase,*args,**kwargs):
                     rt.released();gates.append(phase)
                     if phase=='review' and ending=='skip':raise output.Skipped('Skipped')
                     if phase=='review' and ending=='cancel':

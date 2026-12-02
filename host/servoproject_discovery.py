@@ -38,9 +38,9 @@ def capabilities(available):
         gain_change_reason='Changed gains require a direct profile save and reboot; no A5/SV01 upload.',
         as5600_diagnostics=False,hysteresis_trial=False,hysteresis_persistence=False,
         reason='Source recipes require the expected firmware identity, source calculator and explicit physical limits before motion.',
-        sequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'],
-        output_map_fixture_required=True,
-        unavailable_stages=['output_filter','observer','trajectory_feedforward','backlash','fixed_output'])
+        sequence=['preflight','encoders','range','drive','controller','rotor','output_map','returns','verify'],
+        output_map_fixture_required=True,final_control_qualification=True,manual_tests=['lever_load','fixed_output'],
+        unavailable_stages=['output_filter','observer','trajectory_feedforward','backlash'])
 
 
 def raw_output_matches_native(output_map,scaling):

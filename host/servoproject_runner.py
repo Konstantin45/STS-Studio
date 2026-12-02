@@ -238,27 +238,29 @@ class Runtime:
         self.previous=receipt
         return receipt
 
-    def observe(self,duration,command=None,*,record=None,motor_positions=None):
+    def observe(self,duration,command=None,*,record=None,motor_positions=None,output_feedback=False,control_errors=None):
         rows=[];ticks=0;last=None
         while ticks<duration*6000000:
             if command:command(self.source.servo)
             r=self.cycle();rows.append(r)
             if record is not None:record.append(r)
-            if motor_positions is not None:motor_positions.append(self.source.servo.getPosition(False))
+            if motor_positions is not None:motor_positions.append(self.source.servo.getPosition(output_feedback))
+            if control_errors is not None:control_errors.append(self.source.servo.getControlError(False))
             if last is not None:ticks+=delta(r.cycle_tick,last)
             last=r.cycle_tick
         return rows
 
-    def settled_window(self,command,record,checks,*,noise=None,target=None):
+    def settled_window(self,command,record,checks,*,noise=None,target=None,output_feedback=False):
         """At most three fresh windows; unchanged bounds, no transaction retry.
 
         Range holds zero PWM until both raw encoders are quiet. Position tests
         hold their original target until a whole window is inside its bound.
         """
         for attempt in range(1,4):
-            positions=[]
+            positions=[];control_errors=[]
             window=self.observe(self.config['settle_time_s'],command,record=record,
-                                motor_positions=positions if target is not None else None)
+                                motor_positions=positions if target is not None else None,
+                                **(dict(output_feedback=True,control_errors=control_errors) if output_feedback else {}))
             check=dict(attempt=attempt,device_seconds=delta(window[-1].cycle_tick,window[0].cycle_tick)/6000000,
                        samples=len(window),settled=False)
             checks.append(check)
@@ -278,10 +280,14 @@ class Runtime:
                 maximum=max(map(abs,errors));median=statistics.median(errors)
                 check.update(median_error_rad=median,maximum_error_rad=maximum,
                              error_limit_rad=self.config['return_error_rad'])
+                if output_feedback:
+                    if not control_errors or any(not math.isfinite(v) for v in control_errors):
+                        raise ValueError('Finite original motor control errors are required.')
+                    check.update(feedback='output',original_motor_control_rms_rad=math.sqrt(statistics.fmean(v*v for v in control_errors)))
                 check['settled']=maximum<=self.config['return_error_rad']
             if check['settled']:return window
         raise ValueError(('Both encoders did not settle before the next threshold trial' if noise is not None else
-                          'Measured motor tracking did not settle inside the configured return bound')+
+                          'Measured '+('output' if output_feedback else 'motor')+' tracking did not settle inside the configured return bound')+
                          ' after three complete observation windows.')
 
     def capture(self,recipe,stage):
@@ -379,11 +385,13 @@ class Runtime:
 
     def returns(self,name='returns'):
         """Measured source position commands, not a gain fit or mechanical accuracy claim."""
-        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];centers=[];settling=[];failure=None
+        gains=profile.decode(self.current['body'][:4844])['initial_gains'];rows=[];errors=[];motor_errors=[];centers=[];settling=[];failure=None
+        output_feedback=gains['outer_speed']>0
         helper,path=source_tree('Helper.py');ns={'math':math}
         _compile([_definition(helper,'SmoothMoveHandler')],ns,path)
         try:
-            self.arm(Observe(gains));servo=self.source.servo;center=servo.getPosition(False)
+            from servoproject_control import ControlObserve
+            self.arm(ControlObserve(gains) if output_feedback else Observe(gains));servo=self.source.servo;center=servo.getPosition(output_feedback)
             move=ns['SmoothMoveHandler'](center,.4)
             for side in (1,-1,1,-1,1,-1):
                 for target in (center+side*self.config['return_amplitude_rad'],center):
@@ -396,8 +404,10 @@ class Runtime:
                         if count*self.period>120:raise ValueError('Source return trajectory did not finish.')
                     commanded=servo.refPos/servo.positionUpscaling*servo.getScaling()+servo.getOffset()
                     checks=[];settling.append(dict(target_rad=target,commanded_target_rad=commanded,windows=checks))
-                    settled=self.settled_window(lambda s:s.setReference(target,0,0),rows,checks,target=commanded)
+                    settled=self.settled_window(lambda s:s.setReference(target,0,0),rows,checks,target=commanded,
+                                                **(dict(output_feedback=True) if output_feedback else {}))
                     errors.append(checks[-1]['median_error_rad'])
+                    motor_errors.append(checks[-1]['original_motor_control_rms_rad'] if output_feedback else errors[-1])
                     if target==center:
                         # Average only the settled AS phases, unwrapped around the first observation.
                         anchor=settled[0].output_raw
@@ -408,7 +418,9 @@ class Runtime:
             gap=abs(statistics.fmean(centers[::2])-statistics.fmean(centers[1::2]))*radians_per_count
             return dict(errors_rad=errors,maximum_error_rad=max(step['windows'][-1]['maximum_error_rad'] for step in settling),
                         settling=settling,
-                        motor_rms_rad=math.sqrt(statistics.fmean(e*e for e in errors)),
+                        motor_rms_rad=math.sqrt(statistics.fmean(e*e for e in motor_errors)),
+                        settling_feedback='output' if output_feedback else 'motor',
+                        motor_error_metric='Original getControlError(False), including output compensation' if output_feedback else 'Motor position minus quantized target',
                         output_return_positions_counts=centers,output_gap_rad=gap,
                         output_scatter_rad=max(max(centers[::2])-min(centers[::2]),max(centers[1::2])-min(centers[1::2]))*radians_per_count,
                         criterion_rad=self.config['return_error_rad'],mechanical_accuracy='external_reference_required')

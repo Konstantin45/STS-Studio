@@ -1,7 +1,8 @@
 # Source output-map experiment
 
-This is an optional single-stage experiment, not part of the automatic
-free-shaft sequence. It uses the pinned `OutputEncoder.py` callbacks and
+This is an optional experiment, offered after Rotor in the full wizard or
+started separately. The full wizard waits released for fixture Ready or Skip;
+it never starts a loaded experiment automatically. It uses the pinned `OutputEncoder.py` callbacks and
 `OutputEncoderCalibrationGenerator`, the complete 1025-entry signed table,
 and the normal SP4 writer. The legacy 128-entry output fit is not used.
 
@@ -18,7 +19,8 @@ Start with the existing `calibrate` command, exact servo UID and chain, and
 positive `pulley_radius_mm`, and `release_supported:true`: "The hanging load is
 supported during torque-off preparation and direction changes."
 Firmware 0.5.19's released paired snapshot
-is needed. The accepted motor model, rotor maps, PWM direction and internal
+is needed. At the full-wizard prepare gate the same fixture fields are supplied
+with the token's Ready action. The accepted motor model, rotor maps, PWM direction and internal
 feedforward flag are preserved. Preparation temporarily zeros the output map
 and selects outer-loop settings 0/1/0; the final profile restores the prior
 gains and changes only the output table and dependent stage metadata.

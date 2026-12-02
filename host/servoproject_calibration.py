@@ -20,6 +20,7 @@ import servoproject_slot as slot
 import servoproject_parameters as parameters
 import servoproject_runner as runner
 from servoproject_discovery import stage_metadata,raw_output_matches_native
+from servoproject_manual import STAGES as MANUAL_TESTS
 from calibration_plot_artifacts import publish
 from guided_calibration import STAGES
 from research.servoproject_sts.adapter import SourceCycleRejected
@@ -31,7 +32,6 @@ STAGE_BITS['output_map']=1<<8
 TESTS=(*PLAN[:6],'output_map',*PLAN[6:])
 MANUAL={'output_filter':'AS5600 diagnostics/configuration are not exposed by this firmware.',
         'backlash':'Opposing calibrated loads are required; no source backlash experiment is connected.',
-        'fixed_output':'A secured-shaft fixture is required; free-shaft motion cannot qualify this stage.',
         'observer':'Included source observer coefficients are shown under Motor model; no independent observer experiment.',
         'trajectory_feedforward':'No independent acceleration/feedforward qualification has been recorded.'}
 DETAILS={
@@ -42,7 +42,9 @@ DETAILS={
  'controller':'Whole-profile save/reboot and measured source-position returns within the configured error bound; no gain optimization claim.',
  'rotor':'Original capture/generator and disjoint phase holdout improvement; return comparison is reported without automatic rejection.',
  'output_map':'Original full-turn output map with external CW/CCW torque, released Ready gates and explicit plot acceptance.',
- 'returns':'Three bidirectional motor-feedback returns; mechanical accuracy requires an external reference.',
+ 'returns':'Bounded original dual-feedback candidates, three speeds/positions and six-second output holds; loaded stability needs a separate test.',
+ 'fixed_output':'Optional clamped-shaft measurement; no profile writes or calibration-stage bits.',
+ 'lever_load':'Optional bounded lever-load measurement; no profile writes or calibration-stage bits.',
  'verify':'Exact final SP4/app identity and released native state. This is persistence verification.'}
 
 
@@ -52,8 +54,11 @@ def root_directory():
 
 
 def plan():
-    return [dict(id=k,short=STAGES[k][0],title=STAGES[k][1],criterion=DETAILS.get(k,MANUAL.get(k)),
-                 state='pending' if k in TESTS else 'unavailable',detail=MANUAL.get(k,'')) for k in STAGES]
+    rows=[dict(id=k,short=STAGES[k][0],title=STAGES[k][1],criterion=DETAILS.get(k,MANUAL.get(k)),
+                 state='pending' if k in TESTS+MANUAL_TESTS else 'unavailable',detail=MANUAL.get(k,'')) for k in STAGES]
+    rows.append(dict(id='lever_load',short='Loaded check',title='Measure bounded lever-load response',
+                     criterion=DETAILS['lever_load'],state='pending',detail=''))
+    return rows
 
 
 def is_source(session):
@@ -90,7 +95,7 @@ def status(session):
         if mask&STAGE_BITS.get(row['id'],0):
             row.update(state='completed',detail=f'Recorded in servo profile {saved["generation"]}; read back from the device.')
     persisted=dict(state='idle',method=METHOD,guided=True,id=session.selected,uid=dev.get('uid'),
-        steps=steps,sequence=list(PLAN),profile_generation=saved.get('generation'),
+        steps=steps,sequence=list(TESTS),profile_generation=saved.get('generation'),
         profile_body_crc32=saved.get('body_crc32'),chain_id=saved.get('chain_id'),
         output_map_present=saved.get('output_map_present') if saved.get('valid') else None,
         internal_feedforward=saved.get('internal_feedforward') if saved.get('valid') and saved.get('stage_metadata_valid') else None,
@@ -98,18 +103,19 @@ def status(session):
         saved_profile=True)
     if (not isinstance(run,Run) or run.uid!=dev.get('uid') or run.node!=session.selected
             or run.start_port is not session.serial):
-        return dict(state='idle',method=METHOD,wizard_plan=plan(),test_plans={k:[k] for k in TESTS},persisted_profile=persisted)
+        return dict(state='idle',method=METHOD,wizard_plan=plan(),test_plans={k:[k] for k in TESTS+MANUAL_TESTS},persisted_profile=persisted)
     with session.lock:
         # Never copy/encode full recordings while a worker renews a motion lease.
         result=copy.deepcopy({k:v for k,v in run.view.items() if k!='metrics'})
         if not run.thread.is_alive():
             result['metrics']=copy.deepcopy(run.metrics)
             if run.chain_id==persisted['chain_id']:
-                persisted.update({k:result[k] for k in ('state','message','final_phase','current_stage','run_id') if k in result})
+                persisted.update({k:result[k] for k in ('state','message','final_phase','current_stage','run_id','final_control','control_qualification') if k in result})
                 for row in steps:
                     recorded=run.steps[row['id']]
                     state=row['state']
                     if recorded['state'] in ('failed','stopped'):state=recorded['state']
+                    elif state!='completed' and recorded['state']=='skipped':state='skipped'
                     elif state!='completed' and recorded['state']=='completed':state='partial'
                     row.update(copy.deepcopy(recorded),state=state)
                     if state=='partial':row['detail']='Completed in this run, but not saved in the current servo profile.'
@@ -130,6 +136,12 @@ def execute(session,command,args):
                 raise ValueError('This action does not identify the pending source stage.')
             action=args.get('action')
             if action not in ('continue','repeat','skip','cancel') or not pending.get('can_'+action,False):raise ValueError('Unavailable stage action.')
+            if action=='continue' and pending.get('requires_fixture') and pending['stage']=='output_map':
+                if not session.devices[session.selected].get('source_paired_snapshot'):
+                    raise ValueError('Released output pauses require the source paired snapshot in firmware 0.5.19 or newer.')
+                from servoproject_output import fixture
+                proposed=dict(run.args,**{k:args[k] for k in ('fixture','load_mass_g','pulley_radius_mm','release_supported') if k in args})
+                fixture(proposed);run.args.update({k:proposed[k] for k in ('fixture','load_mass_g','pulley_radius_mm','release_supported')})
             if action=='cancel':run.stop.set()
             run.action=action;run.view.pop('waiting_step');run.wake.set()
             return dict(accepted=True,action=action)
@@ -140,7 +152,12 @@ def execute(session,command,args):
             or args.get('uid')!=session.devices[session.selected].get('uid') or args.get('ready') is not True
             or args.get('guided') is not True):
         raise ValueError('Select the source servo, UID and explicitly prepared experiment.')
-    if args.get('test_stage')=='output_map':
+    if args.get('test_stage') in MANUAL_TESTS:
+        from servoproject_manual import fixture
+        fixture(args)
+        if not session.devices[session.selected].get('source_paired_snapshot'):
+            raise ValueError('Manual measurements require source paired snapshots in firmware 0.5.19 or newer.')
+    elif args.get('test_stage')=='output_map':
         from servoproject_output import fixture
         fixture(args)
         if not session.devices[session.selected].get('source_paired_snapshot'):
@@ -152,12 +169,13 @@ def execute(session,command,args):
     cached=getattr(session,'calibration_requests',{})
     if request in cached:
         old=cached[request]
-        if old.args!=args:raise ValueError('Request ID was reused with different arguments.')
+        if old.request_args!=args:raise ValueError('Request ID was reused with different arguments.')
         return copy.deepcopy(old.view)
     if ((run and run.thread.is_alive()) or session.scanning or session.maintenance.get('state')=='running'
             or session.closed.is_set()):raise ValueError('Another device operation owns this connection.')
     first=args.get('test_stage') or args.get('start_stage') or 'preflight'
-    if first not in TESTS:raise ValueError(MANUAL.get(first,'Unsupported source stage.'))
+    if first not in TESTS+MANUAL_TESTS:raise ValueError(MANUAL.get(first,'Unsupported source stage.'))
+    if first in MANUAL_TESTS and args.get('test_stage')!=first:raise ValueError('Start manual measurements separately.')
     if first=='output_map' and args.get('test_stage')!='output_map':raise ValueError('Start Output map as a separate fixture experiment.')
     if args.get('step_mode','automatic') not in ('automatic','manual'):raise ValueError('Invalid stage mode.')
     c,app,setup=runner.load_config(root_directory()/'source-calibration.json',args['uid'])
@@ -169,7 +187,8 @@ def execute(session,command,args):
 
 class Run:
     def __init__(self,session,args,config,application,setup):
-        self.session,self.args=session,dict(args)
+        self.session,self.args=session,copy.deepcopy(args)
+        self.request_args=copy.deepcopy(args)
         self.node,self.uid=args['id'],args['uid'];self.id=uuid.uuid4().hex
         self.start_port=session.serial;self.stop=threading.Event();self.wake=threading.Event()
         self.guide=None;self.active=None;self.plot_points=[];self.metrics={};self.stage='sequence'
@@ -190,9 +209,15 @@ class Run:
             if not candidates:raise ValueError('Begin this source chain with Preflight.')
             _,previous_path,previous=max(candidates,key=lambda pair:pair[0])
             change=configuration_change(previous,previous_path,config,self.first) if previous.get('configuration_sha256')!=config['sha256'] else None
-            self.steps={s['id']:s for s in previous['steps']};self.metrics=previous['metrics']
+            for row in previous['steps']:
+                if row['id'] in self.steps:self.steps[row['id']].update(row)
+            self.metrics=previous['metrics']
             if change:self.metrics.setdefault('configuration_changes',[]).append(change)
             self.expected_slot=previous.get('committed_slot_sha256')
+            if 'control_qualification' not in self.args and 'control_qualification' in previous:
+                self.args['control_qualification']=previous['control_qualification']
+        from servoproject_control import options
+        self.args['control_qualification']=options(self.args.get('control_qualification'))
         minutes=args.get('max_minutes',30)
         if type(minutes) not in (int,float) or not 0<minutes<=180:raise ValueError('Select a run limit of at most 180 minutes.')
         self.deadline=time.monotonic()+minutes*60
@@ -201,9 +226,10 @@ class Run:
             id=self.node,uid=self.uid,run_id=self.id,chain_id=self.chain_id,directory=str(self.directory),
             phase=self.first,current_stage=self.first,steps=list(self.steps.values()),wizard_plan=plan(),
             step_mode=args.get('step_mode','automatic'),test_stage=args.get('test_stage'),start_stage=args.get('start_stage'),
-            sequence=list(PLAN),
+            sequence=list(TESTS),
+            control_qualification=self.args['control_qualification'],
             configuration_sha256=config['sha256'],metrics=self.metrics,progress=0,message='Preparing source acquisition.',
-            test_plans={k:[k] for k in TESTS},accepted_for_hardware=False)
+            test_plans={k:[k] for k in TESTS+MANUAL_TESTS},accepted_for_hardware=False)
         self.thread=threading.Thread(target=self.worker,daemon=False)
         self.last_progress=0
 
@@ -239,6 +265,13 @@ class Run:
             base,proof=runner.bootstrap_profile(maximum_velocity=self.config['maximum_velocity'],chain_id=self.chain_id,
                 output_direction=self.config.get('output_direction',1),pwm_invert=self.config.get('pwm_invert',False))
             self.metrics['bootstrap']=proof
+            ceiling=self.config['arm']['pwm_max'];previous=int.from_bytes(native[16:18],'little')
+            desired=bytearray(native);desired[16:18]=ceiling.to_bytes(2,'little')
+            self.preflight_native=bytes(desired) if previous!=ceiling else None
+            self.metrics['native_environment']=dict(pwm_ceiling_before=previous,pwm_ceiling_after=ceiling,
+                current_limit_before=int.from_bytes(native[28:30],'little'),
+                changed_fields=['maximum_torque_R16_R17'] if previous!=ceiling else [],
+                method='Whole SP4 native settings; ordinary reboot initializes RAM PWM ceiling. Original slot/native archived in before.json.')
             return base
         elif key=='encoders':self.metrics['source_sensors']=rt.sensors()
         elif key=='range':
@@ -341,7 +374,18 @@ class Run:
         elif key=='output_map':
             from servoproject_output import perform
             perform(self)
-        elif key=='returns':self.metrics['source_returns']=rt.returns()
+        elif key=='returns':
+            from servoproject_control import qualify,report
+            if self.metrics.get('source_output',{}).get('accepted'):
+                from servoproject_output import ready
+                ready(self,'bare','Remove the external fixture and load. Press Ready only with the bare shaft free and hands away.',stage='returns')
+                self.args['fixture']='bare'
+            self.metrics['source_returns']=qualify(self)
+            evidence=self.metrics['source_control_qualification']
+            self.steps[key]['trial_report']=report(evidence)
+            self.steps['verify']['trial_report']=report(evidence)
+            self.view['final_control']={k:evidence[k] for k in ('gains','outer_coefficient','complementary_a','loaded_verification')}
+            self.view['final_control']['qualification_scope']='Measured bare-shaft envelope only'
         elif key=='verify':
             rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
 
@@ -384,8 +428,11 @@ class Run:
         if reset:mask=0
         receipt=None
         current['provenance']['stage_mask']=mask
-        if self.runtime.current is None or profile.encode(current)!=self.runtime.current['body'][:4844]:
-            receipt=self.runtime.save(profile.encode(current),'completed-stages')
+        native=getattr(self,'preflight_native',None)
+        if (self.runtime.current is None or profile.encode(current)!=self.runtime.current['body'][:4844]
+                or native is not None and native!=self.runtime.current['native49']):
+            receipt=self.runtime.save(profile.encode(current),'completed-stages',**(dict(native49=native) if native is not None else {}))
+            self.preflight_native=None
         expected=slot.encode(self.runtime.current['body'],native49=self.runtime.current['native49'],
                              generation=self.runtime.current['generation'])
         raw,_=self.runtime.snapshot(allow_invalid=True) if reset else self.runtime.snapshot()
@@ -417,11 +464,14 @@ class Run:
         self.steps[stage]['plot_artifact']=reference
 
     def worker(self):
+        if self.first in MANUAL_TESTS:
+            from servoproject_manual import worker
+            return worker(self)
         key=self.first;chain_verified=False;accepted=None;experiment_complete=False
         outcome='failed';message='Source run ended before completion.'
         try:
             self.directory.mkdir(parents=True)
-            archive.durable_json(self.directory/'request.json',self.args)
+            archive.durable_json(self.directory/'request.json',self.request_args)
             if '_source_bytes' in self.config:
                 raw_config=self.config['_source_bytes']
                 if hashlib.sha256(raw_config).hexdigest()!=self.config['sha256']:
@@ -432,6 +482,8 @@ class Run:
             if self.expected_slot and hashlib.sha256(raw).hexdigest()!=self.expected_slot:
                 raise ValueError('Committed profile changed after the prerequisite chain; start a new chain.')
             if self.first!='preflight':
+                if int.from_bytes(self.runtime.current['native49'][16:18],'little')!=self.config['arm']['pwm_max']:
+                    raise ValueError('Configured PWM ceiling differs from the saved native environment; begin a fresh Preflight.')
                 saved=profile.decode(self.runtime.current['body'][:4844])['provenance']
                 if self.first=='verify' and not self.args.get('chain_id'):
                     self.chain_id=saved['chain_id'];self.view['chain_id']=self.chain_id
@@ -442,7 +494,7 @@ class Run:
                     for stage in (PLAN[:6] if self.first=='output_map' else PLAN[:PLAN.index(self.first)]):
                         if not saved['stage_mask']&STAGE_BITS[stage]:raise ValueError('Save source prerequisite '+stage+' first.')
             chain_verified=True
-            keys=[self.first] if self.args.get('test_stage') else PLAN[PLAN.index(self.first):]
+            keys=[self.first] if self.args.get('test_stage') else TESTS[TESTS.index(self.first):]
             for key in keys:
                 while True:
                     self.runtime.check()
@@ -451,7 +503,12 @@ class Run:
                         self.steps[key].update(state='running',detail=DETAILS[key])
                     accepted=self.runtime.current['body'][:4844] if key in ('range','drive') else None
                     experiment_complete=False
-                    candidate=self.perform(key)
+                    try:candidate=self.perform(key)
+                    except Exception as error:
+                        from servoproject_output import Skipped
+                        if key=='output_map' and not self.args.get('test_stage') and isinstance(error,Skipped):
+                            self.steps[key].update(state='skipped',detail=str(error));break
+                        raise
                     experiment_complete=True
                     base=accepted if key=='range' else bytes.fromhex(self.metrics['source_model']['body_hex']) if key=='drive' else candidate
                     try:raw=self.persist_passes(None if self.args.get('reset') else key,base=base,reset=self.args.get('reset',False))
@@ -511,4 +568,4 @@ def report(result):
     return dict(summary=dict(run_outcome=result['state'],decision=result['message']),plots=[],
                 guided=True,steps=result['steps'],metrics=result['metrics'],wizard_plan=plan(),
                 chain_id=result['chain_id'],method=METHOD,fixture=result.get('fixture','bare'),test_stage=result.get('test_stage'),
-                start_stage=result.get('start_stage'),sequence=list(PLAN),prerequisite_steps=[])
+                start_stage=result.get('start_stage'),sequence=list(TESTS),prerequisite_steps=[])

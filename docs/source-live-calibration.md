@@ -173,9 +173,13 @@ qualification restores the known pre-attempt profile; an ambiguous save never
 triggers another save or replay. Interruption may leave a known preparation
 profile; the archived final readback identifies it.
 
-Output map is an optional single-stage full-turn fixture experiment with
+Output map is an optional full-turn fixture experiment, also offered between
+Rotor and final Returns in the full wizard, with
 released operator gates and explicit original-plot acceptance; see
-[Source output map](source-output-map.md). Backlash/fixed shaft remain unavailable; AS5600
+[Source output map](source-output-map.md). Separate lever-load and clamped-shaft
+measurements record evidence without changing the profile or stage bits.
+The final Returns stage selects and qualifies bounded original dual-feedback
+settings; see [Final control](source-final-control.md). Backlash calibration remains unavailable; AS5600
 filter diagnostics/persistence and separate observer/feedforward experiments
 remain unavailable. Returns qualify encoder feedback, not external mechanical
 accuracy. At successful run completion a final whole-profile save persists
