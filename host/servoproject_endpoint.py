@@ -87,7 +87,15 @@ class STSProfileEndpoint:
         if (type(count) is not int or type(offset) is not int
                 or not 0 < count <= 120 or not 0 <= offset <= limit-count):
             raise ValueError('Read window is outside the supported range.')
-        self._command(struct.pack('<4sHB', b'SP4'+bytes([operation]), offset, count))
+        selected = self._command(struct.pack('<4sHB', b'SP4'+bytes([operation]), offset, count))
+        try:
+            return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)
+        except TimeoutError:
+            # A3 never advances the acknowledged window; this endpoint owns the
+            # port exclusively. A1 checks identity/state, not the cursor itself.
+            current, result = self._status()
+            if result or current != selected:
+                raise ValueError('Profile endpoint changed after a timed-out read; window recovery stopped.')
         return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)
 
     def read(self, offset, count):

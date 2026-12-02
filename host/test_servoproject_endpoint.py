@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from host.servoproject_endpoint import STSProfileEndpoint,STATUS,decode_status
+from host.device import STSReadError
 
 UID='564a574c30343107484b3735'
 
@@ -34,6 +35,46 @@ class WireTests(unittest.TestCase):
                 'host.servoproject_endpoint.device.read_registers',return_value=response(7)) as read:
             with self.assertRaises(ValueError):endpoint.read(0,1)
         self.assertEqual(read.call_count,1)
+
+    def test_lost_data_reply_retries_only_a3_after_unchanged_status(self):
+        endpoint=STSProfileEndpoint(object(),1,UID)
+        with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
+                'host.servoproject_endpoint.device.read_registers',
+                side_effect=[response(),TimeoutError('lost A3'),response(),b'x'*64]) as read:
+            self.assertEqual(endpoint.read(64,64),b'x'*64)
+        self.assertEqual(write.call_count,1)
+        self.assertEqual(write.call_args.args[3],b'SP4\6\x40\0\x40')
+        self.assertEqual([(c.args[2],c.args[3]) for c in read.call_args_list],
+                         [(0xa1,32),(0xa3,64),(0xa1,32),(0xa3,64)])
+
+    def test_second_data_timeout_is_not_retried(self):
+        endpoint=STSProfileEndpoint(object(),1,UID)
+        with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
+                'host.servoproject_endpoint.device.read_registers',
+                side_effect=[response(),TimeoutError(),response(),TimeoutError('second A3')]) as read:
+            with self.assertRaisesRegex(TimeoutError,'second A3'):endpoint.read(0,64)
+        self.assertEqual(write.call_count,1);self.assertEqual(read.call_count,4)
+
+    def test_changed_or_unavailable_status_prevents_data_retry(self):
+        endpoint=STSProfileEndpoint(object(),1,UID)
+        cases=[TimeoutError('lost status')]
+        for index,value in ((1,bytes(12)),(2,2),(3,124),(6,7),(7,4892)):
+            fields=list(STATUS.unpack(response()));fields[index]=value
+            cases.append(STATUS.pack(*fields))
+        for status in cases:
+            with self.subTest(status=status),patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
+                    'host.servoproject_endpoint.device.read_registers',
+                    side_effect=[response(),TimeoutError(),status]) as read:
+                with self.assertRaises((TimeoutError,ValueError)):endpoint.read(0,64)
+            self.assertEqual(write.call_count,1);self.assertEqual(read.call_count,3)
+
+    def test_explicit_data_rejection_is_never_retried(self):
+        endpoint=STSProfileEndpoint(object(),1,UID)
+        rejection=STSReadError(1,0xa3,64,b'\xff\xff\x01\x02\x40\xbc')
+        with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
+                'host.servoproject_endpoint.device.read_registers',side_effect=[response(),rejection]) as read:
+            with self.assertRaises(STSReadError):endpoint.read(0,64)
+        self.assertEqual(write.call_count,1);self.assertEqual(read.call_count,2)
 
     def test_both_sizes_and_invalid_slot_status(self):
         for size in (4844,4892):self.assertEqual(decode_status(response(size=size),UID)[0].model_bytes,size)
