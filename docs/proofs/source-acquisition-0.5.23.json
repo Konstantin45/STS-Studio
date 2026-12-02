@@ -1,0 +1,1602 @@
+{
+  "version": "0.5.23",
+  "implementation_commits": [
+    "779d2b7",
+    "c7cc296"
+  ],
+  "source_sha256": "6146dab727867fb1eccca1ddb629e80ce8a51d5e7d32f9af993a05d8cde22752",
+  "build_id": "6146dab727867fb1eccca1ddb629e80c",
+  "flash_bytes": 25596,
+  "application_limit": 25600,
+  "free_flash": 4,
+  "static_ram_bytes": 2064,
+  "available_stack_bytes": 2032,
+  "artifact_directory": "C:\\Users\\user\\Documents\\ChatGPT\\Youtube\\STS-Studio-source-acquisition-scheduler\\build\\release-0.5.23-ready",
+  "artifacts": {
+    "sts3215-reference.elf": {
+      "size": 62284,
+      "sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44"
+    },
+    "sts3215-reference.bin": {
+      "size": 25596,
+      "sha256": "50e66ff5709bf962a387c2654a902797ffa87a0dfc1a7ae4e5dafb4858c22463"
+    },
+    "sts3215-reference.enc": {
+      "size": 25600,
+      "sha256": "c8c6b0ab70aa55f6bfc79c509ad32f532b7afdf4e38629e8c29e0aa37832658b"
+    }
+  },
+  "reproduction_pending": true,
+  "configuration": {
+    "i2c_hz": 400000,
+    "motor_due_hz": 2000,
+    "output_due_hz": 1000,
+    "timer_hz": 8000,
+    "adc_hz": 1000,
+    "source_period_ticks": 3600,
+    "motor_window_ticks": 9000
+  },
+  "checks": {
+    "acquisition_irq": {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "negative_control": false,
+      "motor_count": 40,
+      "output_count": 21,
+      "duration_ms": 20,
+      "irq": {
+        "timer": {
+          "calls": 160,
+          "total_instructions": 19969,
+          "max_instructions": 250,
+          "mean_instructions": 124.80625
+        },
+        "i2c": {
+          "calls": 612,
+          "total_instructions": 50499,
+          "max_instructions": 158,
+          "mean_instructions": 82.51470588235294
+        },
+        "adc_missing_eoc": {
+          "calls": 1,
+          "total_instructions": 1138,
+          "max_instructions": 1138,
+          "mean_instructions": 1138.0
+        },
+        "snapshot": {
+          "calls": 1,
+          "total_instructions": 62,
+          "max_instructions": 62,
+          "mean_instructions": 62.0
+        }
+      },
+      "max_continuous_masked_instructions": 67,
+      "adc_conversions": 20,
+      "adc_channels": [
+        1,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3
+      ],
+      "missing_eoc_did_not_publish": true,
+      "scope": "Actual full ARM reset/UART and IRQ13/23; foreground paused20ms; explicit400k bus events and2us STOPclear. Exact instruction counts, not hardware cycles or latency qualification."
+    },
+    "motor_gap": {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "negative_control": false,
+      "cases": [
+        {
+          "origin": 1000000,
+          "window": 8999,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 1000000,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 1000000,
+          "window": 9000,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 1000000,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 1000000,
+          "window": 9001,
+          "board_faults": 2,
+          "source_faults": 2,
+          "stopped": 1,
+          "leased": 0,
+          "count": 0,
+          "tick": 996998,
+          "total": 400,
+          "loops": 0,
+          "primask": 0
+        },
+        {
+          "origin": 4096,
+          "window": 8999,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 4096,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 4096,
+          "window": 9000,
+          "board_faults": 0,
+          "source_faults": 0,
+          "stopped": 0,
+          "leased": 1,
+          "count": 108,
+          "tick": 4096,
+          "total": 5000,
+          "loops": 1,
+          "primask": 0
+        },
+        {
+          "origin": 4096,
+          "window": 9001,
+          "board_faults": 2,
+          "source_faults": 2,
+          "stopped": 1,
+          "leased": 0,
+          "count": 0,
+          "tick": 1094,
+          "total": 400,
+          "loops": 0,
+          "primask": 0
+        }
+      ],
+      "idle": {
+        "board_faults": 2,
+        "source_faults": 0,
+        "stopped": 0,
+        "leased": 0,
+        "count": 0,
+        "tick": 996998,
+        "total": 400,
+        "loops": 0,
+        "primask": 0
+      },
+      "reseed": {
+        "board_faults": 2,
+        "source_faults": 0,
+        "stopped": 0,
+        "leased": 0,
+        "count": 1,
+        "tick": 1003600,
+        "total": 23,
+        "loops": 0,
+        "primask": 0
+      },
+      "explicit_rearm": true,
+      "scope": "Actual reset/UART ARM/AE/main/board release/bind; explicit acquisition completion; no physical speed certification"
+    },
+    "bind_fault": {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "negative_control": false,
+      "reply": "ffff010240bc",
+      "faults": 2,
+      "motor_count": 0,
+      "injected_after_fresh_health": true
+    },
+    "tx_completion": {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+      "response_bytes": [
+        50,
+        6,
+        38,
+        126,
+        50
+      ],
+      "delayed_tc_events": 10,
+      "final_tc_events": 5,
+      "full_flash_payload_matches": true,
+      "scope": "Actual ARM reset/parser/UART IRQ; modeled readiness, DMA count and delayed/final TC; no electrical timing"
+    },
+    "acquisition_negative_022": {
+      "elf_sha256": "e9933a8f47bcbb87b06b9859e2245fe22f05a02f65113751f031217b9691c49d",
+      "negative_control": true,
+      "motor_count": 0,
+      "output_count": 0,
+      "duration_ms": 20,
+      "irq": {
+        "timer": {
+          "calls": 20,
+          "total_instructions": 2844,
+          "max_instructions": 156,
+          "mean_instructions": 142.2
+        },
+        "adc_missing_eoc": {
+          "calls": 1,
+          "total_instructions": 1056,
+          "max_instructions": 1056,
+          "mean_instructions": 1056.0
+        },
+        "snapshot": {
+          "calls": 1,
+          "total_instructions": 60,
+          "max_instructions": 60,
+          "mean_instructions": 60.0
+        }
+      },
+      "max_continuous_masked_instructions": 23,
+      "adc_conversions": 21,
+      "adc_channels": [
+        1,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        4,
+        3,
+        3,
+        3,
+        1
+      ],
+      "scope": "Actual full ARM reset/UART and IRQ13/23; foreground paused20ms; explicit400k bus events and2us STOPclear. Exact instruction counts, not hardware cycles or latency qualification."
+    },
+    "bind_negative": {
+      "elf_sha256": "1e3262b15e3f674e6df3eff7359b4ebb23d19254e725a0bddba25dbd6e404b3d",
+      "negative_control": true,
+      "reply": "ffff010200fc",
+      "faults": 0,
+      "motor_count": 0,
+      "injected_after_fresh_health": true
+    },
+    "component": {
+      "fault_cases": 16,
+      "successful_retries": 16,
+      "invalid_raw_angle_cases": 2,
+      "final_publication_deadline_cases": 2,
+      "atomic_sample_publication": true,
+      "adjacent_address_clear_phases": 2,
+      "normal_wrap_sign_sequences": true,
+      "normal_2k_1k_cadence": true,
+      "repeated_as_fault_fairness": true,
+      "enabled_i2c_irq": 23,
+      "irq_vector_routes_to_service": true,
+      "optional_as_diagnostics": "unsupported",
+      "conf_reads_writes": false,
+      "removed_symbols": [
+        "encoder_as_read",
+        "encoder_as_complete",
+        "as_boot",
+        "as_next",
+        "as_complete",
+        "as_command",
+        "as_profile_hyst",
+        "as_write_value",
+        "saved_hyst",
+        "last_diagnostic"
+      ],
+      "raw_angle_only_cases": 6,
+      "motor_gap_cases": [
+        {
+          "origin": 2000000,
+          "window": 8999,
+          "rejected": false
+        },
+        {
+          "origin": 2000000,
+          "window": 9000,
+          "rejected": false
+        },
+        {
+          "origin": 2000000,
+          "window": 9001,
+          "rejected": true
+        },
+        {
+          "origin": 4294959104,
+          "window": 8999,
+          "rejected": false
+        },
+        {
+          "origin": 4294959104,
+          "window": 9000,
+          "rejected": false
+        },
+        {
+          "origin": 4294959104,
+          "window": 9001,
+          "rejected": true
+        }
+      ],
+      "prior_transfer_duration": 5999,
+      "first_sample_exempt": true,
+      "rejected_sample_not_published": true,
+      "recovery_reseeds": true,
+      "completion_timestamp_unchanged": true,
+      "irq_vector": 23,
+      "irq_only_motor_bytes": 2,
+      "irq_owned_publication": true,
+      "no_event_preserves_irq": true,
+      "buffer_irq_enabled_only_for_single_rx": true,
+      "terminal_irq_error_accounted_once": true,
+      "as_consumer_preserves_mt_bytes_and_error": true,
+      "after": {
+        "flash": 2551,
+        "bss": 264,
+        "elf_sha256": "1b74639cb654b7dec76b07dc6f279aefa001f91658b1f0b5da9fbaed52a80db4"
+      }
+    },
+    "board_sanitizers": "PASS board frames, LUT limiting, acquisition clocks, native refs and physical release; ASan/UBSan/float-cast-overflow"
+  },
+  "integrated_model": {
+    "2": {
+      "elf_sha256": "8ca1e8df25782ad9686769cb9521c10ccc2c224d5c4a84589ae2c0faab3bc24f",
+      "slot_sha256": "71fe3e6c48ded67dcc068ba2a9f5f9e500a86e3286b4dd7ea3c4fafb2156453c",
+      "body_cycles_per_instruction_assumption": 2,
+      "exception_entry_return_assumed_cycles": 24,
+      "elapsed_ms": 100.0,
+      "passed": true,
+      "protocol_errors": [],
+      "received_bytes": 754,
+      "rx_dropped_while_tx": 0,
+      "rx_overruns": 0,
+      "instructions": {
+        "timer": 82707,
+        "foreground": 1942878,
+        "i2c": 271933,
+        "uart": 47318
+      },
+      "irq_calls": {
+        "timer": 800,
+        "i2c": 3013,
+        "uart": 784
+      },
+      "irq_max_instructions": {
+        "timer": 323,
+        "i2c": 179,
+        "uart": 72
+      },
+      "max_continuous_primask_instructions": 67,
+      "core_steps": 163,
+      "max_core_entry_interval_ticks": 9620,
+      "max_active_core_entry_interval_ticks": 5383,
+      "minimum_sp": "0x20000d4c",
+      "stack_bytes_from_top": 692,
+      "core_costs": [
+        {
+          "tick": 1009388,
+          "elapsed_ticks_including_irqs": 429,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1013005,
+          "elapsed_ticks_including_irqs": 375,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1016687,
+          "elapsed_ticks_including_irqs": 492,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1020192,
+          "elapsed_ticks_including_irqs": 488,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1023856,
+          "elapsed_ticks_including_irqs": 554,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1027394,
+          "elapsed_ticks_including_irqs": 430,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1031001,
+          "elapsed_ticks_including_irqs": 375,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1034694,
+          "elapsed_ticks_including_irqs": 492,
+          "foreground_instructions": 1498
+        },
+        {
+          "tick": 1038188,
+          "elapsed_ticks_including_irqs": 488,
+          "foreground_instructions": 1499
+        },
+        {
+          "tick": 1041852,
+          "elapsed_ticks_including_irqs": 553,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1045390,
+          "elapsed_ticks_including_irqs": 429,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1049009,
+          "elapsed_ticks_including_irqs": 376,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1052692,
+          "elapsed_ticks_including_irqs": 493,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1056187,
+          "elapsed_ticks_including_irqs": 488,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1059862,
+          "elapsed_ticks_including_irqs": 553,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1063389,
+          "elapsed_ticks_including_irqs": 430,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1067006,
+          "elapsed_ticks_including_irqs": 377,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1070690,
+          "elapsed_ticks_including_irqs": 493,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1074185,
+          "elapsed_ticks_including_irqs": 490,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1077862,
+          "elapsed_ticks_including_irqs": 555,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1081391,
+          "elapsed_ticks_including_irqs": 431,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1085009,
+          "elapsed_ticks_including_irqs": 377,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1088694,
+          "elapsed_ticks_including_irqs": 493,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1092189,
+          "elapsed_ticks_including_irqs": 491,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1095856,
+          "elapsed_ticks_including_irqs": 547,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1099398,
+          "elapsed_ticks_including_irqs": 431,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1103006,
+          "elapsed_ticks_including_irqs": 377,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1106690,
+          "elapsed_ticks_including_irqs": 493,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1110186,
+          "elapsed_ticks_including_irqs": 490,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1113852,
+          "elapsed_ticks_including_irqs": 557,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1117396,
+          "elapsed_ticks_including_irqs": 431,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1121133,
+          "elapsed_ticks_including_irqs": 578,
+          "foreground_instructions": 1505
+        },
+        {
+          "tick": 1130753,
+          "elapsed_ticks_including_irqs": 492,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1134230,
+          "elapsed_ticks_including_irqs": 489,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1137918,
+          "elapsed_ticks_including_irqs": 581,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1141471,
+          "elapsed_ticks_including_irqs": 429,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1145050,
+          "elapsed_ticks_including_irqs": 375,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1148755,
+          "elapsed_ticks_including_irqs": 492,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1152232,
+          "elapsed_ticks_including_irqs": 489,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1155920,
+          "elapsed_ticks_including_irqs": 581,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1159473,
+          "elapsed_ticks_including_irqs": 429,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1163051,
+          "elapsed_ticks_including_irqs": 376,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1166757,
+          "elapsed_ticks_including_irqs": 492,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1170234,
+          "elapsed_ticks_including_irqs": 489,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1173922,
+          "elapsed_ticks_including_irqs": 580,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1177474,
+          "elapsed_ticks_including_irqs": 430,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1181286,
+          "elapsed_ticks_including_irqs": 559,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1185038,
+          "elapsed_ticks_including_irqs": 700,
+          "foreground_instructions": 1499
+        },
+        {
+          "tick": 1188239,
+          "elapsed_ticks_including_irqs": 1046,
+          "foreground_instructions": 3381
+        },
+        {
+          "tick": 1191917,
+          "elapsed_ticks_including_irqs": 1258,
+          "foreground_instructions": 3981
+        },
+        {
+          "tick": 1195484,
+          "elapsed_ticks_including_irqs": 1243,
+          "foreground_instructions": 3990
+        },
+        {
+          "tick": 1199049,
+          "elapsed_ticks_including_irqs": 1011,
+          "foreground_instructions": 3975
+        },
+        {
+          "tick": 1202754,
+          "elapsed_ticks_including_irqs": 1409,
+          "foreground_instructions": 4004
+        },
+        {
+          "tick": 1206228,
+          "elapsed_ticks_including_irqs": 1202,
+          "foreground_instructions": 4006
+        },
+        {
+          "tick": 1209979,
+          "elapsed_ticks_including_irqs": 1369,
+          "foreground_instructions": 4000
+        },
+        {
+          "tick": 1213482,
+          "elapsed_ticks_including_irqs": 1243,
+          "foreground_instructions": 3995
+        },
+        {
+          "tick": 1217048,
+          "elapsed_ticks_including_irqs": 1060,
+          "foreground_instructions": 4169
+        },
+        {
+          "tick": 1220755,
+          "elapsed_ticks_including_irqs": 1411,
+          "foreground_instructions": 4011
+        },
+        {
+          "tick": 1224230,
+          "elapsed_ticks_including_irqs": 1206,
+          "foreground_instructions": 4019
+        },
+        {
+          "tick": 1227919,
+          "elapsed_ticks_including_irqs": 1282,
+          "foreground_instructions": 4007
+        },
+        {
+          "tick": 1231469,
+          "elapsed_ticks_including_irqs": 1244,
+          "foreground_instructions": 4000
+        },
+        {
+          "tick": 1235053,
+          "elapsed_ticks_including_irqs": 1016,
+          "foreground_instructions": 3992
+        },
+        {
+          "tick": 1238753,
+          "elapsed_ticks_including_irqs": 1468,
+          "foreground_instructions": 4002
+        },
+        {
+          "tick": 1242500,
+          "elapsed_ticks_including_irqs": 1810,
+          "foreground_instructions": 4010
+        },
+        {
+          "tick": 1247791,
+          "elapsed_ticks_including_irqs": 1314,
+          "foreground_instructions": 4454
+        },
+        {
+          "tick": 1249521,
+          "elapsed_ticks_including_irqs": 1357,
+          "foreground_instructions": 4271
+        },
+        {
+          "tick": 1253052,
+          "elapsed_ticks_including_irqs": 1088,
+          "foreground_instructions": 4283
+        },
+        {
+          "tick": 1256758,
+          "elapsed_ticks_including_irqs": 1472,
+          "foreground_instructions": 4255
+        },
+        {
+          "tick": 1260231,
+          "elapsed_ticks_including_irqs": 1265,
+          "foreground_instructions": 4256
+        },
+        {
+          "tick": 1263982,
+          "elapsed_ticks_including_irqs": 1290,
+          "foreground_instructions": 4263
+        },
+        {
+          "tick": 1267477,
+          "elapsed_ticks_including_irqs": 1357,
+          "foreground_instructions": 4270
+        },
+        {
+          "tick": 1271678,
+          "elapsed_ticks_including_irqs": 1205,
+          "foreground_instructions": 4278
+        },
+        {
+          "tick": 1274808,
+          "elapsed_ticks_including_irqs": 1522,
+          "foreground_instructions": 4454
+        },
+        {
+          "tick": 1278233,
+          "elapsed_ticks_including_irqs": 1360,
+          "foreground_instructions": 4597
+        },
+        {
+          "tick": 1281922,
+          "elapsed_ticks_including_irqs": 1356,
+          "foreground_instructions": 4303
+        },
+        {
+          "tick": 1285472,
+          "elapsed_ticks_including_irqs": 1353,
+          "foreground_instructions": 4254
+        },
+        {
+          "tick": 1289048,
+          "elapsed_ticks_including_irqs": 1164,
+          "foreground_instructions": 4587
+        },
+        {
+          "tick": 1292803,
+          "elapsed_ticks_including_irqs": 1563,
+          "foreground_instructions": 4618
+        },
+        {
+          "tick": 1296228,
+          "elapsed_ticks_including_irqs": 1367,
+          "foreground_instructions": 4663
+        },
+        {
+          "tick": 1299920,
+          "elapsed_ticks_including_irqs": 2045,
+          "foreground_instructions": 4609
+        },
+        {
+          "tick": 1303692,
+          "elapsed_ticks_including_irqs": 2232,
+          "foreground_instructions": 4747
+        },
+        {
+          "tick": 1308321,
+          "elapsed_ticks_including_irqs": 1401,
+          "foreground_instructions": 4988
+        },
+        {
+          "tick": 1310757,
+          "elapsed_ticks_including_irqs": 1705,
+          "foreground_instructions": 4947
+        },
+        {
+          "tick": 1314235,
+          "elapsed_ticks_including_irqs": 1457,
+          "foreground_instructions": 4980
+        },
+        {
+          "tick": 1317981,
+          "elapsed_ticks_including_irqs": 1462,
+          "foreground_instructions": 4989
+        },
+        {
+          "tick": 1321469,
+          "elapsed_ticks_including_irqs": 1552,
+          "foreground_instructions": 4951
+        },
+        {
+          "tick": 1325051,
+          "elapsed_ticks_including_irqs": 1303,
+          "foreground_instructions": 4955
+        },
+        {
+          "tick": 1328803,
+          "elapsed_ticks_including_irqs": 1808,
+          "foreground_instructions": 4956
+        },
+        {
+          "tick": 1332234,
+          "elapsed_ticks_including_irqs": 1465,
+          "foreground_instructions": 5059
+        },
+        {
+          "tick": 1335982,
+          "elapsed_ticks_including_irqs": 1453,
+          "foreground_instructions": 4986
+        },
+        {
+          "tick": 1339469,
+          "elapsed_ticks_including_irqs": 1560,
+          "foreground_instructions": 4984
+        },
+        {
+          "tick": 1343049,
+          "elapsed_ticks_including_irqs": 1303,
+          "foreground_instructions": 4954
+        },
+        {
+          "tick": 1346757,
+          "elapsed_ticks_including_irqs": 1733,
+          "foreground_instructions": 5061
+        },
+        {
+          "tick": 1350234,
+          "elapsed_ticks_including_irqs": 1416,
+          "foreground_instructions": 4862
+        },
+        {
+          "tick": 1353922,
+          "elapsed_ticks_including_irqs": 1495,
+          "foreground_instructions": 4893
+        },
+        {
+          "tick": 1357474,
+          "elapsed_ticks_including_irqs": 1542,
+          "foreground_instructions": 4911
+        },
+        {
+          "tick": 1361279,
+          "elapsed_ticks_including_irqs": 2117,
+          "foreground_instructions": 5005
+        },
+        {
+          "tick": 1365036,
+          "elapsed_ticks_including_irqs": 1837,
+          "foreground_instructions": 4867
+        },
+        {
+          "tick": 1369174,
+          "elapsed_ticks_including_irqs": 1540,
+          "foreground_instructions": 5183
+        },
+        {
+          "tick": 1371917,
+          "elapsed_ticks_including_irqs": 1579,
+          "foreground_instructions": 5233
+        },
+        {
+          "tick": 1375480,
+          "elapsed_ticks_including_irqs": 1679,
+          "foreground_instructions": 5226
+        },
+        {
+          "tick": 1379050,
+          "elapsed_ticks_including_irqs": 1367,
+          "foreground_instructions": 5208
+        },
+        {
+          "tick": 1382803,
+          "elapsed_ticks_including_irqs": 1726,
+          "foreground_instructions": 5244
+        },
+        {
+          "tick": 1386230,
+          "elapsed_ticks_including_irqs": 1503,
+          "foreground_instructions": 5209
+        },
+        {
+          "tick": 1389921,
+          "elapsed_ticks_including_irqs": 1769,
+          "foreground_instructions": 5341
+        },
+        {
+          "tick": 1393483,
+          "elapsed_ticks_including_irqs": 1662,
+          "foreground_instructions": 5204
+        },
+        {
+          "tick": 1397057,
+          "elapsed_ticks_including_irqs": 1394,
+          "foreground_instructions": 5234
+        },
+        {
+          "tick": 1400754,
+          "elapsed_ticks_including_irqs": 1778,
+          "foreground_instructions": 5243
+        },
+        {
+          "tick": 1404234,
+          "elapsed_ticks_including_irqs": 1570,
+          "foreground_instructions": 5264
+        },
+        {
+          "tick": 1407918,
+          "elapsed_ticks_including_irqs": 1616,
+          "foreground_instructions": 5310
+        },
+        {
+          "tick": 1411469,
+          "elapsed_ticks_including_irqs": 1691,
+          "foreground_instructions": 5319
+        },
+        {
+          "tick": 1415048,
+          "elapsed_ticks_including_irqs": 1413,
+          "foreground_instructions": 5307
+        },
+        {
+          "tick": 1418751,
+          "elapsed_ticks_including_irqs": 2173,
+          "foreground_instructions": 5399
+        },
+        {
+          "tick": 1422500,
+          "elapsed_ticks_including_irqs": 2524,
+          "foreground_instructions": 5301
+        },
+        {
+          "tick": 1427883,
+          "elapsed_ticks_including_irqs": 1391,
+          "foreground_instructions": 4762
+        },
+        {
+          "tick": 1429690,
+          "elapsed_ticks_including_irqs": 1537,
+          "foreground_instructions": 4700
+        },
+        {
+          "tick": 1433049,
+          "elapsed_ticks_including_irqs": 1191,
+          "foreground_instructions": 4696
+        },
+        {
+          "tick": 1436803,
+          "elapsed_ticks_including_irqs": 1585,
+          "foreground_instructions": 4705
+        },
+        {
+          "tick": 1440229,
+          "elapsed_ticks_including_irqs": 1379,
+          "foreground_instructions": 4713
+        },
+        {
+          "tick": 1443923,
+          "elapsed_ticks_including_irqs": 1455,
+          "foreground_instructions": 4699
+        },
+        {
+          "tick": 1447477,
+          "elapsed_ticks_including_irqs": 1535,
+          "foreground_instructions": 4884
+        },
+        {
+          "tick": 1451693,
+          "elapsed_ticks_including_irqs": 1420,
+          "foreground_instructions": 4879
+        },
+        {
+          "tick": 1454808,
+          "elapsed_ticks_including_irqs": 1655,
+          "foreground_instructions": 4888
+        },
+        {
+          "tick": 1458236,
+          "elapsed_ticks_including_irqs": 1431,
+          "foreground_instructions": 4876
+        },
+        {
+          "tick": 1461921,
+          "elapsed_ticks_including_irqs": 1501,
+          "foreground_instructions": 4881
+        },
+        {
+          "tick": 1465469,
+          "elapsed_ticks_including_irqs": 1533,
+          "foreground_instructions": 4874
+        },
+        {
+          "tick": 1469052,
+          "elapsed_ticks_including_irqs": 1288,
+          "foreground_instructions": 4896
+        },
+        {
+          "tick": 1472756,
+          "elapsed_ticks_including_irqs": 1667,
+          "foreground_instructions": 4894
+        },
+        {
+          "tick": 1476233,
+          "elapsed_ticks_including_irqs": 1445,
+          "foreground_instructions": 4979
+        },
+        {
+          "tick": 1479919,
+          "elapsed_ticks_including_irqs": 2147,
+          "foreground_instructions": 4864
+        },
+        {
+          "tick": 1483692,
+          "elapsed_ticks_including_irqs": 2267,
+          "foreground_instructions": 4887
+        },
+        {
+          "tick": 1488377,
+          "elapsed_ticks_including_irqs": 1463,
+          "foreground_instructions": 5025
+        },
+        {
+          "tick": 1490806,
+          "elapsed_ticks_including_irqs": 1581,
+          "foreground_instructions": 4691
+        },
+        {
+          "tick": 1494230,
+          "elapsed_ticks_including_irqs": 1371,
+          "foreground_instructions": 4638
+        },
+        {
+          "tick": 1497919,
+          "elapsed_ticks_including_irqs": 1438,
+          "foreground_instructions": 4632
+        },
+        {
+          "tick": 1501478,
+          "elapsed_ticks_including_irqs": 1560,
+          "foreground_instructions": 4985
+        },
+        {
+          "tick": 1505046,
+          "elapsed_ticks_including_irqs": 1360,
+          "foreground_instructions": 5180
+        },
+        {
+          "tick": 1508759,
+          "elapsed_ticks_including_irqs": 1922,
+          "foreground_instructions": 5047
+        },
+        {
+          "tick": 1512232,
+          "elapsed_ticks_including_irqs": 1460,
+          "foreground_instructions": 5035
+        },
+        {
+          "tick": 1515919,
+          "elapsed_ticks_including_irqs": 1533,
+          "foreground_instructions": 5048
+        },
+        {
+          "tick": 1519476,
+          "elapsed_ticks_including_irqs": 1575,
+          "foreground_instructions": 5046
+        },
+        {
+          "tick": 1523050,
+          "elapsed_ticks_including_irqs": 1319,
+          "foreground_instructions": 5018
+        },
+        {
+          "tick": 1526753,
+          "elapsed_ticks_including_irqs": 1708,
+          "foreground_instructions": 4998
+        },
+        {
+          "tick": 1530226,
+          "elapsed_ticks_including_irqs": 1461,
+          "foreground_instructions": 5044
+        },
+        {
+          "tick": 1533918,
+          "elapsed_ticks_including_irqs": 1557,
+          "foreground_instructions": 5145
+        },
+        {
+          "tick": 1537470,
+          "elapsed_ticks_including_irqs": 1570,
+          "foreground_instructions": 5025
+        },
+        {
+          "tick": 1541282,
+          "elapsed_ticks_including_irqs": 2185,
+          "foreground_instructions": 5205
+        },
+        {
+          "tick": 1545037,
+          "elapsed_ticks_including_irqs": 1915,
+          "foreground_instructions": 5179
+        },
+        {
+          "tick": 1549252,
+          "elapsed_ticks_including_irqs": 1418,
+          "foreground_instructions": 4693
+        },
+        {
+          "tick": 1551918,
+          "elapsed_ticks_including_irqs": 1455,
+          "foreground_instructions": 4699
+        },
+        {
+          "tick": 1555477,
+          "elapsed_ticks_including_irqs": 1504,
+          "foreground_instructions": 4718
+        },
+        {
+          "tick": 1559045,
+          "elapsed_ticks_including_irqs": 1197,
+          "foreground_instructions": 4717
+        },
+        {
+          "tick": 1562757,
+          "elapsed_ticks_including_irqs": 1699,
+          "foreground_instructions": 4886
+        },
+        {
+          "tick": 1566231,
+          "elapsed_ticks_including_irqs": 1375,
+          "foreground_instructions": 4699
+        },
+        {
+          "tick": 1569921,
+          "elapsed_ticks_including_irqs": 1616,
+          "foreground_instructions": 4692
+        },
+        {
+          "tick": 1573479,
+          "elapsed_ticks_including_irqs": 1491,
+          "foreground_instructions": 4707
+        },
+        {
+          "tick": 1577050,
+          "elapsed_ticks_including_irqs": 1195,
+          "foreground_instructions": 4710
+        },
+        {
+          "tick": 1580758,
+          "elapsed_ticks_including_irqs": 1629,
+          "foreground_instructions": 4705
+        },
+        {
+          "tick": 1584228,
+          "elapsed_ticks_including_irqs": 1375,
+          "foreground_instructions": 4697
+        },
+        {
+          "tick": 1587918,
+          "elapsed_ticks_including_irqs": 1453,
+          "foreground_instructions": 4689
+        },
+        {
+          "tick": 1591470,
+          "elapsed_ticks_including_irqs": 1514,
+          "foreground_instructions": 4801
+        },
+        {
+          "tick": 1595045,
+          "elapsed_ticks_including_irqs": 1191,
+          "foreground_instructions": 4697
+        }
+      ],
+      "board_faults": 0,
+      "source_faults": 0,
+      "motor_count": 200,
+      "motor_errors": 0,
+      "output_count": 101,
+      "output_errors": 0,
+      "scope": "Actual full ARM main/core/IRQs with explicit 400k I2C and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification."
+    },
+    "3": {
+      "elf_sha256": "8ca1e8df25782ad9686769cb9521c10ccc2c224d5c4a84589ae2c0faab3bc24f",
+      "slot_sha256": "71fe3e6c48ded67dcc068ba2a9f5f9e500a86e3286b4dd7ea3c4fafb2156453c",
+      "body_cycles_per_instruction_assumption": 3,
+      "exception_entry_return_assumed_cycles": 24,
+      "elapsed_ms": 100.0,
+      "passed": false,
+      "protocol_errors": [
+        "SR 2",
+        "SR 3",
+        "SR 4",
+        "SR 5",
+        "SR 6",
+        "SR 7",
+        "latched fault"
+      ],
+      "received_bytes": 754,
+      "rx_dropped_while_tx": 0,
+      "rx_overruns": 0,
+      "instructions": {
+        "timer": 86741,
+        "i2c": 266535,
+        "foreground": 1162698,
+        "uart": 47318
+      },
+      "irq_calls": {
+        "timer": 800,
+        "i2c": 3005,
+        "uart": 784
+      },
+      "irq_max_instructions": {
+        "timer": 323,
+        "i2c": 179,
+        "uart": 72
+      },
+      "max_continuous_primask_instructions": 67,
+      "core_steps": 63,
+      "max_core_entry_interval_ticks": 9527,
+      "max_active_core_entry_interval_ticks": 4890,
+      "minimum_sp": "0x20000d5c",
+      "stack_bytes_from_top": 676,
+      "core_costs": [
+        {
+          "tick": 1011934,
+          "elapsed_ticks_including_irqs": 951,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1015387,
+          "elapsed_ticks_including_irqs": 672,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1019051,
+          "elapsed_ticks_including_irqs": 588,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1022720,
+          "elapsed_ticks_including_irqs": 841,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1026073,
+          "elapsed_ticks_including_irqs": 757,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1029937,
+          "elapsed_ticks_including_irqs": 952,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1033390,
+          "elapsed_ticks_including_irqs": 672,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1037054,
+          "elapsed_ticks_including_irqs": 587,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1040723,
+          "elapsed_ticks_including_irqs": 840,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1044075,
+          "elapsed_ticks_including_irqs": 757,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1047923,
+          "elapsed_ticks_including_irqs": 939,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1051380,
+          "elapsed_ticks_including_irqs": 671,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1055060,
+          "elapsed_ticks_including_irqs": 588,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1058714,
+          "elapsed_ticks_including_irqs": 841,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1062082,
+          "elapsed_ticks_including_irqs": 758,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1065931,
+          "elapsed_ticks_including_irqs": 952,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1069384,
+          "elapsed_ticks_including_irqs": 674,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1073051,
+          "elapsed_ticks_including_irqs": 590,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1076722,
+          "elapsed_ticks_including_irqs": 844,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1080077,
+          "elapsed_ticks_including_irqs": 760,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1083929,
+          "elapsed_ticks_including_irqs": 952,
+          "foreground_instructions": 1504
+        },
+        {
+          "tick": 1087383,
+          "elapsed_ticks_including_irqs": 674,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1091050,
+          "elapsed_ticks_including_irqs": 589,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1094721,
+          "elapsed_ticks_including_irqs": 843,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1098080,
+          "elapsed_ticks_including_irqs": 759,
+          "foreground_instructions": 1506
+        },
+        {
+          "tick": 1101931,
+          "elapsed_ticks_including_irqs": 953,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1105386,
+          "elapsed_ticks_including_irqs": 674,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1109054,
+          "elapsed_ticks_including_irqs": 590,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1112725,
+          "elapsed_ticks_including_irqs": 844,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1116071,
+          "elapsed_ticks_including_irqs": 760,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1119925,
+          "elapsed_ticks_including_irqs": 1689,
+          "foreground_instructions": 1505
+        },
+        {
+          "tick": 1123856,
+          "elapsed_ticks_including_irqs": 808,
+          "foreground_instructions": 1507
+        },
+        {
+          "tick": 1133383,
+          "elapsed_ticks_including_irqs": 588,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1137170,
+          "elapsed_ticks_including_irqs": 1008,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1140591,
+          "elapsed_ticks_including_irqs": 753,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1144385,
+          "elapsed_ticks_including_irqs": 756,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1147834,
+          "elapsed_ticks_including_irqs": 807,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1151380,
+          "elapsed_ticks_including_irqs": 586,
+          "foreground_instructions": 1499
+        },
+        {
+          "tick": 1155166,
+          "elapsed_ticks_including_irqs": 1008,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1158586,
+          "elapsed_ticks_including_irqs": 754,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1162396,
+          "elapsed_ticks_including_irqs": 756,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1165829,
+          "elapsed_ticks_including_irqs": 807,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1169391,
+          "elapsed_ticks_including_irqs": 587,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1173177,
+          "elapsed_ticks_including_irqs": 1009,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1176598,
+          "elapsed_ticks_including_irqs": 754,
+          "foreground_instructions": 1501
+        },
+        {
+          "tick": 1180949,
+          "elapsed_ticks_including_irqs": 1182,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1184837,
+          "elapsed_ticks_including_irqs": 1062,
+          "foreground_instructions": 1500
+        },
+        {
+          "tick": 1189727,
+          "elapsed_ticks_including_irqs": 1960,
+          "foreground_instructions": 3374
+        },
+        {
+          "tick": 1192631,
+          "elapsed_ticks_including_irqs": 1613,
+          "foreground_instructions": 3984
+        },
+        {
+          "tick": 1195095,
+          "elapsed_ticks_including_irqs": 2025,
+          "foreground_instructions": 3990
+        },
+        {
+          "tick": 1198486,
+          "elapsed_ticks_including_irqs": 1645,
+          "foreground_instructions": 3975
+        },
+        {
+          "tick": 1201840,
+          "elapsed_ticks_including_irqs": 2337,
+          "foreground_instructions": 4006
+        },
+        {
+          "tick": 1205389,
+          "elapsed_ticks_including_irqs": 1815,
+          "foreground_instructions": 4004
+        },
+        {
+          "tick": 1209171,
+          "elapsed_ticks_including_irqs": 2421,
+          "foreground_instructions": 3994
+        },
+        {
+          "tick": 1213583,
+          "elapsed_ticks_including_irqs": 2192,
+          "foreground_instructions": 3995
+        },
+        {
+          "tick": 1216746,
+          "elapsed_ticks_including_irqs": 1789,
+          "foreground_instructions": 4169
+        },
+        {
+          "tick": 1219833,
+          "elapsed_ticks_including_irqs": 2352,
+          "foreground_instructions": 4008
+        },
+        {
+          "tick": 1223394,
+          "elapsed_ticks_including_irqs": 1822,
+          "foreground_instructions": 4022
+        },
+        {
+          "tick": 1227167,
+          "elapsed_ticks_including_irqs": 2188,
+          "foreground_instructions": 4007
+        },
+        {
+          "tick": 1230599,
+          "elapsed_ticks_including_irqs": 2013,
+          "foreground_instructions": 4001
+        },
+        {
+          "tick": 1234498,
+          "elapsed_ticks_including_irqs": 1659,
+          "foreground_instructions": 3992
+        },
+        {
+          "tick": 1237835,
+          "elapsed_ticks_including_irqs": 2153,
+          "foreground_instructions": 4003
+        },
+        {
+          "tick": 1242066,
+          "elapsed_ticks_including_irqs": 3828,
+          "foreground_instructions": 4029
+        }
+      ],
+      "board_faults": 128,
+      "source_faults": 128,
+      "motor_count": 200,
+      "motor_errors": 0,
+      "output_count": 101,
+      "output_errors": 0,
+      "scope": "Actual full ARM main/core/IRQs with explicit 400k I2C and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification."
+    }
+  },
+  "integrated_scope": "Independent all-on performance-only model/rotor/outputmap/outer/backlash fixture. Reports retain their exact ELF hash; constant-CPI sensitivity is not a measured chip-cycle bound. CPI2 passes, CPI3 correctly stops CLOCK128. Physical deadline/UART qualification remains required.",
+  "compatibility": "Same4892 profile/setup ABI, original CPP runtime equations, tables, coordinate scales/signs and600us loop. Only IRQ acquisition ownership/STOP scheduling, atomic raw snapshot and preservation of newly latched rebind faults.",
+  "commands": [
+    "python firmware/reference/build.py --eigen EIGEN_INCLUDE --out EMPTY_OUTPUT_DIRECTORY",
+    "python research/servoproject_runtime/test_reference_i2c.py OUTPUT_DIRECTORY",
+    "python firmware/tests/test_reference_acquisition_irq.py RELEASE SP4_SLOT",
+    "python firmware/tests/test_reference_motor_gap.py RELEASE SP4_SLOT",
+    "python firmware/tests/test_reference_bind_fault.py RELEASE SP4_SLOT",
+    "python firmware/tests/test_reference_tx_completion.py RELEASE SP4_SLOT"
+  ],
+  "hardware_qualified": false
+}
