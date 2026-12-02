@@ -40,7 +40,8 @@ struct sb_limits {
 struct sb_snapshot {
     uint32_t loop_number, loop_tick, cycle_tick, motor_tick, output_tick;
     /* Source reference LOAD associated with this completed loop snapshot,
-     * not interpolated feedforward and not physical PWM application proof. */
+     * not interpolated feedforward and not physical PWM application proof.
+     * applied_tick/pwm_tick retain events indefinitely; they are not fresh samples. */
     uint32_t applied_sequence, pwm_tick, motor_count, output_count;
     uint32_t applied_tick, pwm_sequence, generation;
     uint32_t motor_errors, output_errors, current_tick;

@@ -37,10 +37,9 @@ static uint32_t inspect(const struct sb_state *s, const struct sb_snapshot *p, u
     if (sample_magnitude(p->physical_pwm)>s->limits.pwm_max) faults|=SB_F_PWM;
     if (p->alarms) faults|=SB_F_ALARM;
     if (p->board_inhibit) faults|=SB_F_RELEASE;
+    /* Last PWM/reference events can legitimately predate the half-wrap window. */
     if (now-s->last_tick>=UINT32_C(0x80000000) || now-p->cycle_tick>=UINT32_C(0x80000000) ||
-        now-p->pwm_tick>=UINT32_C(0x80000000) ||
-        ((p->flags&4) && (now-p->loop_tick>=UINT32_C(0x80000000) ||
-                          p->loop_tick-p->applied_tick>=UINT32_C(0x80000000)))) faults|=SB_F_CLOCK;
+        ((p->flags&4) && now-p->loop_tick>=UINT32_C(0x80000000))) faults|=SB_F_CLOCK;
     return faults;
 }
 

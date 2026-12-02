@@ -258,9 +258,25 @@ static void envelope(void)
     }
 }
 
+static void retained_event_clocks(void)
+{
+    const uint32_t times[]={0x7fffffffu,0x80000000u,0x80001000u,0xfffffff0u,0x20u};
+    for(unsigned i=0;i<sizeof times/sizeof times[0];i++)for(unsigned nonzero=0;nonzero<2;nonzero++){
+        struct board b;uint8_t q[84],out[120];prepare(&b);update_time(&b,times[i]);
+        b.physical.pwm_tick=nonzero ? 42:0;b.physical.applied_tick=nonzero ? 73:0;
+        b.physical.pwm_sequence=b.physical.applied_sequence=nonzero ? 9:0;
+        assert(sb_init(&b.state,&config,&limits,&ops,&b));
+        request(q,1);assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_OK);
+        assert(sb_read(&b.state,SB_AF,out,120));
+        assert(!memcmp(out+40,&b.physical.pwm_tick,4));
+        assert(!memcmp(out+112,&b.physical.applied_tick,4));
+        assert(sb_check(&b.state) && !b.state.faults);
+    }
+}
+
 int main(void)
 {
-    transaction_and_wire();validation();expiry_and_wrap();envelope();
+    transaction_and_wire();validation();expiry_and_wrap();envelope();retained_event_clocks();
     puts("PASS transaction, immutable snapshot, masks, first packet, duplicate, identity, sequence, wrap, lease, envelope");
     return 0;
 }
