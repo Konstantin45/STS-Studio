@@ -587,3 +587,7 @@ progress[hidden],
 .wizard-theory-diagram { overflow-x: auto; background: white; padding: 12px; border-radius: 6px; }
 .wizard-theory-diagram img { display: block; width: 100%; min-width: 680px; max-width: 1100px; height: auto; }
 #wizard-theory figcaption, .wizard-theory-credit { font-size: .85rem; line-height: 1.5; }
+.source-fixture-picture { display: block; width: 100%; max-width: 760px; height: auto; background: white; border-radius: 8px; margin: 12px 0; }
+#source-stage-gate { width: min(900px, 92vw); max-height: 90vh; overflow: auto; }
+#source-stage-gate label { display: block; margin: 8px 0; }
+.source-gate-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }

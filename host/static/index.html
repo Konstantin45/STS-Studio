@@ -211,6 +211,14 @@
               <label>Maximum encoder return gap (°)<input id="guided-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
               <label>Stop calibration after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
             </div>
+            <fieldset id="guided-source-control" hidden><legend>Source control qualification</legend>
+              <div class="guided-fields">
+                <label>Outer-loop response (1/s)<input id="guided-outer-speed" type="number" min="1" max="50" step="1" value="2"></label>
+                <label>Inertia margin<input id="guided-inertia-margin" type="number" min="1" max="2.9921875" step="any" value="2"></label>
+                <label class="check"><input id="guided-control-auto" type="checkbox" checked> Automatically qualify up to three bounded candidates</label>
+              </div>
+              <p>These are starting settings, not measured optima. Inertia is rounded upward to the source 1/128 step. Outer response must be below the position-loop response. Initial qualification uses a 30° span at 5, 20 and 50°/s, followed by a six-second hold; it does not establish the full speed range. Turning off automatic selection tests only the chosen settings.</p>
+            </fieldset>
           </section>
 <section id="guided-options" hidden><h3>Selected test</h3>
               <div class="guided-fields">
@@ -218,11 +226,22 @@
                 <option value="bare">Free shaft</option><option value="mounted">Mounted joint with supported load</option></select></label>
               <label id="guided-arc-label" hidden>Travel guard · ± degrees<input id="guided-arc" type="number" min="1.0546875" max="8.7890625" value="2.8125" step="any"></label>
               <label id="guided-load-label" hidden><span><input id="guided-use-load" type="checkbox"> Use a constant-torque pulley</span></label>
-              <fieldset id="guided-load-fields" hidden><legend>Constant tangential load</legend>
+              <fieldset id="guided-load-fields" hidden><legend id="guided-load-legend">Constant tangential load</legend>
                 <label>Hanging mass (g)<input id="guided-load-mass" type="number" min="0" step="any"></label>
-                <label>Pulley radius (mm)<input id="guided-load-radius" type="number" min="0" step="any"></label>
+                <label><span id="guided-load-radius-caption">Pulley radius (mm)</span><input id="guided-load-radius" type="number" min="0" step="any"></label>
               </fieldset>
               <p id="guided-load-note" hidden>Use a constant-radius pulley with a hanging mass. A rigid lever with a hanging mass changes torque with angle. Backlash also requires Output map recordings at two known load magnitudes, each applied in both directions.</p>
+              <div id="guided-source-fixture" hidden>
+                <label id="guided-source-fixture-label">Output-map fixture<select id="guided-source-fixture-type">
+                  <option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option>
+                  <option value="external_constant_torque">External constant torque</option><option value="lever">Rigid lever — limited-arc diagnostic only</option>
+                </select></label>
+                <label id="guided-source-amplitude-label" hidden>Lever travel each side (°)<input id="guided-source-amplitude" type="number" min="0.01" max="10" step="any" value="3"></label>
+                <label id="guided-source-clamped-label" class="check" hidden><input id="guided-source-clamped" type="checkbox">The output is securely clamped in both directions.</label>
+                <label class="check"><input id="guided-source-supported" type="checkbox">The load and fixture are supported while torque is off and during direction changes.</label>
+                <img id="guided-source-fixture-picture" class="source-fixture-picture" alt="" />
+                <p id="guided-source-fixture-note"></p>
+              </div>
               <label id="guided-resume-label" hidden><span><input id="guided-resume-drive" type="checkbox" /> Use the motor recording from the selected interrupted run</span></label>
                 <label id="guided-test-gap-label" hidden>Maximum encoder return gap (°)<input id="guided-test-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
                 <label>Stop test after (minutes)<input id="guided-test-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
@@ -473,6 +492,23 @@
               <button type="button" id="wizard-continue" class="primary">Continue</button></div>
             <div id="wizard-operator" hidden><strong id="wizard-operator-instruction"></strong>
               <button type="button" id="wizard-confirm" class="primary">Confirm setup</button></div>
+            <dialog id="source-stage-gate" aria-labelledby="source-stage-gate-title" aria-describedby="source-stage-gate-message">
+              <h2 id="source-stage-gate-title"></h2>
+              <p id="source-stage-gate-message"></p>
+              <p>Torque is released. This step waits for your action; it does not continue on a timer.</p>
+              <fieldset id="source-gate-fixture-fields" hidden><legend>Full-turn constant-torque fixture</legend>
+                <label>Fixture<select id="source-gate-fixture"><option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option><option value="external_constant_torque">External constant torque</option></select></label>
+                <label>Hanging mass (g)<input id="source-gate-mass" type="number" min="0" step="any"></label>
+                <label>Drum radius / effective moment arm (mm)<input id="source-gate-radius" type="number" min="0" step="any"></label>
+                <label class="check"><input id="source-gate-supported" type="checkbox">The hanging load is supported during torque-off preparation and direction changes.</label>
+              </fieldset>
+              <img id="source-gate-picture" class="source-fixture-picture" alt="" />
+              <p id="source-gate-picture-note"></p>
+              <div id="source-gate-plots" class="result-plots" hidden></div>
+              <div id="source-gate-report" class="table-scroll" hidden></div>
+              <p id="source-gate-error" role="alert" hidden></p>
+              <div class="source-gate-actions"><button id="source-gate-ready" type="button" class="primary">Ready</button><button id="source-gate-skip" type="button" class="outline">Skip</button><button id="source-gate-cancel" type="button" class="outline">Cancel calibration</button></div>
+            </dialog>
           </section>
           <div class="card form-card" id="run-controls">
             <p id="cal-state">Connect and select a servo to inspect its calibration capabilities.</p>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 280" role="img" aria-labelledby="title desc">
+<title id="title">Clamped output diagnostic</title><desc id="desc">Secure the servo housing and restrain the output lever in both directions using rigid stops. Keep hands clear; no hanging mass is needed.</desc>
+<rect width="760" height="280" fill="white"/><g font-family="sans-serif" fill="#213d45" font-size="17" text-anchor="middle">
+<text x="380" y="28">Clamped output — restrain both directions</text>
+<rect x="125" y="82" width="110" height="120" rx="8" fill="#e4eceb" stroke="#346475" stroke-width="3"/><circle cx="180" cy="140" r="20" fill="white" stroke="#346475" stroke-width="3"/>
+<path d="M180 140 H565" stroke="#346475" stroke-width="12"/>
+<g fill="#b8c6ca" stroke="#346475" stroke-width="2"><rect x="475" y="75" width="80" height="55"/><rect x="475" y="150" width="80" height="55"/></g>
+<text x="515" y="61">Rigid stops</text><text x="180" y="229">Housing secured</text>
+<text x="380" y="264" font-weight="bold">Keep hands clear. Confirm the clamp before Ready. No mass is required.</text></g></svg>

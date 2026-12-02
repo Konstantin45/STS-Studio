@@ -500,11 +500,11 @@ test('source rail shows working stages and honest output-map preparation, with f
   f.device.source_calibration={sequence:order};
   const cal={persisted_profile:saved};f.render(cal);
   const labels=()=>f.el('wizard-rail').children.flatMap(g=>g.children[1].children.map(li=>li.children[0].children[1].textContent));
-  assert.deepEqual(labels(),['Preflight','Encoders','PWM range','Motor model','Gains','Rotor map','Output map','Returns','Readback']);
+  assert.deepEqual(labels(),['Preflight','Encoders','PWM range','Motor model','Gains','Rotor map','Output map','Returns','Readback','Lever + weight','Clamped output']);
   assert.equal(f.stageButton('Output map').children[2].textContent,'Preparation required');
   assert.notEqual(f.stageButton('Output map').dataset.tone,'green');
   assert.match(f.el('wizard-start-note').textContent,/Free-shaft calibration complete/);
-  assert.match(f.el('wizard-start-note').textContent,/Output map, backlash and clamped-output tests have not been performed in this profile/);
+  assert.match(f.el('wizard-start-note').textContent,/Output map has not been measured in this profile/);
   f.selectStage('Output map');
   assert.equal(f.el('wizard-rerun').disabled,true);
   assert.match(f.el('wizard-explanation').textContent,/constant clockwise torque/);
@@ -520,9 +520,9 @@ test('source rail shows working stages and honest output-map preparation, with f
   const analysis={...saved,archive:{uid:f.device.uid,run_id:chain,outcome:'completed'}};
   f.guide.renderResult(analysis,cal,f.device.uid);
   assert.equal(f.el('guided-outcome').textContent,'Free-shaft calibration complete');
-  assert.match(f.el('guided-decision').textContent,/have not been performed in this profile/);
+  assert.match(f.el('guided-decision').textContent,/has not been measured in this profile/);
   saved.output_map_present=true;f.render(cal);
-  assert.doesNotMatch(f.el('wizard-start-note').textContent,/have not been performed in this profile/);
+  assert.doesNotMatch(f.el('wizard-start-note').textContent,/has not been measured in this profile/);
 });
 
 test('active original source stages use their own completed criteria without legacy check fabrication',()=>{
@@ -535,6 +535,121 @@ test('active original source stages use their own completed criteria without leg
   assert.equal(f.stageButton('Encoders').dataset.tone,'green');
   f.selectStage('Encoders');assert.match(f.el('wizard-explanation').textContent,/Released paired acquisitions/);
   assert.doesNotMatch(f.el('wizard-explanation').textContent,/turns the shaft a short distance/);
+});
+
+function sourceFixture() {
+  const f=fixture(),order=['preflight','encoders','range','drive','controller','rotor','output_map','returns','verify'];
+  const finish=f.complete;f.complete=async value=>{finish(value);await new Promise(setImmediate);};
+  f.device.source_paired_snapshot=true;
+  f.device.source_calibration={sequence:order,output_map_fixture_required:true,manual_tests:['lever_load','fixed_output']};
+  f.device.source_profile={valid:true,generation:28,body_crc32:123};
+  f.record={method:'servoproject_7a80c914_sts_banks_v1',uid:f.device.uid,id:1,guided:true,run_id:'source-run',chain_id:'d'.repeat(32),
+    state:'completed',sequence:order,steps:order.map(id=>({id,state:id==='output_map'?'pending':'completed'}))};
+  f.render(f.record);
+  f.gate=(stage,phase,token=stage+'-'+phase,extra={})=>{
+    const record={...f.record,state:'running',current_stage:stage,waiting_step:{id:1,uid:f.device.uid,run_id:f.record.run_id,
+      stage,phase,token,released:true,can_continue:true,can_skip:true,can_cancel:true,message:'Recorded release; wait for explicit action.',...extra},
+      steps:f.record.steps.map(s=>s.id===stage?{...s,state:'running'}:s)};
+    f.render(record,true);return record;
+  };
+  return f;
+}
+
+test('source output launch requires its actual fixture and never sends the legacy map request',async()=>{
+  const f=sourceFixture();f.selectStage('Output map');f.runTest();
+  assert.equal(f.calls.length,0);assert.equal(f.el('cal-setup-view').open,true);
+  f.el('guided-source-supported').checked=true;
+  f.el('guided-source-fixture-type').value='lever';f.el('guided-load-mass').value='200';f.el('guided-load-radius').value='111';
+  f.runTest();assert.equal(f.calls.length,0);assert.match(f.el('guided-error').textContent,/separate Lever \+ weight/);
+  f.el('guided-source-fixture-type').value='drum';f.runTest();
+  const args=f.calls.at(-1).args;
+  assert.equal(args.test_stage,'output_map');assert.equal(args.fixture,'drum');
+  assert.equal(args.load_mass_g,200);assert.equal(args.pulley_radius_mm,111);assert.equal(args.release_supported,true);
+  for (const key of ['output_only','full_turn_output','loaded_output','center_bare_shaft']) assert.equal(args[key],undefined);
+  await f.complete();
+});
+
+test('source released output gates never auto-advance and bind Ready Skip Cancel to the current token',async()=>{
+  const f=sourceFixture();let record=f.gate('output_map','prepare');
+  assert.equal(f.el('source-stage-gate').open,true);assert.equal(f.calls.length,0);
+  f.render(record,true);assert.equal(f.calls.length,0);
+  let prevented=false;f.el('source-stage-gate').oncancel({preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);assert.equal(f.calls.length,0);
+  f.el('source-gate-ready').onclick();assert.equal(f.calls.length,0);
+  f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-mass').value='200';f.el('source-gate-radius').value='40';
+  f.el('source-gate-supported').checked=true;f.el('source-gate-ready').onclick();f.el('source-gate-ready').onclick();
+  assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0],{name:'calibrate_step',args:{id:1,uid:f.device.uid,
+    run_id:f.record.run_id,stage:'output_map',token:'output_map-prepare',action:'continue',fixture:'external_constant_torque',
+    load_mass_g:200,pulley_radius_mm:40,release_supported:true}});
+  await f.complete();
+  f.gate('output_map','cw');f.el('source-gate-skip').onclick();assert.equal(f.calls.at(-1).args.action,'skip');
+  assert.equal(f.calls.at(-1).args.fixture,undefined);await f.complete();
+  f.gate('output_map','ccw');f.el('source-gate-cancel').onclick();assert.equal(f.calls.at(-1).args.action,'cancel');await f.complete();
+  const before=f.calls.length;f.gate('output_map','cw','foreign',{uid:'different-unit'});
+  assert.equal(f.el('source-stage-gate').open,false);f.el('source-gate-ready').onclick();assert.equal(f.calls.length,before);
+  f.gate('output_map','cw','wrong-id',{id:2});assert.equal(f.el('source-stage-gate').open,false);
+});
+
+test('source output Apply waits for its recorded plot and bare gate requires only explicit Ready',async()=>{
+  const f=sourceFixture();let record=f.gate('output_map','review');
+  assert.equal(f.el('source-gate-ready').textContent,'Apply map');assert.equal(f.el('source-gate-ready').disabled,true);
+  f.el('source-gate-ready').onclick();assert.equal(f.calls.length,0);
+  record.steps.find(s=>s.id==='output_map').plots=[{title:'Original output correction',series:[{x:[0,1],y:[0,1]}]}];
+  f.render(record,true);assert.equal(f.el('source-gate-plots').hidden,false);assert.equal(f.el('source-gate-ready').disabled,false);
+  f.el('source-gate-ready').onclick();assert.equal(f.calls.at(-1).args.action,'continue');await f.complete();
+  f.gate('returns','bare','remove-fixture',{can_skip:false});
+  assert.equal(f.el('source-gate-fixture-fields').hidden,true);assert.equal(f.el('source-gate-skip').hidden,true);
+  assert.match(f.el('source-stage-gate-title').textContent,/Remove the fixture/);
+  f.el('source-gate-ready').onclick();assert.equal(f.calls.at(-1).args.stage,'returns');assert.equal(f.calls.at(-1).args.fixture,undefined);
+  await f.complete();f.render(f.record);assert.equal(f.el('source-stage-gate').open,false);
+});
+
+test('source manual checks send declared geometry and remain recorded evidence rather than profile greens',async()=>{
+  const f=sourceFixture();f.selectStage('Lever + weight');
+  f.el('guided-load-mass').value='200';f.el('guided-load-radius').value='111';f.el('guided-source-supported').checked=true;
+  f.runTest();const args=f.calls.at(-1).args;
+  assert.equal(args.test_stage,'lever_load');assert.equal(args.fixture,'lever');assert.equal(args.lever_distance_mm,111);
+  assert.equal(args.load_mass_g,200);assert.equal(args.amplitude_deg,3);assert.equal(args.center_bare_shaft,undefined);
+  await f.complete();
+  const manual={id:'lever_load',uid:f.device.uid,state:'recorded',profile_generation:28,profile_body_crc32:123,
+    fixture:{type:'lever',load_mass_g:200,lever_distance_mm:111},facts:[['Hanging mass','200 g']],
+    trial_report:{title:'Loaded measured holds',columns:['Target','Error'],rows:[[['3°',''],['0.1°','Measured']]],note:'No retuning.'}};
+  f.render({...f.record,manual_result:manual});f.selectStage('Lever + weight');
+  assert.equal(f.stageButton('Lever + weight').children[2].textContent,'Recorded fixture');assert.notEqual(f.stageButton('Lever + weight').dataset.tone,'green');
+  assert.match(f.el('wizard-record-context').textContent,/Edited setup values have not been verified/);
+  assert.equal(f.el('wizard-trials').hidden,false);
+  f.device.source_profile.generation=29;f.render({...f.record,manual_result:manual});
+  assert.equal(f.stageButton('Lever + weight').children[2].textContent,'Historical record');
+  f.selectStage('Clamped output');f.runTest();const count=f.calls.length;
+  f.el('guided-source-supported').checked=true;f.runTest();assert.equal(f.calls.length,count);
+  f.el('guided-source-clamped').checked=true;f.runTest();
+  assert.equal(f.calls.length,count+1,JSON.stringify({disabled:f.el('wizard-rerun').disabled,hidden:f.el('wizard-rerun').hidden,error:f.el('guided-error').textContent,reason:f.el('wizard-run-reason').textContent}));
+  assert.equal(f.calls.at(-1).args.fixture,'clamped_output');assert.equal(f.calls.at(-1).args.clamped,true);
+  assert.equal(f.calls.at(-1).args.load_mass_g,undefined);await f.complete();
+});
+
+test('source control choices are explicit and final readback reports scope without claiming a loaded result',async()=>{
+  const f=sourceFixture();f.selectStage('Returns');
+  f.el('guided-inertia-margin').value='1.3';f.el('guided-outer-speed').value='4';f.el('guided-control-auto').checked=false;f.runTest();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),{inertia_margin:1.3,outer_speed:4,automatic:false,speeds_deg_s:[5,20,50],position_span_deg:30});
+  await f.complete();
+  f.render({...f.record,final_control:{gains:{outer_speed:4,inertia:1.3046875,filter_speed:640},outer_coefficient:.0024,
+    complementary_a:.0048,loaded_verification:'not_tested',qualification_scope:'Measured bare-shaft envelope only'}});
+  f.selectStage('Readback');const facts=f.el('wizard-facts').children.map(n=>n.textContent).join(' ');
+  assert.match(facts,/Saved inertia margin 1.3046875/);assert.match(facts,/Saved outer-loop response 4/);
+  assert.match(facts,/Saved complementary coefficient 0.0048/);assert.match(facts,/Measured bare-shaft envelope only/);
+  assert.match(facts,/Not part of this qualification/);assert.doesNotMatch(facts,/Loaded.*passed/i);
+});
+
+test('a fresh source sequence sends bounded defaults and a skipped optional map does not become the next step again',async()=>{
+  const f=sourceFixture();f.record.steps.forEach(s=>s.state='pending');f.render(f.record);f.selectStage('Preflight');
+  f.start();assert.equal(f.calls.at(-1).name,'calibrate');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).args.control_qualification)),
+    {inertia_margin:2,outer_speed:2,automatic:true,speeds_deg_s:[5,20,50],position_span_deg:30});
+  assert.equal(f.calls.at(-1).args.fixture,undefined);await f.complete();
+  f.record.steps.forEach(s=>s.state=s.id==='output_map'?'skipped':'completed');f.render(f.record);f.selectStage('Lever + weight');
+  assert.equal(f.el('guided-open').disabled,true);assert.match(f.el('wizard-start-note').textContent,/Output map was skipped/);
+  assert.notEqual(f.stageButton('Output map').dataset.tone,'green');
 });
 
 test('source theory remains inside collapsed evidence and separates recorded timing from generic diagrams',()=>{
