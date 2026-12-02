@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "version": "0.5.20",
+  "source_commit": "6bed8b34a141dcd10b5c116829d34cc0b9fbb310",
+  "base_commit": "4ae63fd3116453bd78a87f17451a8b7874bcc6da",
+  "build_id": "31463ae3a6115827264d133361b0e0e4",
+  "source_sha256": "31463ae3a6115827264d133361b0e0e4371cb42aa92368347a563b701558572b",
+  "flash_bytes": 25568,
+  "flash_limit": 25600,
+  "flash_free": 32,
+  "flash_delta_from_019": 4,
+  "static_ram_bytes": 2060,
+  "static_ram_delta": 0,
+  "artifacts": {
+    "sts3215-reference.elf": "ffa422925eba6b15d9a6b05e3dba33948b849dd27d1f961360996393b544d2a6",
+    "sts3215-reference.bin": "c9757ca17c67f073f6bf28121298aafcbec3cd518acab7f82dc96ea657ca1318",
+    "sts3215-reference.enc": "e2d6d76ca919296260e8911c6ea1b6812fada0e4184d5000addca3a17571c67a"
+  },
+  "reproducibility": "Two empty-output clean-source builds: identical ELF, BIN, ENC and build ID",
+  "build_command": "python firmware/reference/build.py --eigen EIGEN3_HEADERS --out EMPTY_RELEASE_DIR",
+  "toolchain": "arm-none-eabi GCC 13.2.1, existing strict-FP oz-release-one policy",
+  "checks": [
+    "Actual generated ARM I2C: prior accepted start to completion windows8999/9000 accepted;9001 rejected; prior transfer5999; both clock origins; first sample exempt; unchanged publication timestamp; reseed after discard",
+    "Existing generated I2C address-clear,16 error/retry cases,atomic publication,2k/1k scheduler and AS recovery tests pass",
+    "Actual full reset/UART ARM/AE/main: ambiguous pair releases gate/CCR before core, no angle/time publication,count0,source SENSOR stopped/lease0",
+    "Idle gap also latches; fresh pair reseeds without clearing fault; explicit actual ARM rebind succeeds",
+    "0.5.19 negative control integrates the same9001 window and advances the core",
+    "Fresh pending MT publication before due control check passes; genuinely stale MT still stops"
+  ],
+  "test_commands": [
+    "python research/servoproject_runtime/test_reference_i2c.py OUT",
+    "python firmware/tests/test_reference_motor_gap.py RELEASE SP4_SLOT",
+    "python firmware/tests/test_reference_motor_gap.py RELEASE_019 SP4_SLOT --expect-old",
+    "python firmware/tests/test_reference_main_cadence.py RELEASE SP4_SLOT"
+  ],
+  "hardware_tested_by_this_change": false,
+  "limit": "Enforced conservative acquisition window, not measured maximum internal gap or certified physical speed. A discarded epoch requires new capture/rebind; no missing-turn reconstruction."
+}
