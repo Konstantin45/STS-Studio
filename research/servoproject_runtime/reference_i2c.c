@@ -17,13 +17,13 @@ static void start(unsigned address,unsigned reg,unsigned bytes)
     uint8_t *p=encoder_i2c_arr;
     p[0]=1;p[3]=bytes;p[4]=0;p[5]=reg;p[6]=address;
     bus[0]=(bus[0]&~(POS|ACK)) | (bytes==2 ? ACK : 0) | START;
-    if(bytes==2)bus[1]|=0x300u;
+    bus[1]|=0x300u;
     asm volatile("msr primask,%0"::"r"(mask):"memory");
 }
 
 void lean_i2c_motor_start(unsigned reg) { start(6,reg,1); }
 
-/* Used by foreground and IRQ. A stale IRQ cannot advance the MT transfer. */
+/* Foreground and IRQ share one serialized engine for the current owner. */
 static void service(uint8_t *p)
 {
     static const uint8_t expected[]={0,1,1,4,2,6,0,0,0x40};
@@ -48,7 +48,7 @@ static void service(uint8_t *p)
                 /* Restart the ADDSEND clear sequence after the ACK RMW. */
                 (void)bus[5];
                 (void)bus[6];
-                if(p[3]==1){bus[0]|=STOP;p[0]=8;}
+                if(p[3]==1){bus[0]|=STOP;p[0]=8;bus[1]|=0x400u;}
                 return;
             }
             bus[0]|=STOP;
@@ -57,7 +57,7 @@ static void service(uint8_t *p)
             p[1]=bus[4];break;
         }
         p[0]=6;
-    }
+    }else return;
     bus[1]&=~0x700u;
 }
 
@@ -77,7 +77,7 @@ unsigned lean_i2c_motor_step(void)
     return state;
 }
 unsigned lean_i2c_motor_byte(void) { return encoder_i2c_arr[1]; }
-void i2c_service_output(uint8_t *p) { if(p[3]==2)service_locked(p); }
+void i2c_service_output(uint8_t *p) { service_locked(p); }
 /* encoder_init enables only IRQ23, as on the retained board. */
 void I2C0_ER_IRQHandler(void) { i2c_service_output(encoder_i2c_arr); }
 

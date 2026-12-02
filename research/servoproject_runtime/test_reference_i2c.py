@@ -238,9 +238,9 @@ def checks(elf):
                 assert after[index+2]==before[index+2]+1,(sensor,fault,before,after)
                 x.clear()
                 if sensor=='motor':
-                    # A pending old AS IRQ cannot consume a new MT byte.
+                    # A stale IRQ with no current peripheral event changes nothing.
                     x.word(x.s['stock_due'],x.now+12000);x.clock(x.value('motor_due'));x.tick()
-                    state=x.value('encoder_i2c_arr',1);x.event(1,irq=True)
+                    state=x.value('encoder_i2c_arr',1);x.event(0,irq=True)
                     assert x.value('encoder_i2c_arr',1)==state
                     for flag in (1,2,4,1,2):x.event(flag)
                     x.event(0x40,(501>>6,));x.clear();x.tick();x.tick()
@@ -341,6 +341,52 @@ def motor_gap_checks(elf):
                 recovery_reseeds=True,completion_timestamp_unchanged=True)
 
 
+def motor_irq_checks(elf,negative=False):
+    """MT bytes advance at the actual IRQ vector without foreground polling.
+
+    Time is explicit: this represents peripheral events arriving while the
+    foreground runs the core. It is not a measurement of hardware latency.
+    """
+    d=AddressClearDevice(elf);d.output(700);d.clock(1001500)
+    d.word(d.s['stock_due'],d.now+12000);d.word(d.s['motor_due'],d.now)
+    d.clear();d.tick()
+    ien=lambda:int.from_bytes(d.i2c[0x404:0x408],'little')&0x700
+    if negative:
+        assert ien()==0
+        d.event(1,irq=True)
+        assert d.value('encoder_i2c_arr',1)==1
+        return dict(irq_disabled=True,irq_does_not_advance=True)
+    assert ien()==0x300
+    # Polling before the hardware START event must not cancel the IRQ path.
+    d.tick(0);assert ien()==0x300
+    for index,byte in enumerate((501>>6,(501<<2)&255)):
+        before=d.snapshot()
+        for flag,state in ((1,4),(2,3),(4,2),(1,5),(2,8)):
+            d.clock(d.now+50);d.event(flag,irq=True)
+            assert d.value('encoder_i2c_arr',1)==state
+            assert ien()==(0x700 if state==8 else 0x300)
+            assert d.snapshot()[1:4]==before[1:4]
+        d.clock(d.now+50);d.event(0x40,(byte,),irq=True)
+        assert d.value('encoder_i2c_arr',1)==6 and ien()==0
+        assert d.snapshot()[1:4]==before[1:4]
+        d.event(0x40,(255,),irq=True)  # Old pending IRQ cannot reread a finished byte.
+        assert d.value('encoder_i2c_arr',1)==6
+        d.clear();d.tick();d.tick()
+        if index==0:d.tick();assert ien()==0x300
+    after=d.snapshot()
+    assert after[3]==1 and after[11]==501 and after[1]==d.now
+    # A terminal IRQ error still leaves publication/error accounting to foreground.
+    d.clock(d.now+3000);d.word(d.s['motor_due'],d.now);d.clear();d.tick()
+    before=d.snapshot();d.event(0x400,irq=True)
+    assert d.value('encoder_i2c_arr',1)==7 and ien()==0
+    assert d.snapshot()==before
+    d.tick();after=d.snapshot()
+    assert after[3]==before[3] and after[1]==before[1] and after[5]==before[5]+1
+    return dict(irq_vector=23,irq_only_motor_bytes=2,foreground_only_publication=True,
+                no_event_preserves_irq=True,buffer_irq_enabled_only_for_single_rx=True,
+                terminal_irq_error_accounted_once=True)
+
+
 def angle_only_checks(elf):
     removed=('encoder_as_read','encoder_as_complete','as_boot','as_next','as_complete',
              'as_command','as_profile_hyst','as_write_value','saved_hyst','last_diagnostic')
@@ -366,8 +412,10 @@ if __name__=='__main__':
         images['before']=build(args.out/'baseline',args.baseline_generator)
         assert checks(images['before'])==result
         result['same_scenarios_pass_baseline']=True
+        result['motor_irq_negative_control']=motor_irq_checks(images['before'],negative=True)
     result.update(angle_only_checks(elf))
     result.update(motor_gap_checks(elf))
+    result.update(motor_irq_checks(elf))
     for name,path in images.items():
         fields=subprocess.check_output(['arm-none-eabi-size',str(path)],text=True).splitlines()[1].split()
         result[name]={'flash':int(fields[0])+int(fields[1]),'bss':int(fields[2]),
