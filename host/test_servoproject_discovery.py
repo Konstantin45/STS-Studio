@@ -32,7 +32,7 @@ class DiscoveryTests(unittest.TestCase):
         raise AssertionError((address,count))
 
     def test_direct_writer_is_only_advertised_by_new_source_firmware(self):
-        for version,available in (('0.5.16',False),('0.5.17',False),('0.5.18',True)):
+        for version,available in (('0.5.16',False),('0.5.17',False),('0.5.18',True),('0.6.0',True),('1.0.0',True)):
             self.identity=IDENTITY[:32]+version.encode().ljust(12,b'\0')
             with patch.object(device,'read_registers',side_effect=self.read):info=device.probe(object(),1)
             self.assertEqual(info['source_profile']['runtime_upload'],available)
