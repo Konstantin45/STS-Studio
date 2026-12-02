@@ -31,6 +31,66 @@ def setup(raw):
 
 
 class ControlTests(unittest.TestCase):
+    def test_full_hold_extension_resolves_transient_but_bounds_oscillation_and_skips_initial_pass(self):
+        quantum=2*math.pi/4096
+        for kind in ('stable','transient','oscillation'):
+            with self.subTest(kind=kind):
+                def sample(t):
+                    error=(quantum/2 if kind=='stable' else 3*quantum if kind=='transient' and t<.5
+                           else 0 if kind=='transient' else (3 if int(round(t*100))%2 else -3)*quantum)
+                    return dict(time_s=t,output_rad=error,motor_rad=error,motor_control_error_rad=0.,
+                                velocity_rad_s=0.,physical_pwm=20,output_raw=round(error/quantum)%4096)
+                rows=[sample(i/100) for i in range(601)];hold=list(rows)
+                initial=control.assess_hold(hold,0,quantum,300)
+                item=dict(hold=initial,hold_begin_s=0.,hold_end_s=6.)
+                calls=0;windows=[];original=control.assess_hold
+                def read():
+                    nonlocal calls
+                    calls+=1;row=sample(6+calls*.013);rows.append(row);return row
+                def assess(samples,*args):
+                    windows.append((samples[0]['time_s'],samples[-1]['time_s']))
+                    self.assertGreaterEqual(samples[-1]['time_s']-samples[0]['time_s'],6)
+                    return original(samples,*args)
+                with patch.object(control,'assess_hold',side_effect=assess):
+                    control._extend_hold(item,hold,read,0,quantum,300)
+                self.assertEqual(hold,rows)  # No raw sample was trimmed from the capture.
+                self.assertEqual(item['hold']['median_limit_rad'],2*quantum)
+                self.assertEqual(item['hold']['span_limit_rad'],2*quantum)
+                self.assertEqual(item['hold']['raw_span_limit_counts'],2)
+                if kind=='stable':
+                    self.assertTrue(item['hold']['passed']);self.assertEqual(calls,0)
+                    self.assertEqual(item['settling']['extra_observation_s'],0)
+                else:
+                    first=item['settling']['initial_hold']
+                    self.assertFalse(first['assessment']['passed']);self.assertEqual(first['assessment'],initial)
+                    self.assertEqual((first['begin_s'],first['end_s'],first['samples']),(0.,6.,601))
+                    self.assertTrue(windows)
+                    if kind=='transient':
+                        self.assertTrue(item['hold']['passed'])
+                        self.assertGreaterEqual(item['hold_begin_s'],.5)
+                        self.assertLess(item['settling']['extra_observation_s'],1.)
+                    else:
+                        self.assertFalse(item['hold']['passed'])
+                        self.assertGreaterEqual(item['settling']['extra_observation_s'],6.)
+                        self.assertLess(item['settling']['extra_observation_s'],6.013)
+
+    def test_hold_extension_keeps_initial_failure_and_received_tail_on_stop_or_transport_failure(self):
+        quantum=2*math.pi/4096
+        for error in (runner.Stopped('Stop'),TimeoutError('Missing receipt')):
+            with self.subTest(error=type(error).__name__):
+                hold=[dict(time_s=i/100,output_rad=3*quantum,motor_rad=0.,motor_control_error_rad=0.,
+                           velocity_rad_s=0.,physical_pwm=0,output_raw=3) for i in range(601)]
+                initial=control.assess_hold(hold,0,quantum,300)
+                item=dict(hold=initial,hold_begin_s=0.,hold_end_s=6.)
+                tail=dict(hold[-1],time_s=6.01)
+                read=Mock(side_effect=[tail,error])
+                with self.assertRaises(type(error)) as caught:control._extend_hold(item,hold,read,0,quantum,300)
+                self.assertIs(caught.exception,error);self.assertEqual(read.call_count,2)
+                self.assertEqual(hold[-1],tail);self.assertEqual(len(hold),602)
+                self.assertFalse(item['hold']['passed'])
+                self.assertEqual(item['settling']['initial_hold']['assessment'],initial)
+                self.assertAlmostEqual(item['settling']['extra_observation_s'],.01)
+
     def test_candidate_order_minimum_quantization_preservation_and_mask(self):
         selected=control.options(dict(inertia_margin=2.001))
         choices=control.candidates(body(),selected,setup)
@@ -326,6 +386,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(len(result['legs']),14)
         self.assertTrue(result['passed'])
         self.assertTrue(all(x['hold_end_s']-x['hold_begin_s']>=6 for x in result['legs']))
+        self.assertTrue(all(x['settling']['extra_observation_s']==0 for x in result['legs']))
         qualifying=[x for x in result['legs'] if x['qualifying_motion']]
         self.assertEqual(len(qualifying),8)
         self.assertEqual({round(x['motion']['requested_peak_speed_deg_s'],1) for x in qualifying},{.2,150})

@@ -155,6 +155,24 @@ def assess_hold(samples,target,quantum,pwm_cap):
         passed=abs(median)<=bound and span<=bound and raw_span<=2)
 
 
+def _extend_hold(item,hold,read,target,quantum,pwm_cap):
+    first_end=hold[-1]['time_s'];start=0;last_check=first_end
+    settling=item['settling']=dict(extra_observation_s=0.,maximum_extra_s=6.,reason=None)
+    if item['hold']['passed']:return
+    settling.update(reason='Initial full six-second window exceeded the unchanged hold limits.',
+        initial_hold=dict(begin_s=hold[0]['time_s'],end_s=first_end,samples=len(hold),assessment=item['hold']))
+    while hold[-1]['time_s']-first_end<6:
+        row=read();hold.append(row)
+        settling['extra_observation_s']=row['time_s']-first_end
+        # Retain the sample at/before the boundary: never assess a shorter suffix.
+        while start+1<len(hold) and row['time_s']-hold[start+1]['time_s']>=6:start+=1
+        if row['time_s']-last_check<.25 and settling['extra_observation_s']<6:continue
+        last_check=row['time_s']
+        item.update(hold=assess_hold(hold[start:],target,quantum,pwm_cap),
+                    hold_begin_s=hold[start]['time_s'],hold_end_s=row['time_s'])
+        if item['hold']['passed']:break
+
+
 def assess_motion(samples,requested,pwm_cap,motor_rad_per_count,output_rad_per_count,velocity_quantum=0):
     if len(samples)<2:raise ValueError('Motion measurements are missing.')
     peak=max(abs(s['commanded_velocity_rad_s']) for s in samples)
@@ -268,8 +286,10 @@ def measure(rt,selected,name,*,search_seed=None):
                 if hold and row['time_s']-hold[0]['time_s']>=6:break
             item=dict(target_rad=target,commanded_target_rad=commanded,qualifying_motion=qualifying,
                 hold=assess_hold(hold,commanded,quantum,cap),hold_begin_s=hold[0]['time_s'],hold_end_s=hold[-1]['time_s'])
+            legs.append(item)
+            _extend_hold(item,hold,lambda:cycle(target,0,'hold'),commanded,quantum,cap)
             if qualifying:item['motion']=assess_motion(motion,speed,cap,1/motor_per_rad,16*scale*source_scale,abs(source_scale)/servo.velocityUpscaling)
-            legs.append(item);return item
+            return item
         positioning_speed=min(20,max(1,seed/2),ceiling)
         while True:
             speed_deg=(next_speed(tested,seed,ceiling) if selected['speed_mode']=='measured' else
