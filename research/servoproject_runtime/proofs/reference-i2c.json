@@ -1,0 +1,49 @@
+{
+    "fault_cases":  16,
+    "successful_retries":  16,
+    "diagnostic_timeout_and_late_registers":  6,
+    "final_publication_deadline_cases":  2,
+    "atomic_sample_publication":  true,
+    "diagnostic_read_write_verify":  true,
+    "normal_wrap_sign_sequences":  true,
+    "normal_2k_1k_cadence":  true,
+    "repeated_as_fault_fairness":  true,
+    "same_scenarios_pass_baseline":  true,
+    "after":  {
+                  "flash":  3210,
+                  "bss":  328
+              },
+    "before":  {
+                   "flash":  3247,
+                   "bss":  328
+               },
+    "baseline":  "481bbb1e7ae8f7673cea1d2add92abf5e60e2bff",
+    "compiler":  "arm-none-eabi-gcc 13.2.1 -Oz -flto",
+    "candidate_elf_sha256":  "dc16bab5712ad5f5d137ad137e11fecd641f1e4ea7c4eb31874b44b300cbad32",
+    "baseline_elf_sha256":  "5dfa528ae1966c957699ffcb46e56e4dba0465d1d3b2218601048b826e8a4d36",
+    "source":  {
+                   "inputs":  {
+                                  "encoder_bus.c":  "ac514f94eecd0da1037e6a68b05051dd3619048ef1c41b6b388956fd41b91643",
+                                  "encoder.c":  "4bc93b9864a4d3db145f51e29021737f60f486e49d77e17f73112b82f52a62c6",
+                                  "i2c.c":  "6fdcecf07c16e7f92ac86023025cde8b26434a9ad1d0b37590f1af2db3750f65",
+                                  "as5600.c":  "4edbfcc0282e04b50e9e38972a78968ff5b2bafb59e2c47e808ab909373ca52b"
+                              },
+                   "reference_i2c":  {
+                                         "reference_i2c.c":  "d7a7a3822dca66fc2009dbb507a9f9b992fd1cc8080277d7a3e031991ea01f41",
+                                         "reference_i2c.h":  "1c5d9ff2d6db7c470503fdf5c789caf370b47097ced10e9e5b1e2d2ef2c525a7"
+                                     },
+                   "retained_i2c_functions":  [
+                                                  "i2c_master_reset",
+                                                  "i2c_start_reinit"
+                                              ],
+                   "changes":  [
+                                   "replace old control/profile poll hooks",
+                                   "remove legacy kinematics publication",
+                                   "add atomic unwrapped output snapshot",
+                                   "share address/register/receive engine between MT6701 and AS5600"
+                               ],
+                   "nonflashable":  true
+               },
+    "hardware_tested":  false,
+    "scope":  "Focused acquisition link; not a complete firmware image"
+}

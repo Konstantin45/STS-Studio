@@ -33,6 +33,7 @@ jobs:
       - run: python firmware/tests/test_device_elf.py build/firmware
       - run: python firmware/tests/test_motion_interleaving.py build/firmware
       - run: python firmware/tests/test_encoder_retry.py build/firmware
+      - run: python research/servoproject_runtime/test_reference_i2c.py build/reference-i2c
       - run: python firmware/tests/test_planner_snapshot.py build/firmware
       - run: python firmware/tests/test_numeric_bounds.py build/firmware
       - run: python firmware/tests/test_host_profile_validation.py build/firmware

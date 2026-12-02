@@ -31,7 +31,7 @@ def prepare(firmware,out):
     text=(src/'encoder_bus.c').read_text()
     for header in ['kinematics.h','dual_feedback.h','cal_motion.h','profile.h']:
         text=text.replace('#include "'+header+'"','')
-    text='#include "lean_board.h"\n'+text
+    text='#include "lean_board.h"\n#include "reference_i2c.h"\n'+text
     text=text[:text.index('/* One current snapshot, assembled on demand.')]
     text=text.replace('motion_deadline_irq(','lean_deadline_irq(').replace('motion_poll();','lean_deadline_poll();').replace('profile_poll();','lean_profile_poll();')
     for line in ['    kinematics_watch_output(now);','    dual_watch(now);','    kinematics_sample(1,stock.latest,output_counts);','    dual_output_sample(stock.latest);','            if (prior) dual_motor_sample(now,delta,interval);','            kinematics_sample(0,now,angle);']:
@@ -39,6 +39,29 @@ def prepare(firmware,out):
     text=text.replace('static uint16_t paired_output;','static uint16_t paired_output;\nstatic uint32_t total_output;')
     text=text.replace('        successful(&stock,now);\n        paired_output=output_counts;',
         '        int delta=(int)((output_counts-paired_output+2048u)&4095u)-2048;\n        total_output=stock.count ? total_output+(uint32_t)delta : output_counts;\n        successful(&stock,now);\n        paired_output=output_counts;')
+    # The scheduler/deadlines/publication remain unchanged; only the repeated
+    # address/register/receive sequence now uses the same engine as AS5600.
+    start=text.index('enum phase {')
+    end=text.index(';',start)+1
+    text=text[:start]+'enum phase { IDLE, BUS_FREE, TRANSFER, STOPPED };'+text[end:]
+    start=text.index('        /* Stock completion has disabled')
+    end=text.index('    case STOPPED:',start)
+    text=text[:start]+'''        lean_i2c_motor_start(reg);
+        phase=TRANSFER;
+        break;
+    case TRANSFER:
+        {
+        unsigned state=lean_i2c_motor_step();
+        if(state==7){abandon(clock_now());return 0;}
+        if(state==6){
+            uint8_t byte=lean_i2c_motor_byte();
+            if(reg==3)high=byte;else low=byte;
+            phase=STOPPED;
+        }
+        break;
+        }
+'''+text[end:]
+    text=text.replace('    ++motor.errors;', '    encoder_i2c_arr[0]=0;\n    ++motor.errors;')
     text+='''
 void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
 {
@@ -51,15 +74,15 @@ void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
 '''
     (out/'sensor_bus.c').write_text(text)
     i2c=(src/'i2c.c').read_text()
-    names=['i2c_event_handler','i2c_service_output','I2C0_EV_IRQHandler','i2c_configure','i2c_get_state','i2c_read_data','i2c_master_reset','i2c_start_reinit']
-    header='''#include "gd32f1x0.h"
-#include "servo_types.h"
+    names=['i2c_master_reset','i2c_start_reinit']
+    header='''#include "servo_types.h"
 #include "encoder_bus.h"
 #include "as5600.h"
 extern uint8_t encoder_i2c_arr[];
 void i2c_master_reset(uint8_t *);void i2c_start_reinit(uint8_t *);
 '''
-    (out/'sensor_i2c.c').write_text(header+'\n'.join(function(i2c,n) for n in names))
+    shutil.copyfile(here/'reference_i2c.h',out/'reference_i2c.h')
+    (out/'sensor_i2c.c').write_text((here/'reference_i2c.c').read_text()+'\n'+header+'\n'.join(function(i2c,n) for n in names))
     encoder=(src/'encoder.c').read_text()
     header='''#include "servo_types.h"
 #include "encoder_bus.h"
@@ -87,7 +110,7 @@ extern const uint32_t baud_rate_config[];
     # Existing ADC conversion/filter/protection inputs remain in their native
     # raw units. This driver does not invent a current-to-mA conversion.
     shutil.copyfile(src/'adc.c',out/'adc.c')
-    result={'inputs':{n:hashlib.sha256((src/n).read_bytes()).hexdigest() for n in ['encoder_bus.c','encoder.c','i2c.c','as5600.c']},'retained_i2c_functions':names,'changes':['replace old control/profile poll hooks','remove legacy kinematics publication','add atomic unwrapped output snapshot'],'nonflashable':True}
+    result={'inputs':{n:hashlib.sha256((src/n).read_bytes()).hexdigest() for n in ['encoder_bus.c','encoder.c','i2c.c','as5600.c']},'reference_i2c':{n:hashlib.sha256((here/n).read_bytes()).hexdigest() for n in ['reference_i2c.c','reference_i2c.h']},'retained_i2c_functions':names,'changes':['replace old control/profile poll hooks','remove legacy kinematics publication','add atomic unwrapped output snapshot','share address/register/receive engine between MT6701 and AS5600'],'nonflashable':True}
     (out/'sensor-source-proof.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
 
