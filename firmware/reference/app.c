@@ -148,9 +148,11 @@ static void uart_poll(void)
         wire_busy=2;
     }
     if(wire_busy==2 && (int32_t)(encoder_ticks()-tx_due)>=0){
-        wire_busy=3;UART[8]=0x40u;
+        wire_busy=3;
         TXDMA[0]=0;TXDMA[2]=0x40004428u;TXDMA[3]=(uint32_t)parser.tx;TXDMA[1]=tx_length;
-        UART[0]=(UART[0]&~4u)|8u|0x40u;TXDMA[0]=0x91u;
+        /* Enabling TE can set idle TC; clear it before arming its interrupt. */
+        UART[0]=(UART[0]&~(4u|0x40u))|8u;UART[8]=0x40u;
+        TXDMA[0]=0x91u;UART[0]|=0x40u;
     }
 }
 
