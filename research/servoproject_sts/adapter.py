@@ -22,8 +22,10 @@ FAULT_SNAPSHOT = struct.Struct('<15I3i4HhBBI')
 
 
 def first_fault(raw,clock_hz):
-    if raw[108:112]!=b'FD1\0':return None
-    if raw[116:120]!=bytes(4):return {'decode_error':'nonzero FD1 reserved field'}
+    marker=raw[108:112]
+    if marker not in (b'FD1\0',b'FD2\0'):
+        return {'decode_error':'unsupported first-fault diagnostic marker '+marker.hex()} if marker[:2]==b'FD' else None
+    if marker==b'FD1\0' and raw[116:120]!=bytes(4):return {'decode_error':'nonzero FD1 reserved field'}
     fields=('loop_number loop_tick cycle_tick motor_tick output_tick applied_sequence pwm_tick '
             'motor_count output_count applied_tick pwm_sequence generation motor_errors output_errors '
             'current_tick motor_unwrapped output_unwrapped current_native motor_phase output_raw '
@@ -34,9 +36,16 @@ def first_fault(raw,clock_hz):
     ages={name:(now-snapshot[name+'_tick'])%2**32 for name in ('motor','output','current')}
     # Failure snapshots may contain the very future/ambiguous clock that caused rejection.
     ages={name:age if age<2**31 else None for name,age in ages.items()}
-    return dict(inspection_tick=now,first_faults=faults,snapshot=snapshot,age_ticks=ages,
+    diagnostic=dict(inspection_tick=now,first_faults=faults,snapshot=snapshot,age_ticks=ages,
                 clock_hz=clock_hz,age_ms={name:age*1000/clock_hz if age is not None and clock_hz else None
                                         for name,age in ages.items()})
+    if marker==b'FD2\0':
+        packed,=struct.unpack_from('<I',raw,116)
+        diagnostic['temperature']=dict(initialized=bool(packed),packed=packed,
+            median_ntc_adc=packed&4095 if packed else None,
+            last_ntc_raw=(packed>>12)&4095 if packed else None,
+            computed_temperature_c=packed>>24 if packed else None,conversion_tick=None)
+    return diagnostic
 
 
 class SourceCycleRejected(ValueError):
@@ -63,6 +72,11 @@ class SourceCycleRejected(ValueError):
                     if name!='current':message+=f", errors {snapshot[name+'_errors']}, count {snapshot[name+'_count']}"
                     message+=';'
                 message+=f" alarms 0x{snapshot['alarms']:X}, board faults 0x{snapshot['board_faults']:X}."
+                temperature=diagnostic.get('temperature')
+                if temperature is not None:
+                    message+=(f" Temperature evidence: {temperature['computed_temperature_c']} C, "
+                              f"median NTC {temperature['median_ntc_adc']}, last NTC raw {temperature['last_ntc_raw']}; conversion time unavailable."
+                              if temperature['initialized'] else ' Temperature evidence not initialized.')
         super().__init__(message)
 
 

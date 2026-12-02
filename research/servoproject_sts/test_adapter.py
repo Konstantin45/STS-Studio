@@ -200,6 +200,32 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((s['motor_unwrapped'],s['motor_phase'],s['output_unwrapped'],s['current_native']),(-1,16383,2050,12))
         self.assertEqual((s['current_valid'],s['released'],s['board_faults']),(1,0,0))
         self.assertIn('60001 ticks',str(caught.exception))
+        # Actual sanitized FD2 C fixture has the same snapshot and this packed tail.
+        fd2=raw[:108]+bytes.fromhex('464432000200000090f1ff28')
+        with self.assertRaises(a.SourceCycleRejected) as newer:
+            a.Receipt.decode(fd2,7,19,clock_hz=6000000)
+        new=newer.exception.diagnostic
+        self.assertEqual(new['snapshot'],s);self.assertEqual(new['age_ticks'],d['age_ticks'])
+        self.assertEqual(new['temperature'],dict(initialized=True,packed=0x28fff190,
+            median_ntc_adc=400,last_ntc_raw=4095,computed_temperature_c=40,conversion_tick=None))
+        self.assertIn('Temperature evidence: 40 C, median NTC 400, last NTC raw 4095',str(newer.exception))
+        self.assertIn('conversion time unavailable',str(newer.exception))
+
+    def test_fd2_uninitialized_and_unsigned_temperature_and_future_marker(self):
+        raw=first_fault_reply();raw[108:112]=b'FD2\0'
+        with self.assertRaises(a.SourceCycleRejected) as caught:a.Receipt.decode(raw,7,19)
+        temperature=caught.exception.diagnostic['temperature']
+        self.assertFalse(temperature['initialized']);self.assertIsNone(temperature['computed_temperature_c'])
+        self.assertIn('Temperature evidence not initialized',str(caught.exception))
+        packed=4095|(2048<<12)|(200<<24);struct.pack_into('<I',raw,116,packed)
+        with self.assertRaises(a.SourceCycleRejected) as caught:a.Receipt.decode(raw,7,19)
+        temperature=caught.exception.diagnostic['temperature']
+        self.assertEqual((temperature['median_ntc_adc'],temperature['last_ntc_raw'],temperature['computed_temperature_c']),
+                         (4095,2048,200))
+        raw[108:112]=b'FD3\0'
+        with self.assertRaises(a.SourceCycleRejected) as caught:a.Receipt.decode(raw,7,19)
+        self.assertIn('unsupported',caught.exception.diagnostic['decode_error'])
+        self.assertNotIn('temperature',caught.exception.diagnostic)
 
     def test_fault_diagnostic_wrap_and_future_clock_never_become_normal_receipts(self):
         raw=first_fault_reply()
