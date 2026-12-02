@@ -62,6 +62,10 @@ def main():
     obj=native_path(build/'source_banks.o')
     run(['arm-none-eabi-gcc','-std=c11','-mcpu=cortex-m3','-mthumb','-Os','-ffreestanding',
          '-ffunction-sections','-fdata-sections','-Wall','-Wextra','-Werror',include,'-c',module,'-o',obj])
+    # Compile the harness assertions under the actual MCU ABI too.
+    run(['arm-none-eabi-gcc','-std=c11','-mcpu=cortex-m3','-mthumb','-Os',
+         '-Wall','-Wextra','-Werror',include,'-c',harness,
+         '-o',native_path(build/'source_banks_harness.o')])
     print(output.splitlines()[-1])
     print('PASS native sanitized C to actual Python codec; Cortex-M3 compile')
     print(run(['arm-none-eabi-size',obj]).strip())

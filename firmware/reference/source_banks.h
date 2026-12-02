@@ -48,7 +48,9 @@ struct sb_snapshot {
     int32_t motor_unwrapped, output_unwrapped, current_native;
     uint16_t motor_phase, output_raw, flags, alarms;
     int16_t physical_pwm;
-    uint8_t current_valid, released, board_inhibit;
+    uint8_t current_valid, released;
+    /* Latched sb_fault causes, including SB_F_RELEASE while unbound. */
+    uint32_t board_faults;
 };
 
 struct sb_ops {

@@ -259,7 +259,7 @@ void board_snapshot(void *unused,struct sb_snapshot *s)
     s->generation=generation;s->applied_tick=applied_tick;s->applied_sequence=applied_sequence;
     s->current_tick=a.current_tick;s->current_native=a.current;s->current_valid=a.current_valid;
     s->alarms=a.alarms;if(adc_alarm(&a))s->alarms|=128;
-    s->released=a.released;s->board_inhibit=!bound || a.faults!=0;
+    s->released=a.released;s->board_faults=a.faults|(!bound ? SB_F_RELEASE:0);
 }
 void board_capture_bank(void *unused,uint16_t ints[16],uint8_t chars[16],bool cycle)
 {sp_cpp_capture_bank(unused,ints,chars,cycle);}

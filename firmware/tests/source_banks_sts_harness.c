@@ -37,7 +37,7 @@ static void native_release(void *v)
 {
     struct bridge *b=v;
     /* Board owner unifies urgent native STOP with the source session. */
-    b->board.physical.board_inhibit=1;
+    b->board.physical.board_faults=SB_F_RELEASE;
     b->board.physical.physical_pwm=0;b->board.physical.released=1;
     sb_stop(&b->board.state);
 }

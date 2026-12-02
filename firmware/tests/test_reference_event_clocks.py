@@ -18,7 +18,7 @@ def inspect(now,pwm=0,applied=0,sequence=0,change=None):
     struct.pack_into('<I',bank,220,now)
     words=[1,now-100,now,now-200,now-300,sequence,pwm,1,1,applied,sequence,1,0,0,now-100]
     if change:words[change[0]]=change[1]
-    raw=struct.pack('<15I3i4Hh3B3x',*[v&0xffffffff for v in words],1234,2611,100,1234,2611,7,0,0,1,1,0)
+    raw=struct.pack('<15I3i4Hh2BI',*[v&0xffffffff for v in words],1234,2611,100,1234,2611,7,0,0,1,1,0)
     assert len(raw)==88
     m.mem_write(state,bytes(bank));m.mem_write(snapshot,raw)
     x.call('inspect',state,snapshot,now)

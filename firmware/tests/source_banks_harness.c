@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 
+_Static_assert(sizeof(struct sb_snapshot)==88,"snapshot stack size");
+_Static_assert(offsetof(struct sb_snapshot,physical_pwm)==80,"PWM offset");
+_Static_assert(offsetof(struct sb_snapshot,board_faults)==84,"fault mask fills former padding");
+
 struct board {
     struct sb_state state;
     struct sb_snapshot physical;
@@ -34,7 +38,7 @@ static void capture(void *ctx,uint16_t ints[16],uint8_t chars[16],bool cycle)
     }
     memcpy(ints,b->ints,sizeof(b->ints));memcpy(chars,b->chars,sizeof(b->chars));
     /* IRQ-owned safety changes can occur during unlocked bank calculations. */
-    if(b->capture_fault==1)b->physical.board_inhibit=1;
+    if(b->capture_fault==1)b->physical.board_faults=SB_F_RELEASE;
     if(b->capture_fault==2)b->physical.current_native=501;
     if(b->capture_fault==3)b->physical.alarms=2;
 }
@@ -244,7 +248,7 @@ static void envelope(void)
      * next physical write. No reentrant source idle occurs inside that step. */
     for(variant=0;variant<2;variant++) {
         prepare(&b);first(&b,q);b.in_core=1;
-        if (variant) b.physical.board_inhibit=1;else b.physical.alarms=2;
+        if (variant) b.physical.board_faults=SB_F_RELEASE;else b.physical.alarms=2;
         assert(!sb_output_cap_now(&b.state));assert(b.releases==1 && !b.idles);
         b.in_core=0;assert(!sb_check(&b.state));assert(b.idles==1);
     }
@@ -277,6 +281,16 @@ static void retained_event_clocks(void)
 static void error_fault_receipt(void)
 {
     struct board b;uint8_t q[84],out[120],again[120];
+    const uint32_t board_causes[]={SB_F_CLOCK,SB_F_CURRENT,SB_F_SENSOR,SB_F_RELEASE,
+                                  SB_F_CLOCK|SB_F_CURRENT};
+    for(unsigned i=0;i<sizeof(board_causes)/sizeof(board_causes[0]);i++){
+        prepare(&b);first(&b,q);b.physical.board_faults=board_causes[i];
+        assert(!sb_check(&b.state) && b.state.faults==board_causes[i]);
+        request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
+        assert(sb_read(&b.state,SB_AF,out,120));
+        assert(!memcmp(out+12,&board_causes[i],4));
+        assert(b.releases==1 && b.idles==1);
+    }
     prepare(&b);assert(sb_read(&b.state,SB_AF,out,120));
     assert(out[3]==SB_NO_RECEIPT && !memcmp(out+12,"\0\0\0\0",4));
     first(&b,q);assert(sb_read(&b.state,SB_AF,out,120));

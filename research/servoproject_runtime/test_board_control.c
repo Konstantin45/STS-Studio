@@ -147,6 +147,20 @@ static void check_bind_clock(void)
     assert(next_tick==test_tick+3600);
 }
 
+static void check_board_fault_snapshot(void)
+{
+    const uint32_t causes[]={SB_F_CLOCK,SB_F_CURRENT,SB_F_SENSOR,SB_F_RELEASE,
+                             SB_F_CLOCK|SB_F_CURRENT};
+    struct sb_snapshot snap;
+    for(unsigned i=0;i<sizeof(causes)/sizeof(causes[0]);i++){
+        setup();board_snapshot(0,&snap);assert(!snap.board_faults);
+        board_release(0,causes[i]);board_snapshot(0,&snap);
+        assert(snap.board_faults==causes[i] && snap.released);
+        board_unbind();board_snapshot(0,&snap);
+        assert(snap.board_faults==(causes[i]|SB_F_RELEASE));
+    }
+}
+
 static void check_native_numbers(void)
 {
     setup();
@@ -357,6 +371,7 @@ int main(void)
     check_native_write_cadence();
     check_native_recovery();
     check_bind_clock();
+    check_board_fault_snapshot();
     check_native_numbers();
     check_native_status_layout();
     check_native_compatibility();

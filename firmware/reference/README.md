@@ -191,10 +191,12 @@ core step, including during communication silence. The physical output shim
 must additionally call `sb_output_cap_now` at the actual output edge, before
 calculating the limited value returned by source `setOutput`. This rechecks the
 board-only health snapshot and deadline, catching a fault or user STOP that
-arrives while the core computes. `board_inhibit` is the explicit asynchronous
-hardware/user STOP latch; ordinary `released=true` before first output is a
-different state. A board emergency action must latch this inhibit as well as
-turning off the bridge, so a later controller write cannot undo it.
+arrives while the core computes. `board_faults` preserves the asynchronous
+hardware/user STOP causes in the `sb_fault` bitmask; ordinary `released=true`
+before first output is a different state. A board emergency action must latch
+its cause as well as turning off the bridge, so a later controller write cannot
+undo it. Error AF frames expose this latched mask at byte12, where successful
+frames retain their loop number. The internal snapshot remains 88 bytes.
 
 The cap is in physical STS duty units (1000 full scale). The C++/board output
 shim owns conversion through the actual PWM linearization LUT and must return
