@@ -96,7 +96,10 @@ int sb_init(struct sb_state *, const struct sb_config *, const struct sb_limits 
 enum sb_result sb_write(struct sb_state *, unsigned address, const uint8_t *,
                         size_t size, uint32_t received_tick, int direct_unicast);
 /* Error AF frames carry latched sb_fault bits at byte12; successful frames
- * retain the loop_number there and the complete frozen measurement layout. */
+ * retain the loop_number there and the complete frozen measurement layout.
+ * First-failure extension: snapshot88 at16, inspect tick104, "FD1\0"108,
+ * initial fault mask112, reserved zero116. No marker means no failed inspect.
+ * Snapshot clocks are the exact triggering frame, not refreshed at read time. */
 int sb_read(const struct sb_state *, unsigned address, uint8_t *, size_t size);
 /* Mandatory before every source core step, also during communication silence. */
 int sb_check(struct sb_state *);

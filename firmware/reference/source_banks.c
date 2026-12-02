@@ -5,7 +5,8 @@
 
 static int expired(uint32_t now, uint32_t deadline) { return now-deadline < UINT32_C(0x80000000); }
 
-static void stop_with(struct sb_state *s, uint32_t fault, int idle_now)
+static void stop_with(struct sb_state *s, uint32_t fault, int idle_now,
+                      const struct sb_snapshot *p, uint32_t now)
 {
     s->faults |= fault;
     if (!s->stopped) {
@@ -14,6 +15,14 @@ static void stop_with(struct sb_state *s, uint32_t fault, int idle_now)
         s->pending_idle=1;
         /* Release first, before any source-side operation can take time. */
         s->ops->release(s->ctx,s->faults);
+        s->reply_error=SB_INACTIVE;s->error_sequence=s->sequence;
+        /* Reuse the obsolete success receipt; never refresh a stopped sample. */
+        memset(s->frozen+16,0,SB_REPLY_SIZE-16);
+        if(p){
+            memcpy(s->frozen+16,p,sizeof(*p));
+            put32(s->frozen+104,now);memcpy(s->frozen+108,"FD1\0",4);
+            put32(s->frozen+112,fault);
+        }
     }
     if (idle_now && s->pending_idle) {
         s->pending_idle=0;
@@ -78,14 +87,14 @@ static int check(struct sb_state *s,int idle_now)
     struct sb_snapshot p;
     uint32_t now,faults;
     if (!s->ready) return 0;
-    if (s->stopped) { stop_with(s,0,idle_now); return 0; }
+    if (s->stopped) { stop_with(s,0,idle_now,0,0); return 0; }
     physical(s,&p);
     now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     s->motor_errors=p.motor_errors; s->output_errors=p.output_errors;
     if (s->leased && expired(now,s->deadline)) faults|=SB_F_LEASE;
     s->last_tick=now;
-    if (faults) { stop_with(s,faults,idle_now); return 0; }
+    if (faults) { stop_with(s,faults,idle_now,&p,now); return 0; }
     return 1;
 }
 
@@ -94,7 +103,7 @@ int sb_check(struct sb_state *s) { return check(s,1); }
 uint16_t sb_output_cap_now(struct sb_state *s)
 { return s->ready && !s->stopped && s->leased && check(s,0) ? s->limits.pwm_max:0; }
 
-void sb_stop(struct sb_state *s) { if (s->ready) stop_with(s,SB_F_RELEASE,1); }
+void sb_stop(struct sb_state *s) { if (s->ready) stop_with(s,SB_F_RELEASE,1,0,0); }
 
 static enum sb_result reject(struct sb_state *s, enum sb_result result, uint32_t sequence)
 {
@@ -155,7 +164,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     faults=inspect(s,&p,now);
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (faults) {
-        stop_with(s,faults,1);
+        stop_with(s,faults,1,&p,now);
         return reject(s,SB_SAFETY,sequence);
     }
     s->ops->capture_bank(s->ctx,ints,chars,s->seen);
@@ -167,7 +176,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     if (p.cycle_tick-received>=UINT32_C(0x80000000)) faults|=SB_F_CLOCK;
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (!faults) freeze(s,&p,sequence,received,ints,chars);
-    if (faults) { stop_with(s,faults,1); return reject(s,SB_SAFETY,sequence); }
+    if (faults) { stop_with(s,faults,1,&p,now); return reject(s,SB_SAFETY,sequence); }
     s->sequence=sequence; s->seen=1; s->reply_error=0;
     s->deadline=received+lease; s->leased=1; s->last_tick=now;
     for (i=0;i<16;i++) ints[i]=get16(data+36+i*2);
@@ -194,7 +203,9 @@ int sb_read(const struct sb_state *s, unsigned address, uint8_t *out, size_t siz
     }
     if (address!=SB_AF || size!=SB_REPLY_SIZE) return 0;
     if (s->reply_error || !s->seen) {
-        memset(out,0,SB_REPLY_SIZE); memcpy(out,"SR\1",3);
+        if(s->stopped)memcpy(out+16,s->frozen+16,SB_REPLY_SIZE-16);
+        else memset(out+16,0,SB_REPLY_SIZE-16);
+        memcpy(out,"SR\1",3);
         out[3]=s->reply_error ? s->reply_error : SB_NO_RECEIPT;
         put32(out+4,s->error_sequence); put32(out+8,s->config.generation);
         put32(out+12,s->faults);

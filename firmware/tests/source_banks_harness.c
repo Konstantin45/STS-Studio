@@ -188,7 +188,8 @@ static void expiry_and_wrap(void)
     b.now=deadline;b.in_core=1;
     assert(!sb_output_cap_now(&b.state));assert(b.releases==1 && !b.idles);
     b.in_core=0;assert(!sb_check(&b.state));assert(b.idles==1);
-    assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out,frozen,120));
+    assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_INACTIVE);
+    assert(!memcmp(out+108,"FD1\0",4));memcpy(frozen,b.state.frozen,120);
     assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SEQUENCE);
     assert(b.state.deadline==deadline && !sb_output_cap_now(&b.state));
     assert(!memcmp(b.state.frozen,frozen,120));
@@ -258,7 +259,8 @@ static void envelope(void)
         request(q,8);b.capture_fault=(uint8_t)variant;
         assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_SAFETY);
         assert(b.receives==1 && b.releases==1 && b.idles==1);
-        assert(!memcmp(before,b.state.frozen,sizeof before));
+        assert(memcmp(before,b.state.frozen,sizeof before));
+        assert(!memcmp(b.state.frozen+108,"FD1\0",4));
     }
 }
 
@@ -300,7 +302,7 @@ static void error_fault_receipt(void)
     request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
     assert(sb_read(&b.state,SB_AF,out,120));
     assert(out[3]==SB_INACTIVE && !memcmp(out+12,&b.state.faults,4));
-    for(unsigned i=16;i<120;i++)assert(!out[i]);
+    assert(!memcmp(out+108,"FD1\0",4));
     assert(sb_read(&b.state,SB_AF,again,120) && !memcmp(out,again,120));
     /* The later rejection does not erase the original latched reason. */
     request(q,9);q[0]=0;assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_PACKET);
@@ -312,9 +314,36 @@ static void error_fault_receipt(void)
     assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out+12,&b.state.faults,4));
 }
 
+static void first_failure_snapshot(void)
+{
+    struct board b;uint8_t q[84],out[120],saved[104];struct sb_snapshot expected;
+    /* An old executed MT frame and a newly changed I2C error counter are both
+     * retained exactly; a later successful acquisition cannot rewrite them. */
+    prepare(&b);first(&b,q);b.physical.motor_tick=b.now-60001;
+    b.physical.motor_errors=10;b.physical.physical_pwm=-20;b.physical.released=0;
+    expected=b.physical;expected.cycle_tick=b.now;
+    assert(!sb_check(&b.state));
+    assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_INACTIVE);
+    assert(!memcmp(out+16,&expected,sizeof expected));
+    assert(!memcmp(out+104,&b.now,4) && !memcmp(out+108,"FD1\0",4));
+    assert(out[112]==SB_F_SENSOR && !out[113] && !out[114] && !out[115]);
+    for(unsigned i=116;i<120;i++)assert(!out[i]);
+    hex("failure_snapshot",out,120);
+    memcpy(saved,out+16,104);
+    update_time(&b,b.now+70000);b.physical.motor_errors=40;b.physical.output_errors=50;
+    sb_stop(&b.state);assert(!sb_check(&b.state));
+    request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
+    assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out+16,saved,104));
+    assert(b.state.faults==(SB_F_SENSOR|SB_F_RELEASE));
+    /* A non-failing explicit STOP has no invented acquisition failure. */
+    prepare(&b);first(&b,q);sb_stop(&b.state);assert(sb_read(&b.state,SB_AF,out,120));
+    assert(out[3]==SB_INACTIVE);
+    for(unsigned i=16;i<120;i++)assert(!out[i]);
+}
+
 int main(void)
 {
-    transaction_and_wire();validation();expiry_and_wrap();envelope();retained_event_clocks();error_fault_receipt();
+    transaction_and_wire();validation();expiry_and_wrap();envelope();retained_event_clocks();error_fault_receipt();first_failure_snapshot();
     puts("PASS transaction, immutable snapshot, masks, first packet, duplicate, identity, sequence, wrap, lease, envelope");
     return 0;
 }

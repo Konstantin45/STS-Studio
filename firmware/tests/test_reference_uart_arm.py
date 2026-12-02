@@ -12,7 +12,7 @@ from pathlib import Path
 import runpy
 import struct
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PRIMASK
+from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PRIMASK, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 with contextlib.redirect_stdout(io.StringIO()):
     fixture=runpy.run_path(str(Path(__file__).with_name('test_reference_tx_completion.py')))
@@ -20,6 +20,15 @@ g=fixture['interrupt'].__globals__
 m,symbols=g['m'],g['symbols']
 minimum_sp=0x20001000
 overcurrent=False
+inspected=[]
+
+
+def inspect_input(cpu,address,size,user):
+    inspected.append((bytes(m.mem_read(cpu.reg_read(UC_ARM_REG_R1),88)),
+                      cpu.reg_read(UC_ARM_REG_R2)))
+
+
+m.hook_add(UC_HOOK_CODE,inspect_input,begin=symbols['inspect'],end=symbols['inspect'])
 
 
 def stack(cpu,address,size,user):
@@ -107,10 +116,20 @@ if inline:
     assert g['request'](2,b'\xaf\x78',126)==rejected
     fault_receipts.append(rejected[5:-1].hex())
 assert minimum_sp>=symbols['_ebss']
+first_failures=[]
+for encoded in fault_receipts:
+    raw=bytes.fromhex(encoded)
+    if raw[108:112]==b'FD1\0':
+        tick,=struct.unpack_from('<I',raw,104)
+        assert (raw[16:104],tick) in inspected,'Diagnostic is not an actual inspect input'
+        first_mask,=struct.unpack_from('<I',raw,112)
+        assert first_mask==struct.unpack_from('<I',raw,12)[0]
+        first_failures.append(dict(tick=tick,first_mask=first_mask,snapshot=raw[16:104].hex()))
 print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
     arm_ack=reply.hex(),descriptor_reads=len(descriptors),descriptor=descriptors[0],
     faulted_session_descriptor_read=True,minimum_sp=hex(minimum_sp),static_ram_end=hex(symbols['_ebss']),
     modeled_stack_bytes=0x20001000-minimum_sp,
     inline_receipts=inline,readonly_ae_af_cycles=len(receipts),receipts=receipts,
     fault_receipts=fault_receipts,
+    first_failures=first_failures,
     scope='Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command'),indent=2))
