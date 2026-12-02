@@ -10,7 +10,10 @@ import math
 from pathlib import Path
 import re
 
-from . import servoproject_profile as codec
+try:
+    from . import servoproject_profile as codec
+except ImportError:
+    import servoproject_profile as codec
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'research/servoproject_sts/upstream/defaultDS3225.h'

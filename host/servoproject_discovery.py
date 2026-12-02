@@ -1,0 +1,54 @@
+"""Explicit source-firmware discovery, separate from the old SC/DS features."""
+from dataclasses import asdict
+import re
+
+try:
+    from .servoproject_endpoint import STATUS, decode_status
+except ImportError:
+    from servoproject_endpoint import STATUS, decode_status
+
+
+def decode_identity(raw):
+    if len(raw)!=44 or raw[:4]!=b'FW1\0':
+        raise ValueError('Expected the 44-byte source firmware identity.')
+    version,separator,padding=raw[32:].partition(b'\0')
+    if not separator or any(padding) or not re.fullmatch(rb'0\.5\.[0-9]+',version):
+        raise ValueError('Expected source firmware version 0.5.x.')
+    return dict(uid=raw[4:16].hex(),build_id=raw[16:32].hex(),version=version.decode('ascii'))
+
+
+def capabilities(available):
+    """Host integration availability, never a physical calibration verdict."""
+    return dict(state='not_qualified',preflight_available=available,
+        neutral_preparation_available=available,motion_available=False,
+        as5600_diagnostics=False,hysteresis_trial=False,hysteresis_persistence=False,
+        reason='Source capture recipes exist; the live motion supervisor is not connected.',
+        unavailable_stages=['encoders','output_filter','range','drive','controller','observer',
+                            'trajectory_feedforward','rotor','output_map','backlash','returns'])
+
+
+def read_source(read,port,node):
+    """Read A0/A1 only. Invalid SP2 is never interpreted as an old profile."""
+    identity=decode_identity(read(port,node,0xa0,44,allow_alarm_status=True))
+    return _describe(read,port,node,identity)
+
+
+def _describe(read,port,node,identity):
+    result=dict(uid=identity['uid'],source_firmware=identity)
+    try:
+        status,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
+        result['source_profile']=dict(protocol='SP2',available=True,**asdict(status),last_result=last_result)
+    except (OSError,ValueError) as error:
+        result['source_profile']=dict(protocol='SP2',available=False,error=str(error))
+    result['source_calibration']=capabilities(result['source_profile']['available'])
+    return result
+
+
+def discover(read,port,node):
+    """Return None when A0 does not identify the selected 0.5 source firmware."""
+    try:
+        raw=read(port,node,0xa0,44,allow_alarm_status=True)
+        identity=decode_identity(raw)
+    except (OSError,ValueError):
+        return None
+    return _describe(read,port,node,identity)

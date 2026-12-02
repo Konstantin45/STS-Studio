@@ -2,12 +2,29 @@
 import struct
 import time
 
-from . import device
-from .servoproject_archive import Status
-from . import servoproject_slot as slot
+try:
+    from . import device, servoproject_slot as slot
+    from .servoproject_archive import Status
+except ImportError:
+    import device
+    import servoproject_slot as slot
+    from servoproject_archive import Status
 
 STATUS = struct.Struct('<4s12sIIHBBHH')
 BEGIN = struct.Struct('<4s12sII')
+
+
+def decode_status(raw, expected_uid):
+    """Shared SP2 parser for discovery and the addressed writer."""
+    if len(raw) != STATUS.size:
+        raise ValueError('Incomplete profile endpoint status.')
+    magic, uid, gen, body_crc, received, flags, result, body_bytes, chunk_bytes = STATUS.unpack(raw)
+    if (magic != b'SP2\0' or uid.hex() != expected_uid or flags not in (0, 1, 2)
+            or (body_bytes, chunk_bytes) != (slot.BODY_BYTES, slot.CHUNK_BYTES)
+            or received > slot.BODY_BYTES or received % 2
+            or (bool(flags) != bool(gen)) or (not flags and body_crc)):
+        raise ValueError('Wrong device or unsupported profile endpoint.')
+    return Status(uid.hex(), bool(flags & 1), bool(flags & 2), received, gen, body_crc), result
 
 
 class STSProfileEndpoint:
@@ -20,15 +37,7 @@ class STSProfileEndpoint:
     def _status(self):
         raw = device.read_registers(self.port, self.node, 0xa1, STATUS.size,
                                     allow_alarm_status=True)
-        if len(raw) != STATUS.size:
-            raise ValueError('Incomplete profile endpoint status.')
-        magic, uid, gen, body_crc, received, flags, result, body_bytes, chunk_bytes = STATUS.unpack(raw)
-        if (magic != b'SP2\0' or uid.hex() != self.uid or flags not in (0, 1, 2)
-                or (body_bytes, chunk_bytes) != (slot.BODY_BYTES, slot.CHUNK_BYTES)
-                or received > slot.BODY_BYTES or received % 2
-                or (bool(flags) != bool(gen)) or (not flags and body_crc)):
-            raise ValueError('Wrong device or unsupported profile endpoint.')
-        return Status(uid.hex(), bool(flags & 1), bool(flags & 2), received, gen, body_crc), result
+        return decode_status(raw, self.uid)
 
     def status(self):
         return self._status()[0]

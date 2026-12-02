@@ -24,7 +24,8 @@ signed effort, scaling, wrapping and control-parameter conversions unchanged.
 All messages use addressed native STS READ/WRITE, ID, length and checksum. No
 ASCII envelope, second serial protocol or unsolicited half-duplex stream is
 introduced. One port owner must serialize the calibration and UI traffic.
-Profile transfer uses A1..A3; the candidate banks use AD, AE and AF.
+The source banks use AD, AE and AF. SP2 profiles use A1 status, A2 commands and
+A3 raw read windows; the old B0..FF profile chunks are not a source fallback.
 
 AD is a 40-byte descriptor, little-endian:
 

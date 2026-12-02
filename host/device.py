@@ -214,6 +214,15 @@ def probe(port, node):
             )
             if board == 1:
                 device["chip"] = "GD32F130F6 · board profile"
+        else:
+            try:
+                from .servoproject_discovery import discover
+            except ImportError:
+                from servoproject_discovery import discover
+            source = discover(read_registers, port, node)
+            if source is not None:
+                device.update(source)
+                return device  # SP2 never falls through to old DS/profile probes.
         formats=((3,72),(2,70),(1,60)) if device.get("planner_snapshot") else ((2,70),(1,60))
         for version, length in formats:
             try:
