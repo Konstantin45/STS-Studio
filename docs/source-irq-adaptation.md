@@ -1,0 +1,43 @@
+# IRQ and framing boundary audit
+
+The source controller equations are not involved in these changes. The defects
+are in the GD32 scheduling/transport adaptation around the original controller.
+
+The checked-out reference is ServoProject commit
+`7a80c914be54e71f6d608ed3854188e269883d7c`:
+
+- `ArduinoSketch/src/Hardware/ThreadHandler.cpp:92–123` delegates its
+  `ThreadInterruptBlocker` to the thread interrupt timer.
+- `ArduinoSketch/src/Hardware/platformSpecificClasses.cpp:60–67` disables only
+  `TC5_IRQn` on SAMD21. Its AVR implementation at320–327 changes `TIMSK1` only.
+  The UART interrupt is not globally disabled by that source-side lock.
+- `ArduinoSketch/src/Communication/Communication.cpp:56–58,279–287` consumes
+  buffered input and resets idle communication state after100ms. This is not
+  the STS framing rule and must not be copied into a motion lease.
+
+The GD32 overlay had instead generated `cpsid i` for every source
+`ThreadInterruptBlocker` (`cpp_application.py`). Separately, the new source-bank
+wrapper held `board_lock` across the complete `board_snapshot`, including
+formatting and health checks. These are broader critical sections than the
+original source scheduler lock. Only foreground code calls the C++ control,
+receive, capture, bind and idle entrypoints; the UART IRQ frames bytes, the I2C
+IRQ advances acquisition, and the timer IRQ updates board measurements/releases
+the physical gate. Board data still requires coherent short capture and the
+output edge still requires its independent safety check.
+
+The STS parser was additionally initialized with a20us partial-frame idle gap,
+but its timestamps come from RX interrupt **service**, not hardware byte arrival.
+The revised100us idle threshold tolerates a50us service gap when every byte is
+still available. It does not recover dropped bytes: hardware overrun still
+clears the partial frame, and length/checksum validation is unchanged. Sensor
+deadlines, source leases, control timing and measurement thresholds are unchanged.
+
+`test_reference_rx_gap.py` executes the real final UART ISR/parser. It checks
+50us service jitter,120us idle resynchronization, bad checksum, hardware overrun,
+the next valid packet and32-bit tick wrap. Exact0.5.7 fails the first case; the
+app-only diagnostic relink passes. This fixture is not a hardware timing proof.
+
+Reference file SHA256 as inspected (raw checkout bytes):
+
+- ThreadHandler.cpp: `6cef7c86df28842da5faeda9aace4d0bdb8a5f6c8f273b437bf83b0157cc6239`
+- platformSpecificClasses.cpp: `29fa8b4453a8f74c3e70252a345c102133ea17d0ade3e22c9c9f7c9562c6862d`

@@ -52,7 +52,7 @@ def read(cpu, offset, size, base):
     if address == 0x40012408:
         value &= ~12
     if address == 0x4000441c:
-        value = 0x80 | (value & 0x40) | (0x20 if rx else 0)
+        value = 0x80 | (value & 0x4f) | (0x20 if rx else 0)
     if address == 0x40004424:
         value = rx.pop(0) if rx else 0
     return value & ((1 << (size * 8)) - 1)
@@ -63,8 +63,8 @@ def write(cpu, offset, size, value, base):
     address = base + offset
     previous = regs.get(address, 0)
     regs[address] = value
-    if address == 0x40004420 and value & 0x40:
-        regs[0x4000441c] = regs.get(0x4000441c, 0) & ~0x40
+    if address == 0x40004420:
+        regs[0x4000441c] = regs.get(0x4000441c, 0) & ~(value & 0x4f)
     if address == 0x40003000 and value == 0xcccc and not ready:
         ready = pause = True
     if address == 0x40020044 and value == 0x91:

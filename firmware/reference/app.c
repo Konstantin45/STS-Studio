@@ -183,7 +183,9 @@ int main(void)
         board_native_apply,persist,release};
     lean_registers_load(&native,sp_store_native(&profiles),&rio,0);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
-    sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ*20u/APP_BAUD,native_command);
+    /* RX timestamps are ISR service times, not hardware byte-arrival times.
+     * Allow bounded interrupt jitter; overrun, length and checksum still reject. */
+    sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ/10000u,native_command);
     router.extension_read=extension_read;router.extension_write=extension_write;
     uart_init();
     REG(0x40003000)=0x5555;REG(0x40003004)=6;REG(0x40003008)=150;
