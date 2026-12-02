@@ -16,6 +16,12 @@ class SourceParameterTests(unittest.TestCase):
     def report(self, stage):
         return table(stage, record(stage, calculated=self.body, stored=self.body))
 
+    def test_acknowledged_save_is_not_shown_as_readback_or_applied(self):
+        result=record_transaction('controller',dict(state='acknowledged',intended_profile_hex=self.body.hex(),readback=False))
+        self.assertIn('calculated',result)
+        self.assertNotIn('stored',result);self.assertNotIn('applied',result)
+        self.assertEqual(table('controller',result)['rows'][0][2:4],['Not recorded','Not recorded'])
+
     def test_loaded_setup_receipt_projects_only_unchanged_source_parameters(self):
         receipt=dict(intended_profile_hex=(self.body+bytes(48)).hex(),stored_profile_hex=(self.body+bytes(48)).hex())
         result=record_transaction('controller',receipt)

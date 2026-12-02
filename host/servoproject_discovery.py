@@ -34,9 +34,9 @@ def capabilities(available):
         neutral_preparation_available=available,motion_available=available,
         configuration_required='source-calibration.json',supported_native_modes=[0,1,2,3],current_control=False,
         temporary_gain_upload=False,gain_changes='requires_profile_save',
-        gain_change_reason='Changed gains require complete profile provisioning and reboot; no A5/SV01 upload.',
+        gain_change_reason='Changed gains require a direct profile save and reboot; no A5/SV01 upload.',
         as5600_diagnostics=False,hysteresis_trial=False,hysteresis_persistence=False,
-        reason='Source recipes require verified deployment artifacts, preservation evidence and explicit physical limits before motion.',
+        reason='Source recipes require the expected firmware identity, source calculator and explicit physical limits before motion.',
         sequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'],
         unavailable_stages=['output_filter','observer','trajectory_feedforward','output_map','backlash','fixed_output'])
 
@@ -54,8 +54,10 @@ def _describe(read,port,node,identity):
                 source_transport=dict(application_baud=APPLICATION_BAUD,fixed_baud=True,loader_baud=500000))
     try:
         status,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
-        result['source_profile']=dict(protocol='SP4',available=True,runtime_upload=False,
-            save_transport='external_provisioner',**asdict(status),last_result=last_result)
+        writable=int(identity['version'].rsplit('.',1)[1])>=18
+        result['source_profile']=dict(protocol='SP4',available=True,runtime_upload=writable,
+            save_transport='sts_begin_block_finish' if writable else 'unavailable',
+            **asdict(status),last_result=last_result)
     except (OSError,ValueError) as error:
         result['source_profile']=dict(protocol='SP4',available=False,error=str(error))
     result['source_calibration']=capabilities(result['source_profile']['available'])

@@ -31,6 +31,13 @@ class DiscoveryTests(unittest.TestCase):
         if address==0xa3:return self.tail
         raise AssertionError((address,count))
 
+    def test_direct_writer_is_only_advertised_by_new_source_firmware(self):
+        for version,available in (('0.5.16',False),('0.5.17',False),('0.5.18',True)):
+            self.identity=IDENTITY[:32]+version.encode().ljust(12,b'\0')
+            with patch.object(device,'read_registers',side_effect=self.read):info=device.probe(object(),1)
+            self.assertEqual(info['source_profile']['runtime_upload'],available)
+            self.assertEqual(info['source_profile']['save_transport'],'sts_begin_block_finish' if available else 'unavailable')
+
     def test_source_discovery_is_read_only_and_does_not_spoof_old_capabilities(self):
         with patch.object(device,'read_registers',side_effect=self.read),patch.object(device,'send_write') as write:
             info=device.probe(object(),1)

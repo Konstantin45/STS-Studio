@@ -12,7 +12,7 @@ def response(result=0,size=4844):
 
 
 class WireTests(unittest.TestCase):
-    def test_window_commands_are_the_only_write_operations(self):
+    def test_window_commands_keep_their_read_only_wire_format(self):
         endpoint=STSProfileEndpoint(object(),1,UID)
         for method in ('begin','chunk','commit','abort'):self.assertFalse(hasattr(endpoint,method))
         with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
@@ -21,6 +21,31 @@ class WireTests(unittest.TestCase):
             self.assertEqual(write.call_args.args[3],b'SP4\6\x88\x13\x78')
             self.assertEqual(endpoint.read_flash(32767,1),bytes(1))
             self.assertEqual(write.call_args.args[3],b'SP4\7\xff\x7f\1')
+
+    def test_direct_save_has_only_begin_eighty_blocks_finish_and_no_reads(self):
+        raw=bytes(i%251 for i in range(5120));endpoint=STSProfileEndpoint(object(),1,UID)
+        events=[]
+        with patch('host.servoproject_endpoint.device.send_write_ack',side_effect=lambda *a,**k:events.append(a[3])) as write,\
+             patch('host.servoproject_endpoint.device.read_registers') as read:
+            endpoint.write_slot(raw)
+        self.assertEqual(events[0],b'SP4\1');self.assertEqual(events[-1],b'SP4\3')
+        blocks=events[1:-1];self.assertEqual(len(blocks),80)
+        self.assertEqual(b''.join(p[6:] for p in blocks),raw[:5118])
+        self.assertEqual([struct.unpack_from('<H',p,4)[0] for p in blocks],list(range(0,5118,64)))
+        self.assertTrue(all(p[:4]==b'SP4\2' and 2<=len(p)-6<=64 and len(p)%2==0 for p in blocks))
+        self.assertEqual(write.call_args_list[0].kwargs['timeout'],5.0)
+        self.assertTrue(all(call.args[:3]==(endpoint.port,1,0xa2) for call in write.call_args_list))
+        read.assert_not_called()
+
+    def test_every_ambiguous_save_phase_stops_without_reads_or_replay(self):
+        endpoint=STSProfileEndpoint(object(),1,UID)
+        for failed in (0,1,40,81):
+            for error in (TimeoutError('lost ACK'),ValueError('rejected')):
+                with self.subTest(failed=failed,error=error),\
+                     patch('host.servoproject_endpoint.device.send_write_ack',side_effect=[None]*failed+[error]) as write,\
+                     patch('host.servoproject_endpoint.device.read_registers') as read:
+                    with self.assertRaises(type(error)):endpoint.write_slot(bytes(5120))
+                self.assertEqual(write.call_count,failed+1);read.assert_not_called()
 
     def test_lost_window_ack_is_not_replayed_or_followed_by_stale_read(self):
         endpoint=STSProfileEndpoint(object(),1,UID)

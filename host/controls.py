@@ -231,7 +231,7 @@ def execute(session, command, args):
                     size=field[1],
                     value=get(a, field[1]),
                     bounds=list(field[2:]),
-                    persistence=('RAM; explicit image save required' if source_ram else 'EEPROM')
+                    persistence=('RAM; explicit profile save required' if source_ram else 'EEPROM')
                         if a < 40 or a >= 78 else 'RAM',
                 )
                 for a, field in FIELDS.items()

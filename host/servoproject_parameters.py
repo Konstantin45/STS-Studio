@@ -38,16 +38,19 @@ def record(stage, *, calculated=None, applied=None, stored=None, generator=None)
 
 
 def record_transaction(stage, receipt):
-    """Project a successful replace_profile receipt; do not infer RAM activation.
+    """Show sent values and any separately recorded readback; never infer it from ACKs.
 
     Store the result under metrics['servoproject_parameters'][stage] alongside
     the transaction receipt. The caller still owns the calibration outcome.
     """
-    bodies=[bytes.fromhex(receipt[key]) for key in ('intended_profile_hex','stored_profile_hex')]
+    bodies=[bytes.fromhex(receipt[key]) for key in ('intended_profile_hex','stored_profile_hex') if key in receipt]
+    if not bodies or 'intended_profile_hex' not in receipt:
+        raise ValueError('Missing intended source model receipt.')
     if any(len(body) not in (codec.BODY_BYTES,codec.BODY_BYTES+48) for body in bodies):
         raise ValueError('Unsupported source model receipt size.')
     # Loaded setup is retained in the full receipt, not reinterpreted as model parameters.
-    return record(stage, calculated=bodies[0][:codec.BODY_BYTES], stored=bodies[1][:codec.BODY_BYTES])
+    return record(stage, calculated=bodies[0][:codec.BODY_BYTES],
+                  stored=bodies[1][:codec.BODY_BYTES] if len(bodies)>1 else None)
 
 
 def _profile(entry):

@@ -45,13 +45,13 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 test('source settings say Apply in RAM and retain the explicit persistent-save notice',async()=>{
   const ui=fixture();ui.set(state());
   const source=registers();source.persistence='ram_until_explicit_save';
-  source.rows[0].persistence='RAM; explicit image save required';
+  source.rows[0].persistence='RAM; explicit profile save required';
   ui.requests[0].resolve(source);await flush();
   const row=ui.el('register-table').tBodies[0].children[0];
-  assert.equal(row.children[3].textContent,'RAM; explicit image save required');
+  assert.equal(row.children[3].textContent,'RAM; explicit profile save required');
   const button=row.children[4].children[1];
   assert.equal(button.textContent,'Apply in RAM');
-  assert.match(button.title,/explicit whole-image save/);
+  assert.match(button.title,/explicit profile save/);
   ui.run("state.registers.persistence='native';render()");
   assert.equal(ui.el('register-table').tBodies[0].children[0].children[4].children[1].textContent,'Save');
 });

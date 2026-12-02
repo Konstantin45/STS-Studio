@@ -1,7 +1,6 @@
 """Released source preparation using Studio's existing exclusive session lock.
 
 These synchronous boundary operations neither ARM nor start a capture worker.
-HTTP/motion dispatch is deliberately absent until the live supervisor exists.
 """
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -11,7 +10,7 @@ try:
     from . import device, servoproject_archive as archive, servoproject_image as image, servoproject_slot as slot
     from .servoproject_bootstrap import bootstrap_profile
     from .servoproject_discovery import read_source
-    from .servoproject_endpoint import STSProfileEndpoint
+    from .servoproject_endpoint import STSProfileEndpoint,await_identity
 except ImportError:
     import device
     import servoproject_archive as archive
@@ -19,7 +18,7 @@ except ImportError:
     import servoproject_slot as slot
     from servoproject_bootstrap import bootstrap_profile
     from servoproject_discovery import read_source
-    from servoproject_endpoint import STSProfileEndpoint
+    from servoproject_endpoint import STSProfileEndpoint,await_identity
 
 
 @contextmanager
@@ -81,29 +80,25 @@ def inspect(session,*,node,expected_uid,setup_calculator=None):
         return _inspect(port,node,uid,setup_calculator)[1]
 
 
-def prepare_neutral(session,*,node,expected_uid,archives,maximum_velocity,chain_id,
-                    output_direction,pwm_invert,native49,application,provisioner,
-                    recovery_generation=None,setup_calculator=None):
-    """Install one archived, numerically checked, explicitly uncalibrated body.
-
-    Every call is a new explicit full replacement. Nothing retries an uncertain
-    erase/write, grants a motion lease or restores old maps/gains. The caller
-    supplies native settings and an explicit external whole-image provisioner.
-    """
+def prepare_neutral(session,*,node,expected_uid,maximum_velocity,chain_id,
+                    output_direction,pwm_invert,native49,generation,model_bytes,
+                    setup_calculator=None):
+    """Write an uncalibrated profile and await reboot; no profile reads."""
     body,provenance=bootstrap_profile(maximum_velocity=maximum_velocity,chain_id=chain_id,
                                      output_direction=output_direction,pwm_invert=pwm_invert)
-    if isinstance(application,image.Application) and application.model_bytes!=len(body):
+    if type(model_bytes) is not int or model_bytes not in slot.MODEL_BYTES:
+        raise ValueError('An explicit source model size is required.')
+    if model_bytes==4892:
         if setup_calculator is None:
             raise ValueError('A loaded model requires the pinned ARM setup calculator.')
         setup=setup_calculator(body)
         body+=slot._bytes(setup,48,'loaded setup')
-    image.prepare_bundle(application,body,native49=native49,generation=1,setup_calculator=setup_calculator)
-    # Build/validate even before acquiring the connection or reading identity.
+    image.validate_native(native49)
+    raw=slot.encode(body,native49=native49,generation=generation)
     with _owned(session,node,expected_uid) as (port,uid):
-        endpoint,before=_inspect(port,node,uid,setup_calculator)
-        receipt=archive.replace_profile(endpoint,body,expected_uid=uid,archives=archives,
-            native49=native49,application=application,provisioner=provisioner,
-            recovery_generation=recovery_generation,setup_calculator=setup_calculator)
-        return dict(state='prepared_uncalibrated',uid=uid,id=node,preflight=before,
-                    bootstrap=provenance,write=receipt,accepted_for_hardware=False,
-                    source_calibration=before['source_calibration'])
+        STSProfileEndpoint(port,node,uid).write_slot(raw)
+        session.selected=native49[5]
+        await_identity(STSProfileEndpoint(port,session.selected,uid).identity)
+        return dict(state='write_acknowledged',uid=uid,id=native49[5],bootstrap=provenance,
+                    generation=generation,intended_profile_hex=body.hex(),readback=False,
+                    accepted_for_hardware=False)

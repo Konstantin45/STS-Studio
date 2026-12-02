@@ -292,10 +292,10 @@ class Run:
                     except Exception as error:
                         self.metrics.setdefault('cleanup_errors',[]).append(dict(run_id=self.id,stage=key,
                             operation='rotor-restore',error_type=type(error).__name__,message=str(error)))
-                        self.metrics['restoration_required']='Profile restoration failed; inspect the durable intent/current slot before explicit recovery.'
+                        self.metrics['restoration_required']='Profile restoration failed; reconnect before an explicit profile save.'
                         if failure is None:raise
                 elif not accepted:
-                    self.metrics['restoration_required']='Stopped or uncertain install; inspect the durable intent/current slot before explicit recovery.'
+                    self.metrics['restoration_required']='Stopped or uncertain profile write; reconnect before an explicit profile save.'
         elif key=='returns':self.metrics['source_returns']=rt.returns()
         elif key=='verify':
             raw,native=rt.snapshot();rt.endpoint.assert_released()

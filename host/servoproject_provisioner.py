@@ -1,4 +1,4 @@
-"""Explicit PV1 helper deployment. No hardware action occurs on import."""
+"""Explicit PV1 whole-image recovery/deployment, not ordinary profile saving."""
 import argparse
 from dataclasses import dataclass
 import hashlib
@@ -10,11 +10,11 @@ import time
 try:
     from . import device, servo_update, servoproject_archive as transactions, servoproject_image as image
     from . import servoproject_slot as slot
-    from .servoproject_endpoint import STSProfileEndpoint,APPLICATION_BAUD,require_source_baud
+    from .servoproject_endpoint import STSProfileEndpoint,APPLICATION_BAUD,require_source_baud,await_identity
 except ImportError:
     import device, servo_update, servoproject_archive as transactions, servoproject_image as image
     import servoproject_slot as slot
-    from servoproject_endpoint import STSProfileEndpoint,APPLICATION_BAUD,require_source_baud
+    from servoproject_endpoint import STSProfileEndpoint,APPLICATION_BAUD,require_source_baud,await_identity
 
 PV_STATUS=struct.Struct('<4s12s16s12sBBHIIII')
 FLASH_BYTES=32768
@@ -97,15 +97,6 @@ class PV1:
         raw=device.read_registers(self.port,1,0xa2,count,allow_alarm_status=True)
         if len(raw)!=count:raise OSError('Incomplete PV1 flash readback.')
         return raw
-
-
-def await_identity(read,timeout=5.0):
-    deadline=time.monotonic()+timeout
-    while True:
-        try:return read()
-        except (OSError,ValueError):
-            if time.monotonic()>=deadline:raise
-            time.sleep(.025)  # Read-only discovery; never retransmit the install.
 
 
 def transfer_once(port,node,encoded,progress=None):
@@ -253,7 +244,8 @@ def main(argv=None):
     sub=parser.add_subparsers(dest='command',required=True)
     dump=sub.add_parser('dump-helper');dump.add_argument('output',type=Path)
     probe=sub.add_parser('probe-preservation');probe.add_argument('--helper',type=Path,required=True);probe.add_argument('output',type=Path)
-    save=sub.add_parser('save');save.add_argument('--node',type=int,required=True)
+    save=sub.add_parser('save',help='Explicit whole-image recovery/deployment; ordinary saves use the SP4 writer')
+    save.add_argument('--node',type=int,required=True)
     save.add_argument('--helper',type=Path,required=True);save.add_argument('--preservation',type=Path,required=True)
     save.add_argument('--application',type=Path,required=True);save.add_argument('--build-id',required=True)
     save.add_argument('--model-bytes',type=int,choices=slot.MODEL_BYTES,required=True)

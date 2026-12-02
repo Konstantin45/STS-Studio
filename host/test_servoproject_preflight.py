@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-import json
 from pathlib import Path
 import tempfile
 import threading
@@ -7,9 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 
-from host import servoproject_archive as archive, servoproject_preflight as preflight, servoproject_profile as profile
+from host import servoproject_preflight as preflight, servoproject_profile as profile, servoproject_slot as slot
 from host.servoproject_endpoint import STATUS
-from host.test_servoproject_archive import Endpoint,Provisioner,application,native
+from host.test_servoproject_archive import Endpoint,application,native
 from host.test_servoproject_discovery import UID,IDENTITY
 
 
@@ -29,17 +28,17 @@ class PreflightTests(unittest.TestCase):
 
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.archives=archive.ArchiveStore(self.temp.name)
         self.endpoint=Endpoint()
-        self.provisioner=Provisioner(self.endpoint)
+        self.endpoint.write_slot=Mock()
+        self.endpoint.identity=Mock(return_value={'uid':UID})
         settings=bytearray(self.endpoint.native);settings[5]=1;self.endpoint.native=bytes(settings)
         self.session=SimpleNamespace(serial=object(),selected=1,scanning=[],closed=threading.Event(),
             maintenance={'state':'idle'},calibration_run=None,updater=None,lock=self.ownership())
         self.held=False;self.reads=[];self.identity=IDENTITY
         self.control=bytearray(38);self.control[8:10]=(970).to_bytes(2,'little');self.control[15]=1
-        self.arguments=dict(node=1,expected_uid=UID,archives=self.archives,maximum_velocity=2000,
+        self.arguments=dict(node=1,expected_uid=UID,maximum_velocity=2000,
                             chain_id='11'*16,output_direction=1,pwm_invert=False,
-                            native49=native(),application=application(20),provisioner=self.provisioner)
+                            native49=native(),generation=20,model_bytes=4844)
 
     @contextmanager
     def ownership(self):
@@ -76,28 +75,33 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(self.endpoint.events,[])
         self.assertFalse(self.held);self.write.assert_not_called()
 
-    def test_prepare_installs_exact_neutral_source_profile_and_archives_before_erase(self):
+    def test_prepare_only_writes_neutral_profile_then_waits_for_identity(self):
         self.patches()
-        original_install=self.provisioner.install
-        def install(bundle,**kwargs):
+        def install(raw):
             self.assertTrue(self.held)
-            self.assertEqual(len(list(Path(self.temp.name).glob('*.archive.json'))),1)
-            return original_install(bundle,**kwargs)
-        self.provisioner.install=install
+            self.assertEqual(slot.decode(raw)['generation'],20)
+        self.endpoint.write_slot.side_effect=install
         result=preflight.prepare_neutral(self.session,**self.arguments)
-        decoded=profile.validate(bytes.fromhex(result['write']['stored_profile_hex']))
-        self.assertEqual(result['state'],'prepared_uncalibrated')
+        decoded=profile.validate(bytes.fromhex(result['intended_profile_hex']))
+        self.assertEqual(result['state'],'write_acknowledged')
         self.assertFalse(result['accepted_for_hardware'])
         self.assertEqual(decoded['provenance']['stage_mask'],0)
         self.assertEqual(decoded['flags'],0)
         for name,count in (('force',512),('friction',512),('output',1025)):
             self.assertEqual(decoded[name],[0]*count)
         self.assertEqual(decoded['pwm'],[(i*1023+127)//255 for i in range(256)])
-        saved=json.loads(Path(result['write']['archive']['path']).read_text())
-        self.assertEqual(saved['native49_hex'],self.endpoint.native.hex())
-        self.assertEqual(result['write']['status']['generation'],20)
+        self.assertFalse(result['readback']);self.assertEqual(result['generation'],20)
         self.assertFalse(self.held);self.write.assert_not_called()
-        self.assertTrue(all(address in (0xa0,0xa1,40) for address,_ in self.reads))
+        self.assertEqual(self.reads,[]);self.endpoint.write_slot.assert_called_once()
+        self.endpoint.identity.assert_called_once()
+        self.assertEqual(list(Path(self.temp.name).iterdir()),[])
+
+    def test_loaded_preparation_uses_source_calculator_before_write(self):
+        self.patches();setup=bytes(range(48));calculate=Mock(return_value=setup)
+        result=preflight.prepare_neutral(self.session,**(self.arguments|dict(model_bytes=4892,setup_calculator=calculate)))
+        raw=self.endpoint.write_slot.call_args.args[0]
+        self.assertEqual(slot.decode(raw)['body'],bytes.fromhex(result['intended_profile_hex']))
+        self.assertEqual(slot.decode(raw)['body'][-48:],setup);calculate.assert_called_once()
 
     def test_invalid_bootstrap_inputs_fail_before_identity_or_archive_io(self):
         self.patches()
@@ -130,27 +134,23 @@ class PreflightTests(unittest.TestCase):
             if kind=='identity':self.identity=value
             else:self.control[0 if kind=='torque' else 25]=value
             with self.subTest(kind=kind),self.assertRaises(ValueError):
-                preflight.prepare_neutral(self.session,**self.arguments)
+                preflight.inspect(self.session,node=1,expected_uid=UID)
             self.session.lock=self.ownership()
         self.assertEqual(self.endpoint.events,[])
         self.assertEqual(list(Path(self.temp.name).iterdir()),[])
 
-    def test_empty_slot_requires_explicit_recovery_generation(self):
+    def test_empty_slot_can_be_replaced_without_reading_it(self):
         self.patches();self.endpoint.raw[:]=b'\xff'*5120
-        with self.assertRaisesRegex(ValueError,'explicit nonzero'):
-            preflight.prepare_neutral(self.session,**self.arguments)
-        self.assertEqual(self.endpoint.events,[])
-        self.session.lock=self.ownership()
-        result=preflight.prepare_neutral(self.session,**(self.arguments|dict(recovery_generation=1)))
-        self.assertEqual(result['write']['status']['generation'],1)
+        result=preflight.prepare_neutral(self.session,**(self.arguments|dict(generation=1)))
+        self.assertEqual(result['generation'],1);self.assertEqual(self.reads,[])
 
     def test_ambiguous_install_is_never_replayed_and_lock_is_released(self):
-        self.patches();self.provisioner.fail='before'
-        with self.assertRaises(archive.UnresolvedWrite):
+        self.patches();self.endpoint.write_slot.side_effect=TimeoutError('lost block ACK')
+        with self.assertRaisesRegex(TimeoutError,'lost block ACK'):
             preflight.prepare_neutral(self.session,**self.arguments)
-        self.assertEqual(self.provisioner.events,['install'])
+        self.endpoint.write_slot.assert_called_once();self.endpoint.identity.assert_not_called()
         self.assertFalse(self.held)
-        self.assertEqual(len(list(Path(self.temp.name).glob('*.intent.json'))),1)
+        self.assertEqual(self.reads,[]);self.assertEqual(list(Path(self.temp.name).iterdir()),[])
 
 
 if __name__=='__main__':unittest.main()

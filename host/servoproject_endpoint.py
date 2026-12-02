@@ -1,4 +1,4 @@
-"""Read-only SP4 slot/flash access over addressed STS; caller owns the port."""
+"""SP4 slot access over addressed STS; caller owns the port."""
 import struct
 import time
 
@@ -12,6 +12,15 @@ except ImportError:
 
 STATUS = struct.Struct('<4s12sIIHBBHH')
 APPLICATION_BAUD = 1_000_000
+
+
+def await_identity(read,timeout=5.0):
+    deadline=time.monotonic()+timeout
+    while True:
+        try:return read()
+        except (OSError,ValueError):
+            if time.monotonic()>=deadline:raise
+            time.sleep(.025)  # Read-only discovery; never retransmit the install.
 
 
 def require_source_baud(port):
@@ -67,8 +76,18 @@ class STSProfileEndpoint:
             raise ValueError('Source application UID changed.')
         return result
 
+    def write_slot(self,raw):
+        """Write once; FINISH acknowledges then reboots. No reads or retries."""
+        raw=slot._bytes(raw,slot.SLOT_BYTES,'complete slot')
+        device.send_write_ack(self.port,self.node,0xa2,b'SP4\x01',timeout=5.0,allow_alarm_status=True)
+        for offset in range(0,slot.MARKER_OFFSET,slot.CHUNK_BYTES):
+            data=raw[offset:min(offset+slot.CHUNK_BYTES,slot.MARKER_OFFSET)]
+            device.send_write_ack(self.port,self.node,0xa2,b'SP4\x02'+struct.pack('<H',offset)+data,
+                                  allow_alarm_status=True)
+        device.send_write_ack(self.port,self.node,0xa2,b'SP4\x03',allow_alarm_status=True)
+
     def _command(self, payload, timeout=0.75):
-        # The only writes select read windows. Even these are not replayed after
+        # Window selections are not replayed after
         # an ambiguous ACK, so a response cannot silently use a stale window.
         deadline = time.monotonic() + timeout
         device.send_write_ack(self.port, self.node, 0xa2, payload, timeout=timeout,

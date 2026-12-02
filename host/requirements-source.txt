@@ -1,4 +1,3 @@
 -r requirements.txt
 -r requirements-setup.txt
--r requirements-provisioner.txt
 -r ../diagnostics/servoproject_oracle/requirements-generator.txt

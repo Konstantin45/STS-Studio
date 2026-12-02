@@ -10,8 +10,8 @@ import json
 import math
 from pathlib import Path
 import statistics
-import subprocess
 import time
+from types import SimpleNamespace
 
 import device
 import servoproject_archive as archive
@@ -19,8 +19,7 @@ import servoproject_image as image
 import servoproject_profile as profile
 import servoproject_slot as slot
 from servoproject_bootstrap import bootstrap_profile
-from servoproject_endpoint import STSProfileEndpoint
-from servoproject_provisioner import Helper, PV1Provisioner, load_preservation
+from servoproject_endpoint import STSProfileEndpoint,await_identity
 from servoproject_setup import calculator
 from research.servoproject_sts.session import arm_sts, select_sts
 from research.servoproject_sts.capture import CaptureRecipe, source_tree, _definition, _compile
@@ -32,7 +31,7 @@ class Stopped(Exception):
 
 
 def load_config(path, uid):
-    """Validate local deployment artifacts and explicit bench limits before I/O."""
+    """Load the expected source identity, calculator and explicit bench limits."""
     raw=Path(path).read_bytes(); c=json.loads(raw)
     if c.get('uid')!=uid or c.get('schema')!=1:
         raise ValueError('Source calibration configuration must identify this physical UID.')
@@ -65,13 +64,12 @@ def load_config(path, uid):
         raise ValueError('Source PWM search exceeds the physical ARM ceiling.')
     if arm['max_lease_ticks']/6000000 < 4*longest_period:
         raise ValueError('The lease must cover four acquisition periods without exceeding the device limit.')
-    argv=c.get('helper_builder')
-    if (not isinstance(argv,list) or not argv or any(not isinstance(a,str) for a in argv)
-            or any('{'+name+'}' not in '\n'.join(argv) for name in ('out','slot','uid'))):
-        raise ValueError('Supply a concrete helper builder argv with {out}, {slot}, {uid}; no shell is used.')
-    app=image.Application(Path(c['application']).read_bytes(),c['build_id'],c['model_bytes'])
+    if (not isinstance(c.get('build_id'),str) or len(c['build_id'])!=32
+            or len(bytes.fromhex(c['build_id']))!=16 or type(c.get('model_bytes')) is not int
+            or c['model_bytes'] not in slot.MODEL_BYTES):
+        raise ValueError('Expected source build_id and model_bytes are required.')
+    app=SimpleNamespace(build_id=c['build_id'].lower(),model_bytes=c['model_bytes'])
     setup=calculator(c['setup_calculator']) if app.model_bytes==4892 else None
-    load_preservation(c['preservation'],uid)
     # Fail on missing original numerical dependencies before any acquisition.
     from diagnostics.servoproject_oracle.calibration import load
     load()
@@ -136,6 +134,8 @@ class Runtime:
         self.endpoint=STSProfileEndpoint(run.session.serial,run.node,run.uid)
         self.current=None;self.source=None;self.period=config['acquisition_period_s'];self.next_cycle=None
         self.install_pending=False
+        self.identity_checked=False
+        self.native=None
 
     def check(self):
         if self.run.stop.is_set() or self.run.session.closed.is_set():raise Stopped('Stopped by operator.')
@@ -164,44 +164,35 @@ class Runtime:
         status,raw,native=archive.snapshot(self.endpoint,self.run.uid)
         if not status.valid:raise ValueError('A valid SP4 bootstrap is required before calibration.')
         self.current=slot.decode(raw);image.validate_model(self.current['body'],self.setup)
-        if self.endpoint.identity()['build_id']!=self.application.build_id:
-            raise ValueError('Calibration application differs from the deployment configuration.')
+        if not self.identity_checked:
+            if self.endpoint.identity()['build_id']!=self.application.build_id:
+                raise ValueError('Calibration application differs from the deployment configuration.')
+            self.identity_checked=True
         if self.current['model_bytes']!=self.application.model_bytes:
             raise ValueError('Configured model size differs from firmware.')
         if device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)!=b'\0':
             raise ValueError('Native alarm is active; source calibration is not permitted.')
+        self.native=native
         return raw,native
 
-    def save(self,base,purpose):
-        self.check();self.released()
+    def save(self,base,purpose,*,native49=None):
+        self.check()
         profile.validate(base)
         body=base+(self.setup(base) if self.setup else b'')
-        raw,native=self.snapshot()
+        native=self.native if native49 is None else native49
         image.validate_native(native)
-        if self.current['body']==body:return None
-        work=self.run.directory/('save-'+purpose);work.mkdir()
+        if self.current['body']==body and self.current['native49']==native:return None
         desired=slot.encode(body,native49=native,generation=self.current['generation']+1)
-        path=work/'slot.bin';path.write_bytes(desired)
-        def build_path(value):
-            value=str(value)
-            if Path(self.config['helper_builder'][0]).name.lower() in ('wsl','wsl.exe') and len(value)>2 and value[1]==':':
-                return '/mnt/'+value[0].lower()+value[2:].replace('\\','/')
-            return value
-        argv=[s.format(out=build_path(work/'helper'),slot=build_path(path),uid=self.run.uid) for s in self.config['helper_builder']]
-        # No active lease during compiler/JSON work. Timeout does not repeat a build or transfer.
-        result=subprocess.run(argv,capture_output=True,text=True,timeout=120)
-        (work/'build.log').write_text(result.stdout+'\n'+result.stderr,encoding='utf8')
-        if result.returncode:raise ValueError('Transient helper build failed; see '+str(work/'build.log'))
-        self.check()
-        provisioner=PV1Provisioner(self.endpoint,Helper.load(work/'helper'),self.config['preservation'],setup_calculator=self.setup)
-        store=archive.ArchiveStore(work)
         self.install_pending=True
-        receipt=archive.replace_profile(self.endpoint,body,native49=native,application=self.application,
-            provisioner=provisioner,expected_uid=self.run.uid,archives=store,setup_calculator=self.setup)
-        self.install_pending=False
+        self.source=None
+        self.endpoint.write_slot(desired)
+        self.run.node=native[5];self.run.session.selected=self.run.node
         self.endpoint=STSProfileEndpoint(self.run.start_port,self.run.node,self.run.uid)
-        self.snapshot()
-        archive.durable_json(work/'after.json',receipt)
+        await_identity(self.endpoint.identity)
+        self.install_pending=False
+        self.current=slot.decode(desired);self.native=native  # Intended cache; the next normal snapshot reads device truth.
+        receipt=dict(state='acknowledged',generation=self.current['generation'],
+                     intended_profile_hex=body.hex(),native49_hex=native.hex(),readback=False)
         self.run.metrics.setdefault('profile_saves',{})[purpose]=receipt
         return receipt
 

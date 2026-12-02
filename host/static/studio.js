@@ -196,7 +196,7 @@ function renderRegisters(nk, allow) {
           else registerDrafts.set(field.address,{value:input.value,expected:registerDrafts.get(field.address)?.expected ?? field.value});
         };
         btn.textContent=registers.persistence==='ram_until_explicit_save'?'Apply in RAM':'Save';btn.className='outline';
-        if (registers.persistence==='ram_until_explicit_save') btn.title='Persistent storage requires an explicit whole-image save.';
+        if (registers.persistence==='ram_until_explicit_save') btn.title='Persistent storage requires an explicit profile save.';
         btn.onclick=async()=>{
           if (!canReadRegisters() || registerRead || !input.reportValidity()) return;
           const scope=registerDeviceKey();
@@ -842,7 +842,7 @@ $('change-id').onsubmit = async (e) => {
     $('new-bus-id').value = '';
     $('id-isolated').checked = false;
     $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id +
-      (result.persistence==='ram_until_explicit_save'?'. Applied in RAM; explicit image save required.':'. EEPROM locked.');
+      (result.persistence==='ram_until_explicit_save'?'. Applied in RAM; explicit profile save required.':'. EEPROM locked.');
   }
 };
 $('pause').onclick = () => {
