@@ -93,7 +93,17 @@ def transfer(port, node, image, progress=None):
     Streaming adapters receive explicit local bus-speed commands. Other ports
     retain the legacy quiet handoff. A sent BEGIN remains an uncertain write.
     """
+    context=dict(phase='validation',begin_sent=False,acknowledged_blocks=0,total_blocks=None,block=None,reply_hex='')
+    try:return _transfer(port,node,image,progress,context)
+    except BaseException as error:
+        error.transfer_context=dict(context)
+        error.add_note('Loader transfer: '+', '.join(f'{key}={value!r}' for key,value in context.items()))
+        raise
+
+
+def _transfer(port,node,image,progress,context):
     packets = list(frames(image))
+    context.update(phase='adapter_discovery',total_blocks=len(packets))
     from adapter_update import _identity, _maintenance_port, set_bus_baud
     if hasattr(port,'send_break') and getattr(port,'sts_stream_adapter',None) is None:
         with _maintenance_port(port):
@@ -112,22 +122,28 @@ def transfer(port, node, image, progress=None):
             raise OSError("Incomplete firmware frame.")
 
     echo = None
+    def reply_bytes(count):
+        raw=port.read(count)
+        context['reply_hex']+=raw.hex()
+        return raw
+
     def ack(data, final=False):
         nonlocal echo
         for _ in range(4):
+            context['reply_hex']=''
             port.reset_input_buffer()
             send(data)
-            reply = port.read(1)
+            reply = reply_bytes(1)
             if echo is None:
                 # The first preamble byte cannot be an ACK or NAK. Discover
                 # echo here, before block sequence 6 can masquerade as an ACK.
                 echo = reply == data[:1]
             if echo:
-                if reply != data[:1] or port.read(len(data)-1) != data[1:]:
+                if reply != data[:1] or reply_bytes(len(data)-1) != data[1:]:
                     if final:
                         raise MissingFinalAck(len(packets)-1)
                     raise OSError("Loader transmit echo is incomplete. Keep the servo isolated.")
-                reply = port.read(1)
+                reply = reply_bytes(1)
             if reply == b'\x06':
                 return
             if reply != b'\x15':
@@ -137,6 +153,7 @@ def transfer(port, node, image, progress=None):
         raise OSError("The loader rejected a firmware frame four times.")
 
     try:
+        context['phase']='reset'
         port.timeout = .025
         body = bytes((node, 2, 8))
         reset_attempted = True
@@ -144,18 +161,24 @@ def transfer(port, node, image, progress=None):
         reset_sent = time.monotonic()
         # New images ACK RESET; old images reset silently. Drain either ACK/echo
         # without spending the old 200 ms delay before this loader's preamble.
-        port.read(12)
+        reply_bytes(12)
         time.sleep(max(0, .030 - (time.monotonic() - reset_sent)))
+        context.update(phase='loader_baud',reply_hex='')
         if stream:set_bus_baud(port,500000)
         else:port.baudrate = 500000
         time.sleep(.010)
         port.timeout = .7
+        context['phase']='preamble'
         ack(b'1fBVA')
         begin_sent = True
+        context.update(phase='begin',begin_sent=True)
         ack(b'\x01')
         for index, packet in enumerate(packets,1):
+            context.update(phase='block',block=index)
             ack(packet, final=index==len(packets))
+            context['acknowledged_blocks']=index
             if progress:
+                context['phase']='progress'
                 progress(index,len(packets))
             time.sleep(.002)
     except BaseException as error:
@@ -165,6 +188,7 @@ def transfer(port, node, image, progress=None):
                 raise LoaderEntryFailed(error,quiet=not stream) from error
         raise
     finally:
+        if sys.exception() is None:context['phase']='restore'
         try:
             if stream and reset_attempted:
                 original=sys.exception()

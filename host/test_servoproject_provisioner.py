@@ -92,6 +92,15 @@ class ProvisionerTests(unittest.TestCase):
         data=json.loads(journals[0].read_text())
         self.assertEqual(data['phase'],'verified_complete');self.assertEqual(bytes.fromhex(data['boot_hex']),self.boot)
 
+    def test_failed_helper_identity_readback_is_distinct_from_incomplete_transfer(self):
+        with patch.object(p,'await_identity',side_effect=TimeoutError('PV1 A0 missing')):
+            with self.assertRaises(archive.UnresolvedWrite):self.install()
+        state=json.loads(next(self.directory.glob('*.pv1.json')).read_bytes())
+        self.assertEqual(state['phase'],'interrupted_helper_transferred')
+        self.assertEqual(state['helper_acknowledged_blocks'],len(self.helper.encoded)//64)
+        self.assertEqual(len(self.calls),1)
+        self.assertIn('PV1 A0 missing',state['error']['summary'])
+
     def test_public_save_cli_completes_the_same_guarded_flow_without_real_transport(self):
         for name,data in (('provisioner.bin',self.helper.raw),('provisioner.enc',self.helper.encoded),
                           ('application.bin',self.target.image),('slot.bin',self.bundle.raw_slot)):

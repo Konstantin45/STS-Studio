@@ -210,7 +210,8 @@ class PV1Provisioner:
         save('helper_pending')
         port=endpoint.port
         try:
-            transfer_once(port,endpoint.node,self.helper.encoded,self.progress)
+            state['helper_acknowledged_blocks']=transfer_once(port,endpoint.node,self.helper.encoded,self.progress)
+            save('helper_transferred')
             port.baudrate=1000000
             helper=PV1(port,expected_uid)
             status=await_identity(lambda:helper.status(self.helper))
@@ -223,7 +224,8 @@ class PV1Provisioner:
                     or read_range(helper.read_flash,image.IMAGE_BYTES,len(boot))!=boot):
                 raise ValueError('Helper application, committed slot or bootloader readback differs.')
             save('main_pending')
-            transfer_once(port,1,encoded,self.progress)
+            state['main_acknowledged_blocks']=transfer_once(port,1,encoded,self.progress)
+            save('main_transferred')
             native=slot.decode(bundle.raw_slot)['native49'];port.baudrate=APPLICATION_BAUD
             installed=STSProfileEndpoint(port,native[5],expected_uid)
             identity=await_identity(installed.identity)

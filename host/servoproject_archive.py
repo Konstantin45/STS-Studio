@@ -64,7 +64,7 @@ def error_record(error):
         seen.add(id(current))
         row=dict(relation=relation,type=type(current).__name__,message=str(current),
                  repr=repr(current),notes=list(getattr(current,'__notes__',())))
-        for key in ('phase','begin_sent','erase_started','quiet_seconds','acknowledged'):
+        for key in ('phase','begin_sent','erase_started','quiet_seconds','acknowledged','transfer_context'):
             if hasattr(current,key):row[key]=getattr(current,key)
         chain.append(row)
         if current.__cause__ is not None:current=current.__cause__;relation='cause'
