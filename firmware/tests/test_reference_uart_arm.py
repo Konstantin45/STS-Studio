@@ -66,6 +66,17 @@ for _ in range(5):
     descriptors.append(r[5:-1].hex())
 assert len(set(descriptors))==1
 assert g['request'](2,b'\xa0\x2c',50)[5:9]==b'FW1\0'
+receipts=[]
+for sequence in (1,2):
+    command=bytearray(84)
+    # Read-only source cycle: no reference, effort, PWM or gain write.
+    struct.pack_into('<4s12sIIIHHHH',command,0,b'BC\1\0',g['uid'],sequence,1,
+                     60000,0xffff,0xffff,0,0)
+    assert g['request'](3,b'\xae'+command,6)[4]==0
+    receipt=g['request'](2,b'\xaf\x78',126)
+    assert receipt[4]==0 and receipt[5:9]==b'SR\1\0'
+    assert struct.unpack_from('<II',receipt,9)==(sequence,1)
+    receipts.append(receipt[5:-1].hex())
 overcurrent=True;g['ticks']+=6000
 assert g['request'](2,b'\xad\x28',46)[4]==0
 assert m.mem_read(state+3,1)==b'\1' and m.mem_read(state+2,1)==b'\0'
@@ -75,4 +86,5 @@ print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference
     arm_ack=reply.hex(),descriptor_reads=len(descriptors),descriptor=descriptors[0],
     faulted_session_descriptor_read=True,minimum_sp=hex(minimum_sp),static_ram_end=hex(symbols['_ebss']),
     modeled_stack_bytes=0x20001000-minimum_sp,
+    readonly_ae_af_cycles=len(receipts),receipts=receipts,
     scope='Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command'),indent=2))
