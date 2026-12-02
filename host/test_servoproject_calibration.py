@@ -366,9 +366,10 @@ class WorkflowTests(unittest.TestCase):
         self.args=dict(id=1,uid=UID,guided=True,ready=True,request_id='one')
         patch.object(runner,'load_config',return_value=(self.config,None,None)).start()
         self.runtime=Mock();self.runtime.current=slot.decode(self.raw);self.runtime.install_pending=False
-        self.runtime.snapshot.side_effect=lambda:(self.raw,bytes(native))
+        self.runtime.snapshot.side_effect=lambda **kw:(self.raw,bytes(native))
         def save(body,purpose):
-            self.raw=slot.encode(body,native49=bytes(native),generation=self.runtime.current['generation']+1)
+            if self.runtime.current and self.runtime.current['body']==body:return None
+            self.raw=slot.encode(body,native49=bytes(native),generation=self.runtime.current['generation']+1 if self.runtime.current else 1)
             self.runtime.current=slot.decode(self.raw)
             return {'stored_profile_hex':body.hex(),'intended_profile_hex':body.hex()}
         self.runtime.save.side_effect=save
@@ -381,10 +382,12 @@ class WorkflowTests(unittest.TestCase):
         def perform(run,key):
             self.performed.append(key);run.metrics[key]={'observed':True}
             if key=='preflight':
-                p=profile.decode(self.runtime.current['body']);p['provenance']['chain_id']=run.chain_id
+                p=profile.decode(self.runtime.current['body']);p['provenance'].update(chain_id=run.chain_id,stage_mask=0)
                 self.raw=slot.encode(profile.encode(p),native49=bytes(native),generation=3)
                 self.runtime.current=slot.decode(self.raw)
+            if key=='drive':run.metrics['source_model']={'body_hex':self.runtime.current['body'].hex()}
         self.perform=perform
+        self.real_perform=workflow.Run.perform
         self.perform_patch=patch.object(workflow.Run,'perform',perform);self.perform_patch.start()
 
     def run_job(self,**extra):
@@ -410,6 +413,130 @@ class WorkflowTests(unittest.TestCase):
         again=workflow.execute(self.session,'calibrate',self.args)
         self.assertEqual(again['run_id'],result['run_id']);self.assertEqual(len(self.performed),len(workflow.PLAN))
 
+    def test_every_stage_is_saved_and_read_before_green_or_the_next_stage_without_duplicate_snapshot(self):
+        events=[];save=self.runtime.save.side_effect;snapshot=self.runtime.snapshot.side_effect
+        def checked_save(body,purpose):
+            key=self.session.calibration_run.view['current_stage']
+            self.assertEqual(self.session.calibration_run.steps[key]['state'],'running')
+            events.append(('write',key));return save(body,purpose)
+        def checked_snapshot(**kw):
+            if events:
+                key=self.session.calibration_run.view['current_stage']
+                self.assertEqual(self.session.calibration_run.steps[key]['state'],'running')
+                events.append(('read',key))
+            return snapshot(**kw)
+        def perform(run,key):
+            index=workflow.PLAN.index(key)
+            if index:
+                previous=workflow.PLAN[index-1]
+                self.assertEqual(events[-1],('read',previous))
+                self.assertEqual(run.steps[previous]['state'],'completed')
+                self.assertTrue(self.session.devices[1]['source_profile']['completed_stage_mask']&workflow.STAGE_BITS[previous])
+            self.perform(run,key)
+        self.runtime.save.side_effect=checked_save;self.runtime.snapshot.side_effect=checked_snapshot
+        with patch.object(workflow.Run,'perform',perform):result=self.run_job()
+        self.assertEqual(result['state'],'completed')
+        self.assertEqual(events,[(action,key) for key in workflow.PLAN for action in ('write','read')])
+        self.assertEqual(self.runtime.snapshot.call_count,9)
+
+    def test_same_bits_but_wrong_saved_parameters_fail_before_green_and_next_stage(self):
+        save=self.runtime.save.side_effect
+        def wrong_save(body,purpose):
+            receipt=save(body,purpose)
+            p=profile.decode(body);p['maximum_velocity']+=1
+            intended=self.runtime.current
+            self.raw=slot.encode(profile.encode(p),native49=intended['native49'],generation=intended['generation'])
+            return receipt
+        self.runtime.save.side_effect=wrong_save
+        result=self.run_job()
+        self.assertEqual(self.performed,['preflight']);self.assertEqual(result['state'],'failed')
+        self.assertIn('parameters and stage bits',result['message'])
+        self.assertFalse(any(row['state']=='completed' for row in result['steps']))
+
+    def test_reset_backs_up_actual_slot_then_reads_neutral_zero_bits_and_never_marks_preflight_passed(self):
+        self.config.update(maximum_velocity=1000,output_direction=1,pwm_invert=False)
+        self.runtime.endpoint.identity.return_value={'uid':UID,'build_id':'12'*16}
+        p=profile.decode(self.runtime.current['body']);p['force']=[23]*512;p['friction']=[4]*512
+        p['output']=[5]*1025;p['flags']=profile.INTERNAL_FF;p['provenance']['stage_mask']=255
+        self.raw=slot.encode(profile.encode(p),native49=self.runtime.current['native49'],generation=12)
+        self.runtime.current=slot.decode(self.raw);before=self.raw
+        save=self.runtime.save.side_effect
+        def checked_save(body,purpose):
+            backup=json.loads((self.session.calibration_run.directory/'before.json').read_bytes())
+            self.assertEqual(bytes.fromhex(backup['slot_hex']),before)
+            return save(body,purpose)
+        self.runtime.save.side_effect=checked_save
+        with patch.object(workflow.Run,'perform',self.real_perform):
+            workflow.execute(self.session,'calibration_reset',dict(id=1,uid=UID,request_id='reset'))
+            self.session.calibration_run.thread.join(3)
+        result=workflow.status(self.session);self.assertEqual(result['state'],'completed')
+        current=profile.decode(self.runtime.current['body'])
+        self.assertEqual(current['provenance']['stage_mask'],0);self.assertEqual(current['flags'],0)
+        for field in ('force','friction','output'):self.assertEqual(set(current[field]),{0})
+        self.assertEqual([c.args[1] for c in self.runtime.save.call_args_list],['completed-stages'])
+        self.assertEqual(self.runtime.snapshot.call_count,2)
+        self.assertFalse(any(row['state']=='completed' for row in result['steps']))
+        self.assertEqual(self.session.devices[1]['source_profile']['completed_stage_mask'],0)
+
+    def test_fresh_preflight_bootstraps_invalid_slot_but_resume_cannot_use_it(self):
+        self.config.update(maximum_velocity=1000,output_direction=1,pwm_invert=False)
+        self.runtime.endpoint.identity.return_value={'uid':UID}
+        self.runtime.current=None;self.raw=b'\xff'*5120
+        with patch.object(workflow.Run,'perform',self.real_perform):result=self.run_job(test_stage='preflight')
+        self.assertEqual(result['state'],'completed')
+        self.assertTrue(self.runtime.snapshot.call_args_list[0].kwargs['allow_invalid'])
+        before=json.loads((Path(result['directory'])/'before.json').read_bytes())
+        self.assertEqual(bytes.fromhex(before['slot_hex']),b'\xff'*5120)
+        self.assertEqual(self.runtime.current['generation'],1)
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],1)
+
+    def test_local_range_restores_accepted_model_and_preserves_saved_downstream_stages(self):
+        before=self.run_job();accepted=profile.decode(self.runtime.current['body'])
+        accepted['flags']=profile.INTERNAL_FF;accepted['force']=[4]*512
+        # Establish this accepted profile in the existing chain before the local trial.
+        self.runtime.save(profile.encode(accepted),'accepted-profile')
+        run=self.session.calibration_run;run.checkpoint()
+        archive=Path(before['directory'])/'result.json';archive.write_text(json.dumps(run.view))
+        accepted_bytes=self.runtime.current['body'];self.performed=[]
+        self.config.update(maximum_velocity=1000,output_direction=1,pwm_invert=False)
+        self.runtime.range.return_value={'minimum_pwm':30,'maximum_pwm':100}
+        run.metrics['source_sensors']={'noise_span':{'motor_unwrapped':1,'output_raw':1}}
+        archive.write_text(json.dumps(run.view))
+        with patch.object(workflow.Run,'perform',self.real_perform):
+            result=self.run_job(request_id='local-range',chain_id=before['chain_id'],test_stage='range')
+        self.assertEqual(result['state'],'completed');self.assertEqual(self.runtime.current['body'],accepted_bytes)
+        self.assertEqual(result['metrics']['completed_stage_mask'],255)
+        self.assertTrue(all(row['state']=='completed' for row in result['steps'] if row['id'] in workflow.PLAN))
+
+    def test_accepted_new_motor_model_clears_only_dependent_stages_and_is_saved_before_done(self):
+        before=self.run_job();self.performed=[]
+        def perform(run,key):
+            self.perform(run,key)
+            p=profile.decode(self.runtime.current['body']);p['maximum_velocity']+=1
+            run.metrics['source_model']={'body_hex':profile.encode(p).hex()}
+        with patch.object(workflow.Run,'perform',perform):
+            result=self.run_job(request_id='new-model',chain_id=before['chain_id'],test_stage='drive')
+        self.assertEqual(result['state'],'completed');self.assertEqual(result['metrics']['completed_stage_mask'],15)
+        self.assertEqual(profile.decode(self.runtime.current['body'])['maximum_velocity'],1001)
+        for row in result['steps']:
+            if row['id'] in ('controller','rotor','returns','verify'):
+                self.assertEqual(row['state'],'pending');self.assertIn('repeat',row['detail'])
+        stored=result['metrics']['servoproject_parameters']['drive']['stored']['body_hex']
+        self.assertEqual(stored,self.runtime.current['body'].hex())
+        self.assertNotIn('applied',result['metrics']['servoproject_parameters']['drive'])
+
+    def test_unsaved_archive_success_cannot_become_a_current_device_prerequisite(self):
+        before=self.run_job(test_stage='preflight')
+        run=self.session.calibration_run
+        p=profile.decode(self.runtime.current['body']);p['provenance']['stage_mask']=0
+        self.runtime.save(profile.encode(p),'external-clear')
+        run.checkpoint()
+        (run.directory/'result.json').write_text(json.dumps(run.view))
+        self.performed=[]
+        result=self.run_job(request_id='resume-unsaved',chain_id=before['chain_id'],test_stage='encoders')
+        self.assertEqual(result['state'],'failed');self.assertIn('Save source prerequisite preflight',result['message'])
+        self.assertEqual(self.performed,[])
+
     def test_one_only_and_continue_keep_exact_prerequisite_chain(self):
         before=self.run_job(test_stage='preflight')
         after=self.run_job(request_id='two',chain_id=before['chain_id'],test_stage='encoders')
@@ -434,7 +561,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.performed,['preflight','encoders','range'])
         self.assertEqual(result['state'],'failed')
         self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],3)
-        self.assertEqual([c.args[1] for c in self.runtime.save.call_args_list],['completed-stages'])
+        self.assertEqual([c.args[1] for c in self.runtime.save.call_args_list],['completed-stages']*2+['range-restore'])
         with self.assertRaisesRegex(ValueError,'prerequisite range'):
             self.run_job(request_id='two',chain_id=result['chain_id'],test_stage='drive')
 
@@ -479,7 +606,7 @@ class WorkflowTests(unittest.TestCase):
         workflow.execute(self.session,'calibration_stop',{})
         run.thread.join(2)
         self.assertEqual(workflow.status(self.session)['state'],'stopped')
-        self.runtime.save.assert_not_called()
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],1)
 
     def test_failed_later_stage_keeps_completed_lineage_after_verified_model_save_or_rotor_restore(self):
         for failed_stage in ('drive','controller','rotor','returns'):
@@ -487,6 +614,9 @@ class WorkflowTests(unittest.TestCase):
                 self.runtime.save.reset_mock();self.performed=[]
                 def perform(run,key):
                     self.perform(run,key)
+                    if key=='drive' and failed_stage=='drive':
+                        p=profile.decode(self.runtime.current['body']);p['provenance']['stage_mask']=0
+                        self.runtime.save(profile.encode(p),'drive-preparation')
                     if key=='controller':
                         p=profile.decode(self.runtime.current['body']);p['flags']=profile.INTERNAL_FF
                         self.runtime.save(profile.encode(p),'controller')
@@ -499,31 +629,32 @@ class WorkflowTests(unittest.TestCase):
                 expected=(1<<workflow.PLAN.index(failed_stage))-1
                 self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],expected)
                 self.assertEqual(result['metrics']['completed_stage_mask'],expected)
-                self.assertEqual(sum(c.args[1]=='completed-stages' for c in self.runtime.save.call_args_list),1)
+                self.assertEqual(sum(c.args[1]=='completed-stages' for c in self.runtime.save.call_args_list),workflow.PLAN.index(failed_stage))
                 self.assertEqual(result['state'],'failed');self.assertTrue(result['release_verified'])
                 self.assertEqual(result['message'],'original stage failure')
 
     def test_uncertain_install_or_failed_restore_does_not_save_stage_bits(self):
         for uncertain in (True,False):
-            self.runtime.save.reset_mock();self.runtime.install_pending=uncertain
+            self.runtime.save.reset_mock();self.runtime.install_pending=False
             def perform(run,key):
                 self.perform(run,key)
                 if key=='drive':
+                    self.runtime.install_pending=uncertain
                     if not uncertain:run.metrics['restoration_required']='Recovery required'
                     raise ValueError('original stage failure')
             with patch.object(workflow.Run,'perform',perform):result=self.run_job(request_id='uncertain-'+str(uncertain))
-            self.runtime.save.assert_not_called()
+            self.assertEqual(sum(c.args[1]=='completed-stages' for c in self.runtime.save.call_args_list),3)
             self.assertEqual(result['state'],'failed')
 
     def test_profile_checkpoint_timeout_cannot_change_successful_release_to_false(self):
-        def snapshot():
-            if self.runtime.released.called:raise TimeoutError('A3 checkpoint timeout')
+        def snapshot(**kw):
+            if self.runtime.save.called:raise TimeoutError('A3 checkpoint timeout')
             return self.raw,slot.decode(self.raw)['native49']
         self.runtime.snapshot.side_effect=snapshot
         result=self.run_job(test_stage='preflight')
         self.assertTrue(result['release_verified']);self.assertEqual(result['state'],'failed')
         self.assertIn('A3 checkpoint timeout',result['metrics']['persistence_error']['message'])
-        self.runtime.save.assert_not_called()
+        self.assertEqual(self.runtime.save.call_count,1)
 
     def test_fresh_connection_uses_only_current_device_mask_and_never_another_run(self):
         result=self.run_job(test_stage='preflight')
@@ -558,11 +689,10 @@ class WorkflowTests(unittest.TestCase):
         def fail_fit(run,key):
             self.perform(run,key)
             if key=='drive':raise ValueError('math domain error')
-        # Reproduce the old worker's unsaved prefix, with its exact full snapshot.
-        with patch.object(workflow.Run,'perform',fail_fit),patch.object(workflow.Run,'persist_passes'):
+        with patch.object(workflow.Run,'perform',fail_fit):
             before=self.run_job()
         previous=Path(before['directory'])/'result.json';original=previous.read_bytes()
-        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],0)
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],7)
         self.assertEqual((previous.parent/'configuration.json').read_bytes(),before_config)
         self.performed=[]
         after_config=self.configuration(drive_acquisition_period_s=.010,drive_motor_settle_time_s=.3)

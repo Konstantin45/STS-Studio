@@ -79,6 +79,21 @@ class DirectSaveTests(unittest.TestCase):
         self.assertTrue(self.rt.install_pending);self.assertEqual(self.rt.run.metrics,{})
         self.rt.released.assert_not_called();self.rt.snapshot.assert_not_called()
 
+    def test_invalid_slot_bootstrap_is_explicit_and_uses_native_defaults_and_generation_one(self):
+        self.rt.application=SimpleNamespace(build_id='12'*16,model_bytes=4844)
+        self.rt.identity_checked=False;self.endpoint.identity.return_value={'build_id':'12'*16}
+        invalid=SimpleNamespace(valid=False,model_bytes=4844)
+        with patch.object(runner.archive,'snapshot',return_value=(invalid,b'\xff'*5120,native())):
+            with self.assertRaisesRegex(ValueError,'valid SP4 bootstrap'):
+                runner.Runtime.snapshot(self.rt)
+            raw,settings=runner.Runtime.snapshot(self.rt,allow_invalid=True)
+        self.assertEqual(raw,b'\xff'*5120);self.assertEqual(settings,native());self.assertIsNone(self.rt.current)
+        self.rt.save(self.base,'neutral')
+        written=slot.decode(self.endpoint.write_slot.call_args.args[0])
+        self.assertEqual(written['generation'],1);self.assertEqual(written['native49'],native())
+        self.assertEqual(profile.decode(written['body'])['provenance']['stage_mask'],0)
+        self.read.assert_not_called()
+
     def test_configuration_needs_identity_and_calculator_but_no_application_or_helper_artifacts(self):
         config=drive_setup.DriveSetupTests().config();config.update(build_id='12'*16,model_bytes=4892,setup_calculator='pinned-arm')
         with tempfile.TemporaryDirectory() as folder:

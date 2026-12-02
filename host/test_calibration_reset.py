@@ -244,6 +244,15 @@ class SessionResetTests(unittest.TestCase):
         self.assertEqual(self.session.profile,result['profile'])
         self.assertEqual(self.session.report_selection,dict(version=1,state='reset',uid='a'*24,run_id='1'*32))
 
+    def test_source_reset_routes_to_explicit_zero_bits_operation_not_preflight_test(self):
+        import servoproject_calibration
+        self.session.devices[1]['source_firmware']={'version':'0.5.18'}
+        result={'state':'running'}
+        with patch.object(servoproject_calibration,'execute',return_value=result) as execute:
+            self.assertIs(self.session.run('calibration_reset',self.args),result)
+        execute.assert_called_once_with(self.session,'calibration_reset',self.args)
+        self.assertEqual(self.session.analysis,dict(recorded='old measurement'))
+
     def test_failure_busy_or_firmware_update_never_erases_report(self):
         with patch.object(reset,'execute',side_effect=ValueError('Not verified')) as execute:
             with self.assertRaisesRegex(ValueError,'Not verified'):

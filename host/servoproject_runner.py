@@ -160,17 +160,18 @@ class Runtime:
                     error_type=type(error).__name__,message=str(error)))
         if first_error is not None and failure is None:raise first_error
 
-    def snapshot(self):
+    def snapshot(self,*,allow_invalid=False):
         status,raw,native=archive.snapshot(self.endpoint,self.run.uid)
-        if not status.valid:raise ValueError('A valid SP4 bootstrap is required before calibration.')
-        self.current=slot.decode(raw);image.validate_model(self.current['body'],self.setup)
+        if not status.valid and not allow_invalid:raise ValueError('A valid SP4 bootstrap is required before calibration.')
+        self.current=slot.decode(raw) if status.valid else None
+        if self.current:image.validate_model(self.current['body'],self.setup)
         if not self.identity_checked:
             if self.endpoint.identity()['build_id']!=self.application.build_id:
                 raise ValueError('Calibration application differs from the deployment configuration.')
             self.identity_checked=True
-        if self.current['model_bytes']!=self.application.model_bytes:
+        if status.model_bytes!=self.application.model_bytes:
             raise ValueError('Configured model size differs from firmware.')
-        if device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)!=b'\0':
+        if not allow_invalid and device.read_registers(self.run.start_port,self.run.node,65,1,allow_alarm_status=True)!=b'\0':
             raise ValueError('Native alarm is active; source calibration is not permitted.')
         self.native=native
         return raw,native
@@ -181,8 +182,8 @@ class Runtime:
         body=base+(self.setup(base) if self.setup else b'')
         native=self.native if native49 is None else native49
         image.validate_native(native)
-        if self.current['body']==body and self.current['native49']==native:return None
-        desired=slot.encode(body,native49=native,generation=self.current['generation']+1)
+        if self.current and self.current['body']==body and self.current['native49']==native:return None
+        desired=slot.encode(body,native49=native,generation=self.current['generation']+1 if self.current else 1)
         self.install_pending=True
         self.source=None
         self.endpoint.write_slot(desired)

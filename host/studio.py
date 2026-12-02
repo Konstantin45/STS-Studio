@@ -21,7 +21,7 @@ import report_selection
 from traces import Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
-STUDIO_VERSION = "0.1.33"
+STUDIO_VERSION = "0.1.34"
 STUDIO_BUILD = STUDIO_VERSION
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
@@ -373,9 +373,7 @@ class Session:
             if command == "calibration_reset":
                 if self.devices.get(self.selected,{}).get('source_firmware'):
                     import servoproject_calibration
-                    result=servoproject_calibration.execute(self,'calibrate',dict(
-                        id=args.get('id'),uid=args.get('uid'),request_id=args.get('request_id'),
-                        guided=True,ready=True,test_stage='preflight'))
+                    result=servoproject_calibration.execute(self,'calibration_reset',args)
                     self.view='calibration'
                     return result  # The worker reports completion only after the real neutral profile readback.
                 from calibration_reset import execute

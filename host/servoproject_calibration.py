@@ -15,6 +15,7 @@ import uuid
 
 import servoproject_archive as archive
 import servoproject_profile as profile
+import servoproject_slot as slot
 import servoproject_parameters as parameters
 import servoproject_runner as runner
 from servoproject_discovery import stage_metadata
@@ -126,6 +127,8 @@ def execute(session,command,args):
             if action not in ('continue','repeat') or not pending['can_'+action]:raise ValueError('Unavailable stage action.')
             run.action=action;run.view.pop('waiting_step');run.wake.set()
             return dict(accepted=True,action=action)
+    if command=='calibration_reset':
+        command='calibrate';args=dict(args,reset=True,guided=True,ready=True,test_stage='preflight')
     if command!='calibrate':raise ValueError('This operation has no source-calibration implementation.')
     if (type(args.get('id')) is not int or args['id']!=session.selected or session.serial is None
             or args.get('uid')!=session.devices[session.selected].get('uid') or args.get('ready') is not True
@@ -180,8 +183,6 @@ class Run:
             self.expected_slot=previous.get('committed_slot_sha256')
             for key in PLAN[:PLAN.index(self.first)]:
                 if self.steps[key]['state']!='completed':raise ValueError('Complete source prerequisite '+key+' first.')
-            for key in PLAN[PLAN.index(self.first):]:
-                self.steps[key]=next(s for s in plan() if s['id']==key)
         minutes=args.get('max_minutes',30)
         if type(minutes) not in (int,float) or not 0<minutes<=180:raise ValueError('Select a run limit of at most 180 minutes.')
         self.deadline=time.monotonic()+minutes*60
@@ -207,20 +208,26 @@ class Run:
         finally:self.session.lock.release()
         self.last_progress=now
 
-    def checkpoint(self):
-        raw,_=self.runtime.snapshot()
+    def checkpoint(self,raw=None):
+        if raw is None:raw,_=self.runtime.snapshot()
         self.view['committed_slot_sha256']=hashlib.sha256(raw).hexdigest()
         self.view['steps']=list(self.steps.values())
         archive.durable_json(self.directory/'wizard-progress.json',self.view)
+        with self.session.lock:
+            current=self.runtime.current
+            self.session.devices.get(self.node,{}).setdefault('source_profile',{}).update(
+                valid=True,generation=current['generation'],body_crc32=current['body_crc32'],model_bytes=current['model_bytes'],
+                **stage_metadata(current['body'][4808:4844]))
 
     def perform(self,key):
         rt=self.runtime
         if key=='preflight':
-            raw,native=rt.snapshot()
+            raw,native=self.initial_snapshot
             archive.durable_json(self.directory/'before.json',dict(slot_hex=raw.hex(),native49_hex=native.hex(),identity=rt.endpoint.identity()))
             base,proof=runner.bootstrap_profile(maximum_velocity=self.config['maximum_velocity'],chain_id=self.chain_id,
                 output_direction=self.config.get('output_direction',1),pwm_invert=self.config.get('pwm_invert',False))
-            rt.save(base,'neutral');self.metrics['bootstrap']=proof
+            self.metrics['bootstrap']=proof
+            return base
         elif key=='encoders':self.metrics['source_sensors']=rt.sensors()
         elif key=='range':
             self.neutral('range-preparation')
@@ -245,8 +252,8 @@ class Run:
             self.parameters(key,parameters.record(key,calculated=base,generator=generator))
             self.plots(key,export_plots(key,model))
         elif key=='controller':
-            receipt=rt.save(bytes.fromhex(self.metrics['source_model']['body_hex']),'controller')
-            if receipt:self.parameters(key,parameters.record_transaction(key,receipt))
+            # The drive stage already saved and read back this model.
+            self.parameters(key,parameters.record(key,calculated=rt.current['body'][:4844]))
             self.metrics['controller_returns']=rt.returns()
             self.metrics['included_source_algorithms']=dict(observer='Original ServoModel/Kalman coefficients',
                 internal_feedforward=True,physical_check='Smooth source-position trajectories and reversals',
@@ -298,37 +305,46 @@ class Run:
                     self.metrics['restoration_required']='Stopped or uncertain profile write; reconnect before an explicit profile save.'
         elif key=='returns':self.metrics['source_returns']=rt.returns()
         elif key=='verify':
-            raw,native=rt.snapshot();rt.endpoint.assert_released()
-            self.metrics['source_readback']=dict(slot_sha256=hashlib.sha256(raw).hexdigest(),
-                generation=rt.current['generation'],body_crc32=rt.current['body_crc32'],torque=0,
-                stage_mask=profile.decode(rt.current['body'][:4844])['provenance']['stage_mask'],
-                native49_hex=native.hex(),mechanical_accuracy='unmeasured')
+            rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
 
     def neutral(self,purpose):
         base,_=runner.bootstrap_profile(maximum_velocity=self.config['maximum_velocity'],chain_id=self.chain_id,
             output_direction=self.config['output_direction'],pwm_invert=self.config['pwm_invert'])
         self.runtime.save(base,purpose)
 
-    def persist_passes(self):
-        if self.first=='verify':return
-        self.runtime.snapshot()
-        current=profile.decode(self.runtime.current['body'][:4844])
+    def persist_passes(self,completed=None,*,base=None,reset=False):
+        current=profile.decode(base or self.runtime.current['body'][:4844])
         if current['provenance']['chain_id']!=self.chain_id:
             raise ValueError('Current profile does not belong to this calibration chain; completed stages were not saved.')
         mask=sum(bit for key,bit in STAGE_BITS.items() if self.steps[key]['state']=='completed')
+        if completed:mask|=STAGE_BITS[completed]
+        if completed=='drive':mask&=15
+        elif completed=='rotor':mask&=63
+        if reset:mask=0
         receipt=None
-        if current['provenance']['stage_mask']!=mask:
-            current['provenance']['stage_mask']=mask
+        current['provenance']['stage_mask']=mask
+        if self.runtime.current is None or profile.encode(current)!=self.runtime.current['body'][:4844]:
             receipt=self.runtime.save(profile.encode(current),'completed-stages')
-        self.metrics['completed_stage_mask']=mask
-        if receipt:self.metrics['completed_stage_receipt']=receipt
-        raw,_=self.runtime.snapshot()
+        expected=slot.encode(self.runtime.current['body'],native49=self.runtime.current['native49'],
+                             generation=self.runtime.current['generation'])
+        raw,_=self.runtime.snapshot(allow_invalid=True) if reset else self.runtime.snapshot()
+        if raw!=expected:raise ValueError('Saved profile parameters and stage bits did not read back exactly.')
         actual=profile.decode(self.runtime.current['body'][:4844])['provenance']['stage_mask']
         if actual!=mask:raise ValueError('Completed stage mask did not read back exactly.')
+        self.metrics['completed_stage_mask']=mask
+        if receipt:self.metrics['completed_stage_receipt']=dict(receipt,stored_profile_hex=self.runtime.current['body'].hex(),readback=True)
+        if completed in parameters.STAGES:
+            evidence=dict(self.metrics.get('servoproject_parameters',{}).get(completed,{}))
+            evidence.update(parameters.record(completed,stored=self.runtime.current['body'][:4844]))
+            self.parameters(completed,evidence)
+        for key,bit in STAGE_BITS.items():
+            if self.steps[key]['state']=='completed' and not mask&bit:
+                self.steps[key].update(state='pending',detail='Saved model changed; repeat this dependent stage.')
         self.view['committed_slot_sha256']=hashlib.sha256(raw).hexdigest()
         self.metrics['source_readback']=dict(generation=self.runtime.current['generation'],
             body_crc32=self.runtime.current['body_crc32'],stage_mask=actual,slot_sha256=self.view['committed_slot_sha256'],torque=0,
             mechanical_accuracy='external_reference_required')
+        return raw
 
     def parameters(self,stage,value):
         self.metrics.setdefault('servoproject_parameters',{})[stage]=value
@@ -340,7 +356,7 @@ class Run:
         self.steps[stage]['plot_artifact']=reference
 
     def worker(self):
-        key=self.first;chain_verified=False
+        key=self.first;chain_verified=False;accepted=None;experiment_complete=False
         outcome='failed';message='Source run ended before completion.'
         try:
             self.directory.mkdir(parents=True)
@@ -350,9 +366,20 @@ class Run:
                 if hashlib.sha256(raw_config).hexdigest()!=self.config['sha256']:
                     raise ValueError('Configuration bytes changed before starting the worker.')
                 archive.durable_bytes(self.directory/'configuration.json',raw_config)
-            raw,_=self.runtime.snapshot()
+            self.initial_snapshot=self.runtime.snapshot(allow_invalid=self.first=='preflight' and not self.expected_slot)
+            raw,_=self.initial_snapshot
             if self.expected_slot and hashlib.sha256(raw).hexdigest()!=self.expected_slot:
                 raise ValueError('Committed profile changed after the prerequisite chain; start a new chain.')
+            if self.first!='preflight':
+                saved=profile.decode(self.runtime.current['body'][:4844])['provenance']
+                if self.first=='verify' and not self.args.get('chain_id'):
+                    self.chain_id=saved['chain_id'];self.view['chain_id']=self.chain_id
+                if saved['chain_id']!=self.chain_id:raise ValueError('Current profile does not belong to this calibration chain.')
+                for stage,bit in STAGE_BITS.items():
+                    self.steps[stage]['state']='completed' if saved['stage_mask']&bit else 'pending'
+                if self.first!='verify':
+                    for stage in PLAN[:PLAN.index(self.first)]:
+                        if not saved['stage_mask']&STAGE_BITS[stage]:raise ValueError('Save source prerequisite '+stage+' first.')
             chain_verified=True
             keys=[self.first] if self.args.get('test_stage') else PLAN[PLAN.index(self.first):]
             for key in keys:
@@ -361,10 +388,19 @@ class Run:
                     with self.session.lock:
                         self.view.update(phase=key,current_stage=key,message=DETAILS[key],progress=0)
                         self.steps[key].update(state='running',detail=DETAILS[key])
-                    self.perform(key)
+                    accepted=self.runtime.current['body'][:4844] if key in ('range','drive') else None
+                    experiment_complete=False
+                    candidate=self.perform(key)
+                    experiment_complete=True
+                    base=accepted if key=='range' else bytes.fromhex(self.metrics['source_model']['body_hex']) if key=='drive' else candidate
+                    try:raw=self.persist_passes(None if self.args.get('reset') else key,base=base,reset=self.args.get('reset',False))
+                    except Exception as error:
+                        self.metrics['persistence_error']=dict(error_type=type(error).__name__,message=str(error))
+                        raise
                     with self.session.lock:
-                        self.steps[key].update(state='completed',detail=DETAILS[key],source_run=self.id)
-                    self.checkpoint()
+                        if self.args.get('reset'):self.steps={row['id']:row for row in plan()}
+                        else:self.steps[key].update(state='completed',detail=DETAILS[key],source_run=self.id)
+                    self.checkpoint(raw)
                     if self.args.get('step_mode','automatic')!='manual':break
                     self.action=None;self.wake.clear()
                     with self.session.lock:self.view['waiting_step']=dict(id=self.node,uid=self.uid,run_id=self.id,
@@ -372,7 +408,8 @@ class Run:
                     while not self.wake.wait(.1):self.runtime.check()
                     break
             outcome='completed'
-            message='Requested source experiments and completed-stage profile readback finished. Fixture stages and external mechanical accuracy remain unqualified.'
+            message=('Calibration reset: neutral coefficients, zero maps and zero completed-stage bits read back from the servo.'
+                if self.args.get('reset') else 'Requested source experiments and completed-stage profile readback finished. Fixture stages and external mechanical accuracy remain unqualified.')
         except Exception as error:
             if isinstance(error,SourceCycleRejected):
                 self.metrics['failure']=copy.deepcopy(dict(stage=key,run_id=self.id,
@@ -380,6 +417,13 @@ class Run:
             outcome='stopped' if isinstance(error,runner.Stopped) else 'failed'
             self.steps[key].update(state=outcome,detail=str(error))
             message=str(error);self.view.update(message=message,final_phase=key)
+            if accepted is not None and not experiment_complete:
+                if not self.runtime.install_pending and not self.stop.is_set() and not self.metrics.get('restoration_required'):
+                    try:self.runtime.save(accepted,key+'-restore')
+                    except Exception as cleanup:
+                        self.metrics['restoration_required']=str(cleanup)
+                        message+=' Profile restoration: '+str(cleanup)
+                else:self.metrics.setdefault('restoration_required','Stopped or uncertain write; accepted profile was not restored.')
         finally:
             self.view.pop('waiting_step',None)
             try:
@@ -390,25 +434,13 @@ class Run:
             else:
                 self.view['release_verified']=True
                 try:
-                    # One terminal save, including a failed later experiment.
-                    # Verified saves in this exclusive chain preserve its prerequisites.
-                    if (chain_verified and not self.stop.is_set() and outcome!='stopped'
-                            and not self.runtime.install_pending and not self.metrics.get('restoration_required')
-                            and self.steps['preflight']['state']=='completed'):
-                        self.persist_passes()
-                    self.checkpoint()
+                    if chain_verified and outcome!='completed':self.checkpoint()
                 except Exception as error:
                     self.metrics['persistence_error']=dict(error_type=type(error).__name__,message=str(error))
                     outcome='failed';message+=' Profile save/readback: '+str(error)
                     with self.session.lock:
                         self.session.devices.get(self.node,{}).setdefault('source_profile',{}).update(
                             stage_metadata_valid=False,stage_metadata_error=str(error))
-                else:
-                    with self.session.lock:
-                        dev=self.session.devices.get(self.node,{})
-                        dev.setdefault('source_profile',{}).update(valid=True,generation=self.runtime.current['generation'],
-                            body_crc32=self.runtime.current['body_crc32'],model_bytes=self.runtime.current['model_bytes'],
-                            **stage_metadata(self.runtime.current['body'][4808:4844]))
             self.view.update(state=outcome,message=message,steps=list(self.steps.values()))
             if self.directory.is_dir():archive.durable_json(self.directory/'result.json',self.view)
 
