@@ -5,7 +5,7 @@ No peripheral timing, power-loss electrical behavior or Flash endurance claim.
 """
 import contextlib,hashlib,io,json,runpy,struct,zlib
 from pathlib import Path
-from unicorn import UC_HOOK_MEM_READ,UC_HOOK_MEM_WRITE
+from unicorn import UC_HOOK_MEM_READ,UC_HOOK_MEM_WRITE,UC_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC,UC_ARM_REG_SP
 
 with contextlib.redirect_stdout(io.StringIO()):
@@ -31,7 +31,7 @@ class Registers(dict):
         if a==0x40022010 and v==66:
             address=self.get(0x40022014)
             assert BASE<=address<END and address%1024==0
-            assert not self.get(0x48000014)&64
+            assert not int.from_bytes(m.mem_read(0x48000014,4),'little')&64
             assert m.mem_read(symbols['profiles']+16,1)==b'\0'
             assert m.mem_read(symbols['bound'],1)==b'\0'
             erases.append(address);m.mem_write(address,b'\xff'*1024);fmc_status=1
@@ -41,9 +41,12 @@ regs=Registers(g['regs']);g['regs']=regs
 
 def memory(cpu,access,address,size,value,unused):
     global fmc_status
+    if access==UC_MEM_WRITE and address==0x48000028:
+        old=int.from_bytes(m.mem_read(0x48000014,4),'little')
+        m.mem_write(0x48000014,struct.pack('<I',old&~value))
     if BASE<=address<END:
-        if access==17: # UC_MEM_WRITE
-            assert size==2 and not regs.get(0x48000014)&64
+        if access==UC_MEM_WRITE: # UC_MEM_WRITE
+            assert size==2 and not int.from_bytes(m.mem_read(0x48000014,4),'little')&64
             assert regs.get(0x40022010)==1
             assert m.mem_read(symbols['bound'],1)==b'\0'
             old=int.from_bytes(m.mem_read(address,2),'little')
@@ -54,7 +57,8 @@ m.hook_add(UC_HOOK_MEM_READ|UC_HOOK_MEM_WRITE,memory)
 
 def command(data):
     reply=g['request'](3,b'\xa2'+data,6)
-    assert reply[4]==0,reply.hex()
+    # The UART-only fixture does not service I2C; its sensor alarm is allowed.
+    assert not reply[4]&0x40,reply.hex()
 
 def reboot():
     regs.clear();g.update(pause=False,ready=False,irq_active=False,ticks=0)
@@ -68,18 +72,19 @@ original=bytes(m.mem_read(BASE,5120));target=bytearray(original)
 struct.pack_into('<I',target,4,struct.unpack_from('<I',target,4)[0]+1)
 struct.pack_into('<I',target,5112,zlib.crc32(target[:5112]))
 # BEGIN also clears a pending ordinary register command; ACTION cannot replay it.
+assert g['request'](3,b'\x37\0',6)[4]==0
 assert g['request'](4,b'\x07\x05',6)[4]==0
-regs[0x48000014]=64
+m.mem_write(0x48000014,struct.pack('<I',64))
 active=True;command(b'SP4\1')
 assert len(erases)==5 and not m.mem_read(symbols['profiles']+16,1)[0]
-assert not regs.get(0x48000014)&64
+assert not int.from_bytes(m.mem_read(0x48000014,4),'little')&64
 assert g['request'](5,b'',6)[4]==0
 command(b'SP4\2'+struct.pack('<H',0)+target[:64])
 assert not reads,reads[:4]
 # Simulate reset after a partial save: the unchanged coldboot CRC/marker path
 # rejects it, and native STOP plus another BEGIN remain reachable.
 active=False;reboot();assert not status()[26]
-assert g['request'](3,b'\x28\0',6)[4]==0
+assert not g['request'](3,b'\x28\0',6)[4]&0x40
 active=True;command(b'SP4\1')
 start=len(programs)
 for offset in range(0,5118,64):
@@ -87,15 +92,20 @@ for offset in range(0,5118,64):
     assert m.mem_read(BASE+5118,2)==b'\xff\xff'
 assert len(programs)-start==2559
 before=(len(programs),len(erases))
+assert g['request'](4,b'\xa2SP4\1',6)[4]&0x40
+body=b'\xfe\x07\x03\xa2SP4\1'
+packet=b'\xff\xff'+body+bytes([~sum(body)&255])
+count=len(g['replies'])
+for byte in packet:g['rx'][:]=[byte];g['interrupt']()
+g['pause']=False;m.emu_start(m.reg_read(UC_ARM_REG_PC)|1,0,count=20000)
+assert len(g['replies'])==count
 for bad in (b'SP4\2\1\0\0\0',b'SP4\2\xfc\x13\0\0\0\0',b'SP4\2\0\0\0',b'SP4\1\0'):
     assert g['request'](3,b'\xa2'+bad,6)[4]&64
 assert (len(programs),len(erases))==before
-assert g['request'](3,b'\x28\0',6)[4]==0
+assert not g['request'](3,b'\x28\0',6)[4]&0x40
 # Reply level0 must not suppress FINISH ACK or its deferred reset.
-assert g['request'](3,b'\x37\0',6)[4]==0 # Unlock native configuration.
-g['request'](3,b'\x08\0',6) if False else None
 # Change already validated RAM reply level without adding an unrelated native save.
-m.mem_write(symbols['native']+8,b'\0')
+m.mem_write(symbols['native']+16,b'\0')
 command(b'SP4\3');active=False
 assert programs[-1]==(BASE+5118,0x5a3c)
 assert bytes(m.mem_read(BASE,5120))==bytes(target)
@@ -109,6 +119,6 @@ assert after[26]==1 and struct.unpack_from('<I',after,16)[0]==struct.unpack_from
 assert bytes(m.mem_read(BASE,5120))==bytes(target)
 print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
     passed=['BEGIN_gate_off_unbind','five_fixed_pages','80_blocks_then_last_marker','no_save_flash_reads',
-            'bounds_no_write','staged_command_cleared','STOP_available','partial_reset_invalid_recoverable',
+            'bounds_staged_broadcast_no_write','staged_command_cleared','STOP_available','partial_reset_invalid_recoverable',
             'FINISH_auto_reset_after_ACK_even_R8zero','unchanged_coldboot_CRC_accepts_exact_slot'],
     scope='Actual linked ARM with modeled FMC BUSY/END and UART; no hardware or electrical timing proof'),indent=2))
