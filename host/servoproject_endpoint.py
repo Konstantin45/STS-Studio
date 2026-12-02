@@ -1,4 +1,4 @@
-"""Single-slot source profiles over addressed STS. Caller owns the open port."""
+"""Read-only SP4 slot/flash access over addressed STS; caller owns the port."""
 import struct
 import time
 
@@ -11,20 +11,19 @@ except ImportError:
     from servoproject_archive import Status
 
 STATUS = struct.Struct('<4s12sIIHBBHH')
-BEGIN = struct.Struct('<4s12sII')
 
 
 def decode_status(raw, expected_uid):
-    """Shared SP2 parser for discovery and the addressed writer."""
+    """Shared SP4 parser for discovery and released preparation."""
     if len(raw) != STATUS.size:
         raise ValueError('Incomplete profile endpoint status.')
     magic, uid, gen, body_crc, received, flags, result, body_bytes, chunk_bytes = STATUS.unpack(raw)
-    if (magic != b'SP2\0' or uid.hex() != expected_uid or flags not in (0, 1, 2)
-            or (body_bytes, chunk_bytes) != (slot.BODY_BYTES, slot.CHUNK_BYTES)
-            or received > slot.BODY_BYTES or received % 2
+    if (magic != b'SP4\0' or uid.hex() != expected_uid or flags not in (0, 1)
+            or body_bytes not in slot.MODEL_BYTES or chunk_bytes != slot.CHUNK_BYTES
+            or received
             or (bool(flags) != bool(gen)) or (not flags and body_crc)):
         raise ValueError('Wrong device or unsupported profile endpoint.')
-    return Status(uid.hex(), bool(flags & 1), bool(flags & 2), received, gen, body_crc), result
+    return Status(uid.hex(), bool(flags), False, received, gen, body_crc, body_bytes), result
 
 
 class STSProfileEndpoint:
@@ -50,9 +49,20 @@ class STSProfileEndpoint:
         return (device.read_registers(self.port, self.node, 0, 40, allow_alarm_status=True) +
                 device.read_registers(self.port, self.node, 78, 9, allow_alarm_status=True))
 
+    def identity(self):
+        try:
+            from .servoproject_discovery import decode_identity
+        except ImportError:
+            from servoproject_discovery import decode_identity
+        result = decode_identity(device.read_registers(self.port, self.node, 0xa0, 44,
+                                                       allow_alarm_status=True))
+        if result['uid'] != self.uid:
+            raise ValueError('Source application UID changed.')
+        return result
+
     def _command(self, payload, timeout=0.75):
-        # Flash BEGIN can erase five 1KiB pages. Poll only status, never replay
-        # a state-changing write after an ambiguous/lost acknowledgement.
+        # The only writes select read windows. Even these are not replayed after
+        # an ambiguous ACK, so a response cannot silently use a stale window.
         deadline = time.monotonic() + timeout
         device.send_write_ack(self.port, self.node, 0xa2, payload, timeout=timeout,
                               allow_alarm_status=True)
@@ -66,30 +76,19 @@ class STSProfileEndpoint:
                 if time.monotonic() >= deadline:
                     raise
 
-    def begin(self, binding):
-        b = binding
-        if b['uid'] != self.uid:
-            raise ValueError('BEGIN is bound to another physical UID.')
-        payload = BEGIN.pack(b'SP2\1', bytes.fromhex(b['uid']),
-                             slot._u32(b['generation'], 'generation', nonzero=True),
-                             slot._u32(b['body_crc32'], 'body CRC'))
-        self._command(payload, 3.0)
-
-    def chunk(self, offset, data):
-        if (type(offset) is not int or not isinstance(data, bytes) or not 2 <= len(data) <= slot.CHUNK_BYTES
-                or len(data) % 2 or offset % 2 or not 0 <= offset <= slot.BODY_BYTES - len(data)):
-            raise ValueError('Profile chunk must be an aligned in-range sequence of 2..64 bytes.')
-        self._command(struct.pack('<4sH', b'SP2\2', offset) + data)
-
-    def commit(self):
-        self._command(b'SP2\4')
-
-    def abort(self):
-        self._command(b'SP2\5')
+    def _read(self, operation, limit, offset, count):
+        if (type(count) is not int or type(offset) is not int
+                or not 0 < count <= 120 or not 0 <= offset <= limit-count):
+            raise ValueError('Read window is outside the supported range.')
+        self._command(struct.pack('<4sHB', b'SP4'+bytes([operation]), offset, count))
+        return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)
 
     def read(self, offset, count):
-        if (type(count) is not int or type(offset) is not int
-                or not 0 < count <= 120 or not 0 <= offset <= slot.SLOT_BYTES-count):
-            raise ValueError('Profile read window is outside the slot.')
-        self._command(struct.pack('<4sHB', b'SP2\6', offset, count))
-        return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)
+        return self._read(6, slot.SLOT_BYTES, offset, count)
+
+    def read_flash(self, offset, count):
+        return self._read(7, 32768, offset, count)
+
+    def read_application(self):
+        return b''.join(self.read_flash(offset, min(120, 0x6400-offset))
+                        for offset in range(0, 0x6400, 120))

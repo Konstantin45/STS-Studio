@@ -1,85 +1,79 @@
-# Single source-profile archive and STS host checkpoint
+# SP4 unified slot and archive-first host save
 
-This is offline replacement code, not deployed firmware or an enabled Studio
-workflow. Ordinary native STS EEPROM (2 KiB) is unchanged. The only profile format
-accepted here is the new SP2 record containing the exact source 4844-byte body;
-there is no schema-4/history/migration fallback.
+This code is not a deployed or physically qualified workflow. No old SP2 record
+or old Studio numerical profile is converted. The base ServoProject model and
+its original source attribution remain unchanged.
 
-`host/servoproject_slot.py` matches the C single-slot store: 16-byte header,
-4844 source bytes at offset16, and 260 erased `FF` tail bytes. The header contains
-marker `0x5a3c` at offset0, format2 at offset2, nonzero generation at offset4,
-body CRC at offset8 and header CRC at offset12. Header CRC covers bytes2..11;
-body CRC covers only4844 bytes. The marker is written last. UID, prior-image
-evidence, archive identity and recovery policy live only on the PC.
+`host/servoproject_slot.py` encodes one exact 5120-byte slot:
 
-`host/servoproject_archive.py` accepts an exclusively owned, verified-UID
-`Endpoint`. No port is opened. `STSProfileEndpoint` uses the SP2 A1 status (32
-bytes), A2 BEGIN (24 bytes), sequential CHUNK (2..64 even body bytes), four-byte
-COMMIT/ABORT and raw A3 read window. The MCU independently enforces
-released/quiescent ownership and detaches Flash-backed controller views.
-There is no device transaction, prior-profile binding, archive receipt, VERIFY,
-duplicate acceptance, rollback or transfer resume.
+| Offset | Field |
+|---:|---|
+| 0 | `SP4\0` |
+| 4 | Nonzero uint32 generation |
+| 8 | uint16 model size, explicitly 4844 or 4892 |
+| 10 | uint16 native size, 49 |
+| 12 | Reserved uint32 zero |
+| 16 | Exact model bytes; optional loaded setup is the final 48 bytes |
+| after model | Erased FF padding through offset 5047 |
+| 5048 | Native `R0..39` plus `R78..86`, then 15 zero bytes |
+| 5112 | CRC32 of bytes `[0:5112]` |
+| 5116 | Reserved uint16 zero |
+| 5118 | Commit marker `0x5a3c`, written separately last |
 
-1. Validate source profile structure and numerical domains before any endpoint
-   I/O. Read status, all5120 bytes twice, and native49 (`R0..39` plus `R78..86`);
-   compare both images and repeat status/native reads. Valid slots must match
-   their header/body CRCs. Old unusable coefficients and unused tail bytes stay
-   archivable; only the outgoing body must pass numerical validation. Cold invalid slots report zero
-   generation and CRC and are archived as raw evidence.
-2. Atomically save the entire old image, UID/generation/CRC/SHA and native sidecar.
-   Flush file contents, complete a durable rename, and reopen/compare the final
-   bytes. Save and flush a separate intent with the complete intended image before
-   BEGIN. Any archive/journal/flush error stops before erase.
-3. Recheck the entire old slot, settings, status and release before BEGIN.
-   BEGIN carries UID, generation and body CRC. Send76 sequential body-relative
-   chunks (75×64 plus44), then read back the exact body. Recheck staging/release
-   before COMMIT.
-4. A lost write ACK causes status/readback reconciliation, never automatic
-   retransmission. An unresolved operation leaves the durable intent and stops.
-   Read all5120 committed bytes; verify exact bytes, UID/status, generation,
-   both CRCs, unchanged ordinary settings and released state before reporting success.
+The SP4 A1 status retains its 32-byte layout. It advertises the compiled model
+size even when the slot is invalid. Only the valid flag is used, received is
+zero, and an invalid slot reports generation/CRC zero. Its CRC covers the model
+only, including loaded setup when present. A2 operation 6 selects a slot-relative
+read window; operation 7 selects a raw flash window in `[0:32768]`. Both use
+`SP4 + operation + offsetLE16 + count8` and A3 returns 1..120 selected bytes.
+There is no runtime BEGIN, CHUNK, COMMIT or ABORT.
 
-The filesystem/hardware must honor flush operations. Windows uses flushed file
-contents plus `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`; POSIX flushes the file
-and containing directory. The caller creates the archive directory beforehand.
-No successful disk receipt means no BEGIN. Journal updates cannot turn an
-ambiguous Flash outcome into success.
+`servoproject_image.Application(image, build_id, model_bytes)` requires an
+explicit target build and model size, valid target vectors, and at most 0x6400
+application bytes. `prepare_bundle(application, model, native49=..., generation=...,
+setup_calculator=...)` validates the model and native configuration before I/O.
+A 4892-byte model requires a trusted pinned ARM calculator taking the base 4844
+bytes and returning the exact 48 setup bytes; missing or different results are
+rejected. Python float rounding alone is not an ARM oracle.
 
-After a reset interrupted the single slot, its invalid bytes are archived as
-evidence. Staging RAM is lost and the host never resumes that transfer.
-Explicit `restore_profile()` requires a valid SP2 PC archive for the exact
-physical UID and an explicit new generation; the MCU/host never guesses the lost
-generation. It restores the archived4844 source bytes, **not** the archived native
-settings. Partial invalid images cannot be selected as a restore source.
-Restore performs a complete rewrite and the same numerical validation before
-any device I/O; every new BEGIN requires a new durable snapshot/intent.
+The bundle exposes raw `image` (application padded with FF to 0x6400, then the
+slot), `bulk_image` with its final marker left FFFF, and a full-image SHA256.
+These are unencrypted artifacts, not inputs to the old UART updater. The bundle
+contains no bootloader bytes at 0x7800 and above.
 
-The successful result includes `intended_profile_hex`, `stored_profile_hex` and
-`stored_slot_hex` only after exact readback. The caller can project calculated and
-stored values under its stage. No `applied` column is inferred: durable commit is
-not evidence that a particular control-loop output used those coefficients.
+`servoproject_archive.replace_profile(endpoint, model, native49=..., application=...,
+provisioner=..., expected_uid=..., archives=..., recovery_generation=None,
+setup_calculator=None)` performs one explicit save:
 
-Validation: profile/archive tests exercise disk faults, unapplied/applied lost
-ACKs at each write boundary, reset during staging and after the commit marker,
-raw/settings changes before erase, generation overflow, corrupt archives and
-invalid-slot restore preserving current native settings. Session/adapter tests
-exercise the original communicator, one atomic words0/1/2 command, terminal lost
-receipt, unselected unsupported firmware, independent servo clock origins and
-actual identification rows unaffected by host-wall jumps/jitter. The private
-source communicator receives device bank-capture time as its clock dependency;
-the original time-estimator arithmetic and its lazy-read startup behavior remain.
-The C oracle compiles the actual single-slot `profile_store.c`, compares six
-header offsets and all5120 committed bytes with the host codec. These are software
-proofs, not physical or electrical qualification.
+1. Validate all outgoing model/native/application data before endpoint I/O.
+2. Read the slot twice, native RAM settings and status coherently. Read exact
+   prior application bytes through the flash window and bind them to FW1 UID/build.
+3. Durably archive the prior application, full raw slot and native RAM snapshot,
+   including hashes. Durably save the complete intended application/slot and
+   binding. Recheck the original bytes, identity, settings and release.
+4. Call the injected `Provisioner.install(bundle, expected_uid=...)` exactly once.
+   This boundary must preserve release, program and verify the marker last, and
+   return the new addressed endpoint if native ID/baud changed. A failed or lost
+   acknowledgement leaves the intent; this layer never repeats installation.
+5. Independently verify the returned FW1 UID/build, all application bytes, the
+   complete slot, native RAM settings, model size and released state before
+   reporting `verified_complete`. A build ID alone is insufficient.
 
-Commands (from repository root):
+`restore_profile` restores the archived application, model and native settings
+inside the archived slot. The separate native RAM snapshot is evidence and may
+differ from saved settings. Invalid/torn slots remain archivable evidence, but
+cannot be treated as a valid restore source. Replacing an invalid current slot
+requires an explicit nonzero generation; no transfer is resumed.
+
+Archive/intent writes use flush, durable same-directory replacement and exact
+disk readback. Hardware/filesystems must honor the flush contract. A lost final
+device acknowledgement never becomes success solely because a journal exists.
+
+The injected provisioner is a required external implementation, not an implicit
+serial opener or old `servo_update.execute()` fallback. Its physical transport,
+loader slot preservation, target fit and helper handoff need separate evidence.
+These tests establish software behavior only:
 
 ```text
-python -m unittest host.test_servoproject_archive host.test_servoproject_endpoint host.test_servoproject_validation research.servoproject_sts.test_arm -v
-python -m diagnostics.servoproject_oracle.check_single_slot_codec --store research/servoproject_runtime
+python -m unittest host.test_servoproject_archive host.test_servoproject_image host.test_servoproject_endpoint host.test_servoproject_validation research.servoproject_sts.test_arm
 ```
-
-The second command requires a C compiler and the new single-slot C source (the
-older dual-slot source is deliberately incompatible). Source calibration math
-and original tables are unchanged; Adam Bäckström's ServoProject attribution and
-CC BY3.0US license remain in the pinned upstream bundle.

@@ -15,7 +15,7 @@ class ArmTests(unittest.TestCase):
             current_max_native=3000, sensor_age_ticks=18_000, current_age_ticks=18_000, pwm_max=20)
         self.responses = {
             0xa0: b'FW1\0'+bytes.fromhex(UID)+bytes(16)+b'0.5.0'+bytes(7),
-            0xa1: STATUS.pack(b'SP2\0',bytes.fromhex(UID),19,123,4844,1,0,4844,64),
+            0xa1: STATUS.pack(b'SP4\0',bytes.fromhex(UID),19,123,0,1,0,4844,64),
             40: b'\0', 48: (970).to_bytes(2,'little'),
             a.CAPABILITIES: a.DESCRIPTOR.pack(b'SB\1\0',bytes.fromhex(UID),19,6_000_000,
                 3600,300_000,a.REQUEST.size,a.RESPONSE.size,7)}
@@ -63,8 +63,8 @@ class ArmTests(unittest.TestCase):
             (0xa0,b'FW1\0'+bytes(12)+self.responses[0xa0][16:]),
             (0xa0,self.responses[0xa0][:32]+b'0.4.10'+bytes(6)),
             (0xa1,b'BAD!'+self.responses[0xa1][4:]),
-            (0xa1,STATUS.pack(b'SP2\0',bytes.fromhex(UID),18,123,4844,1,0,4844,64)),
-            (0xa1,STATUS.pack(b'SP2\0',bytes.fromhex(UID),19,123,4844,2,0,4844,64)),
+            (0xa1,STATUS.pack(b'SP4\0',bytes.fromhex(UID),18,123,0,1,0,4844,64)),
+            (0xa1,STATUS.pack(b'SP4\0',bytes.fromhex(UID),19,123,0,2,0,4844,64)),
             (40,b'\1'),(48,(10).to_bytes(2,'little')))
         for bank,response in cases:
             with self.subTest(bank=bank,response=response),patch.dict(self.responses,{bank:response}),patch.object(

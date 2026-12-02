@@ -1,11 +1,8 @@
-"""Archive-first orchestration for the experimental single source-profile slot.
+"""Archive-first whole-image SP4 saves through an explicit external provisioner.
 
-No serial opener or wire opcodes: Endpoint is the frozen store API boundary.
-Ordinary EEPROM is read only. Ambiguous writes are reconciled by reads, never
-automatically replayed. Physical released/quiescent enforcement also belongs to
-the MCU. Archive identity and recovery evidence live only on the PC.
+No serial opener, runtime flash commands or automatic deployment retry.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import os
@@ -16,10 +13,10 @@ from typing import Protocol
 
 try:
     from . import servoproject_slot as slot
-    from . import servoproject_profile as profile
+    from . import servoproject_image as image
 except ImportError:
     import servoproject_slot as slot
-    import servoproject_profile as profile
+    import servoproject_image as image
 
 
 @dataclass(frozen=True)
@@ -30,6 +27,7 @@ class Status:
     received: int
     generation: int
     body_crc32: int
+    model_bytes: int = slot.BODY_BYTES
 
 
 class Endpoint(Protocol):
@@ -38,9 +36,20 @@ class Endpoint(Protocol):
     def status(self) -> Status: ...
     def read(self, offset: int, count: int) -> bytes: ...
     def native_settings(self) -> bytes: ...  # regs 0..39 +78..86, exactly49
-    def begin(self, binding: dict): ...
-    def chunk(self, offset: int, data: bytes): ...
-    def commit(self): ...
+    def identity(self) -> dict: ...
+    def read_application(self) -> bytes: ...
+
+
+class Provisioner(Protocol):
+    """Exclusive external deployment, not an implicit old UART profile writer.
+
+    Keep the drive released. Archive/readback must precede destructive work.
+    Program the slot with marker FFFF, verify its body, then program its last
+    halfword. Verify the installed application and return its addressed endpoint
+    (including changed native ID/baud). An ambiguous operation raises; never
+    automatically replay an erase or install. Concrete hardware is not supplied.
+    """
+    def install(self, bundle: image.SaveBundle, *, expected_uid: str) -> Endpoint: ...
 
 
 class UnresolvedWrite(RuntimeError):
@@ -113,7 +122,7 @@ def _all(endpoint):
 
 
 def snapshot(endpoint, expected_uid):
-    """Read a coherent complete slot and read-only EEPROM sidecar."""
+    """Read a coherent complete slot and the current RAM native configuration."""
     endpoint.assert_released()
     before = endpoint.status()
     if before.uid != expected_uid or before.updating:
@@ -127,7 +136,8 @@ def snapshot(endpoint, expected_uid):
         raise ValueError('The profile or native sidecar changed during the complete read.')
     if before.valid:
         decoded = slot.decode(raw)
-        if (decoded['generation'], decoded['body_crc32']) != (before.generation, before.body_crc32):
+        if (decoded['generation'], decoded['body_crc32'], decoded['model_bytes']) != (
+                before.generation, before.body_crc32, before.model_bytes):
             raise ValueError('Slot header and status disagree.')
     elif before.generation or before.body_crc32:
         raise ValueError('An invalid slot must report generation and body CRC zero.')
@@ -141,12 +151,15 @@ class ArchiveStore:
             raise ValueError('An existing archive directory is required.')
         self.writer = writer
 
-    def archive(self, status, raw, native):
+    def archive(self, status, raw, native, application):
         receipt = secrets.token_hex(16)
-        data = dict(format='sp2-pc-archive-v1', receipt=receipt, status=asdict(status),
+        data = dict(format='sp4-pc-archive-v1', receipt=receipt, status=asdict(status),
                     raw_hex=raw.hex(), raw_sha256=hashlib.sha256(raw).hexdigest(),
                     native49_hex=native.hex(), native_sha256=hashlib.sha256(native).hexdigest(),
-                    native_policy='read-only sidecar; never written by profile restore')
+                    native_policy='RAM snapshot; restore uses the native settings inside the archived slot',
+                    application_hex=application.padded.hex(),
+                    application_sha256=hashlib.sha256(application.padded).hexdigest(),
+                    application_build_id=application.build_id, application_model_bytes=application.model_bytes)
         path = self.directory / (receipt + '.archive.json')
         if path.exists():
             raise FileExistsError(path)
@@ -166,32 +179,44 @@ class ArchiveStore:
 
 def read_archive(path, expected_uid):
     data = json.loads(Path(path).read_text(encoding='utf-8'))
-    if data.get('format') != 'sp2-pc-archive-v1' or data['status']['uid'] != expected_uid:
+    if data.get('format') != 'sp4-pc-archive-v1' or data['status']['uid'] != expected_uid:
         raise ValueError('Archive format or physical UID mismatch.')
     raw = bytes.fromhex(data['raw_hex'])
+    application = bytes.fromhex(data['application_hex'])
     if (len(raw) != slot.SLOT_BYTES or hashlib.sha256(raw).hexdigest() != data['raw_sha256']
+            or len(application) != image.APP_BYTES
+            or hashlib.sha256(application).hexdigest() != data['application_sha256']
             or len(bytes.fromhex(data['native49_hex'])) != 49
             or hashlib.sha256(bytes.fromhex(data['native49_hex'])).hexdigest() != data['native_sha256']):
         raise ValueError('Archive record or native sidecar is incomplete/corrupt.')
     if data['status']['valid'] is not True or data['status']['updating'] is not False:
         raise ValueError('An interrupted raw slot is evidence, not a restorable valid profile.')
     decoded = slot.decode(raw)
-    if (decoded['generation'], decoded['body_crc32']) != (data['status']['generation'], data['status']['body_crc32']):
+    if (decoded['generation'], decoded['body_crc32'], decoded['model_bytes']) != (
+            data['status']['generation'], data['status']['body_crc32'], data['application_model_bytes']):
         raise ValueError('Archive generation or body CRC mismatch.')
     return data, decoded
 
 
-def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generation=None):
-    """One explicit transaction. Does not change native ID/baud or ordinary EEPROM.
+def replace_profile(endpoint, body, *, native49, application, provisioner, expected_uid,
+                    archives, recovery_generation=None, setup_calculator=None):
+    """One explicit whole-image save, including the caller's chosen native settings.
 
-    Invalid-slot recovery requires an explicit nonzero generation. An ambiguous
-    write is queried once and advances only with affirmative matching evidence;
-    no BEGIN, CHUNK or COMMIT is resent by this function. Recovery after reset
-    is an explicitly requested complete rewrite, never a resumed transfer.
+    A valid archive and intent precede the only destructive call. Recovery from
+    an invalid slot needs an explicit generation; no install is retried here.
     """
-    body = bytes(body)
-    profile.validate(body)
+    bundle = image.prepare_bundle(application, body, native49=native49, generation=1,
+                                  setup_calculator=setup_calculator)
+    if (provisioner is None or not isinstance(expected_uid, str) or len(expected_uid) != 24
+            or len(bytes.fromhex(expected_uid)) != 12):
+        raise ValueError('An explicit provisioner and physical UID are required.')
+    expected_uid = expected_uid.lower()
     before, raw, native = snapshot(endpoint, expected_uid)
+    identity = endpoint.identity()
+    if identity['uid'] != expected_uid:
+        raise ValueError('Application identity differs from the selected physical UID.')
+    old_image = slot._bytes(endpoint.read_application(), image.APP_BYTES, 'current application')
+    previous_application = image.Application(old_image, identity['build_id'], before.model_bytes)
     if before.valid:
         if recovery_generation is not None:
             raise ValueError('Recovery generation is only for an explicitly invalid slot.')
@@ -200,72 +225,49 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
         if type(recovery_generation) is not int or not 0 < recovery_generation <= 0xffffffff:
             raise ValueError('Invalid-slot recovery requires an explicit nonzero generation.')
         generation = recovery_generation
-    desired = slot.encode(body, generation=generation)
-    receipt = archives.archive(before, raw, native)
+    desired = slot.encode(body, native49=native49, generation=generation)
+    bundle = replace(bundle, raw_slot=desired)
+    receipt = archives.archive(before, raw, native, previous_application)
     binding = dict(uid=expected_uid, generation=generation, body_crc32=slot.crc32(body))
-    intent = dict(format='sp2-write-intent-v1', archive=receipt, binding=binding,
-                  intended_raw_hex=desired.hex(), phase='prepared')
+    intent = dict(format='sp4-write-intent-v1', archive=receipt, binding=binding,
+                  intended_raw_hex=desired.hex(), application_hex=application.padded.hex(),
+                  application_build_id=application.build_id, application_model_bytes=application.model_bytes,
+                  image_sha256=bundle.sha256, phase='prepared')
     journal = archives.journal(receipt, intent)
 
     def save(phase):
         intent['phase'] = phase
         archives.journal(receipt, intent)
 
-    def staged(status):
-        return (status.uid == expected_uid and status.updating and not status.valid
-                and status.generation == generation and status.body_crc32 == binding['body_crc32'])
-
     try:
         endpoint.assert_released()
         # Recheck immediately before the first destructive operation.
         if (_all(endpoint) != raw or bytes(endpoint.native_settings()) != native
-                or endpoint.status() != before):
+                or endpoint.status() != before or endpoint.identity() != identity
+                or endpoint.read_application() != old_image):
             raise ValueError('The record changed after archiving; nothing was erased.')
+        save('install_pending')
         try:
-            endpoint.begin(binding)
-        except OSError:
-            if not staged(endpoint.status()):
-                raise UnresolvedWrite('BEGIN acknowledgement is ambiguous; inspect the saved intent.')
-        current = endpoint.status()
-        if not staged(current) or current.received != 0:
-            raise UnresolvedWrite('BEGIN did not establish the expected empty staging transaction.')
-        save('transferring')
-        for offset, part in slot.chunks(body):
-            try:
-                endpoint.chunk(offset, part)
-            except OSError:
-                current = endpoint.status()
-                if (not staged(current) or current.received != offset + len(part)
-                        or endpoint.read(slot.HEADER_BYTES + offset, len(part)) != part):
-                    raise UnresolvedWrite('CHUNK acknowledgement is ambiguous; no chunk was replayed.')
-        current = endpoint.status()
-        if not staged(current) or current.received != slot.BODY_BYTES:
-            raise UnresolvedWrite('Incomplete staging record.')
-        if _read_range(endpoint, slot.HEADER_BYTES, slot.BODY_BYTES) != body:
-            raise ValueError('Staged profile differs from the exact source body.')
-        current = endpoint.status()
-        endpoint.assert_released()
-        if not staged(current) or current.received != slot.BODY_BYTES:
-            raise UnresolvedWrite('Staging state changed during readback; COMMIT was not sent.')
-        save('commit_pending')
-        try:
-            endpoint.commit()
-        except OSError:
-            pass  # Only the following complete readback can resolve a lost ACK.
-        after = endpoint.status()
-        if (after.uid != expected_uid or not after.valid or after.updating
-                or after.generation != generation or after.body_crc32 != binding['body_crc32']):
-            raise UnresolvedWrite('COMMIT is not confirmed; do not replay it or enable the servo.')
-        observed = _all(endpoint)
-        if (observed != desired or endpoint.status() != after or bytes(endpoint.native_settings()) != native):
-            raise ValueError('Committed full-slot/native-sidecar readback mismatch.')
-        endpoint.assert_released()
+            installed = provisioner.install(bundle, expected_uid=expected_uid)
+        except OSError as error:
+            raise UnresolvedWrite('Install is ambiguous; inspect the saved intent, never replay automatically.') from error
+        save('verifying')
+        after, observed, installed_native = snapshot(installed, expected_uid)
+        installed_identity = installed.identity()
+        if (not after.valid or observed != desired or installed_native != native49
+                or installed_identity['uid'] != expected_uid
+                or installed_identity['build_id'] != application.build_id
+                or after.model_bytes != application.model_bytes
+                or installed.read_application() != application.padded):
+            raise UnresolvedWrite('Complete application/slot/native readback did not verify.')
+        installed.assert_released()
         intent['committed_status'] = asdict(after)
         save('verified_complete')
         return dict(status=asdict(after), archive=receipt, journal=str(journal),
                     intended_profile_hex=body.hex(),
-                    stored_profile_hex=observed[slot.HEADER_BYTES:slot.HEADER_BYTES + slot.BODY_BYTES].hex(),
-                    stored_slot_hex=observed.hex())
+                    stored_profile_hex=slot.decode(observed)['body'].hex(),
+                    stored_slot_hex=observed.hex(), stored_native49_hex=installed_native.hex(),
+                    application_build_id=application.build_id, image_sha256=bundle.sha256)
     except Exception:
         # The pre-operation intent remains durable even if this update fails.
         try:
@@ -275,8 +277,12 @@ def replace_profile(endpoint, body, *, expected_uid, archives, recovery_generati
         raise
 
 
-def restore_profile(endpoint, archive_path, *, expected_uid, archives, recovery_generation=None):
-    """Restore exact archived source bytes; retain CURRENT ordinary EEPROM."""
-    _, decoded = read_archive(archive_path, expected_uid)
-    return replace_profile(endpoint, decoded['body'], expected_uid=expected_uid,
-                           archives=archives, recovery_generation=recovery_generation)
+def restore_profile(endpoint, archive_path, *, provisioner, expected_uid, archives,
+                    recovery_generation=None, setup_calculator=None):
+    """Restore the archived application, model and stored native configuration."""
+    data, decoded = read_archive(archive_path, expected_uid)
+    application = image.Application(bytes.fromhex(data['application_hex']), data['application_build_id'],
+                                    data['application_model_bytes'])
+    return replace_profile(endpoint, decoded['body'], native49=decoded['native49'], application=application,
+                           provisioner=provisioner, expected_uid=expected_uid, archives=archives,
+                           recovery_generation=recovery_generation, setup_calculator=setup_calculator)

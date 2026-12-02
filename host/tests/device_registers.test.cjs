@@ -42,6 +42,20 @@ const registers=(id=1,value=9)=>({id,raw_hex:String(value).padStart(2,'0'),rows:
   {address:21,name:'Position P gain',value,persistence:'EEPROM',bounds:[0,254]}]});
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('source settings say Apply in RAM and retain the explicit persistent-save notice',async()=>{
+  const ui=fixture();ui.set(state());
+  const source=registers();source.persistence='ram_until_explicit_save';
+  source.rows[0].persistence='RAM; explicit image save required';
+  ui.requests[0].resolve(source);await flush();
+  const row=ui.el('register-table').tBodies[0].children[0];
+  assert.equal(row.children[3].textContent,'RAM; explicit image save required');
+  const button=row.children[4].children[1];
+  assert.equal(button.textContent,'Apply in RAM');
+  assert.match(button.title,/explicit whole-image save/);
+  ui.run("state.registers.persistence='native';render()");
+  assert.equal(ui.el('register-table').tBodies[0].children[0].children[4].children[1].textContent,'Save');
+});
+
 test('entering Devices loads once and status polls neither duplicate the read nor reset edits',async()=>{
   const ui=fixture();ui.set(state({view:'monitor'}));assert.equal(ui.requests.length,0);
   ui.run("state.view='devices';render();render();render()");assert.equal(ui.requests.length,1);

@@ -1,74 +1,68 @@
 import struct
 import unittest
 from unittest.mock import patch
-from host.servoproject_endpoint import STSProfileEndpoint,STATUS,BEGIN
+from host.servoproject_endpoint import STSProfileEndpoint,STATUS,decode_status
 
 UID='564a574c30343107484b3735'
-def response(result=0):
-    return STATUS.pack(b'SP2\0',bytes.fromhex(UID),1,123,0,2,result,4844,64)
+
+def response(result=0,size=4844):
+    return STATUS.pack(b'SP4\0',bytes.fromhex(UID),1,123,0,1,result,size,64)
+
 
 class WireTests(unittest.TestCase):
-    def test_long_erase_polls_reads_and_never_replays_begin(self):
+    def test_window_commands_are_the_only_write_operations(self):
         endpoint=STSProfileEndpoint(object(),1,UID)
+        for method in ('begin','chunk','commit','abort'):self.assertFalse(hasattr(endpoint,method))
         with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
-                'host.servoproject_endpoint.device.read_registers',side_effect=[TimeoutError(),response()]):
-            endpoint.begin(dict(uid=UID,generation=1,body_crc32=123))
-        self.assertEqual(write.call_count,1)
-        self.assertEqual(write.call_args.kwargs,dict(timeout=3.0,allow_alarm_status=True))
-        self.assertEqual(write.call_args.args[3],b'SP2\1'+bytes.fromhex(UID)+struct.pack('<II',1,123))
-        self.assertEqual((STATUS.size,BEGIN.size),(32,24))
+                'host.servoproject_endpoint.device.read_registers',side_effect=[response(),bytes(120),response(),bytes(1)]):
+            self.assertEqual(endpoint.read(5000,120),bytes(120))
+            self.assertEqual(write.call_args.args[3],b'SP4\6\x88\x13\x78')
+            self.assertEqual(endpoint.read_flash(32767,1),bytes(1))
+            self.assertEqual(write.call_args.args[3],b'SP4\7\xff\x7f\1')
 
-    def test_rejected_command_and_wrong_uid_do_not_retry(self):
-        endpoint=STSProfileEndpoint(object(),1,UID)
-        with patch('host.servoproject_endpoint.device.send_write_ack'),patch(
-                'host.servoproject_endpoint.device.read_registers',return_value=response(7)) as read:
-            with self.assertRaisesRegex(ValueError,'rejected'):endpoint.commit()
-            self.assertEqual(read.call_count,1)
-        endpoint.uid='00'*12
-        with patch('host.servoproject_endpoint.device.read_registers',return_value=response()):
-            with self.assertRaisesRegex(ValueError,'Wrong device'):endpoint.status()
-
-    def test_lost_ack_is_left_for_transaction_readback_not_write_replay(self):
+    def test_lost_window_ack_is_not_replayed_or_followed_by_stale_read(self):
         endpoint=STSProfileEndpoint(object(),1,UID)
         with patch('host.servoproject_endpoint.device.send_write_ack',side_effect=TimeoutError()) as write,patch(
                 'host.servoproject_endpoint.device.read_registers') as read:
-            with self.assertRaises(TimeoutError):endpoint.commit()
+            with self.assertRaises(TimeoutError):endpoint.read(0,64)
         self.assertEqual(write.call_count,1);read.assert_not_called()
 
-    def test_exact_minimal_chunk_commit_abort_and_read_windows(self):
+    def test_rejected_window_never_reads_payload(self):
         endpoint=STSProfileEndpoint(object(),1,UID)
-        with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
-                'host.servoproject_endpoint.device.read_registers',return_value=response()):
-            endpoint.chunk(64,b'\x01\x02')
-            self.assertEqual(write.call_args.args[3],b'SP2\2\x40\0\x01\x02')
-            endpoint.commit();self.assertEqual(write.call_args.args[3],b'SP2\4')
-            endpoint.abort();self.assertEqual(write.call_args.args[3],b'SP2\5')
-            endpoint.read(5000,120);self.assertEqual(write.call_args.args[3],b'SP2\6\x88\x13\x78')
+        with patch('host.servoproject_endpoint.device.send_write_ack'),patch(
+                'host.servoproject_endpoint.device.read_registers',return_value=response(7)) as read:
+            with self.assertRaises(ValueError):endpoint.read(0,1)
+        self.assertEqual(read.call_count,1)
+
+    def test_both_sizes_and_invalid_slot_status(self):
+        for size in (4844,4892):self.assertEqual(decode_status(response(size=size),UID)[0].model_bytes,size)
+        empty=STATUS.pack(b'SP4\0',bytes.fromhex(UID),0,0,0,0,0,4892,64)
+        self.assertFalse(decode_status(empty,UID)[0].valid)
 
     def test_old_magic_bad_shape_and_inconsistent_status_are_rejected(self):
         original=list(STATUS.unpack(response()))
-        cases=[(0,b'SP1\0'),(1,bytes(12)),(2,0),(4,4846),(4,1),(5,3),(5,4),(7,4842),(8,62)]
-        endpoint=STSProfileEndpoint(object(),1,UID)
+        cases=[(0,b'SP2\0'),(1,bytes(12)),(2,0),(4,4844),(4,1),(5,2),(5,3),(7,4842),(8,62)]
         for index,value in cases:
             fields=original.copy();fields[index]=value
-            with self.subTest(index=index,value=value),patch(
-                    'host.servoproject_endpoint.device.read_registers',return_value=STATUS.pack(*fields)):
-                with self.assertRaises(ValueError):endpoint.status()
-        with patch('host.servoproject_endpoint.device.read_registers',return_value=bytes(31)):
-            with self.assertRaises(ValueError):endpoint.status()
+            with self.subTest(index=index,value=value),self.assertRaises(ValueError):decode_status(STATUS.pack(*fields),UID)
+        with self.assertRaises(ValueError):decode_status(bytes(31),UID)
 
-    def test_bad_wire_arguments_fail_without_io(self):
+    def test_bad_window_arguments_fail_without_io(self):
         endpoint=STSProfileEndpoint(object(),1,UID)
         with patch('host.servoproject_endpoint.device.send_write_ack') as write,patch(
                 'host.servoproject_endpoint.device.read_registers') as read:
-            for generation in (0,-1,True,2**32,1.5):
-                with self.subTest(generation=generation),self.assertRaises(ValueError):
-                    endpoint.begin(dict(uid=UID,generation=generation,body_crc32=123))
-            with self.assertRaises(ValueError):endpoint.begin(dict(uid='00'*12,generation=1,body_crc32=123))
-            for offset,data in ((True,b'00'),(-2,b'00'),(1,b'00'),(4844,b'00'),(0,b''),(0,b'0'),(0,b'0'*66)):
-                with self.subTest(offset=offset,data=data),self.assertRaises(ValueError):endpoint.chunk(offset,data)
-            for offset,count in ((True,1),(0,True),(-1,1),(5120,1),(0,121),(0,0)):
-                with self.subTest(offset=offset,count=count),self.assertRaises(ValueError):endpoint.read(offset,count)
+            for method,limit in ((endpoint.read,5120),(endpoint.read_flash,32768)):
+                for offset,count in ((True,1),(0,True),(-1,1),(limit,1),(0,121),(0,0)):
+                    with self.subTest(offset=offset,count=count),self.assertRaises(ValueError):method(offset,count)
             write.assert_not_called();read.assert_not_called()
+
+    def test_application_read_covers_exact_region_without_touching_slot_or_boot(self):
+        endpoint=STSProfileEndpoint(object(),1,UID);calls=[]
+        def read(offset,count):calls.append((offset,count));return bytes([offset%256])*count
+        with patch.object(endpoint,'read_flash',side_effect=read):raw=endpoint.read_application()
+        self.assertEqual(len(raw),0x6400)
+        self.assertEqual(calls[0],(0,120));self.assertEqual(sum(n for _,n in calls),0x6400)
+        self.assertEqual(sum(calls[-1]),0x6400)
+
 
 if __name__=='__main__':unittest.main()

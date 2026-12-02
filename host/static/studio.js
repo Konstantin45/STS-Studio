@@ -175,8 +175,9 @@ function renderRegisters(nk, allow) {
   }
   const registers=state.registers?.id===state.selected ? state.registers : null;
   const raw=registers?.raw_hex || '';
-  if (registerKey!==nk+raw) {
-    registerKey=nk+raw;
+  const key=nk+raw+'/'+(registers?.persistence || 'native');
+  if (registerKey!==key) {
+    registerKey=key;
     registerSaveButtons=[];
     const table=$('register-table').tBodies[0];
     table.replaceChildren();
@@ -194,7 +195,8 @@ function renderRegisters(nk, allow) {
           if (String(input.value)===String(field.value)) registerDrafts.delete(field.address);
           else registerDrafts.set(field.address,{value:input.value,expected:registerDrafts.get(field.address)?.expected ?? field.value});
         };
-        btn.textContent='Save';btn.className='outline';
+        btn.textContent=registers.persistence==='ram_until_explicit_save'?'Apply in RAM':'Save';btn.className='outline';
+        if (registers.persistence==='ram_until_explicit_save') btn.title='Persistent storage requires an explicit whole-image save.';
         btn.onclick=async()=>{
           if (!canReadRegisters() || registerRead || !input.reportValidity()) return;
           const scope=registerDeviceKey();
@@ -838,7 +840,8 @@ $('change-id').onsubmit = async (e) => {
   if (result) {
     $('new-bus-id').value = '';
     $('id-isolated').checked = false;
-    $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id + '. EEPROM locked.';
+    $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id +
+      (result.persistence==='ram_until_explicit_save'?'. Applied in RAM; explicit image save required.':'. EEPROM locked.');
   }
 };
 $('pause').onclick = () => {

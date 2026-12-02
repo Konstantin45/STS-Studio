@@ -16,6 +16,13 @@ class SourceParameterTests(unittest.TestCase):
     def report(self, stage):
         return table(stage, record(stage, calculated=self.body, stored=self.body))
 
+    def test_loaded_setup_receipt_projects_only_unchanged_source_parameters(self):
+        receipt=dict(intended_profile_hex=(self.body+bytes(48)).hex(),stored_profile_hex=(self.body+bytes(48)).hex())
+        result=record_transaction('controller',receipt)
+        self.assertEqual(result['stored']['body_hex'],self.body.hex())
+        self.assertEqual(len(bytes.fromhex(receipt['stored_profile_hex'])),4892)
+        with self.assertRaises(ValueError):record_transaction('controller',dict(receipt,stored_profile_hex=(self.body+b'\0').hex()))
+
     def test_full_maps_are_not_resized_or_legacy_pwm_scaled(self):
         report = self.report('rotor')
         self.assertEqual([len(section['rows']) for section in report['sections']], [512, 512])

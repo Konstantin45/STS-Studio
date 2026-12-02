@@ -43,8 +43,11 @@ def record_transaction(stage, receipt):
     Store the result under metrics['servoproject_parameters'][stage] alongside
     the transaction receipt. The caller still owns the calibration outcome.
     """
-    return record(stage, calculated=bytes.fromhex(receipt['intended_profile_hex']),
-                  stored=bytes.fromhex(receipt['stored_profile_hex']))
+    bodies=[bytes.fromhex(receipt[key]) for key in ('intended_profile_hex','stored_profile_hex')]
+    if any(len(body) not in (codec.BODY_BYTES,codec.BODY_BYTES+48) for body in bodies):
+        raise ValueError('Unsupported source model receipt size.')
+    # Loaded setup is retained in the full receipt, not reinterpreted as model parameters.
+    return record(stage, calculated=bodies[0][:codec.BODY_BYTES], stored=bodies[1][:codec.BODY_BYTES])
 
 
 def _profile(entry):

@@ -14,7 +14,7 @@ class DiscoveryTests(unittest.TestCase):
     def setUp(self):
         self.calls=[]
         self.identity=IDENTITY
-        self.status=STATUS.pack(b'SP2\0',bytes.fromhex(UID),19,123,0,1,0,4844,64)
+        self.status=STATUS.pack(b'SP4\0',bytes.fromhex(UID),19,123,0,1,0,4844,64)
 
     def read(self,port,node,address,count,**kwargs):
         self.calls.append((address,count))
@@ -35,6 +35,9 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(info['source_firmware']['version'],'0.5.0')
         self.assertEqual(info['source_profile']['generation'],19)
         self.assertTrue(info['source_profile']['available'])
+        self.assertEqual(info['source_profile']['protocol'],'SP4')
+        self.assertFalse(info['source_profile']['runtime_upload'])
+        self.assertEqual(info['native_settings_persistence'],'ram_until_explicit_save')
         self.assertFalse(info['source_calibration']['motion_available'])
         self.assertEqual(info['source_calibration']['state'],'not_qualified')
         self.assertFalse(info.get('as5600_diagnostics',False))
@@ -46,7 +49,7 @@ class DiscoveryTests(unittest.TestCase):
         write.assert_not_called()
 
     def test_empty_slot_is_discovered_without_claiming_calibration(self):
-        self.status=STATUS.pack(b'SP2\0',bytes.fromhex(UID),0,0,0,0,0,4844,64)
+        self.status=STATUS.pack(b'SP4\0',bytes.fromhex(UID),0,0,0,0,0,4844,64)
         with patch.object(device,'read_registers',side_effect=self.read):info=device.probe(object(),1)
         self.assertFalse(info['source_profile']['valid'])
         self.assertEqual(info['source_profile']['generation'],0)

@@ -25,11 +25,13 @@ The full body is 4844 bytes. No table is shortened, interpolated or compressed:
 | 4840 | flags | bit0 internal FF; bit1 PWM invert; remaining bits zero |
 | 4841 | reserved | three zero bytes |
 
-The SP2 store header is 16 bytes and the slot is 5120 bytes; their codec is
-`host/servoproject_slot.py`. `chunks()` creates an offline plan of 75 full
-64-byte chunks plus one 44-byte chunk; it sends nothing. The body CRC32 matches
-`sp_store_crc`. The UID is bound by the STS endpoint and PC archive, while the
-device header contains generation, CRCs and the marker written last.
+The SP4 unified store header is 16 bytes and the slot is 5120 bytes; its codec is
+`host/servoproject_slot.py`. The model is either these unchanged 4844 bytes or
+these bytes plus 48 explicitly calculated setup bytes. Native49 is stored in the
+same slot. The whole-record CRC and final marker occupy the last eight bytes;
+see `servoproject-single-slot-host.md`. The base codec's `chunks()` is only an
+offline byte grouping, not an available runtime upload protocol. UID binding
+and complete application/slot recovery evidence live on the host.
 
 ## Source-meaning conversion
 

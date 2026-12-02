@@ -240,6 +240,12 @@ class Tests(unittest.TestCase):
             patch.object(controls, "send_write", side_effect=write),
         ):
             self.assertEqual(run("registers")["position"], 430)
+            self.assertEqual(run('registers')['rows'][0]['persistence'],'EEPROM')
+            selected.devices={17:dict(native_settings_persistence='ram_until_explicit_save')}
+            source=run('registers')
+            self.assertEqual(source['persistence'],'ram_until_explicit_save')
+            self.assertEqual(source['rows'][0]['persistence'],'RAM; explicit image save required')
+            self.assertEqual(next(row['name'] for row in source['rows'] if row['address']==55),'Settings lock')
             self.assertEqual(run("register_set", address=21, value=4, expected=0)["lock"], 1)
             with self.assertRaises(ValueError):
                 run("register_set", address=21, value=5, expected=0)

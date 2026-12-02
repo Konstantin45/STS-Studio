@@ -170,7 +170,10 @@ def change_servo_id(session, args):
             raise OSError(f"Servo found at ID {address}. Could not verify its EEPROM lock. Read registers before continuing.") from exc
     if address!=target:
         raise OSError(f"The servo still responds at ID {node}. Its EEPROM is locked.") from error
-    return dict(id=address,previous_id=node,uid=found.get("uid"),lock=1)
+    result=dict(id=address,previous_id=node,uid=found.get("uid"),lock=1)
+    if found.get('native_settings_persistence')=='ram_until_explicit_save':
+        result['persistence']='ram_until_explicit_save'
+    return result
 
 
 def execute(session, command, args):
@@ -207,9 +210,11 @@ def execute(session, command, args):
     def get(a, n=1):
         return int.from_bytes(raw[a : a + n], "little")
 
+    source_ram = getattr(session,'devices',{}).get(node,{}).get('native_settings_persistence')=='ram_until_explicit_save'
     if command == "registers":
         return dict(
             id=node,
+            persistence='ram_until_explicit_save' if source_ram else 'native',
             raw_hex=raw.hex(),
             torque=raw[40],
             lock=raw[55],
@@ -217,17 +222,18 @@ def execute(session, command, args):
             rows=[
                 dict(
                     address=a,
-                    name=field[0],
+                    name='Settings lock' if source_ram and a==55 else field[0],
                     size=field[1],
                     value=get(a, field[1]),
                     bounds=list(field[2:]),
-                    persistence="EEPROM" if a < 40 or a >= 78 else "RAM",
+                    persistence=('RAM; explicit image save required' if source_ram else 'EEPROM')
+                        if a < 40 or a >= 78 else 'RAM',
                 )
                 for a, field in FIELDS.items()
             ],
         )
     if raw[55] != 1:
-        raise ValueError("EEPROM lock is open. Verify the device state before writing.")
+        raise ValueError("Settings lock is open. Verify the device state before writing.")
     if command == "register_set":
         a, value = args.get("address"), args.get("value")
         field = FIELDS.get(a) if type(a) is int else None
@@ -248,7 +254,8 @@ def execute(session, command, args):
         else:
             checked(port, node, a, value, field[1])
         return dict(
-            id=node, address=a, value=value, lock=int.from_bytes(read_registers(port, node, 55, 1), "little")
+            id=node, address=a, value=value, lock=int.from_bytes(read_registers(port, node, 55, 1), "little"),
+            persistence='ram_until_explicit_save' if source_ram else 'native'
         )
     if command not in ("hold", "move", "move_routed"):
         raise ValueError("Unknown control operation.")

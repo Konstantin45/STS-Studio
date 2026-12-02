@@ -8,14 +8,14 @@ from dataclasses import asdict
 import hashlib
 
 try:
-    from . import device, servoproject_archive as archive, servoproject_profile as profile, servoproject_slot as slot
+    from . import device, servoproject_archive as archive, servoproject_image as image, servoproject_slot as slot
     from .servoproject_bootstrap import bootstrap_profile
     from .servoproject_discovery import read_source
     from .servoproject_endpoint import STSProfileEndpoint
 except ImportError:
     import device
     import servoproject_archive as archive
-    import servoproject_profile as profile
+    import servoproject_image as image
     import servoproject_slot as slot
     from servoproject_bootstrap import bootstrap_profile
     from servoproject_discovery import read_source
@@ -41,7 +41,7 @@ def _owned(session,node,expected_uid):
 def _inspect(port,node,uid):
     discovery=read_source(device.read_registers,port,node)
     if discovery['uid']!=uid or not discovery['source_profile']['available']:
-        raise ValueError('The selected UID does not expose the required SP2 profile endpoint.')
+        raise ValueError('The selected UID does not expose the required SP4 profile endpoint.')
     endpoint=STSProfileEndpoint(port,node,uid)
     # Native status positions used here are shared by both applications; no
     # legacy speed/load/current interpretation enters this preparation path.
@@ -54,7 +54,7 @@ def _inspect(port,node,uid):
     numerical_valid=False;recorded_mask=None;error=None
     if status.valid:
         try:
-            decoded=profile.validate(slot.decode(raw)['body'])
+            decoded=image.validate_model(slot.decode(raw)['body'])
             numerical_valid=True;recorded_mask=decoded['provenance']['stage_mask']
         except ValueError as reason:
             error=str(reason)  # Unusable old bytes remain archivable/replacable.
@@ -77,20 +77,28 @@ def inspect(session,*,node,expected_uid):
 
 
 def prepare_neutral(session,*,node,expected_uid,archives,maximum_velocity,chain_id,
-                    output_direction,pwm_invert,recovery_generation=None):
+                    output_direction,pwm_invert,native49,application,provisioner,
+                    recovery_generation=None,setup_calculator=None):
     """Install one archived, numerically checked, explicitly uncalibrated body.
 
     Every call is a new explicit full replacement. Nothing retries an uncertain
-    erase/write, changes ordinary settings, grants a motion lease or restores
-    old maps/gains. A cold invalid slot requires an explicit recovery generation.
+    erase/write, grants a motion lease or restores old maps/gains. The caller
+    supplies native settings and an explicit external whole-image provisioner.
     """
     body,provenance=bootstrap_profile(maximum_velocity=maximum_velocity,chain_id=chain_id,
                                      output_direction=output_direction,pwm_invert=pwm_invert)
+    if isinstance(application,image.Application) and application.model_bytes!=len(body):
+        if setup_calculator is None:
+            raise ValueError('A loaded model requires the pinned ARM setup calculator.')
+        setup=setup_calculator(body)
+        body+=slot._bytes(setup,48,'loaded setup')
+    image.prepare_bundle(application,body,native49=native49,generation=1,setup_calculator=setup_calculator)
     # Build/validate even before acquiring the connection or reading identity.
     with _owned(session,node,expected_uid) as (port,uid):
         endpoint,before=_inspect(port,node,uid)
         receipt=archive.replace_profile(endpoint,body,expected_uid=uid,archives=archives,
-                                         recovery_generation=recovery_generation)
+            native49=native49,application=application,provisioner=provisioner,
+            recovery_generation=recovery_generation,setup_calculator=setup_calculator)
         return dict(state='prepared_uncalibrated',uid=uid,id=node,preflight=before,
                     bootstrap=provenance,write=receipt,accepted_for_hardware=False,
                     source_calibration=before['source_calibration'])

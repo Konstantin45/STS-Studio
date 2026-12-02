@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 
 from host import servoproject_archive as archive, servoproject_preflight as preflight, servoproject_profile as profile
 from host.servoproject_endpoint import STATUS
-from host.test_servoproject_archive import Endpoint
+from host.test_servoproject_archive import Endpoint,Provisioner,application,native
 from host.test_servoproject_discovery import UID,IDENTITY
 
 
@@ -18,13 +18,15 @@ class PreflightTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.archives=archive.ArchiveStore(self.temp.name)
         self.endpoint=Endpoint()
-        native=bytearray(self.endpoint.native);native[5]=1;self.endpoint.native=bytes(native)
+        self.provisioner=Provisioner(self.endpoint)
+        settings=bytearray(self.endpoint.native);settings[5]=1;self.endpoint.native=bytes(settings)
         self.session=SimpleNamespace(serial=object(),selected=1,scanning=[],closed=threading.Event(),
             maintenance={'state':'idle'},calibration_run=None,updater=None,lock=self.ownership())
         self.held=False;self.reads=[];self.identity=IDENTITY
         self.control=bytearray(38);self.control[8:10]=(970).to_bytes(2,'little');self.control[15]=1
         self.arguments=dict(node=1,expected_uid=UID,archives=self.archives,maximum_velocity=2000,
-                            chain_id='11'*16,output_direction=1,pwm_invert=False)
+                            chain_id='11'*16,output_direction=1,pwm_invert=False,
+                            native49=native(),application=application(20),provisioner=self.provisioner)
 
     @contextmanager
     def ownership(self):
@@ -38,7 +40,7 @@ class PreflightTests(unittest.TestCase):
         if address==0xa0:return self.identity
         if address==0xa1:
             s=self.endpoint.status()
-            return STATUS.pack(b'SP2\0',bytes.fromhex(UID),s.generation,s.body_crc32,
+            return STATUS.pack(b'SP4\0',bytes.fromhex(UID),s.generation,s.body_crc32,
                                s.received,int(s.valid)|int(s.updating)<<1,0,4844,64)
         if (address,count)==(40,38):return bytes(self.control)
         raise AssertionError((address,count))
@@ -63,12 +65,12 @@ class PreflightTests(unittest.TestCase):
 
     def test_prepare_installs_exact_neutral_source_profile_and_archives_before_erase(self):
         self.patches()
-        original_begin=self.endpoint.begin
-        def begin(binding):
+        original_install=self.provisioner.install
+        def install(bundle,**kwargs):
             self.assertTrue(self.held)
             self.assertEqual(len(list(Path(self.temp.name).glob('*.archive.json'))),1)
-            original_begin(binding)
-        self.endpoint.begin=begin
+            return original_install(bundle,**kwargs)
+        self.provisioner.install=install
         result=preflight.prepare_neutral(self.session,**self.arguments)
         decoded=profile.validate(bytes.fromhex(result['write']['stored_profile_hex']))
         self.assertEqual(result['state'],'prepared_uncalibrated')
@@ -129,11 +131,11 @@ class PreflightTests(unittest.TestCase):
         result=preflight.prepare_neutral(self.session,**(self.arguments|dict(recovery_generation=1)))
         self.assertEqual(result['write']['status']['generation'],1)
 
-    def test_ambiguous_begin_is_never_replayed_and_lock_is_released(self):
-        self.patches();self.endpoint.fail_before={'begin'}
+    def test_ambiguous_install_is_never_replayed_and_lock_is_released(self):
+        self.patches();self.provisioner.fail='before'
         with self.assertRaises(archive.UnresolvedWrite):
             preflight.prepare_neutral(self.session,**self.arguments)
-        self.assertEqual(self.endpoint.events,['begin'])
+        self.assertEqual(self.provisioner.events,['install'])
         self.assertFalse(self.held)
         self.assertEqual(len(list(Path(self.temp.name).glob('*.intent.json'))),1)
 

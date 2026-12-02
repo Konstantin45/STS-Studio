@@ -28,18 +28,20 @@ def capabilities(available):
 
 
 def read_source(read,port,node):
-    """Read A0/A1 only. Invalid SP2 is never interpreted as an old profile."""
+    """Read A0/A1 only. Invalid SP4 is never interpreted as an old profile."""
     identity=decode_identity(read(port,node,0xa0,44,allow_alarm_status=True))
     return _describe(read,port,node,identity)
 
 
 def _describe(read,port,node,identity):
-    result=dict(uid=identity['uid'],source_firmware=identity)
+    result=dict(uid=identity['uid'],source_firmware=identity,
+                native_settings_persistence='ram_until_explicit_save')
     try:
         status,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
-        result['source_profile']=dict(protocol='SP2',available=True,**asdict(status),last_result=last_result)
+        result['source_profile']=dict(protocol='SP4',available=True,runtime_upload=False,
+            save_transport='external_provisioner',**asdict(status),last_result=last_result)
     except (OSError,ValueError) as error:
-        result['source_profile']=dict(protocol='SP2',available=False,error=str(error))
+        result['source_profile']=dict(protocol='SP4',available=False,error=str(error))
     result['source_calibration']=capabilities(result['source_profile']['available'])
     return result
 

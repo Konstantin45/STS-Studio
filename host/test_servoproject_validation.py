@@ -6,6 +6,7 @@ import unittest
 
 from host import servoproject_profile as p, servoproject_archive as archive, servoproject_slot as slot
 from host.servoproject_bootstrap import bootstrap_profile
+from host.test_servoproject_archive import application,native
 
 
 UID='564a574c30343107484b3735'
@@ -54,20 +55,21 @@ class ValidationTests(unittest.TestCase):
         for name,body in invalid_profiles():
             endpoint=Mock(unsafe=True);archives=Mock()
             with self.subTest(name=name),self.assertRaises(ValueError):
-                archive.replace_profile(endpoint,body,expected_uid=UID,archives=archives)
+                archive.replace_profile(endpoint,body,expected_uid=UID,archives=archives,
+                    application=application(),native49=native(),provisioner=Mock())
             self.assertEqual(endpoint.mock_calls,[])
             self.assertEqual(archives.mock_calls,[])
 
     def test_numerically_invalid_archived_body_cannot_bypass_validation_on_restore(self):
         body=dict(invalid_profiles())['zero current model']
-        raw=slot.encode(body,generation=19)
-        status=archive.Status(UID,True,False,len(body),19,p.crc32(body))
+        raw=slot.encode(body,native49=native(),generation=19)
+        status=archive.Status(UID,True,False,0,19,p.crc32(body))
         with tempfile.TemporaryDirectory() as directory:
             store=archive.ArchiveStore(directory)
-            saved=store.archive(status,raw,bytes(49))
+            saved=store.archive(status,raw,native(),application())
             endpoint=Mock(unsafe=True)
             with self.assertRaises(ValueError):
-                archive.restore_profile(endpoint,saved['path'],expected_uid=UID,archives=store)
+                archive.restore_profile(endpoint,saved['path'],expected_uid=UID,archives=store,provisioner=Mock())
             self.assertEqual(endpoint.mock_calls,[])
 
     def test_maximum_velocity_is_a_command_limit_not_a_measured_velocity_gate(self):
