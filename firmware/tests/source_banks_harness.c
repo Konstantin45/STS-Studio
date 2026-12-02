@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-_Static_assert(sizeof(struct sb_snapshot)==88,"snapshot stack size");
+_Static_assert(sizeof(struct sb_snapshot)==92,"snapshot stack size");
+_Static_assert(offsetof(struct sb_snapshot,temperature_observation)==88,"temperature appended after original wire snapshot");
 _Static_assert(offsetof(struct sb_snapshot,physical_pwm)==80,"PWM offset");
 _Static_assert(offsetof(struct sb_snapshot,board_faults)==84,"fault mask fills former padding");
 
@@ -189,7 +190,7 @@ static void expiry_and_wrap(void)
     assert(!sb_output_cap_now(&b.state));assert(b.releases==1 && !b.idles);
     b.in_core=0;assert(!sb_check(&b.state));assert(b.idles==1);
     assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_INACTIVE);
-    assert(!memcmp(out+108,"FD1\0",4));memcpy(frozen,b.state.frozen,120);
+    assert(!memcmp(out+108,"FD2\0",4));memcpy(frozen,b.state.frozen,120);
     assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_SEQUENCE);
     assert(b.state.deadline==deadline && !sb_output_cap_now(&b.state));
     assert(!memcmp(b.state.frozen,frozen,120));
@@ -260,7 +261,7 @@ static void envelope(void)
         assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_SAFETY);
         assert(b.receives==1 && b.releases==1 && b.idles==1);
         assert(memcmp(before,b.state.frozen,sizeof before));
-        assert(!memcmp(b.state.frozen+108,"FD1\0",4));
+        assert(!memcmp(b.state.frozen+108,"FD2\0",4));
     }
 }
 
@@ -302,7 +303,7 @@ static void error_fault_receipt(void)
     request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
     assert(sb_read(&b.state,SB_AF,out,120));
     assert(out[3]==SB_INACTIVE && !memcmp(out+12,&b.state.faults,4));
-    assert(!memcmp(out+108,"FD1\0",4));
+    assert(!memcmp(out+108,"FD2\0",4));
     assert(sb_read(&b.state,SB_AF,again,120) && !memcmp(out,again,120));
     /* The later rejection does not erase the original latched reason. */
     request(q,9);q[0]=0;assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_PACKET);
@@ -321,16 +322,17 @@ static void first_failure_snapshot(void)
      * retained exactly; a later successful acquisition cannot rewrite them. */
     prepare(&b);first(&b,q);b.physical.motor_tick=b.now-60001;
     b.physical.motor_errors=10;b.physical.physical_pwm=-20;b.physical.released=0;
+    b.physical.temperature_observation=400u|(4095u<<12)|(40u<<24);
     expected=b.physical;expected.cycle_tick=b.now;
     assert(!sb_check(&b.state));
     assert(sb_read(&b.state,SB_AF,out,120) && out[3]==SB_INACTIVE);
-    assert(!memcmp(out+16,&expected,sizeof expected));
-    assert(!memcmp(out+104,&b.now,4) && !memcmp(out+108,"FD1\0",4));
+    assert(!memcmp(out+16,&expected,88));
+    assert(!memcmp(out+104,&b.now,4) && !memcmp(out+108,"FD2\0",4));
     assert(out[112]==SB_F_SENSOR && !out[113] && !out[114] && !out[115]);
-    for(unsigned i=116;i<120;i++)assert(!out[i]);
+    assert(!memcmp(out+116,&expected.temperature_observation,4));
     hex("failure_snapshot",out,120);
     memcpy(saved,out+16,104);
-    update_time(&b,b.now+70000);b.physical.motor_errors=40;b.physical.output_errors=50;
+    update_time(&b,b.now+70000);b.physical.motor_errors=40;b.physical.output_errors=50;b.physical.temperature_observation=0;
     sb_stop(&b.state);assert(!sb_check(&b.state));
     request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
     assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out+16,saved,104));

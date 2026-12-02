@@ -32,6 +32,7 @@ static uint32_t generation,loop_tick,next_tick,applied_tick,applied_sequence;
 static uint32_t pending_tick,pending_sequence;
 static uint32_t micro_tick,micro_total,micro_remainder;
 static volatile uint32_t faults,current_tick,voltage_tick,temperature_tick;
+static volatile uint32_t temperature_observation;
 static volatile int16_t current_native;
 static volatile int16_t current_delta;
 static volatile uint8_t current_valid,voltage_valid,temperature_samples,native_enabled;
@@ -169,7 +170,7 @@ void board_release(void *unused,uint32_t reason)
     board_unlock(0,key);
 }
 struct board_async_snapshot {
-    uint32_t now,current_tick,voltage_tick,temperature_tick,faults;
+    uint32_t now,current_tick,voltage_tick,temperature_tick,faults,temperature_observation;
     int16_t current;
     uint8_t current_valid,voltage_valid,temperature_samples,alarms,released;
 };
@@ -179,6 +180,7 @@ static void async_snapshot(struct board_async_snapshot *s)
     s->current_tick=current_tick;s->current=current_native;s->current_valid=current_valid;
     s->voltage_tick=voltage_tick;s->voltage_valid=voltage_valid;
     s->temperature_tick=temperature_tick;s->temperature_samples=temperature_samples;
+    s->temperature_observation=temperature_observation;
     s->alarms=servo_regs_arr[SR_ERROR_FLAGS];s->faults=faults;s->released=board_released();
     s->now=encoder_ticks(); /* No captured ADC tick may lie after this time. */
     board_unlock(0,key);
@@ -260,6 +262,7 @@ void board_snapshot(void *unused,struct sb_snapshot *s)
     s->current_tick=a.current_tick;s->current_native=a.current;s->current_valid=a.current_valid;
     s->alarms=a.alarms;if(adc_alarm(&a))s->alarms|=128;
     s->released=a.released;s->board_faults=a.faults|(!bound ? SB_F_RELEASE:0);
+    s->temperature_observation=a.temperature_observation;
 }
 void board_capture_bank(void *unused,uint16_t ints[16],uint8_t chars[16],bool cycle)
 {sp_cpp_capture_bank(unused,ints,chars,cycle);}
@@ -493,6 +496,7 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
         if(value>592)value=592;
         if(value<15)value=15;
         unsigned temperature=adc_linearize_temp(i2c_ctrl_arr+I2C_TEMP_FILTER,(int32_t)value);
+        temperature_observation=median|((uint32_t)raw<<12)|(temperature<<24);
         servo_regs_arr[SR_TEMPERATURE]=(uint8_t)temperature;
         temperature_tick=tick;
         if(temperature>servo_regs_arr[SR_MAX_TEMP] || !median || median==4095)

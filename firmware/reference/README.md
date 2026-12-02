@@ -196,7 +196,8 @@ hardware/user STOP causes in the `sb_fault` bitmask; ordinary `released=true`
 before first output is a different state. A board emergency action must latch
 its cause as well as turning off the bridge, so a later controller write cannot
 undo it. Error AF frames expose this latched mask at byte12, where successful
-frames retain their loop number. The internal snapshot remains 88 bytes.
+frames retain their loop number. The internal snapshot has an 88-byte original
+prefix and a four-byte NTC diagnostic appended for FD2 error receipts.
 
 The cap is in physical STS duty units (1000 full scale). The C++/board output
 shim owns conversion through the actual PWM linearization LUT and must return

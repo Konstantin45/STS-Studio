@@ -52,6 +52,8 @@ struct sb_snapshot {
     uint8_t current_valid, released;
     /* Latched sb_fault causes, including SB_F_RELEASE while unbound. */
     uint32_t board_faults;
+    /* Latest completed NTC: median12 | raw12<<12 | native temperature8<<24. */
+    uint32_t temperature_observation;
 };
 
 struct sb_ops {
@@ -97,8 +99,8 @@ enum sb_result sb_write(struct sb_state *, unsigned address, const uint8_t *,
                         size_t size, uint32_t received_tick, int direct_unicast);
 /* Error AF frames carry latched sb_fault bits at byte12; successful frames
  * retain the loop_number there and the complete frozen measurement layout.
- * First-failure extension: snapshot88 at16, inspect tick104, "FD1\0"108,
- * initial fault mask112, reserved zero116. No marker means no failed inspect.
+ * First-failure extension: original snapshot88 at16, inspect tick104, "FD2\0"108,
+ * initial fault mask112, temperature_observation116. No marker means no failed inspect.
  * Snapshot clocks are the exact triggering frame, not refreshed at read time. */
 int sb_read(const struct sb_state *, unsigned address, uint8_t *, size_t size);
 /* Mandatory before every source core step, also during communication silence. */

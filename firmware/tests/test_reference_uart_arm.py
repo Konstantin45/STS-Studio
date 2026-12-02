@@ -21,10 +21,11 @@ m,symbols=g['m'],g['symbols']
 minimum_sp=0x20001000
 overcurrent=False
 inspected=[]
+snapshot_bytes=92 if 'temperature_observation' in symbols else 88
 
 
 def inspect_input(cpu,address,size,user):
-    inspected.append((bytes(m.mem_read(cpu.reg_read(UC_ARM_REG_R1),88)),
+    inspected.append((bytes(m.mem_read(cpu.reg_read(UC_ARM_REG_R1),snapshot_bytes)),
                       cpu.reg_read(UC_ARM_REG_R2)))
 
 
@@ -119,9 +120,10 @@ assert minimum_sp>=symbols['_ebss']
 first_failures=[]
 for encoded in fault_receipts:
     raw=bytes.fromhex(encoded)
-    if raw[108:112]==b'FD1\0':
+    if raw[108:112] in (b'FD1\0',b'FD2\0'):
         tick,=struct.unpack_from('<I',raw,104)
-        assert (raw[16:104],tick) in inspected,'Diagnostic is not an actual inspect input'
+        snapshot=raw[16:104]+(raw[116:120] if raw[108:112]==b'FD2\0' else b'')
+        assert (snapshot,tick) in inspected,'Diagnostic is not an actual inspect input'
         first_mask,=struct.unpack_from('<I',raw,112)
         assert first_mask==struct.unpack_from('<I',raw,12)[0]
         first_failures.append(dict(tick=tick,first_mask=first_mask,snapshot=raw[16:104].hex()))

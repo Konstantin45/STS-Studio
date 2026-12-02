@@ -19,9 +19,10 @@ static void stop_with(struct sb_state *s, uint32_t fault, int idle_now,
         /* Reuse the obsolete success receipt; never refresh a stopped sample. */
         memset(s->frozen+16,0,SB_REPLY_SIZE-16);
         if(p){
-            memcpy(s->frozen+16,p,sizeof(*p));
-            put32(s->frozen+104,now);memcpy(s->frozen+108,"FD1\0",4);
+            memcpy(s->frozen+16,p,offsetof(struct sb_snapshot,temperature_observation));
+            put32(s->frozen+104,now);memcpy(s->frozen+108,"FD2\0",4);
             put32(s->frozen+112,fault);
+            put32(s->frozen+116,p->temperature_observation);
         }
     }
     if (idle_now && s->pending_idle) {
