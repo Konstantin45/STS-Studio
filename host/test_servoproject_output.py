@@ -159,11 +159,13 @@ class OutputTests(unittest.TestCase):
                     config=dict(acquisition_period_s=.02,drive_acquisition_period_s=.01,cadence_tolerance=.1),
                     metrics={},directory=Path(folder),plots=Mock(),parameters=Mock(),progress=Mock(),stop=threading.Event())
                 times=iter((-.01,0,60.01,66,127));state={'t':next(times),'runTime':126,'doneRunning':False,'out':[]}
-                capture=Mock(period=.01,inversion_checks=[],provenance={},receipts=[],pauses=[],original_rows=[])
+                capture=Mock(period=.01,inversion_checks=[],provenance={},receipts=[],pauses=[],original_rows=[],progress=[])
                 capture.state.side_effect=lambda:state
                 capture.result.return_value={'rows':[]}
+                fractions=iter((-1,.25,.5,1.01))
                 def cycle():
                     state['t']=next(times);state['doneRunning']=state['t']>126
+                    capture.progress.append((next(fractions),140))
                     return Mock()
                 rt.cycle.side_effect=cycle
                 gates=[]
@@ -179,6 +181,7 @@ class OutputTests(unittest.TestCase):
                         with self.assertRaises(output.Skipped if ending=='skip' else output.Stopped):output.perform(run)
                     else:output.perform(run)
                 self.assertEqual(gates,['prepare','cw','ccw','review'])
+                self.assertEqual([c.kwargs['fraction'] for c in run.progress.call_args_list],[0.,.25,.5,.99])
                 saved={c.args[1]:profile.decode(c.args[0]) for c in rt.save.call_args_list}
                 prepared=saved['output-preparation']
                 for key in ('force','friction','flags','plant','pwm'):self.assertEqual(prepared[key],p[key])

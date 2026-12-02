@@ -22,6 +22,31 @@ UID='564a574c30343107484b3735'
 
 
 class RunnerTests(unittest.TestCase):
+    def test_capture_publishes_original_fraction_for_drive_and_rotor_without_claiming_stage_done(self):
+        for stage in ('drive','rotor'):
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as folder:
+                state=dict(t=0,doneRunning=False,out=[])
+                recipe=SimpleNamespace(period=.01,progress=[],failed=False,cancelled=False,provenance={},
+                                       state=lambda:state,result=lambda:{'rows':state['out']})
+                rt=object.__new__(runner.Runtime);rt.config={'cadence_tolerance':.1}
+                rt.run=SimpleNamespace(directory=Path(folder),progress=Mock());rt.arm=Mock();rt.released=Mock()
+                self.assertIsNone(runner.recording_fraction(recipe))
+                updates=iter(((25.,.25),(75.,.75),(100.,1.001)))
+                samples=[];servo=Servo();servo.scale=2*math.pi/4096
+                def cycle():
+                    state['t'],fraction=next(updates);state['doneRunning']=fraction>=1
+                    recipe.progress.append((fraction,));state['out'].append([state['t'],0,0,0])
+                    samples.append(replace(receipt(servo,.01),sequence=len(samples)+1))
+                    return samples[-1]
+                rt.cycle=cycle
+                with patch.object(runner,'cadence',return_value={'measured':True}) as cadence:
+                    result=rt.capture(recipe,stage)
+                self.assertEqual([c.kwargs['fraction'] for c in rt.run.progress.call_args_list],[.25,.75,.99])
+                self.assertEqual([c.args for c in rt.run.progress.call_args_list],[(stage,25.),(stage,75.),(stage,100.)])
+                cadence.assert_called_once_with(samples,.01,.1);rt.released.assert_called_once()
+                self.assertEqual(recipe.progress,[(.25,),(.75,),(1.001,)])
+                self.assertEqual(result['rows'],state['out'])
+
     def test_effective_environment_preserves_original_config_and_rejects_unrelated_changes(self):
         config=dict(sha256='ab'*32,_source_bytes=b'unchanged',arm=dict(pwm_max=300,current_max_native=310))
         metrics=dict(effective_environment=dict(base_configuration_sha256='ab'*32,base_pwm_max=300,effective_pwm_max=500))

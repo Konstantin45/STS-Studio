@@ -9,7 +9,7 @@ import device
 import servoproject_archive as archive
 import servoproject_parameters as parameters
 import servoproject_profile as profile
-from servoproject_runner import Observe,Stopped,cadence
+from servoproject_runner import Observe,Stopped,cadence,recording_fraction
 from diagnostics.servoproject_oracle.calibration import load
 from diagnostics.servoproject_oracle.plot_export import export_plots
 from research.servoproject_sts.adapter import DeviceClock
@@ -171,7 +171,7 @@ def perform(run):
                 ready(run,phase,'Support the released shaft, apply constant '+phase.upper()+' torque, then press Ready. No motion starts before Ready.',capture)
                 _resume(rt,capture,prepared['initial_gains']);gates.add(phase)
             r=rt.cycle();receipts.append(r)
-            run.progress('output_map',capture.state()['t'],message=(
+            run.progress('output_map',capture.state()['t'],fraction=recording_fraction(capture),message=(
                 'Move the unpowered shaft through a complete turn, then leave it in the middle for range confirmation.' if t<0 else
                 'Recording the original output sweep with '+('CCW' if 'ccw' in gates else 'CW')+' external torque.'))
         segments.append(cadence(receipts,period,run.config['cadence_tolerance']))

@@ -142,6 +142,12 @@ def cadence(receipts,period,tolerance):
                 maximum_s=max(intervals),mean_relative_error=error,tolerance=tolerance,samples=len(receipts))
 
 
+def recording_fraction(recipe):
+    if not recipe.progress:return None
+    # The original callback supplies capture progress; fitting/save still follow.
+    return max(0.,min(.99,recipe.progress[-1][0]))
+
+
 class Runtime:
     def __init__(self,run,config,application,setup):
         self.run,self.config,self.application,self.setup=run,config,application,setup
@@ -335,7 +341,7 @@ class Runtime:
             else:self.arm(recipe,recipe.period)
             while not recipe.state().get('doneRunning'):
                 receipt=self.cycle();receipts.append(receipt)
-                self.run.progress(stage,recipe.state().get('t',0))
+                self.run.progress(stage,recipe.state().get('t',0),fraction=recording_fraction(recipe))
             result=recipe.result()
             result['cadence']=cadence(receipts,recipe.period,self.config['cadence_tolerance'])
             return result
