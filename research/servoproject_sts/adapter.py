@@ -82,7 +82,9 @@ class Receipt:
         if (result.motor_phase >= 16384 or result.output_raw >= 4096
                 or not -1000 <= result.physical_pwm <= 1000 or result.flags & ~7):
             raise ValueError('Reference receipt has invalid physical encoder values.')
-        clocks = [result.received_tick, result.pwm_tick]
+        # Acquisition clocks are recent. PWM edges and reference loads are
+        # historical events: an unchanged output may retain them across wraps.
+        clocks = [result.received_tick]
         if result.flags & 1:
             clocks.append(result.motor_tick)
             if result.motor_unwrapped % 16384 != result.motor_phase:
@@ -91,8 +93,6 @@ class Receipt:
             clocks.append(result.output_tick)
         if result.flags & 4:
             clocks.append(result.loop_tick)
-            if (result.loop_tick-result.applied_tick) % 2**32 >= 2**31:
-                raise ValueError('Reference application is newer than the reported control loop.')
         if any((result.cycle_tick-tick) % 2**32 >= 2**31 for tick in clocks):
             raise ValueError('Reference receipt contains future or ambiguous acquisition timestamps.')
         return result

@@ -169,6 +169,27 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(a.Receipt.decode(raw, 7, 19).measurement_ready)
         self.assertTrue(a.Receipt.decode(reply(), 7, 19).measurement_ready)
 
+    def test_retained_pwm_and_reference_events_do_not_expire(self):
+        for now in (0x80001000, 0xfffffff0, 0x1000):
+            for sequence, event_tick in ((0, 0), (80, 0x2000)):
+                raw = bytearray(reply())
+                for offset, age in ((16, 100), (20, 0), (24, 50), (28, 200), (32, 300)):
+                    struct.pack_into('<I', raw, offset, (now-age) % 2**32)
+                for offset, value in ((36, sequence), (40, event_tick),
+                                      (112, event_tick), (116, sequence)):
+                    struct.pack_into('<I', raw, offset, value)
+                with self.subTest(now=now, sequence=sequence):
+                    receipt = a.Receipt.decode(raw, 7, 19)
+                    self.assertEqual(receipt.pwm_tick, event_tick)
+                    self.assertEqual(receipt.applied_tick, event_tick)
+                    self.assertEqual(receipt.pwm_sequence, sequence)
+                    self.assertEqual(receipt.applied_sequence, sequence)
+                    for offset in (16, 24, 28, 32):
+                        future = bytearray(raw)
+                        struct.pack_into('<I', future, offset, (now+1) % 2**32)
+                        with self.assertRaisesRegex(ValueError, 'timestamps'):
+                            a.Receipt.decode(future, 7, 19)
+
     def test_reply_after_command_lease_does_not_resume_caller(self):
         wire, bus = self.bus()
         bus.requestReadInt(2)
