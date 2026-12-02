@@ -5,6 +5,13 @@
 #include <math.h>
 #include <string.h>
 
+#ifdef __arm__
+/* The native planner's operand is nonnegative; retain the same pinned sqrt core without errno. */
+extern float __ieee754_sqrtf(float);
+#else
+#define __ieee754_sqrtf sqrtf
+#endif
+
 extern struct sb_state source_bank;
 extern uint8_t servo_regs_arr[88],i2c_ctrl_arr[48];
 extern volatile uint32_t adc_temperature_sample;
@@ -131,13 +138,13 @@ int board_pwm_limit(const uint16_t table[256],int nominal,unsigned cap)
 static unsigned word(unsigned address)
 {return servo_regs_arr[address]|(unsigned)servo_regs_arr[address+1]<<8;}
 static unsigned read_word(const uint8_t *p){return p[0]|(unsigned)p[1]<<8;}
-static int signed_word(unsigned value,unsigned sign){return value&sign ? -(int)(value&~sign):(int)value;}
-static bool native_count(float value,int32_t *out)
+__attribute__((noipa)) static int signed_word(unsigned value,unsigned sign){return value&sign ? -(int)(value&~sign):(int)value;}
+__attribute__((noipa)) static bool native_count(float value,int32_t *out)
 {
     if(!(value>=-2147483648.0f && value<2147483648.0f))return false;
     *out=(int32_t)value;return true;
 }
-static int status_count(float value,int offset)
+__attribute__((noipa)) static int status_count(float value,int offset)
 {
     if(value>32766+offset)return 32766;
     if(value<-32766+offset)return -32766;
@@ -159,7 +166,7 @@ static void write_word(uint8_t *p,int value,unsigned sign)
 }
 bool board_released(void)
 {return !native_enabled && !(MMIO(GPIO+0x14)&64u);}
-void board_release(void *unused,uint32_t reason)
+__attribute__((noipa)) void board_release(void *unused,uint32_t reason)
 {
     (void)unused;
     uint32_t key=board_lock(0);
@@ -324,7 +331,7 @@ bool board_native_enable(bool enable)
     return true;
 }
 
-static float native_scale(void){return fabsf(profile->output_scaling)*16;}
+__attribute__((noipa)) static float native_scale(void){return fabsf(profile->output_scaling)*16;}
 bool board_calculate_offset(int desired,uint16_t *encoded)
 {
     struct lean_sensor_snapshot live;
@@ -412,7 +419,7 @@ static void native_reference(uint32_t now)
         desired=remaining<0 ? -magnitude:magnitude;
         /* Native acceleration byte is 100 output counts/s^2 per unit. */
         float accel=servo_regs_arr[41]*100.0f*scale;
-        if(accel && desired*desired>2*accel*fabsf(remaining))desired=copysignf(sqrtf(2*accel*fabsf(remaining)),remaining);
+        if(accel && desired*desired>2*accel*fabsf(remaining))desired=copysignf(__ieee754_sqrtf(2*accel*fabsf(remaining)),remaining);
     }
     float delta=servo_regs_arr[41]*100.0f*scale*0.018f;
     if(!delta)native_velocity=desired;
