@@ -1,4 +1,4 @@
-"""Focused ARM initial-payload and actual linked staging-route checks; no I/O."""
+"""Focused ARM persisted-setup and unsupported A5 checks; no device I/O."""
 from pathlib import Path
 import argparse,hashlib,json,struct,subprocess,sys,zlib
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[3];sys.path.insert(0,str(ROOT))
@@ -45,12 +45,15 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
         matches=[item for item in link if Path(item).name==name+'.o' or Path(item).name.endswith('-'+name+'.o')]
         assert len(matches)==1,(name,matches)
         objects.append(matches[0])
-    roots=['core_test_init_units','core_test_step','core_test_clock','core_test_diagnostics','sp_cpp_healthy','sp_cpp_receive_bank','sp_cpp_idle','sp_setup_prepare','test_slot','test_slot_crc']
+    roots=['core_test_init_units','core_test_step','core_test_clock','core_test_diagnostics','sp_cpp_healthy','sp_cpp_receive_bank','sp_cpp_idle','test_slot','test_slot_crc']
     elf=fixture/'NONFLASHABLE-cpp-core.elf'
     subprocess.run(['arm-none-eabi-gcc',*flags,*objects,'-nostartfiles','-specs=nano.specs','-Wl,--gc-sections','-Wl,-T,'+str(baseline/'core/NONFLASHABLE.ld'),*['-Wl,-u,'+r for r in roots],'-lm','-lnosys','-o',str(elf)],check=True)
     (fixture/'symbols.txt').write_text(subprocess.check_output(['arm-none-eabi-nm','-S','-n',str(elf)],text=True))
     def r0(m):return m.uc.reg_read(UC_ARM_REG_R0)
     def healthy(m):m.call('sp_cpp_healthy');return bool(r0(m))
+    def diagnostics(m):
+        m.call('core_test_diagnostics',0x2003d800)
+        return struct.unpack('<7i',m.uc.mem_read(0x2003d800,28))
     cases=[]
     for direction in ('positive','negative'):
         original=(data/(direction+'-body4844.bin')).read_bytes();body=(data/(direction+'-extended4892.bin')).read_bytes()
@@ -78,17 +81,30 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             m.call('test_slot',0x08100000);assert r0(m)==1
             m.call('core_test_init_units',0x08100010,0x2003d000,units);assert not healthy(m)
         m.uc.mem_write(0x08100000,slot)
-        m.call('core_test_init_units',0x08100010,0x2003d000,units);assert healthy(m)
-        m.uc.mem_write(0x2003d100,changed)
-        m.call('sp_setup_prepare',0x08100010,0x2003d100,0x2003d10c,crc);assert r0(m)==1
-        # An ordinary original source gain packet followed by a reference enable.
+        # The ordinary source gain tuple may enable only when it matches the
+        # persisted initial setup. Unmatched settings remain pending until LOAD.
         ints=[0]*16;chars=[0]*16
-        chars[3:9]=[50,50,50,30,7,3];chars[10]=64
-        m.uc.mem_write(0x2003d200,struct.pack('<16H',*ints));m.uc.mem_write(0x2003d240,bytes(chars))
+        chars[3:9]=[20,20,20,0,1,0]
         cm=sum(1<<i for i in (3,4,5,6,7,8,10))
-        m.call('sp_cpp_receive_bank',0,0x2003d200,0x2003d240,0,cm);assert healthy(m)
-        m.call('sp_cpp_receive_bank',0,0x2003d200,0x2003d240,1,0);assert healthy(m)
-        m.call('core_test_step',1200,0x2003d000);assert healthy(m)
+        rejected_gains=[]
+        for changed_index in (None,3,4,5,6,7,8,10):
+            m.call('core_test_init_units',0x08100010,0x2003d000,units);assert healthy(m)
+            candidate=chars.copy()
+            if changed_index is not None:candidate[changed_index]+=1
+            m.uc.mem_write(0x2003d200,struct.pack('<16H',*ints));m.uc.mem_write(0x2003d240,bytes(candidate))
+            m.call('sp_cpp_receive_bank',0,0x2003d200,0x2003d240,0,cm);assert healthy(m)
+            m.call('sp_cpp_receive_bank',0,0x2003d200,0x2003d240,1,0)
+            m.call('core_test_step',600,0x2003d000)
+            if changed_index is None:
+                assert healthy(m) and diagnostics(m)[4]==0
+            else:
+                assert not healthy(m)
+                requested,limited,_,_,faults,loops,_=diagnostics(m)
+                # The core fixture records the fault; physical release belongs
+                # to board core_fault, rather than a synthetic PWM brake here.
+                assert requested==limited==loops==0 and faults,(changed_index,diagnostics(m))
+                rejected_gains.append(changed_index)
+            assert bytes(m.uc.mem_read(0x08100000,5120))==slot
 
         full=ArmImage(out,'NONFLASHABLE-full-setup.elf');full.uc.mem_map(0x48000000,0x1000)
         full.uc.mem_write(0x08100000,slot)
@@ -107,16 +123,20 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             assert struct.unpack('<I',full.uc.mem_read(0x2003d000+20,4))[0]==(crc if valid else 0)
             status_instructions.append(count[0])
         full.uc.mem_write(full.symbols['profiles']+16,b'\1')
-        build_id=bytes(full.uc.mem_read(full.symbols['build_id'],16))
+        full.call('extension_read',0xa0,0x2003d000,44);assert r0(full)==44
+        build_id=bytes(full.uc.mem_read(0x2003d000+16,16))
         packet=b'SV01'+uid+struct.pack('<II',19,crc)+build_id+changed;assert len(packet)==100
-        def stage(raw=packet):
-            full.uc.mem_write(0x2003d000,raw);full.call('extension_write',0xa5,0x2003d000,len(raw));return r0(full)
-        assert stage()==1
-        assert bytes(full.uc.mem_read(full.symbols['_ZL11setup_cache'],48))==changed[12:]
-        for offset in (0,4,16,20,24):
-            wrong=bytearray(packet);wrong[offset]^=1;assert not stage(bytes(wrong)),offset
-        full.uc.mem_write(0x48000014,struct.pack('<I',64));assert not stage()
-        full.uc.mem_write(0x48000014,bytes(4));assert stage()==1
+        for energized in (False,True):
+            full.uc.mem_write(0x48000014,struct.pack('<I',64 if energized else 0))
+            for raw in (packet,packet[:-1],b''):
+                if raw:full.uc.mem_write(0x2003d000,raw)
+                state=bytes(full.uc.mem_read(0x20000000,proof['static_ram']))
+                gpio=bytes(full.uc.mem_read(0x48000000,0x1000))
+                full.call('extension_write',0xa5,0x2003d000,len(raw));assert not r0(full)
+                assert bytes(full.uc.mem_read(0x20000000,len(state)))==state
+                assert bytes(full.uc.mem_read(0x48000000,len(gpio)))==gpio
+                assert bytes(full.uc.mem_read(0x08100000,5120))==slot
+        full.uc.mem_write(0x48000014,bytes(4))
         # Released native config edits must discard the old frame/controller,
         # as the removed storage-enter callback did before the RAM apply.
         full.uc.mem_map(0x40012000,4096)
@@ -134,7 +154,8 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
             assert bytes(full.uc.mem_read(address,1))==b'\0'
         assert bytes(full.uc.mem_read(0x08100000,5120))==slot
         cases.append(dict(direction=direction,body_sha256=hashlib.sha256(body).hexdigest(),body_crc=crc,status_instructions_valid_invalid=status_instructions,
-                          verified=['SP4-only','CRC covers initial48 and native49','commit marker required','native initial core construction','CRC-valid invalid initial setup rejected','deferred source gain enable','actual full-ELF A5 route','UID/generation/CRC/build mismatch reject','energized gate reject','RAM config persist unbinds controller/session without changing Flash']))
+                          unmatched_gain_byte_indices_rejected=rejected_gains,a5_rejections=6,
+                          verified=['SP4-only','CRC covers initial48 and native49','commit marker required','native initial core construction','CRC-valid invalid initial setup rejected','persisted source gain tuple enables','unmatched gain LOAD trips before output or loop','actual full-ELF A5 rejects without RAM GPIO or Flash mutation','RAM config persist unbinds controller/session without changing Flash']))
     manifest=json.loads((data/'manifest.json').read_text())
     result=dict(passed=True,cases=cases,full_elf_sha256=proof['elf_sha256'],fixture_elf_sha256=hashlib.sha256(elf.read_bytes()).hexdigest(),
         payload_directory=str(data),payload_manifest_sha256=hashlib.sha256((data/'manifest.json').read_bytes()).hexdigest(),

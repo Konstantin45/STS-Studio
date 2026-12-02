@@ -31,6 +31,20 @@ the already-constructed clock. The CRC proves binding/integrity, not that a
 malicious host supplied mathematically correct coefficients: source derivation
 and complete calibration admission remain host responsibilities.
 
+## Current complete application
+
+The SP4 complete-app build loads only the persisted initial 48-byte setup.
+Temporary A5 setup staging is unsupported. Source gain writes retain their
+upstream pending-setting behavior, but a LOAD with a tuple differing from the
+persisted setup trips before enabling output. Selecting different gains requires
+a validated whole-image save with newly derived initial setup. The pinned
+original ARM host calculator and the runtime equations remain unchanged.
+
+`check_full_path.py` checks both signed profiles, successful use of the persisted
+tuple, rejection of each changed wire gain field at LOAD, and actual linked A5
+rejection without changes to static RAM, GPIO or Flash. Its deterministic I/O
+fixture does not establish physical motion or serial timing.
+
 ## Recorded result
 
 The reference measurement ELF is byte-identical to the input core; probe roots
@@ -97,13 +111,10 @@ existing table and coefficient. The profile codec, CRC coverage, atomic store
 and old-schema rejection must change together; do not silently consume unused
 unchecksummed tail bytes.
 
-Temporary source gains need a staged tuple plus 48-byte payload, the profile
-CRC/generation, and an explicit setup-math revision/build identity. An aligned
-decoded staging object must be used, not an unaligned packet cast. Apply only
-on the existing transition; a missing/stale tuple must inhibit that enable.
+The earlier temporary-gain staging proposal is omitted from the complete app.
 Package the exact selected setup ELF and source/compiler/Eigen identity with
-the host, derive once per profile/tuple, then cache binary payloads. Changing
-setup math or toolchain invalidates those caches.
+the host and derive the persisted initial tuple before saving. Changing setup
+math or toolchain invalidates those payloads.
 
 Runtime guards and the board lease/PWM cap remain required. CRC preparation
 latency, stack high-water, new wire timing and physical behavior were not
