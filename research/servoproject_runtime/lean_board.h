@@ -12,7 +12,6 @@ struct lean_sensor_snapshot {
 };
 void lean_sensor_snapshot(struct lean_sensor_snapshot *);
 void lean_deadline_irq(uint32_t now);
-void lean_deadline_poll(void);
 void lean_profile_poll(void);
 int motion_exclusive(void); /* optional AS diagnostic ownership predicate */
 uint32_t encoder_ticks(void);

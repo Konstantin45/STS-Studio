@@ -454,20 +454,22 @@ void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsign
 }
 void board_poll(void)
 {
-    if(!bound)return;
+    if(!bound || (int32_t)(encoder_ticks()-next_tick)<0)return;
     struct lean_sensor_snapshot next;
     lean_sensor_snapshot(&next);
-    if((int32_t)(next.now-next_tick)<0)return;
-    uint32_t period=sp_cpp_cycle_us()*6;
+    uint32_t period=sp_cpp_cycle_us()*6,reason=0;
     if(next.now-next_tick>=period){
         next_tick=next.now+period;
-        if(native_enabled || source_bank.leased){board_release(0,SB_F_CLOCK);board_idle(0);return;}
+        reason=SB_F_CLOCK;
     }else next_tick+=period;
-    uint32_t reason=health(&next);
-    if((native_enabled || source_bank.leased) && reason){board_release(0,reason);board_idle(0);return;}
-    if(faults)return;
+    reason|=health(&next);
+    if(!(native_enabled || source_bank.leased))reason=0;
+    if(reason)board_release(0,reason);
+    /* I2C completion runs first; inspect its new frame once per control period. */
     frame=next;
     if(source_bank.ready && !sb_check(&source_bank))return;
+    if(reason)board_idle(0);
+    if(faults)return;
     struct sp_cpp_frame f=board_frame(profile,&frame,(servo_regs_arr[SR_CONFIG]&128)!=0);
     loop_tick=next.now;
     native_reference(next.now);

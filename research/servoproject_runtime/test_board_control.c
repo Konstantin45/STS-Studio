@@ -161,6 +161,56 @@ static void check_board_fault_snapshot(void)
     }
 }
 
+static unsigned source_snapshots;
+static void counted_snapshot(void *ctx,struct sb_snapshot *s)
+{++source_snapshots;board_snapshot(ctx,s);}
+
+static void source_session(void)
+{
+    static const struct sb_ops ops={board_ticks,counted_snapshot,board_capture_bank,
+        board_receive_bank,board_idle,board_release};
+    struct sb_config config={{0},7,6000000,3600,600000};
+    struct sb_limits limits={-100000,100000,-100000,100000,310,18000,18000,120};
+    setup();assert(sb_init(&source_bank,&config,&limits,&ops,0));
+    source_bank.leased=1;source_bank.deadline=test_tick+600000;
+    source_snapshots=0;
+}
+
+static void check_control_cadence(void)
+{
+    source_session();
+    test_tick=next_tick-8;fresh();
+    frame.motor_tick=test_tick-18047;frame.output_tick=test_tick-5996;
+    loop_tick=test_tick-3592;
+    for(unsigned i=0;i<8;i++){
+        board_poll();assert(!source_bank.stopped && !source_snapshots && !loops);
+        ++test_tick;
+    }
+    fresh();board_poll();
+    assert(source_snapshots==1 && loops==1 && !source_bank.faults);
+    assert(frame.motor_tick==measured.motor_tick && loop_tick==test_tick);
+    for(unsigned i=0;i<100;i++)board_poll();
+    assert(source_snapshots==1 && loops==1);
+
+    for(unsigned reason=0;reason<6;reason++){
+        source_session();test_tick=next_tick;fresh();
+        uint32_t expected;
+        switch(reason){
+        case 0:measured.motor_tick=test_tick-18001;expected=SB_F_SENSOR;break;
+        case 1:current_tick=test_tick-18001;expected=SB_F_CURRENT;break;
+        case 2:source_bank.limits.current_max_native=99;expected=SB_F_CURRENT;break;
+        case 3:source_bank.deadline=test_tick;expected=SB_F_LEASE;break;
+        case 4:test_tick+=3600;fresh();expected=SB_F_CLOCK;break;
+        default:board_release(0,SB_F_CURRENT);expected=SB_F_CURRENT;break;
+        }
+        board_poll();
+        assert(source_snapshots==1 && source_bank.stopped && !source_bank.leased);
+        assert(source_bank.faults&expected);
+        assert(!loops && board_released());
+        assert(!memcmp(source_bank.frozen+108,"FD1\0",4));
+    }
+}
+
 static void check_native_numbers(void)
 {
     setup();
@@ -372,6 +422,7 @@ int main(void)
     check_native_recovery();
     check_bind_clock();
     check_board_fault_snapshot();
+    check_control_cadence();
     check_native_numbers();
     check_native_status_layout();
     check_native_compatibility();

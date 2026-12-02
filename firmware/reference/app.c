@@ -103,7 +103,6 @@ void lean_deadline_irq(uint32_t now)
     if(source_bank.leased && (int32_t)(now-source_bank.deadline)>=0)
         board_release(0,SB_F_LEASE);
 }
-void lean_deadline_poll(void){if(source_bank.ready)sb_check(&source_bank);}
 void lean_profile_poll(void){}
 int motion_exclusive(void){return source_owned(0);}
 

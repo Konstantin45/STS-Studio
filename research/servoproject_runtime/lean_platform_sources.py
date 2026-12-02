@@ -40,8 +40,8 @@ def prepare(firmware,out):
         text=text.replace('#include "'+header+'"','')
     text='#include "lean_board.h"\n#include "reference_i2c.h"\n'+text
     text=text[:text.index('/* One current snapshot, assembled on demand.')]
-    text=text.replace('motion_deadline_irq(','lean_deadline_irq(').replace('motion_poll();','lean_deadline_poll();').replace('profile_poll();','lean_profile_poll();')
-    for line in ['    kinematics_watch_output(now);','    dual_watch(now);','    kinematics_sample(1,stock.latest,output_counts);','    dual_output_sample(stock.latest);','            if (prior) dual_motor_sample(now,delta,interval);','            kinematics_sample(0,now,angle);']:
+    text=text.replace('motion_deadline_irq(','lean_deadline_irq(').replace('profile_poll();','lean_profile_poll();')
+    for line in ['    motion_poll();','    kinematics_watch_output(now);','    dual_watch(now);','    kinematics_sample(1,stock.latest,output_counts);','    dual_output_sample(stock.latest);','            if (prior) dual_motor_sample(now,delta,interval);','            kinematics_sample(0,now,angle);']:
         assert line in text; text=text.replace(line,'')
     text=text.replace('static uint16_t paired_output;','static uint16_t paired_output;\nstatic uint32_t total_output;')
     text=text.replace('        successful(&stock,now);\n        paired_output=output_counts;',
