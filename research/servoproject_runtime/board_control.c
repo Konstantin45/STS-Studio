@@ -38,7 +38,7 @@ static uint16_t older_temperature,previous_temperature;
 static uint8_t bound;
 static float native_position,native_velocity,native_goal;
 static uint32_t native_due;
-static int32_t native_origin;
+static int32_t native_goal_count;
 /* Declared by the source core adapter; no former PID/planner is linked. */
 extern bool sp_cpp_healthy(void);
 extern void sp_cpp_unbind(void);
@@ -138,6 +138,15 @@ static int status_count(float value,int offset)
     if(value>32766+offset)return 32766;
     if(value<-32766+offset)return -32766;
     return (int)value-offset;
+}
+static int native_speed(float value,unsigned deadzone)
+{
+    unsigned divisor=servo_regs_arr[82];
+    int speed=status_count(value/(divisor ? divisor:1),0);
+    if((unsigned)(speed<0 ? -speed:speed)<deadzone)return 0;
+    if(speed>655)return 32766;
+    if(speed<-655)return -32766;
+    return speed*50; /* Config 0x0c: integer sample/planner delta, then x50. */
 }
 static void write_word(uint8_t *p,int value,unsigned sign)
 {
@@ -251,7 +260,8 @@ bool board_bind(const struct sp_profile *p,uint32_t epoch)
     profile=p;generation=epoch;faults=0;loop_tick=0;
     applied_tick=applied_sequence=pending_tick=pending_sequence=0;
     struct sp_cpp_frame first=board_frame(p,&frame,(servo_regs_arr[SR_CONFIG]&128)!=0);
-    if(!native_count(first.output_position/(fabsf(p->output_scaling)*16),&native_origin)){
+    int32_t initial;
+    if(!native_count(first.output_position/(fabsf(p->output_scaling)*16),&initial)){
         profile=0;board_release(0,SB_F_PROFILE);return false;
     }
     sp_cpp_init(p,&first,(struct sp_cpp_io){board_micros,board_output,core_fault,0,
@@ -269,9 +279,7 @@ bool board_native_enable(bool enable)
     if(!bound || source_bank.leased || (source_bank.ready && !source_bank.stopped) || health(live.now,&live))return false;
     if(!native_enabled){
         /* Faults stop observer updates; restart released from current sensors. */
-        int32_t origin=native_origin;
         if(!board_bind(profile,generation))return false;
-        native_origin=origin;
     }
     source_bank.ready=0;
     native_enabled=1;servo_regs_arr[SR_TORQUE_ENABLE]=1;
@@ -310,18 +318,22 @@ bool board_native_snapshot(void *unused,uint8_t status[22],uint8_t *torque)
     float target=native_position/scale,target_velocity=native_velocity/scale;
     if(!isfinite(velocity)||!isfinite(target)||!isfinite(target_velocity))return false;
     int64_t position=(int64_t)count-offset;
-    if(servo_regs_arr[SR_OPERATING_MODE]==3)position-=native_origin;
+    unsigned mode=servo_regs_arr[SR_OPERATING_MODE];
+    if(mode==3)position=native_enabled ? (int64_t)native_goal_count-count:0;
     else position=(unsigned)position&4095;
     if(position>32766)position=32766;
     if(position<-32766)position=-32766;
     write_word(servo_regs_arr+56,(int)position,0x8000);
     /* Native STS: 58 speed, 60 load/PWM, 69 baseline-relative current.
      * The legacy SR_* names for these offsets do not describe their values. */
-    write_word(servo_regs_arr+58,status_count(velocity,0),0x8000);
+    int speed=native_speed(velocity,servo_regs_arr[80]);
+    write_word(servo_regs_arr+58,speed,0x8000);
     write_word(servo_regs_arr+60,live.physical_pwm,0x400);
+    servo_regs_arr[66]=(uint8_t)(speed!=0 || (native_enabled && (mode==0 || mode==3) &&
+        (native_velocity!=0 || native_goal!=native_position)));
     write_word(servo_regs_arr+67,status_count(target,offset),0x8000);
     write_word(servo_regs_arr+69,current_delta,0x8000);
-    write_word(servo_regs_arr+71,status_count(target_velocity,0),0x8000);
+    write_word(servo_regs_arr+71,native_speed(target_velocity,0),0x8000);
     write_word(servo_regs_arr+73,current_native,0x8000);
     memcpy(status,servo_regs_arr+56,22);
     *torque=(uint8_t)(native_enabled || (source_bank.leased && !board_released()));
@@ -333,7 +345,7 @@ bool board_native_validate(void *unused,const uint8_t p[88],unsigned address,uns
     /* The tested board has a current shunt and 345:1 geometry. No pretend
      * support for the other PCB, current-mode PI, or alternate count scales. */
     if(p[40] && ((p[18]&~0x81u)!=0x0c || p[33]>3 || !read_word(p+28) ||
-       p[15]>=p[14] || !p[13] || p[82]>1))return false;
+       p[15]>=p[14] || !p[13]))return false;
     if((kind&LR_CONFIG) && p[40])return false;
     if((kind&LR_CONTROL) && p[40] && p[33]==0 &&
        (read_word(p+42)<read_word(p+9) || read_word(p+42)>read_word(p+11)))return false;
@@ -386,13 +398,23 @@ void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsign
     if(!was){
         float velocity;int pwm;
         sp_cpp_native_state(&native_position,&velocity,&pwm);
+        native_goal=native_position;
         native_velocity=0;
         sp_cpp_native_reference(native_position,0,0,0,true);
         native_due=encoder_ticks()+108000;
     }
-    int64_t goal=signed_word(word(42),0x8000)+signed_word(word(31),0x800);
-    if(p[33]==3)goal+=native_origin;
+    int64_t goal=signed_word(word(42),0x8000);
+    if(p[33]==3){
+        if(!was && !native_count(native_position/scale,&native_goal_count)){board_release(0,SB_F_PROFILE);return;}
+        /* Only an accepted write overlapping R42 consumes another relative step. */
+        if(address>=44 || address+count<=42)return;
+        goal+=native_goal_count;
+        if(goal<-8388607)goal=-8388607;
+        if(goal>8388607)goal=8388607;
+        native_goal_count=(int32_t)goal;
+    }
     else {
+        goal+=signed_word(word(31),0x800);
         int32_t current;
         if(!native_count(native_position/scale,&current)){board_release(0,SB_F_PROFILE);return;}
         goal+=(int64_t)current-((uint32_t)current&4095);

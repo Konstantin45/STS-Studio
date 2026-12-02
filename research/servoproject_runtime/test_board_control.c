@@ -74,6 +74,7 @@ static void setup(void)
     memset(&source_bank,0,sizeof source_bank);memset(servo_regs_arr,0,88);
     servo_regs_arr[18]=0x0c;servo_regs_arr[13]=80;servo_regs_arr[14]=100;servo_regs_arr[15]=20;
     servo_regs_arr[11]=255;servo_regs_arr[12]=15;
+    servo_regs_arr[80]=2;servo_regs_arr[82]=50;
     write_word(servo_regs_arr+16,1000,0);write_word(servo_regs_arr+48,1000,0);write_word(servo_regs_arr+28,1023,0);
     memset(&test_profile,0,sizeof test_profile);
     test_profile.output_scaling=0.0625f;test_profile.maximum_velocity=2000;
@@ -117,14 +118,14 @@ static void check_native_recovery(void)
     assert(init_calls==initializations+1 && executed.output_position==720);
     assert(native_enabled && servo_regs_arr[40]==1 && !faults);
     assert(native_position==720 && native_velocity==0 && reference_position==720);
-    assert(native_origin==300 && native_goal==1800);
+    assert(native_goal==1800);
 
     board_native_enable(false);
     servo_regs_arr[33]=candidate[33]=3;
     measured.output_unwrapped=measured.output_raw=721;
     test_tick+=3600;fresh();
     board_native_apply(0,candidate,40,10,LR_CONTROL);
-    assert(native_origin==300 && native_goal==2100 && native_position==721);
+    assert(native_goal==2521 && native_position==721);
 
     board_release(0,SB_F_CURRENT);
     test_tick+=SENSOR_AGE+1;
@@ -188,9 +189,9 @@ static void check_native_numbers(void)
     uint8_t candidate[88];memcpy(candidate,servo_regs_arr,88);
     candidate[40]=1;write_word(candidate+42,-32767,0x8000);
     board_native_apply(0,candidate,40,10,LR_CONTROL);
-    assert(native_enabled && native_goal<native_position);
+    assert(native_enabled && native_goal==-8388607*native_scale());
     executed.output_position=2000000000.0f*native_scale();
-    assert(board_native_snapshot(0,status,&torque) && read_word(status)==32766);
+    assert(board_native_snapshot(0,status,&torque) && read_word(status)==(0x8000|32766));
 }
 
 static void check_native_status_layout(void)
@@ -204,12 +205,68 @@ static void check_native_status_layout(void)
         native_velocity=-sign*456;
         assert(board_native_snapshot(0,status,&torque));
         /* Address expectations come from the installed STS host contract. */
-        assert(signed_word(read_word(status+2),0x8000)==sign*127); /* R58 speed */
+        assert(signed_word(read_word(status+2),0x8000)==sign*100); /* R58: trunc(127.75/50)*50 */
         assert(signed_word(read_word(status+4),0x400)==-sign*34); /* R60 PWM */
         assert(signed_word(read_word(status+13),0x8000)==sign*3); /* R69 current */
-        assert(signed_word(read_word(status+15),0x8000)==-sign*456); /* R71 planned speed */
+        assert(signed_word(read_word(status+15),0x8000)==-sign*450); /* R71 planned speed */
         assert(read_word(status+17)==100); /* R73 raw on-phase current */
         assert(read_word(status+19)==0); /* R75 reserved */
+    }
+}
+
+static void check_native_compatibility(void)
+{
+    setup();
+    uint8_t candidate[88],status[22],torque;
+    memcpy(candidate,servo_regs_arr,88);candidate[40]=1;
+    assert(board_native_validate(0,candidate,40,1,LR_CONTROL)); /* Retained R82=50. */
+    candidate[33]=4;
+    assert(!board_native_validate(0,candidate,40,1,LR_CONTROL));
+    candidate[33]=servo_regs_arr[33]=3;
+    write_word(candidate+31,17,0x800);write_word(servo_regs_arr+31,17,0x800);
+    write_word(candidate+42,100,0);write_word(candidate+46,500,0);
+    board_native_apply(0,candidate,40,10,LR_CONTROL);
+    assert(native_goal==400 && native_position==300);
+    assert(board_native_snapshot(0,status,&torque) && read_word(status)==100 && status[10]==1);
+    board_native_apply(0,candidate,46,2,LR_CONTROL);
+    assert(native_goal==400); /* Speed write must not consume another step. */
+    board_native_apply(0,candidate,42,1,LR_CONTROL);
+    assert(native_goal==500); /* Even an identical R42 byte is a fresh command. */
+    write_word(candidate+42,-100,0x8000);
+    board_native_apply(0,candidate,42,2,LR_CONTROL);
+    assert(native_goal==400);
+    executed.output_position=405;native_position=400;native_velocity=0;
+    assert(board_native_snapshot(0,status,&torque) && signed_word(read_word(status),0x8000)==-5);
+    assert(status[10]==0);
+    observed_velocity=99.999f;
+    assert(board_native_snapshot(0,status,&torque) && read_word(status+2)==0 && status[10]==0);
+    observed_velocity=-100;
+    assert(board_native_snapshot(0,status,&torque) && signed_word(read_word(status+2),0x8000)==-100 && status[10]==1);
+    board_native_enable(false);
+    observed_velocity=0;
+    assert(board_native_snapshot(0,status,&torque) && read_word(status)==0 && status[10]==0);
+    candidate[40]=1;
+    board_native_apply(0,candidate,40,1,LR_CONTROL);
+    assert(native_goal==300); /* Re-enable alone does not replay stale R42. */
+    for(unsigned divisor=0;divisor<=100;divisor+=divisor ? 49:1){
+        servo_regs_arr[82]=(uint8_t)divisor;
+        for(int sign=-1;sign<=1;sign+=2){
+            observed_velocity=sign*149.99f;native_velocity=sign*149.99f;
+            int expected=(int)(149.99f/(divisor ? divisor:1))*50;
+            assert(board_native_snapshot(0,status,&torque));
+            assert(signed_word(read_word(status+15),0x8000)==sign*expected);
+            assert(signed_word(read_word(status+2),0x8000)==(expected<100 ? 0:sign*expected));
+        }
+    }
+    board_native_enable(false);
+    test_profile.output_scaling=0.07f;
+    assert(board_bind(&test_profile,8));
+    board_native_apply(0,candidate,40,1,LR_CONTROL);
+    int32_t initial=native_goal_count;
+    write_word(candidate+42,7,0);
+    for(int i=1;i<=100;i++){
+        board_native_apply(0,candidate,42,2,LR_CONTROL);
+        assert(native_goal_count==initial+i*7); /* No float scale round-trip drift. */
     }
 }
 
@@ -301,6 +358,7 @@ int main(void)
     check_bind_clock();
     check_native_numbers();
     check_native_status_layout();
+    check_native_compatibility();
 
     /* The 6 MHz counter wrap must not rewind micros() by ~716 seconds. */
     micro_tick=UINT32_MAX-12;micro_total=1234;micro_remainder=0;

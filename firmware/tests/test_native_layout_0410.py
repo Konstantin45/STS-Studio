@@ -76,8 +76,47 @@ def audit(elf):
                 assert result['r56'] == (-5 if mode == 3 else 405), result
                 assert result['r67'] == 401, result
                 cases.append(result)
+
+    # Execute the released command decoder and planner, not a Python velocity formula.
+    state = symbols['pid_state_arr']
+    motion_cases = []
+    for divisor in (1, 50, 100):
+        for sign in (-1, 1):
+            machine.mem_write(registers, bytes(88))
+            machine.mem_write(registers + 18, b'\x0c')
+            machine.mem_write(registers + 30, b'\x01')
+            machine.mem_write(registers + 33, b'\x03')
+            machine.mem_write(registers + 42, struct.pack('<H', 100 | (0x8000 if sign < 0 else 0)))
+            machine.mem_write(registers + 46, struct.pack('<H', 149))
+            machine.mem_write(control, bytes(48))
+            machine.mem_write(control, struct.pack('<i', 400))
+            machine.mem_write(control + 40, struct.pack('<ii', 20000, divisor))
+            machine.mem_write(state, bytes(64))
+            machine.mem_write(state, b'\x01\x01')
+            machine.mem_write(state + 24, struct.pack('<q', 4000000))
+            call('pid_compute', state)
+            command = struct.unpack('<i', machine.mem_read(control, 4))[0]
+            assert command == 400 + sign * 100
+            assert struct.unpack('<i', machine.mem_read(state + 16, 4))[0] == 1490
+            call('position_motion_guard', state)
+            raw_speed = struct.unpack('<i', machine.mem_read(control + 16, 4))[0]
+            assert raw_speed == sign * (149 // divisor)
+            call('pid_output_apply', control)
+            assert signed(71) == sign * (149 // divisor) * 50
+            assert machine.mem_read(state + 4, 1) == b'\x01'
+            machine.mem_write(state, b'\x01')
+            call('pid_compute', state)
+            accumulated = struct.unpack('<i', machine.mem_read(control, 4))[0]
+            assert accumulated == 400 + sign * 200
+            # No position flag: a speed-only update leaves the accumulated goal intact.
+            machine.mem_write(state + 1, b'\x01')
+            call('pid_compute', state)
+            assert struct.unpack('<i', machine.mem_read(control, 4))[0] == accumulated
+            motion_cases.append(dict(divisor=divisor, sign=sign, command=command,
+                                     accumulated=accumulated, r71=signed(71)))
     return dict(build_id=BUILD_ID, elf_sha256=ELF_SHA256, binary_sha256=BIN_SHA256,
-                method='released ARM image with synthetic RAM inputs; no device access', cases=cases)
+                method='released ARM image with synthetic RAM inputs; no device access',
+                cases=cases, motion_cases=motion_cases)
 
 
 if __name__ == '__main__':
