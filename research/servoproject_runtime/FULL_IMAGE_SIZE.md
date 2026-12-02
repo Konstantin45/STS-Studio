@@ -1,6 +1,15 @@
 # Full application size checkpoints
 
-## Current complete integration: e815c92
+## Latest measured complete integration: shared source callbacks
+
+Sharing the immutable source-bank callback table reduces the complete GCC image
+to **32,764 bytes**, still **8,188 bytes over** the 24,576-byte application region.
+Static SRAM is **2,660 bytes**, leaving 1,436 bytes to the stack top; actual stack
+use has not been measured. This saves only 8 Flash bytes and 28 SRAM bytes from
+the SP2 checkpoint below. Commands, control math and limits are unchanged.
+See `proofs/immutable-source-ops-size.json` for the full link and source hashes.
+
+## Complete SP2 integration: e815c92
 
 The actual STS-only application with SP2 storage, the latest board/math guards,
 lean validator and protocol cleanup occupies **32,772 bytes**. The real linker

@@ -77,8 +77,8 @@ python research/servoproject_runtime/experiments/precomputed_setup/compare.py \
 ## Production integration shape, not implemented here
 
 Append the initial 48-byte payload to a versioned profile body so native boot
-does not depend on a PC. With the current 4844-byte body and 64-byte slot header,
-4892 bytes still fit the 5120-byte slot with 164 bytes remaining. Keep every
+does not depend on a PC. With the current 4844-byte body and 16-byte SP2 header,
+4892 bytes still fit the 5120-byte slot with 212 bytes remaining. Keep every
 existing table and coefficient. The profile codec, CRC coverage, atomic store
 and old-schema rejection must change together; do not silently consume unused
 unchecksummed tail bytes.
