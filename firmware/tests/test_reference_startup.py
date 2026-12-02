@@ -61,6 +61,8 @@ m.emu_start(sym['Reset_Handler']|1,0,count=2000000)
 assert ready,hex(m.reg_read(UC_ARM_REG_PC))
 enabled=regs.get(0xe000e100,0)
 assert enabled==sum(1<<irq for irq in (13,23,28)),hex(enabled)
+priorities={irq:regs.get(0xe000e400+irq,0) for irq in (13,23,28)}
+assert priorities=={13:0x20,23:0x20,28:0x10},priorities
 for number in range(32):
     if enabled&(1<<number):
         vector=int.from_bytes(m.mem_read(0x08000000+(16+number)*4,4),'little')
@@ -83,7 +85,8 @@ assert reply[37:49].split(b'\0',1)[0].decode()==manifest['version']
 assert sum(reply[2:])&255==255
 report=dict(elf_sha256=hashlib.sha256((release/'sts3215-reference.elf').read_bytes()).hexdigest(),
     bootstrap_sha256=hashlib.sha256(slot).hexdigest(),startup_instructions=startup_instructions,
-    total_instructions=instructions,minimum_stack=hex(minimum_sp),enabled_irqs=[13,23,28],uart_dma_reply=reply.hex(),
+    total_instructions=instructions,minimum_stack=hex(minimum_sp),enabled_irqs=[13,23,28],
+    irq_priority_bytes=priorities,uart_dma_reply=reply.hex(),
     scope='Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing')
 print(json.dumps(report,indent=2))
 if args.out:args.out.write_text(json.dumps(report,indent=2)+'\n')

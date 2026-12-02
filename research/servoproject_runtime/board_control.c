@@ -15,9 +15,11 @@ extern uint8_t adc_read_voltage(uint8_t *);
 
 #ifdef BOARD_CONTROL_TEST
 #define MMIO(address) (*board_test_register(address))
+#define MMIO8(address) (*board_test_register(address))
 #define LOCAL
 #else
 #define MMIO(address) (*(volatile uint32_t *)(uintptr_t)(address))
+#define MMIO8(address) (*(volatile uint8_t *)(uintptr_t)(address))
 #define LOCAL static
 #endif
 
@@ -517,5 +519,6 @@ void board_init(void)
     i2c_ctrl_arr[I2C_CURR_CH]=1;i2c_ctrl_arr[I2C_WARMUP_CTR]=16;
     i2c_hw_init(i2c_ctrl_arr);
     MMIO(PWM_TIMER+0x0c)|=1;
+    MMIO8(0xe000e400u+13)=2u<<4; /* UART byte IRQ28 at priority1 may preempt ADC waits. */
     MMIO(0xe000e100u)=1u<<13;
 }

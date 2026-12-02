@@ -92,6 +92,7 @@ class Device:
         self.call('encoder_init')
         enabled=int.from_bytes(self.m.mem_read(0xe000e100,4),'little')
         assert enabled==1<<23,hex(enabled)
+        assert self.m.mem_read(0xe000e400+23,1)==b'\x20'
         self.irq=int.from_bytes(self.m.mem_read(0x08000000+(16+23)*4,4),'little')
         assert self.irq==self.s['I2C0_ER_IRQHandler']|1
         assert self.irq!=(self.s['Default_Handler']|1), 'Enabled I2C IRQ points to Default_Handler'

@@ -80,6 +80,7 @@ static void setup(void)
     test_profile.output_scaling=0.0625f;test_profile.maximum_velocity=2000;
     for(unsigned i=0;i<256;i++)test_profile.pwm[i]=(uint16_t)((i*1023+127)/255);
     board_init();test_tick=1000000;fresh();
+    assert(MMIO8(0xe000e400u+13)==0x20);
     measured.motor_phase=100;measured.motor_unwrapped=100;
     measured.output_raw=300;measured.output_unwrapped=300;
     assert(board_bind(&test_profile,7));

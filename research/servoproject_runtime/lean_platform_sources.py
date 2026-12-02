@@ -123,7 +123,15 @@ void i2c_configure(uint8_t *);uint8_t i2c_get_state(uint8_t *);uint16_t i2c_read
 extern uint8_t encoder_i2c_arr[];
 '''
     hardware+='\n'.join(function(main,n) for n in ['SystemInit','gpio_config_pin','timer0_hw_init'])
-    hardware+=function(encoder,'encoder_init')
+    encoder_init=function(encoder,'encoder_init')
+    a=encoder_init.index('    /* Configure NVIC for I2C0 error')
+    b=encoder_init.index('    /* Enable I2C0 peripheral */',a)
+    encoder_init=encoder_init[:a]+'''    /* This board's vector table uses IRQ23; the generic CMSIS ER enum is32. */
+    NVIC_SetPriority((IRQn_Type)23,2);
+    NVIC_EnableIRQ((IRQn_Type)23);
+
+'''+encoder_init[b:]
+    hardware+=encoder_init
     uart=function(motor,'usart1_dma_init')
     a=uart.index('    /* Look up baud rate */');b=uart.index('    /* Enable USART1 clock */',a)
     uart=uart[:a]+'    (void)baud_idx;\n    const uint32_t baud=1000000;\n\n'+uart[b:]
