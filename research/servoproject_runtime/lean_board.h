@@ -1,13 +1,18 @@
-/* Lean board seam, not linked into the released firmware. */
+/* Foreground acquisition seam used by the reference application. */
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
 enum { LEAN_CLOCK_HZ=6000000 };
 struct lean_sensor_snapshot {
-    uint32_t now,motor_tick,output_tick,motor_count,output_count,motor_errors,output_errors;
-    int32_t motor_unwrapped,output_unwrapped;
+    /* First 20 bytes are the little-endian A5 raw acquisition response. */
+    uint32_t now,motor_tick;
+    int32_t motor_unwrapped;
+    uint32_t output_tick;
+    uint16_t output_raw,valid;
+    uint32_t motor_count,output_count,motor_errors,output_errors;
+    int32_t output_unwrapped;
     uint32_t pwm_tick,pwm_sequence;
-    uint16_t motor_phase,output_raw;
+    uint16_t motor_phase;
     int16_t physical_pwm;
 };
 void lean_sensor_snapshot(struct lean_sensor_snapshot *);

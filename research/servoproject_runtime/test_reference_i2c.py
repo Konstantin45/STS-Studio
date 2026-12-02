@@ -140,7 +140,10 @@ class Device:
         self.word(0x40005400,1);self.word(0x40005414,0);self.word(0x40005418,0)
     def snapshot(self):
         self.call('lean_sensor_snapshot',0x20000e00)
-        return struct.unpack('<11IHHh',bytes(self.m.mem_read(0x20000e00,50)))
+        s=struct.unpack('<IIiIHH4IiIIHh',bytes(self.m.mem_read(0x20000e00,52)))
+        assert s[5]==bool(s[6])|(bool(s[7])<<1)
+        return (s[0],s[1],s[3],s[6],s[7],s[8],s[9],s[2]&0xffffffff,
+                s[10]&0xffffffff,s[11],s[12],s[13],s[4],s[14])
     def output(self,value,irq=True,finish=True):
         self.clear();assert self.tick()==1,(self.now,self.value('stock_due'),self.value('stock_pending',1),self.value('phase',1),self.value('encoder_i2c_arr',1))
         self.finish_output(value,irq,finish)

@@ -8,7 +8,12 @@
 #include "source_banks_sts.h"
 #include "build_identity.h"
 #include "byte_io.h"
+#include <stddef.h>
 #include <string.h>
+
+_Static_assert(offsetof(struct lean_sensor_snapshot,valid)==18 &&
+    offsetof(struct lean_sensor_snapshot,motor_count)==20 &&
+    sizeof(struct lean_sensor_snapshot)==52,"A5 acquisition layout");
 
 #define REG(a) (*(volatile uint32_t *)(a))
 #define UART ((volatile uint32_t *)0x40004400u)
@@ -28,7 +33,8 @@ static struct sb_sts_router router;
 static struct sp_store profiles;
 static struct profile_wire profile_endpoint={.store=&profiles};
 static const uint8_t build_id[16]=REFERENCE_BUILD_ID;
-static uint8_t uid[12];
+static const char build_version[12]=REFERENCE_BUILD_VERSION;
+static const uint8_t *const uid=(const uint8_t *)0x1ffff7acu;
 static bool profile_bound;
 static volatile uint8_t wire_busy,tx_done;
 static uint16_t tx_length;
@@ -85,9 +91,13 @@ static bool arm_source(const uint8_t *p,unsigned n)
 
 static int extension_read(uint8_t address,uint8_t *out,unsigned n)
 {
+    if(address==0xa5 && n==20){
+        struct lean_sensor_snapshot s;lean_sensor_snapshot(&s);
+        memcpy(out,&s,20);return 20;
+    }
     if(address==0xa0 && n==44){
-        memset(out,0,44);memcpy(out,"FW1\0",4);memcpy(out+4,uid,12);memcpy(out+16,build_id,16);
-        memcpy(out+32,REFERENCE_BUILD_VERSION,sizeof REFERENCE_BUILD_VERSION);return 44;
+        memcpy(out,"FW1\0",4);memcpy(out+4,uid,12);memcpy(out+16,build_id,16);
+        memcpy(out+32,build_version,sizeof build_version);return 44;
     }
     return profile_wire_read(&profile_endpoint,address,out,n);
 }
@@ -181,7 +191,6 @@ int main(void)
 {
     REG(0x40021014)|=0x00460001u; /* GPIO A/B/F and DMA */
     REG(0x40021010)|=0x00020100u;REG(0x40021010)&=~0x00020100u;
-    memcpy(uid,(const void *)0x1ffff7acu,12);
     encoder_bus_init();
     board_init();
     sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid);

@@ -91,6 +91,7 @@ void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
     s->motor_errors=motor.errors;s->output_errors=stock.errors;
     s->motor_unwrapped=(int32_t)total_motor;s->output_unwrapped=(int32_t)total_output;
     s->motor_phase=previous_motor;s->output_raw=paired_output;
+    s->valid=(motor.count!=0)|((stock.count!=0)<<1);
     uint32_t mask;asm volatile("mrs %0,primask\\n\\tcpsid i":"=r"(mask)::"memory");
     s->pwm_tick=pwm_changed_at;s->pwm_sequence=pwm_sequence;s->physical_pwm=applied_pwm;
     s->now=clock_sample();

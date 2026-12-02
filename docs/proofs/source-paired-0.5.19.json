@@ -1,0 +1,169 @@
+{
+  "release": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.19",
+    "build_id": "7a0b09319c35e9150c22cd288de8f08f",
+    "source_sha256": "7a0b09319c35e9150c22cd288de8f08fb853e5ba9e34eb7958a2fefdafc53bc3",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25564,
+    "text": 25480,
+    "data": 84,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536872972,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2060,
+    "available_stack_bytes": 2036,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 62252,
+        "sha256": "eccdf1a2aea9cae4f1c66df412437d141324f18f6d3d31e68f7291bf42058139"
+      },
+      "sts3215-reference.bin": {
+        "size": 25564,
+        "sha256": "f177988904faf9a4853a25b780ab269ee9e57b7e84ea24ff37a3deebb856e9d9"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "6d984d72483287e8d6b447fdfbc95869e96304cb282666a48e24dd9167027e44"
+      }
+    }
+  },
+  "paired_uart": {
+    "version": "0.5.19",
+    "build_id": "7a0b09319c35e9150c22cd288de8f08f",
+    "records": [
+      [
+        840,
+        101,
+        -1234567,
+        77,
+        4095,
+        0
+      ],
+      [
+        970,
+        101,
+        -1234567,
+        77,
+        4095,
+        1
+      ],
+      [
+        1100,
+        101,
+        -1234567,
+        77,
+        4095,
+        3
+      ],
+      [
+        1230,
+        101,
+        -1234567,
+        77,
+        4095,
+        2
+      ]
+    ],
+    "flags": "sample acquired, freshness remains in original timestamps",
+    "no_arm_or_rebind": true,
+    "identity_exact": true,
+    "scope": "Full ARM UART with modeled peripherals; no hardware timing"
+  },
+  "main_cadence": {
+    "elf_sha256": "eccdf1a2aea9cae4f1c66df412437d141324f18f6d3d31e68f7291bf42058139",
+    "negative_control": false,
+    "fd1_now": 141007374,
+    "old_frame_motor_age": 18047,
+    "old_loop_age": 3592,
+    "completion_iteration": {
+      "source_faults": 0,
+      "board_faults": 0,
+      "stopped": 0,
+      "leased": 1,
+      "motor_count": 44556,
+      "motor_tick": 141007374,
+      "frame_motor_tick": 140989327,
+      "loops_advanced": 0,
+      "inspections": 0
+    },
+    "due_iteration": {
+      "source_faults": 0,
+      "board_faults": 0,
+      "stopped": 0,
+      "leased": 1,
+      "motor_count": 44556,
+      "motor_tick": 141007374,
+      "frame_motor_tick": 141007374,
+      "loops_advanced": 1,
+      "inspections": 1
+    },
+    "true_stale": {
+      "source_faults": 2,
+      "board_faults": 2,
+      "stopped": 1,
+      "leased": 0,
+      "motor_count": 44555,
+      "motor_tick": 140989327,
+      "frame_motor_tick": 140989327,
+      "loops_advanced": 0,
+      "inspections": 1
+    },
+    "scope": "Actual unchanged Reset/ARM1/read-only AE/leased main; explicit pending MT completion and frozen time; no electrical timing"
+  },
+  "acquisition": {
+    "fault_cases": 16,
+    "successful_retries": 16,
+    "invalid_raw_angle_cases": 2,
+    "final_publication_deadline_cases": 2,
+    "atomic_sample_publication": true,
+    "adjacent_address_clear_phases": 2,
+    "normal_wrap_sign_sequences": true,
+    "normal_2k_1k_cadence": true,
+    "repeated_as_fault_fairness": true,
+    "enabled_i2c_irq": 23,
+    "irq_vector_routes_to_service": true,
+    "optional_as_diagnostics": "unsupported",
+    "conf_reads_writes": false,
+    "removed_symbols": [
+      "encoder_as_read",
+      "encoder_as_complete",
+      "as_boot",
+      "as_next",
+      "as_complete",
+      "as_command",
+      "as_profile_hyst",
+      "as_write_value",
+      "saved_hyst",
+      "last_diagnostic"
+    ],
+    "raw_angle_only_cases": 6,
+    "after": {
+      "flash": 2527,
+      "bss": 260,
+      "elf_sha256": "82e167926338088b98b5f90523291f3299b2920970a3d577e905a73eb2f3e431"
+    }
+  },
+  "board_test": "ASan/UBSan/float-cast-overflow and ARM compile passed",
+  "hardware_tested": false
+}
