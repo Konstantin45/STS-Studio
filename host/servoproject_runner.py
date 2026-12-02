@@ -185,6 +185,8 @@ class Runtime:
         if self.current and self.current['body']==body and self.current['native49']==native:return None
         desired=slot.encode(body,native49=native,generation=self.current['generation']+1 if self.current else 1)
         self.install_pending=True
+        self.run.session.devices.get(self.run.node,{}).get('source_profile',{}).pop('raw_output_matches_native',None)
+        self.run.session.overview={}
         self.source=None
         self.endpoint.write_slot(desired)
         self.run.node=native[5];self.run.session.selected=self.run.node

@@ -4,6 +4,7 @@ const Overview = (() => {
   let current=null, device=null, scope='', settingScope='', settingExpected=null, settingEdited=false;
   let sending='', queuedRelease=null, moveFeedbackUntil=0, feedbackPort='';
   let calibrationRunning=false, calibrationStopRequested=false;
+  let feedbackFresh=false;
   const queuedMoves=[];
   let routePreference=null, activeRoute=null;
   const text=(id,value)=>{el(id).textContent=value;};
@@ -71,7 +72,7 @@ const Overview = (() => {
   function paintDraft() {
     const valid=target.value!=='' && target.validity.valid && !!current && modeNumber()===0;
     const degrees=valid?Number(target.value):0;
-    const live=current && modeNumber()===0 && Date.now()/1000-current.updated<4;
+    const live=feedbackFresh && current && modeNumber()===0 && Date.now()/1000-current.updated<4;
     const actual=live?(current.position*360/4096).toFixed(2)+'°':'—';
     const draft=valid?degrees+'°':'—';
     dial.style.setProperty('--draft-angle',degrees+'deg');
@@ -143,7 +144,7 @@ const Overview = (() => {
   function render(s, selected, calActive, maintaining) {
     calibrationRunning=calActive;
     if (!calActive) calibrationStopRequested=false;
-    const online=s.source==='live' && selected?.model==='9.3';
+    const online=s.source==='live' && Boolean(s.port) && selected?.model==='9.3';
     const sameDevice=online && s.port===feedbackPort && selected.id===device?.id && selected.uid===device?.uid;
     if (!sameDevice) {
       cancelDialCommands();
@@ -157,7 +158,8 @@ const Overview = (() => {
     else if (!awaitingSample) current=null;
     device=selected;
     feedbackPort=s.port;
-    const fresh=current && Date.now()/1000-current.updated<4 && !s.scanning && !s.error;
+    const fresh=online && s.telemetry_fresh && current && Date.now()/1000-current.updated<4 && !s.scanning && !s.error;
+    feedbackFresh=Boolean(fresh);
     const allow=Boolean(fresh && !calActive && !maintaining && !queuedRelease && (!sending || sending==='move'));
     const mode=modeNumber(), position=mode===0, step=mode===3;
     const supported=Boolean(current?.mode_options?.length);
@@ -170,8 +172,8 @@ const Overview = (() => {
     const stamp=[s.port,selected?.uid,selected?.id,mode].join('/');
     const diagnostic=s.overview?.error || s.error;
     const status=calActive?'Calibration in progress':maintaining?'Firmware update in progress':
-      online && !fresh ? diagnostic || 'Waiting for servo feedback' : fresh ?
-      [current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · ') : '';
+      online && !fresh ? diagnostic || 'Waiting for fresh servo feedback' : fresh ?
+      [current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · ') : 'Disconnected; live servo state is unavailable.';
     text('ov-status',status);
     el('ov-status').hidden=!status;
     const milliamps=fresh && Number.isFinite(current.current) ? current.current*6.5 : null;
@@ -191,6 +193,7 @@ const Overview = (() => {
       registerSpeedUnit!=null && Number.isFinite(current?.speed)?current.speed*registerSpeedUnit/(current.config&4?50:1):null;
     text('ov-speed-feedback',fresh && Number.isFinite(outputRate)?fmt(outputRate,1)+' °/s':'—');
     text('ov-limit-value',fresh?(current.limit/10).toFixed(1)+'%':'—');
+    text('ov-goal-feedback',fresh && position && Number.isFinite(current.goal_position)?fmt(current.goal_position*degreesPerCount,2)+'°':'—');
     const singleTurn=position && (!supported || current.resolution===1 && !(current.config&16));
     const usableSpeed=maxRawSpeed()>0;
     const safeMode=singleTurn && usableSpeed || supported && mode>=1 && mode<=4 &&
@@ -203,12 +206,13 @@ const Overview = (() => {
     const canArm=released && safeMode && (position || (current.limit>0 && (mode!==4 || current.current!=null)));
     enable.disabled=!canArm || !!sending;
     enable.dataset.held=String(torqueKnown && !off && !releasing);
-    enable.textContent=arming?'Enabling…':enable.dataset.held==='true'?'Enabled':'Enable';
+    enable.textContent=arming?'Enabling…':!torqueKnown?'Enable (unknown)':enable.dataset.held==='true'?'Enabled':'Enable';
     enable.title=position?'Hold current position':'Enable at zero';
     stop.disabled=!online || maintaining || Boolean(s.scanning) || releasing || (!calActive && off && !sending);
     stop.textContent=releasing?'Stopping…':'Stop';
     stop.title=calActive?'Stop calibration and release torque':'Stop and release torque';
-    const canRoute=position && s.routed_moves && (selected?.caps & 128) &&
+    const sourceNative=Boolean(selected?.source_firmware);
+    const canRoute=!sourceNative && position && s.routed_moves && (selected?.caps & 128) &&
       current?.resolution===1 && !(current.config & 16);
     const fullCircle=canRoute && current.min_position===0 && current.max_position===4095;
     const supportsTurns=Boolean(fullCircle && s.relative_turn_moves && selected?.relative_turns);
@@ -220,20 +224,21 @@ const Overview = (() => {
       {minimumFractionDigits:1, maximumFractionDigits:1, signDisplay:'exceptZero'}) : '—');
     const directional=extraTurns()!==0;
     activeRoute=canRoute ? (routePreference ?? (fullCircle?'shortest':'scale')) : null;
-    const shortest=activeRoute==='shortest';
+    const nativeShortest=sourceNative && position && current?.min_position===0 && current?.max_position===4095;
+    const shortest=activeRoute==='shortest' || nativeShortest;
     const route=el('ov-route');
     route.hidden=!position;
     route.disabled=!allow || !canRoute || directional;
     route.setAttribute('aria-pressed',String(shortest));
     text('ov-route-icon',directional?(extraTurns()>0?'+':'−'):shortest?'↻':'↔');
     text('ov-route-name',directional?'Turns':shortest?'Shortest':'Scale');
-    route.title=directional?'The sign of Turns selects the direction.':canRoute?'Choose the shortest arc or follow the 0–359° scale.':
+    route.title=nativeShortest?'The native servo chooses the shortest arc. Extra turns are not supported by this control.':directional?'The sign of Turns selects the direction.':canRoute?'Choose the shortest arc or follow the 0–359° scale.':
       'Scale path. Shortest path requires circular routing support from Studio and the servo.';
     el('ov-go').disabled=!held || !safeMode;
     el('ov-go').hidden=position;
     if (!position) text('ov-go',step?'Move by step':'Set drive');
     const velocityUnit=speedTargetUnit();
-    const unit= ['Target (°)',velocityUnit==null?'Speed (register units)':'Speed (°/s)',
+    const unit= ['Draft target (°)',velocityUnit==null?'Speed (register units)':'Speed (°/s)',
       'Drive command (%)','Relative angle (°)','Current command (%)'][mode] || 'Setpoint';
     text('ov-target-label',unit);
     target.title=['Output shaft angle','Signed output-shaft speed, rounded to the nearest encoder-window increment.',

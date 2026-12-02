@@ -21,7 +21,7 @@ class DirectSaveTests(unittest.TestCase):
         self.base,_=bootstrap_profile(maximum_velocity=2000,chain_id='11'*16)
         self.rt=object.__new__(runner.Runtime)
         self.rt.run=SimpleNamespace(start_port=object(),node=1,uid=UID,metrics={},
-                                    session=SimpleNamespace(selected=1))
+                                    session=SimpleNamespace(selected=1,devices={1:{'source_profile':{'raw_output_matches_native':True}}},overview={'output_zero':85}))
         self.rt.current=slot.decode(slot.encode(self.base,native49=native(),generation=9))
         self.rt.native=native();self.rt.setup=None;self.rt.source=object();self.rt.install_pending=False
         self.rt.check=Mock();self.rt.released=Mock();self.rt.snapshot=Mock(side_effect=AssertionError('save must not read'))
@@ -46,6 +46,8 @@ class DirectSaveTests(unittest.TestCase):
         self.assertEqual(receipt['state'],'acknowledged');self.assertFalse(receipt['readback'])
         self.assertNotIn('stored_profile_hex',receipt);self.assertNotIn('archive',receipt)
         self.assertEqual(self.rt.current['generation'],10)
+        self.assertNotIn('raw_output_matches_native',self.rt.run.session.devices[1]['source_profile'])
+        self.assertEqual(self.rt.run.session.overview,{})
 
     def test_consecutive_save_and_restore_use_acknowledged_generation_without_reading(self):
         changed=self.changed()

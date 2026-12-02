@@ -66,6 +66,7 @@ async function refresh() {
     next = await api('state', {compact:true, known_analysis:known, chart_window:true});
   } catch (error) {
     if (request < lastStateResponse) return;
+    if (state) {state.telemetry_fresh=false;render();}
     if (error instanceof StudioConnectionError) {
       showConnectionStatus(state?.calibration?.state === 'running'
         ? 'Reconnecting to Studio. Calibration status may be out of date.'
@@ -246,8 +247,9 @@ function render() {
     $('bus-count').textContent = state.devices.length + ' IDs';
     $('bus-list').textContent = 'Bus IDs ' + state.devices.map(device => device.id).sort((a,b) => a-b).join(', ');
   }
-  $('trace-name').hidden = live;
-  $('trace-name').textContent = state.name || 'No recording loaded';
+  $('trace-name').hidden = live && state.telemetry_fresh && !paused;
+  $('trace-name').textContent = live ? paused?'Paused view — recorded samples':
+    'Waiting for fresh paired samples — retained trace is not live' : state.name || 'No recording loaded';
   const servoFrame = t.output_frame === 'servo';
   $('output-axis').textContent = servoFrame ? 'Output' : 'Output sensor';
   $('output-axis').title = servoFrame ? 'Same zero as the position dial' : 'Output encoder zero';

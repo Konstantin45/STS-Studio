@@ -53,7 +53,7 @@
                 <div id="ov-angle" class="ov-dial" role="slider" tabindex="-1" aria-label="Target angle" title="With torque enabled, release the dial to move." aria-valuemin="0" aria-valuemax="359" aria-valuenow="0" aria-disabled="true">
                   <span class="ov-face"></span><span class="ov-needle" aria-hidden="true"></span>
                   <span class="ov-handle" aria-hidden="true"></span>
-                  <span class="ov-center"><small>Target</small><strong id="ov-angle-value">—</strong><small id="ov-angle-actual">Actual —</small></span>
+                  <span class="ov-center"><small>Draft target</small><strong id="ov-angle-value">—</strong><small id="ov-angle-actual">Actual —</small></span>
                 </div>
                 <div class="ov-turn-reading" title="Starts at the calibrated power-up angle. A dash means the reference or continuous encoder feedback is unavailable.">
                   <span id="ov-actual-turns-label">Actual turns</span><strong id="ov-actual-turns" aria-labelledby="ov-actual-turns-label">—</strong>
@@ -80,6 +80,7 @@
               </div>
             </div>
             <div class="overview-telemetry">
+              <div title="Goal position read from native register 42">Sent target <strong id="ov-goal-feedback">—</strong></div>
               <div title="Motor phase current reported by register 69">Motor current <strong id="ov-current">—</strong></div>
               <div>Supply <strong id="ov-voltage">—</strong></div>
               <div>Temperature <strong id="ov-temp">—</strong></div>

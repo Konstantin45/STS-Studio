@@ -33,7 +33,7 @@ class PreflightTests(unittest.TestCase):
         self.endpoint.identity=Mock(return_value={'uid':UID})
         settings=bytearray(self.endpoint.native);settings[5]=1;self.endpoint.native=bytes(settings)
         self.session=SimpleNamespace(serial=object(),selected=1,scanning=[],closed=threading.Event(),
-            maintenance={'state':'idle'},calibration_run=None,updater=None,lock=self.ownership())
+            maintenance={'state':'idle'},calibration_run=None,updater=None,lock=self.ownership(),devices={},overview={})
         self.held=False;self.reads=[];self.identity=IDENTITY
         self.control=bytearray(38);self.control[8:10]=(970).to_bytes(2,'little');self.control[15]=1
         self.arguments=dict(node=1,expected_uid=UID,maximum_velocity=2000,

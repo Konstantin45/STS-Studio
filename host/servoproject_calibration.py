@@ -19,7 +19,7 @@ import servoproject_profile as profile
 import servoproject_slot as slot
 import servoproject_parameters as parameters
 import servoproject_runner as runner
-from servoproject_discovery import stage_metadata
+from servoproject_discovery import stage_metadata,raw_output_matches_native
 from calibration_plot_artifacts import publish
 from guided_calibration import STAGES
 from research.servoproject_sts.adapter import SourceCycleRejected
@@ -216,6 +216,7 @@ class Run:
             current=self.runtime.current
             self.session.devices.get(self.node,{}).setdefault('source_profile',{}).update(
                 valid=True,generation=current['generation'],body_crc32=current['body_crc32'],model_bytes=current['model_bytes'],
+                raw_output_matches_native=raw_output_matches_native(current['body'][2048:4098],current['body'][4792:4796]),
                 **stage_metadata(current['body'][4808:4844]))
 
     def perform(self,key):

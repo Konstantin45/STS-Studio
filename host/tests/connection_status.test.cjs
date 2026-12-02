@@ -37,6 +37,7 @@ test('the shaft chart always fits the visible angles even with a saved old scale
 test('a missed status poll clears on recovery and preserves the separate command notice', async () => {
   const ui = fixture([new Error('Failed to fetch'), live()]);
   await ui.run("notice('Motion interlock active.'); tick()");
+  assert.equal(ui.run('state.telemetry_fresh'),false);
   assert.match(ui.element('workspace-link').textContent, /Calibration status may be out of date/);
   await ui.run('tick()');
   assert.equal(ui.element('workspace-link').hidden, true);

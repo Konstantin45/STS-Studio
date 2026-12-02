@@ -24,7 +24,7 @@ function consoleFixture() {
     resolution: 1, config: 4, min_position: 0, max_position: 4095, position: 300,
     goal_position: 300, goal_speed: 72, voltage: 12, speed_divisor:50, max_profile_speed:3250,
     current_limit:500, max_acceleration:50, default_acceleration:50};
-  const state = {source: 'live', view: 'monitor', port: 'test', overview: feedback,
+  const state = {source: 'live', view: 'monitor', port: 'test', overview: feedback,telemetry_fresh:true,
     routed_moves: true, relative_turn_moves: true};
   const calls = [];
   let unblock, render;
@@ -52,6 +52,24 @@ test('Actual turns displays calibrated signed position independently of the rela
   }
 });
 
+test('draft target stays editable while sent goal and torque follow fresh native feedback',()=>{
+  const {el,state,feedback,render}=consoleFixture();
+  el('ov-target').value='90';el('ov-target').oninput();
+  feedback.goal_position=2048;feedback.position=1024;feedback.torque=1;render();
+  assert.equal(el('ov-target').value,'90');assert.equal(el('ov-target-label').textContent,'Draft target (°)');
+  assert.equal(el('ov-goal-feedback').textContent,'180.00°');assert.equal(el('ov-angle-actual').textContent,'Actual 90.00°');
+  assert.equal(el('ov-enable').textContent,'Enabled');
+  state.telemetry_fresh=false;render();
+  assert.equal(el('ov-enable').textContent,'Enable (unknown)');assert.equal(el('ov-enable').disabled,true);
+  assert.equal(el('ov-goal-feedback').textContent,'—');assert.equal(el('ov-angle-actual').textContent,'Actual —');
+  assert.match(el('ov-status').textContent,/fresh servo feedback/);
+  state.source='capture';state.port='';state.telemetry_fresh=true;render();
+  assert.equal(el('ov-enable').dataset.held,'false');assert.equal(el('ov-goal-feedback').textContent,'—');
+  assert.match(el('ov-status').textContent,/Disconnected/);
+  state.source='live';state.port='test';feedback.torque=0;render();
+  assert.equal(el('ov-enable').textContent,'Enable');assert.equal(el('ov-enable').disabled,false);
+});
+
 test('telemetry uses phase current, signed drive duty and measured output speed', () => {
   const {el, feedback, state, device, render} = consoleFixture();
   device.board=1;
@@ -75,6 +93,26 @@ test('telemetry uses phase current, signed drive duty and measured output speed'
   assert.equal(el('ov-output').textContent,'9.5%');
   assert.equal(el('ov-speed-feedback').textContent,'8.8 °/s');
   assert.equal(el('ov-hint').hidden,true);
+});
+
+test('source firmware uses native hold and move without legacy routed packets or extra turns',async()=>{
+  const {el,device,feedback,calls,render,complete}=consoleFixture();
+  device.source_firmware={version:'0.5.19'};
+  delete device.caps;delete device.relative_turns;feedback.mode_options=[];
+  render();
+  assert.equal(el('ov-turns').disabled,true);
+  assert.equal(el('ov-route').disabled,true);
+  assert.equal(el('ov-route-name').textContent,'Shortest');
+  el('ov-enable').onclick();
+  assert.equal(calls.at(-1).name,'hold');
+  feedback.torque=1;await complete();
+  el('ov-target').value='90';el('ov-turns').value='3';
+  el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).name,'move');
+  assert.equal(calls.at(-1).args.position,1024);
+  assert.equal(calls.at(-1).args.route,undefined);
+  assert.equal(calls.at(-1).args.turns,undefined);
+  await complete();
 });
 
 test('Stop supersedes queued turns and remains available while enabling or moving', async () => {

@@ -1,5 +1,6 @@
 """Explicit source-firmware discovery, separate from the old SC/DS features."""
 from dataclasses import asdict
+import math
 import re
 import struct
 
@@ -41,6 +42,12 @@ def capabilities(available):
         unavailable_stages=['output_filter','observer','trajectory_feedforward','output_map','backlash','fixed_output'])
 
 
+def raw_output_matches_native(output_map,scaling):
+    if len(output_map)!=2050 or len(scaling)!=4:return False
+    scale,=struct.unpack('<f',scaling)
+    return math.isfinite(scale) and scale>0 and not any(output_map)
+
+
 def read_source(read,port,node):
     """Read A0/A1 only. Invalid SP4 is never interpreted as an old profile."""
     require_source_baud(port)
@@ -50,6 +57,7 @@ def read_source(read,port,node):
 
 def _describe(read,port,node,identity):
     result=dict(uid=identity['uid'],source_firmware=identity,
+                source_paired_snapshot=int(identity['version'].rsplit('.',1)[1])>=19,
                 native_settings_persistence='ram_until_explicit_save',
                 source_transport=dict(application_baud=APPLICATION_BAUD,fixed_baud=True,loader_baud=500000))
     try:
@@ -79,10 +87,16 @@ def discover(read,port,node):
             # CRC/marker-validated boot profile; no capture or Flash write occurs.
             endpoint=STSProfileEndpoint(port,node,identity['uid'])
             raw=endpoint.read(16+4808,36)
+            matches_native=False
+            if result['source_paired_snapshot']:
+                scaling=endpoint.read(16+4792,4)
+                output_map=b''.join(endpoint.read(16+2048+offset,min(120,2050-offset)) for offset in range(0,2050,120))
+                matches_native=raw_output_matches_native(output_map,scaling)
             after,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
             if last_result or any(saved[k]!=v for k,v in asdict(after).items()):
                 raise ValueError('Profile changed while reading saved stages.')
             saved.update(stage_metadata(raw))
+            saved['raw_output_matches_native']=matches_native
         except (OSError,ValueError) as error:
             saved.update(stage_metadata_valid=False,stage_metadata_error=str(error))
     return result

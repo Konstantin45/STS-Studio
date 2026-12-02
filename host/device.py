@@ -302,7 +302,16 @@ def decode_kinematics(raw):
     return result
 
 
+def decode_source_snapshot(raw):
+    if len(raw)!=20:raise ValueError('Incomplete source paired encoder snapshot.')
+    now,mt,motor,ot,output,flags=struct.unpack('<IIiIHH',raw)
+    if flags!=3 or output>=4096:raise ValueError('Source paired encoder acquisition is unavailable or invalid.')
+    return (now,mt,motor,ot,output),dict(source_snapshot=True,sensor_flags=flags)
+
+
 def sample(port, device):
+    if device.get('source_paired_snapshot'):
+        return decode_source_snapshot(read_registers(port,device['id'],0xa5,20,allow_alarm_status=True))
     if device["timed"]:
         length=72 if device.get("planner_snapshot") else 70 if device["timed"]==2 else 60
         raw=read_registers(port, device["id"], 0xA1, length,allow_alarm_status=True)
