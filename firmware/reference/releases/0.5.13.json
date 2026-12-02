@@ -1,0 +1,284 @@
+{
+  "source_commit": "42639fbb68ac9273dfdcdab5ae3b968dad31a144",
+  "equivalent_root_commit": "e6efa0b",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.13",
+    "build_id": "bc662ef6878053567c0a63a7f02c1ca8",
+    "source_sha256": "bc662ef6878053567c0a63a7f02c1ca8fe2f5aad843c75c02d3258a5ba3d470d",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25448,
+    "text": 25284,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873052,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2140,
+    "available_stack_bytes": 1956,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69240,
+        "sha256": "24b3a267f90cbf5576a6c40e30a99863ec1c266ba51caefa2c62513ff1bdb250"
+      },
+      "sts3215-reference.bin": {
+        "size": 25448,
+        "sha256": "0c66fa1bdc3376b424641da0c63eafb371e9cc171f55d248bfc81ebf4beb87f4"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "4feb1b5159bd7a254c5d74c9d5033ad824dc75f96109d413a19ba41d6746f5bc"
+      }
+    }
+  },
+  "clean_rebuild": {
+    "elf_bin_enc_manifest_identical": true,
+    "archives": {
+      "release-0.5.13-source.zip": {
+        "sha256": "c5478104bcecacc8da9d17df4e305ce88124255f1651ab3d35a17e110e7cbc6c",
+        "bytes": 3227553,
+        "entries": 701,
+        "every_firmware_input_verified": true,
+        "licenses": [
+          "LICENSE",
+          "calibration/LICENSE-ServoProject.txt",
+          "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+          "firmware/licenses/ARM-CMSIS.txt",
+          "firmware/licenses/GCC-runtime-notices.txt",
+          "firmware/licenses/GPL-3.txt",
+          "firmware/licenses/GigaDevice.txt",
+          "firmware/licenses/firmware-base-MIT.txt",
+          "firmware/licenses/newlib.txt",
+          "research/servoproject_runtime/LICENSE.ServoProject.txt",
+          "research/servoproject_runtime/upstream/LICENSE.txt",
+          "research/servoproject_sts/upstream/LICENSE.txt"
+        ]
+      },
+      "release-0.5.13-complete-source.zip": {
+        "sha256": "a96be481b068c7108f1992ff4de8651a96754e80fa3c36a6ec58e525ce06d285",
+        "bytes": 3230928,
+        "entries": 702,
+        "every_firmware_input_verified": true,
+        "licenses": [
+          "LICENSE",
+          "calibration/LICENSE-ServoProject.txt",
+          "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+          "firmware/licenses/ARM-CMSIS.txt",
+          "firmware/licenses/GCC-runtime-notices.txt",
+          "firmware/licenses/GPL-3.txt",
+          "firmware/licenses/GigaDevice.txt",
+          "firmware/licenses/firmware-base-MIT.txt",
+          "firmware/licenses/newlib.txt",
+          "research/servoproject_runtime/LICENSE.ServoProject.txt",
+          "research/servoproject_runtime/upstream/LICENSE.txt",
+          "research/servoproject_sts/upstream/LICENSE.txt"
+        ]
+      }
+    }
+  },
+  "unchanged_loaded_runtime_from_0512": {
+    "all_files_identical": true,
+    "files": 35
+  },
+  "independent_main_cadence": {
+    "sha256": "0a886c42dab28e141ab372fa75ec9d144d54f77f6c2031f3c40872abff1263cd",
+    "proof": {
+      "test_commit": "3e9cda2",
+      "integrated_main_commit": "a7ea68f4c5c2512478b6dcb815480bbbd7a82ba5",
+      "test": "firmware/tests/test_reference_main_cadence.py",
+      "012": {
+        "sha256": "9a21b7dfadef3ae245f72070d5dfcb9bd208acddc8de27e1a764965a8d88666f",
+        "result": {
+          "elf_sha256": "8c6e44d54e98843e7ce3298f1f49da93786de6f0ccc81ca22b9c3f491ac7b186",
+          "negative_control": true,
+          "fd1_now": 141007374,
+          "old_frame_motor_age": 18047,
+          "old_loop_age": 3592,
+          "completion_iteration": {
+            "source_faults": 2,
+            "board_faults": 2,
+            "stopped": 1,
+            "leased": 0,
+            "motor_count": 44556,
+            "motor_tick": 141007374,
+            "frame_motor_tick": 140989327,
+            "loops_advanced": 0,
+            "inspections": 1
+          },
+          "due_iteration": {
+            "source_faults": 2,
+            "board_faults": 2,
+            "stopped": 1,
+            "leased": 0,
+            "motor_count": 44556,
+            "motor_tick": 141007374,
+            "frame_motor_tick": 140989327,
+            "loops_advanced": 0,
+            "inspections": 0
+          },
+          "true_stale": {
+            "source_faults": 2,
+            "board_faults": 2,
+            "stopped": 1,
+            "leased": 0,
+            "motor_count": 44555,
+            "motor_tick": 140989327,
+            "frame_motor_tick": 140989327,
+            "loops_advanced": 0,
+            "inspections": 1
+          },
+          "scope": "Actual unchanged Reset/ARM1/read-only AE/leased main; explicit pending MT completion and frozen time; no electrical timing"
+        }
+      },
+      "013": {
+        "sha256": "78d6489551a9517327aa977fdee894e7e72a580ac4fd390119b29ba42bae3f9e",
+        "result": {
+          "elf_sha256": "24b3a267f90cbf5576a6c40e30a99863ec1c266ba51caefa2c62513ff1bdb250",
+          "negative_control": false,
+          "fd1_now": 141007374,
+          "old_frame_motor_age": 18047,
+          "old_loop_age": 3592,
+          "completion_iteration": {
+            "source_faults": 0,
+            "board_faults": 0,
+            "stopped": 0,
+            "leased": 1,
+            "motor_count": 44556,
+            "motor_tick": 141007374,
+            "frame_motor_tick": 140989327,
+            "loops_advanced": 0,
+            "inspections": 0
+          },
+          "due_iteration": {
+            "source_faults": 0,
+            "board_faults": 0,
+            "stopped": 0,
+            "leased": 1,
+            "motor_count": 44556,
+            "motor_tick": 141007374,
+            "frame_motor_tick": 141007374,
+            "loops_advanced": 1,
+            "inspections": 1
+          },
+          "true_stale": {
+            "source_faults": 2,
+            "board_faults": 2,
+            "stopped": 1,
+            "leased": 0,
+            "motor_count": 44555,
+            "motor_tick": 140989327,
+            "frame_motor_tick": 140989327,
+            "loops_advanced": 0,
+            "inspections": 1
+          },
+          "scope": "Actual unchanged Reset/ARM1/read-only AE/leased main; explicit pending MT completion and frozen time; no electrical timing"
+        }
+      }
+    }
+  },
+  "first_failure_arm": {
+    "first_failures": [
+      {
+        "tick": 5690,
+        "first_mask": 128,
+        "snapshot": "000000000000000030160000fe150000fe15000000000000121600000a0000000a00000000000000000000000100000000000000000000001c16000000000000000000000000000000000000030000000000010180000000"
+      },
+      {
+        "tick": 12720,
+        "first_mask": 4,
+        "snapshot": "0000000000000000a6310000743100007431000000000000883100000a0000000a0000000000000000000000010000000000000000000000923100000000000000000000e803000000000000030000000000010100000000"
+      }
+    ],
+    "later_stop_and_read_preserve_sample": true,
+    "elf_sha256": "24b3a267f90cbf5576a6c40e30a99863ec1c266ba51caefa2c62513ff1bdb250",
+    "scope": "Actual ARM inspect inputs and UART inline/AF receipts; modeled fresh sensors/ADC, no hardware"
+  },
+  "startup": {
+    "elf_sha256": "24b3a267f90cbf5576a6c40e30a99863ec1c266ba51caefa2c62513ff1bdb250",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456772,
+    "total_instructions": 458874,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b3735bc662ef6878053567c0a63a7f02c1ca8302e352e313300000000000099",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "acquisition_arm": {
+    "fault_cases": 16,
+    "successful_retries": 16,
+    "invalid_raw_angle_cases": 2,
+    "final_publication_deadline_cases": 2,
+    "atomic_sample_publication": true,
+    "adjacent_address_clear_phases": 2,
+    "normal_wrap_sign_sequences": true,
+    "normal_2k_1k_cadence": true,
+    "repeated_as_fault_fairness": true,
+    "enabled_i2c_irq": 23,
+    "irq_vector_routes_to_service": true,
+    "optional_as_diagnostics": "unsupported",
+    "conf_reads_writes": false,
+    "removed_symbols": [
+      "encoder_as_read",
+      "encoder_as_complete",
+      "as_boot",
+      "as_next",
+      "as_complete",
+      "as_command",
+      "as_profile_hyst",
+      "as_write_value",
+      "saved_hyst",
+      "last_diagnostic"
+    ],
+    "raw_angle_only_cases": 6,
+    "after": {
+      "flash": 2507,
+      "bss": 260,
+      "elf_sha256": "723915449bf03a689e57849ef5a672dcb1e42342dc04957bc0256bc0de75ab52"
+    }
+  },
+  "native_board_proof": "PASS ASan/UBSan/float-cast-overflow; one due check and six genuine fault paths; Cortex-M3 compile",
+  "candidate_hardware_tested": false,
+  "limits": [
+    "The current physical profile generation is4; offline generation1 fixture is never an installation restore image.",
+    "Full polled checks occur at the next control period, currently600us, plus foreground dispatch latency.",
+    "IRQ lease/native-current release and AE/output-edge checks are unchanged.",
+    "AE/output checks retain completed-frame pairing and may still reject an aged frame between control boundaries.",
+    "I2C retry intervals and3ms freshness limits are unchanged; actual acquisition rate requires hardware measurement.",
+    "ARM peripheral models do not establish electrical timing or all-path stack bounds."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.13",
+    "python research/servoproject_runtime/test_board_control.py build/control-cadence-tests",
+    "python research/servoproject_runtime/test_reference_i2c.py build/control-cadence-i2c",
+    "python firmware/tests/test_reference_first_failure.py RELEASE SLOT",
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID"
+  ]
+}
