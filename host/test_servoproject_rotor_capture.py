@@ -91,5 +91,24 @@ class RotorCaptureTests(unittest.TestCase):
         self.assertFalse(evidence['complete']);self.assertEqual(evidence['phase_samples'],[8]*64)
         self.assertEqual(len(evidence['experiments']),1)
 
+    def test_failed_return_comparison_retains_all_trials_and_limits_after_profile_restore(self):
+        self.captures([self.rows(16)])
+        baseline=[dict(motor_rms_rad=.001+x,output_gap_rad=.002,output_scatter_rad=.001)
+                  for x in (0,.0001,.0002)]
+        candidate=[dict(row,motor_rms_rad=.1) for row in baseline]
+        self.rt.returns.side_effect=baseline+candidate
+        with self.assertRaisesRegex(ValueError,'regresses motor_rms_rad: median 0.1 rad exceeds') as caught:
+            self.run.perform('rotor')
+        report=self.run.metrics['rotor_returns']
+        self.assertEqual(report['baseline'],baseline);self.assertEqual(report['candidate'],candidate)
+        self.assertEqual(len(report['checks']),3);self.assertFalse(report['passed'])
+        self.assertEqual(report['result'],'rejected');self.assertEqual(report['reason'],str(caught.exception))
+        motor=report['checks'][0]
+        self.assertAlmostEqual(motor['upper_bound'],.0011+.0002+2*math.pi/4096/32)
+        self.assertIn(f"{motor['upper_bound']:.9g} rad",str(caught.exception))
+        self.assertFalse(motor['median_passed']);self.assertTrue(motor['spread_passed'])
+        self.assertTrue(all(check['median_passed'] and check['spread_passed'] for check in report['checks'][1:]))
+        self.assertEqual(self.rt.current['body'],self.before)
+
 
 if __name__=='__main__':unittest.main()

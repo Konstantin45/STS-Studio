@@ -79,14 +79,16 @@ def plot_experiments(bundle,rows,experiments):
     return bundle
 
 
-def compare_returns(baseline,candidate):
+def compare_returns(baseline,candidate,*,report=None):
     """Compare repeated acquisitions at their measured repeatability/resolution.
 
 This resolves a regression beyond the recorded scatter; it does not claim a
 sub-LSB improvement or external mechanical accuracy from internal feedback.
 """
+    if report is None:report={}
+    checks=[];failures=[]
+    report.update(baseline=baseline,candidate=candidate,checks=checks,result='incomplete')
     if len(baseline)<3 or len(candidate)<3:raise ValueError('Three baseline and candidate return runs are required.')
-    checks=[]
     for key,quantum in [('motor_rms_rad',2*math.pi/4096/32),('output_gap_rad',2*math.pi/4096),('output_scatter_rad',2*math.pi/4096)]:
         a=[r[key] for r in baseline];b=[r[key] for r in candidate]
         if any(not math.isfinite(v) or v<0 for v in a+b):raise ValueError('Finite measured return statistics are required.')
@@ -94,9 +96,16 @@ sub-LSB improvement or external mechanical accuracy from internal feedback.
         bound=statistics.median(a)+spread+quantum
         check=dict(metric=key,baseline=a,candidate=b,baseline_median=statistics.median(a),
                    candidate_median=statistics.median(b),baseline_spread=spread,candidate_spread=candidate_spread,
-                   encoder_quantum=quantum,upper_bound=bound)
+                   encoder_quantum=quantum,upper_bound=bound,spread_upper_bound=spread+2*quantum)
         checks.append(check)
-        if statistics.median(b)>bound:raise ValueError('Rotor candidate regresses '+key+' beyond measured repeatability and encoder resolution.')
-        if candidate_spread>spread+2*quantum:raise ValueError('Rotor candidate increases '+key+' variability beyond baseline repeatability and resolution.')
-    return dict(baseline=baseline,candidate=candidate,checks=checks,
-                result='No regression resolved beyond measured repeatability; held-out map benefit is checked separately.')
+        check.update(median_passed=statistics.median(b)<=bound,spread_passed=candidate_spread<=spread+2*quantum)
+        if not check['median_passed']:
+            failures.append(f"Rotor candidate regresses {key}: median {check['candidate_median']:.9g} rad exceeds {bound:.9g} rad (baseline median {check['baseline_median']:.9g}, spread {spread:.9g}, encoder quantum {quantum:.9g}).")
+        if not check['spread_passed']:
+            failures.append(f'Rotor candidate increases {key} variability: spread {candidate_spread:.9g} rad exceeds {spread+2*quantum:.9g} rad (baseline spread {spread:.9g}, twice encoder quantum {2*quantum:.9g}).')
+    report.update(passed=not failures,result='rejected' if failures else
+                  'No regression resolved beyond measured repeatability; held-out map benefit is checked separately.')
+    if failures:
+        report['reason']=' '.join(failures)
+        raise ValueError(report['reason'])
+    return report
