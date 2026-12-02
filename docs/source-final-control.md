@@ -89,3 +89,33 @@ signed raw-speed evidence, all twelve original moves/holds, output settling,
 restoration and Stop. Workflow tests cover optional Output Skip, immutable
 request identity, native-ceiling preparation and no-save manual dispatch.
 No physical qualification is established by these tests.
+
+## Initial range evidence
+
+Range uses the shorter configured acquisition period. It keeps the configured
+probe duration through the first reproducible moving PWM level. At higher
+levels it reduces the duration in inverse proportion to that first level,
+with at least ten planned receipt periods. The requested duration never
+exceeds the original one; delivery jitter can extend it until ten fresh
+receipts arrive, while the travel/headroom guards remain active. A boundary
+with fewer samples retains its observed motion but is incomplete speed
+evidence. This is a bounded starting-range survey, not the identification
+capture or a sustainable maximum-speed test.
+
+Each probe has a recorded 120-degree default travel budget, independently of
+the final trajectory span. Optional `range_probe_travel_deg` can explicitly
+change it. Insufficient starting ARM headroom stops without nonzero PWM.
+During movement, the host reserves twice the measured travel over the longer
+of the lease and two acquisition periods; it commands zero before exhausting
+that headroom or the probe budget. This is a host reaction reserve, not a
+physical coasting-distance guarantee. Existing device travel/current/thermal
+guards remain active. The unqualified neutral controller never recenters the
+shaft automatically.
+
+The archive includes actual pulse duration, stop reason, zero-PWM receipts,
+signed raw-MT tail speed and spread, AS travel, their displacement difference,
+physical PWM and mean acquisition rate. Latest receipt timestamps and counts
+cannot reveal maximum hidden intervals between every MT acquisition. That
+gap remains `null` and `unwrap_gap_qualified` remains false. A short pulse,
+fresh receipts or agreement with AS cannot certify the entire high-speed
+range or rule out every missed motor turn.

@@ -160,7 +160,9 @@ class RunnerTests(unittest.TestCase):
                 rt=object.__new__(runner.Runtime)
                 rt.run=SimpleNamespace(directory=Path(folder),progress=Mock())
                 rt.current={'body':bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)[0]}
-                rt.config={'pwm_levels':[20,40],'probe_time_s':.5}
+                rt.config={'pwm_levels':[20,40],'probe_time_s':.5,'acquisition_period_s':.01,
+                           'drive_acquisition_period_s':.01,'arm':{'pwm_max':120}}
+                rt.period=.01
                 rt.source=SimpleNamespace(servo=servo);rt.arm=Mock();rt.released=Mock()
                 def rest(command,record,checks,*,noise):
                     servo.position=0
@@ -172,6 +174,11 @@ class RunnerTests(unittest.TestCase):
                     row=replace(base,motor_unwrapped=1000+sign*20,output_raw=1000+sign*10)
                     record.append(row);return [row]
                 rt.settled_window=rest;rt.observe=observe
+                def probe(runtime,sign,level,duration,rest,trial,p):
+                    rows=observe(duration,lambda s:s.setOpenLoopControlSignal(sign*level,True),record=trial['receipts'])
+                    trial['source_position_end_rad']=servo.getPosition(False)
+                    return rows
+                self.enterContext(patch('servoproject_range.probe',side_effect=probe))
                 if inverted:
                     with self.assertRaisesRegex(ValueError,'opposite polarity'):
                         rt.range({'motor_unwrapped':1,'output_raw':1})
@@ -244,7 +251,7 @@ class CleanupTests(unittest.TestCase):
         rt=object.__new__(runner.Runtime)
         rt.run=SimpleNamespace(directory=Path(folder),metrics={},id='test-run',progress=Mock())
         rt.current={'body':bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)[0]}
-        rt.config={'cadence_tolerance':.01};rt.arm=Mock();rt.released=Mock()
+        rt.config={'cadence_tolerance':.01,'acquisition_period_s':.01,'drive_acquisition_period_s':.01};rt.arm=Mock();rt.released=Mock()
         return rt
 
     def test_all_acquisition_paths_keep_original_fault_and_archive_despite_failed_release(self):

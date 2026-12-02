@@ -340,9 +340,10 @@ class Runtime:
         return result
 
     def range(self,noise):
-        gains=profile.decode(self.current['body'][:4844])['initial_gains'];trials=[];working=[];directions=None;failure=None
+        from servoproject_range import probe
+        p=profile.decode(self.current['body'][:4844]);gains=p['initial_gains'];trials=[];working=[];directions=None;failure=None
         try:
-            self.arm(Observe(gains))
+            self.arm(Observe(gains),min(self.config['acquisition_period_s'],self.config['drive_acquisition_period_s']))
             for level in self.config['pwm_levels']:
                 passed=True
                 for repeat in range(3):
@@ -352,11 +353,13 @@ class Runtime:
                         rest=self.settled_window(lambda s:s.setOpenLoopControlSignal(0,True),
                                                  trial['rest'],trial['settling'],noise=noise)
                         start=self.source.servo.getPosition(False)
-                        rows=self.observe(self.config['probe_time_s'],lambda s:s.setOpenLoopControlSignal(sign*level,True),record=trial['receipts'])
-                        motor=rows[-1].motor_unwrapped-rest[-1].motor_unwrapped
+                        duration=self.config['probe_time_s'] if not working else min(self.config['probe_time_s'],
+                            max(10*self.period,self.config['probe_time_s']*working[0]/level))
+                        rows=probe(self,sign,level,duration,rest,trial,p)
+                        motor=(rows[-1].motor_unwrapped-rest[-1].motor_unwrapped+2**31)%2**32-2**31
                         output=0;last=rest[-1].output_raw
                         for r in rows:output+=(r.output_raw-last+2048)%4096-2048;last=r.output_raw
-                        source_delta=self.source.servo.getPosition(False)-start
+                        source_delta=trial['source_position_end_rad']-start
                         moved=(abs(motor)>noise['motor_unwrapped']+2 and abs(output)>noise['output_raw']+2)
                         trial.update(motor_delta=motor,output_delta=output,source_delta_rad=source_delta,moved=bool(moved))
                         if moved:
@@ -374,14 +377,17 @@ class Runtime:
                 raise ValueError('Two reproducible bidirectional PWM levels, including the ceiling, were not measured.')
             return dict(minimum_pwm=working[0],maximum_pwm=working[-1],working_levels=working,
                         noise_span=noise,raw_directions=directions,
-                        trials=[{k:v for k,v in row.items() if k not in ('rest','receipts')} for row in trials],
-                        criterion='Three starts per direction exceed measured rest span plus two raw counts.')
+                        trials=[{k:v for k,v in row.items() if k not in ('rest','receipts','stop_receipts')} for row in trials],
+                        pwm_ceiling=self.config['arm']['pwm_max'],
+                        criterion='Three starts per direction exceed measured rest span plus two raw counts; higher PWM uses shorter bounded pulses.',
+                        maximum_internal_motor_gap_s=None,full_speed_range_qualified=False)
         except BaseException as error:
             failure=error;raise
         finally:
             self._cleanup('range',failure,('range-trials.json',lambda:archive.durable_json(
                 self.run.directory/'range-trials.json',[
-                    dict(row,rest=[asdict(r) for r in row['rest']],receipts=[asdict(r) for r in row['receipts']]) for row in trials])))
+                    dict(row,rest=[asdict(r) for r in row['rest']],receipts=[asdict(r) for r in row['receipts']],
+                         stop_receipts=[asdict(r) for r in row.get('stop_receipts',[])]) for row in trials])))
 
     def returns(self,name='returns'):
         """Measured source position commands, not a gain fit or mechanical accuracy claim."""
