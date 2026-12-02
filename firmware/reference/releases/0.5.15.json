@@ -1,0 +1,573 @@
+{
+  "source_commit": "313578e",
+  "focused_test_commit": "2e3e91d",
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.15",
+    "build_id": "7fda9ddad13993e964ce54506bc59069",
+    "source_sha256": "7fda9ddad13993e964ce54506bc59069c8c9f835804e7ab35a8e257d89c3df61",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25536,
+    "text": 25372,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3012,
+    "static_ram_end": 536873060,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2148,
+    "available_stack_bytes": 1948,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69296,
+        "sha256": "7a8bfa3d6ebe486894daf251903857b68fc521c3d75791176e55c54676c24e0d"
+      },
+      "sts3215-reference.bin": {
+        "size": 25536,
+        "sha256": "fcb8bc9748fd1b7f97480be406235f6562c9128487551854e3b134847f07e6dc"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "db88021fba1c8ad106dbb0fafc83b830577424b27bc7414028232ca135667602"
+      }
+    }
+  },
+  "clean_rebuild": {
+    "elf_bin_enc_manifest_identical": true,
+    "source_archive": {
+      "sha256": "78190109c317ba14757dbaaf4a780387f084ae9a866dd7a1d7948ddf5c0fa8c2",
+      "bytes": 3246734,
+      "entries": 706,
+      "every_firmware_input_verified": true,
+      "licenses": [
+        "LICENSE",
+        "calibration/LICENSE-ServoProject.txt",
+        "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+        "firmware/licenses/ARM-CMSIS.txt",
+        "firmware/licenses/GCC-runtime-notices.txt",
+        "firmware/licenses/GPL-3.txt",
+        "firmware/licenses/GigaDevice.txt",
+        "firmware/licenses/firmware-base-MIT.txt",
+        "firmware/licenses/newlib.txt",
+        "research/servoproject_runtime/LICENSE.ServoProject.txt",
+        "research/servoproject_runtime/upstream/LICENSE.txt",
+        "research/servoproject_sts/upstream/LICENSE.txt"
+      ]
+    }
+  },
+  "unchanged_loaded_runtime_from_0514": {
+    "files": 35,
+    "all_files_identical": true
+  },
+  "startup": {
+    "elf_sha256": "7a8bfa3d6ebe486894daf251903857b68fc521c3d75791176e55c54676c24e0d",
+    "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+    "startup_instructions": 456784,
+    "total_instructions": 458886,
+    "minimum_stack": "0x20000eb0",
+    "enabled_irqs": [
+      13,
+      23,
+      28
+    ],
+    "irq_priority_bytes": {
+      "13": 32,
+      "23": 32,
+      "28": 16
+    },
+    "uart_dma_reply": "ffff012e0046573100564a574c30343107484b37357fda9ddad13993e964ce54506bc59069302e352e3135000000000000a8",
+    "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+  },
+  "pwm_transition": {
+    "scope": "Actual installed matching ELF calls and MMIO write order. No automatic timer/ADC behavior or H-bridge/electrical simulation.",
+    "legacy_0410": {
+      "elf_sha256": "4860494fa4b18f85c0b1869910e93e6828535dc128d7c252bcb6593ee178bfa5",
+      "cases": [
+        {
+          "case": "enable68",
+          "writes": [
+            [
+              "0x48000018",
+              4,
+              64
+            ],
+            [
+              "0x40012c3c",
+              4,
+              970
+            ],
+            [
+              "0x40012c34",
+              4,
+              970
+            ],
+            [
+              "0x40012c14",
+              2,
+              1
+            ]
+          ]
+        },
+        {
+          "case": "same68",
+          "writes": [
+            [
+              "0x48000018",
+              4,
+              64
+            ],
+            [
+              "0x40012c34",
+              4,
+              0
+            ],
+            [
+              "0x40012c3c",
+              4,
+              68
+            ]
+          ]
+        },
+        {
+          "case": "reverse68",
+          "writes": [
+            [
+              "0x48000018",
+              4,
+              64
+            ],
+            [
+              "0x40012c3c",
+              4,
+              0
+            ],
+            [
+              "0x40012c34",
+              4,
+              68
+            ]
+          ]
+        },
+        {
+          "case": "release",
+          "writes": [
+            [
+              "0x48000028",
+              4,
+              64
+            ],
+            [
+              "0x40012c3c",
+              4,
+              970
+            ],
+            [
+              "0x40012c34",
+              4,
+              970
+            ],
+            [
+              "0x40012c14",
+              2,
+              1
+            ]
+          ]
+        },
+        {
+          "case": "reenable0",
+          "writes": [
+            [
+              "0x48000018",
+              4,
+              64
+            ],
+            [
+              "0x40012c3c",
+              4,
+              970
+            ],
+            [
+              "0x40012c34",
+              4,
+              970
+            ],
+            [
+              "0x40012c14",
+              2,
+              1
+            ]
+          ]
+        },
+        {
+          "case": "then68",
+          "writes": [
+            [
+              "0x48000018",
+              4,
+              64
+            ],
+            [
+              "0x40012c34",
+              4,
+              0
+            ],
+            [
+              "0x40012c3c",
+              4,
+              68
+            ]
+          ]
+        }
+      ]
+    },
+    "reference": {
+      "elf_sha256": "7a8bfa3d6ebe486894daf251903857b68fc521c3d75791176e55c54676c24e0d",
+      "cases": [
+        {
+          "case": "enable70",
+          "returned": 0,
+          "writes": [
+            [
+              "0x40012c3c",
+              4,
+              970
+            ],
+            [
+              "0x40012c34",
+              4,
+              970
+            ],
+            [
+              "0x40012c14",
+              4,
+              1
+            ],
+            [
+              "0x48000018",
+              4,
+              64
+            ]
+          ],
+          "published_pwm": 0
+        },
+        {
+          "case": "same70",
+          "returned": 70,
+          "writes": [
+            [
+              "0x40012c34",
+              4,
+              0
+            ],
+            [
+              "0x40012c3c",
+              4,
+              68
+            ],
+            [
+              "0x48000018",
+              4,
+              64
+            ]
+          ],
+          "published_pwm": 68
+        },
+        {
+          "case": "reverse70",
+          "returned": 4294967226,
+          "writes": [
+            [
+              "0x40012c34",
+              4,
+              68
+            ],
+            [
+              "0x40012c3c",
+              4,
+              0
+            ],
+            [
+              "0x48000018",
+              4,
+              64
+            ]
+          ],
+          "published_pwm": -68
+        },
+        {
+          "case": "release",
+          "returned": 536872792,
+          "writes": [
+            [
+              "0x48000028",
+              4,
+              64
+            ],
+            [
+              "0x40012c3c",
+              4,
+              0
+            ],
+            [
+              "0x40012c34",
+              4,
+              0
+            ]
+          ],
+          "published_pwm": 0
+        },
+        {
+          "case": "reenable0",
+          "returned": 0,
+          "writes": [
+            [
+              "0x40012c3c",
+              4,
+              970
+            ],
+            [
+              "0x40012c34",
+              4,
+              970
+            ],
+            [
+              "0x40012c14",
+              4,
+              1
+            ],
+            [
+              "0x48000018",
+              4,
+              64
+            ]
+          ],
+          "published_pwm": 0
+        },
+        {
+          "case": "then70",
+          "returned": 70,
+          "writes": [
+            [
+              "0x40012c34",
+              4,
+              0
+            ],
+            [
+              "0x40012c3c",
+              4,
+              68
+            ],
+            [
+              "0x48000018",
+              4,
+              64
+            ]
+          ],
+          "published_pwm": 68
+        }
+      ]
+    },
+    "fault_before_enable": "gate remains off; no symmetric charge or UG"
+  },
+  "output_guards": {
+    "elf": "7a8bfa3d6ebe486894daf251903857b68fc521c3d75791176e55c54676c24e0d",
+    "maximum_masked_instructions": 54,
+    "fault": {
+      "result": 0,
+      "instructions": 1118,
+      "masked": 183,
+      "max_masked": 54,
+      "min_sp": "0x20000eb0",
+      "spans": [
+        [
+          54,
+          "0x8001306",
+          "0x8001354"
+        ],
+        [
+          54,
+          "0x8001306",
+          "0x8001354"
+        ],
+        [
+          29,
+          "0x80039ba",
+          "0x80039cc"
+        ],
+        [
+          23,
+          "0x8000ff6",
+          "0x8001012"
+        ]
+      ]
+    },
+    "alarm": {
+      "result": 0,
+      "instructions": 1114,
+      "masked": 179,
+      "max_masked": 54,
+      "min_sp": "0x20000eb0",
+      "spans": [
+        [
+          54,
+          "0x8001306",
+          "0x8001354"
+        ],
+        [
+          54,
+          "0x8001306",
+          "0x8001354"
+        ],
+        [
+          25,
+          "0x80039ba",
+          "0x80039cc"
+        ],
+        [
+          23,
+          "0x8000ff6",
+          "0x8001012"
+        ]
+      ]
+    },
+    "late_fault": {
+      "result": 0,
+      "instructions": 1118,
+      "masked": 183,
+      "max_masked": 54,
+      "min_sp": "0x20000eb0",
+      "spans": [
+        [
+          54,
+          "0x8001306",
+          "0x8001354"
+        ],
+        [
+          54,
+          "0x8001306",
+          "0x8001354"
+        ],
+        [
+          29,
+          "0x80039ba",
+          "0x80039cc"
+        ],
+        [
+          23,
+          "0x8000ff6",
+          "0x8001012"
+        ]
+      ]
+    },
+    "adc_snapshot_alarm": 0
+  },
+  "physical_evidence": {
+    "owner": "root hardware owner; no hardware access by firmware-link agent",
+    "artifacts": [
+      {
+        "file": "build/source-temperature-probes-0515.json",
+        "sha256": "8b1fcc710cf7dafdd64150db31f4bcc35642c924b87ae973da235d6c01211ec8",
+        "generation": 7,
+        "trials": [
+          {
+            "source_pwm": 60,
+            "receipts": 100,
+            "motor_delta": 277988,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": -60,
+            "receipts": 100,
+            "motor_delta": -262225,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": -70,
+            "receipts": 100,
+            "motor_delta": -330863,
+            "temperature_max": 33
+          },
+          {
+            "source_pwm": 70,
+            "receipts": 100,
+            "motor_delta": 324573,
+            "temperature_max": 46
+          }
+        ]
+      },
+      {
+        "file": "build/source-temperature-upper-0515.json",
+        "sha256": "39ee96e2f73c5ae6555c5dabe7a52006711e9b6b661650f4b8d5b3cdfb036dc6",
+        "generation": 7,
+        "trials": [
+          {
+            "source_pwm": 80,
+            "receipts": 100,
+            "motor_delta": 399183,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": -80,
+            "receipts": 100,
+            "motor_delta": -378028,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": 100,
+            "receipts": 100,
+            "motor_delta": 523905,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": -100,
+            "receipts": 100,
+            "motor_delta": -510898,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": 120,
+            "receipts": 100,
+            "motor_delta": 643205,
+            "temperature_max": 32
+          },
+          {
+            "source_pwm": -120,
+            "receipts": 100,
+            "motor_delta": -637257,
+            "temperature_max": 32
+          }
+        ]
+      }
+    ]
+  },
+  "limitations": [
+    "No electrical waveform or bootstrap-voltage measurement.",
+    "Charge is only on physical gate off-to-on; enabled zero-to-effort does not retrigger it.",
+    "ADC sampling, filters and thresholds unchanged; transient46C at+70 remains diagnostic, not thermal qualification.",
+    "Full wizard qualification belongs to the parent run."
+  ],
+  "commands": [
+    "python firmware/reference/build.py --out build/release-0.5.15 --eigen EIGEN_ROOT",
+    "python research/servoproject_runtime/test_board_control.py build/board-proof",
+    "python firmware/tests/test_reference_pwm_transition.py OLD_0410_RELEASE build/release-0.5.15 SP4_SLOT build/release-0.5.15/pwm-transition-proof.json",
+    "python firmware/tests/test_reference_startup.py build/release-0.5.15 SP4_SLOT --uid 564a574c30343107484b3735 --out build/release-0.5.15/startup-proof.json"
+  ]
+}
