@@ -71,14 +71,22 @@ The temporary PV1 helper remains a recovery tool, outside normal calibration.
 Native register changes remain in RAM until this explicit profile save.
 
 Completed free-shaft stages are recorded in the model's revision-one
-`stage_mask`. Studio performs one terminal metadata save, including on a failed
-later experiment, after verified release and readback of the same chain's
-current profile. Verified model/controller saves and rotor restoration in that
-exclusive chain preserve earlier prerequisites. An unchanged mask does not
-cause another profile write. Stop, an uncertain write or failed temporary
-profile restoration prevents this save; the PC recording remains evidence of
-the attempt, not a stored calibration result. A failed checkpoint is reported
-separately from whether torque release was verified.
+`stage_mask`. Each successful stage saves its final parameters and completion
+bit, then reads the actual profile once. Only after that read matches does the
+stage turn green and the next stage begin. The checkpoint reuses those bytes;
+the low-level save routine itself still performs no readback. Parameter tables
+show this observed body under Saved readback, without treating it as a separate
+RAM measurement. Preflight combines its neutral profile and first completion
+bit into one write.
+
+Reset archives the old slot/native settings, writes the neutral profile with
+zero completion bits, and reads it before clearing all stage markers. A fresh
+Preflight or Reset can initialize an invalid slot directly; no helper is used.
+Temporary range trials restore the accepted profile. A failed drive trial
+restores it when the write state is known. A newly accepted motor model clears
+only dependent controller/rotor/returns/verify bits; prior successful stages
+remain recorded. An unchanged body/mask does not cause another profile write.
+Stop or an uncertain write never produces a new completed-stage marker.
 
 Discovery reads the 36-byte provenance/flags window and verifies unchanged SP4
 UID/generation/model CRC around it. Reconnection restores checkmarks only from
