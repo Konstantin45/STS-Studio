@@ -274,9 +274,33 @@ static void retained_event_clocks(void)
     }
 }
 
+static void error_fault_receipt(void)
+{
+    struct board b;uint8_t q[84],out[120],again[120];
+    prepare(&b);assert(sb_read(&b.state,SB_AF,out,120));
+    assert(out[3]==SB_NO_RECEIPT && !memcmp(out+12,"\0\0\0\0",4));
+    first(&b,q);assert(sb_read(&b.state,SB_AF,out,120));
+    assert(!out[3] && !memcmp(out+12,&b.physical.loop_number,4));
+    b.physical.current_native=501;b.physical.alarms=2;
+    assert(!sb_check(&b.state));assert(b.state.faults==(SB_F_CURRENT|SB_F_ALARM));
+    request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
+    assert(sb_read(&b.state,SB_AF,out,120));
+    assert(out[3]==SB_INACTIVE && !memcmp(out+12,&b.state.faults,4));
+    for(unsigned i=16;i<120;i++)assert(!out[i]);
+    assert(sb_read(&b.state,SB_AF,again,120) && !memcmp(out,again,120));
+    /* The later rejection does not erase the original latched reason. */
+    request(q,9);q[0]=0;assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_PACKET);
+    assert(sb_read(&b.state,SB_AF,out,120));
+    assert(out[3]==SB_PACKET && !memcmp(out+12,&b.state.faults,4));
+    prepare(&b);first(&b,q);b.now=b.state.deadline;
+    assert(!sb_check(&b.state) && (b.state.faults&SB_F_LEASE));
+    request(q,8);assert(sb_write(&b.state,SB_AE,q,84,b.now,1)==SB_INACTIVE);
+    assert(sb_read(&b.state,SB_AF,out,120) && !memcmp(out+12,&b.state.faults,4));
+}
+
 int main(void)
 {
-    transaction_and_wire();validation();expiry_and_wrap();envelope();retained_event_clocks();
+    transaction_and_wire();validation();expiry_and_wrap();envelope();retained_event_clocks();error_fault_receipt();
     puts("PASS transaction, immutable snapshot, masks, first packet, duplicate, identity, sequence, wrap, lease, envelope");
     return 0;
 }

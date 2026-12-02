@@ -92,6 +92,8 @@ int sb_init(struct sb_state *, const struct sb_config *, const struct sb_limits 
  * Board snapshots own their short IRQ data copies; bank math stays unmasked. */
 enum sb_result sb_write(struct sb_state *, unsigned address, const uint8_t *,
                         size_t size, uint32_t received_tick, int direct_unicast);
+/* Error AF frames carry latched sb_fault bits at byte12; successful frames
+ * retain the loop_number there and the complete frozen measurement layout. */
 int sb_read(const struct sb_state *, unsigned address, uint8_t *, size_t size);
 /* Mandatory before every source core step, also during communication silence. */
 int sb_check(struct sb_state *);

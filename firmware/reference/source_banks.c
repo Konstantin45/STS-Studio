@@ -197,6 +197,7 @@ int sb_read(const struct sb_state *s, unsigned address, uint8_t *out, size_t siz
         memset(out,0,SB_REPLY_SIZE); memcpy(out,"SR\1",3);
         out[3]=s->reply_error ? s->reply_error : SB_NO_RECEIPT;
         put32(out+4,s->error_sequence); put32(out+8,s->config.generation);
+        put32(out+12,s->faults);
     } else memcpy(out,s->frozen,SB_REPLY_SIZE);
     return 1;
 }
