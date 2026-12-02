@@ -150,11 +150,14 @@ class Run:
         self.thread=threading.Thread(target=self.worker,daemon=False)
         self.last_progress=0
 
-    def progress(self,stage,seconds):
+    def progress(self,stage,seconds,*,message=None,fraction=None):
         now=time.monotonic()
         if now-self.last_progress<.25:return
         if not self.session.lock.acquire(blocking=False):return
-        try:self.view.update(message=f'Original {stage} capture: {seconds:.1f} device seconds.',elapsed_s=seconds)
+        try:
+            self.view['message']=message if message is not None else f'Original {stage} capture: {seconds:.1f} device seconds.'
+            if seconds is not None:self.view['elapsed_s']=seconds
+            if fraction is not None:self.view['progress']=fraction
         finally:self.session.lock.release()
         self.last_progress=now
 
@@ -290,7 +293,7 @@ class Run:
                 while True:
                     self.runtime.check()
                     with self.session.lock:
-                        self.view.update(phase=key,current_stage=key,message=DETAILS[key])
+                        self.view.update(phase=key,current_stage=key,message=DETAILS[key],progress=0)
                         self.steps[key].update(state='running',detail=DETAILS[key])
                     self.perform(key)
                     with self.session.lock:

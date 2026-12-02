@@ -340,13 +340,17 @@ class Runtime:
                         for r in rows:output+=(r.output_raw-last+2048)%4096-2048;last=r.output_raw
                         source_delta=self.source.servo.getPosition(False)-start
                         moved=(abs(motor)>noise['motor_unwrapped']+2 and abs(output)>noise['output_raw']+2)
+                        trial.update(motor_delta=motor,output_delta=output,source_delta_rad=source_delta,moved=bool(moved))
                         if moved:
                             if sign*source_delta<=0:raise ValueError('Source PWM and source motor position have opposite polarity; correct the explicit setup before fitting.')
                             observed=(1 if sign*motor>0 else -1,1 if sign*output>0 else -1)
                             if directions is None:directions=observed
                             elif directions!=observed:raise ValueError('Motor/output physical directions changed between threshold trials.')
                         passed &= moved
-                        trial.update(complete=True,motor_delta=motor,output_delta=output,source_delta_rad=source_delta,moved=bool(moved))
+                        trial['complete']=True
+                        fraction=len(trials)/(6*len(self.config['pwm_levels']))
+                        self.run.progress('range',None,fraction=fraction,
+                            message=f'Source range: {fraction:.0%}; PWM {level}/1023, direction {sign:+d}, repetition {repeat+1}/3.')
                 if passed:working.append(level)
             if len(working)<2 or working[-1]!=self.config['pwm_levels'][-1]:
                 raise ValueError('Two reproducible bidirectional PWM levels, including the ceiling, were not measured.')

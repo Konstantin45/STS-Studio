@@ -130,6 +130,44 @@ class RunnerTests(unittest.TestCase):
         selected._require_profile_gains()
         self.assertEqual(selected.servo.getScaling(),2*3.141592653589793/4096)
 
+    def test_range_reports_completed_probes_and_archives_wrong_polarity_deltas(self):
+        for inverted in (True,False):
+            with tempfile.TemporaryDirectory() as folder:
+                servo=Servo(inverted=inverted);servo.scale=1;base=receipt(servo,.006)
+                rt=object.__new__(runner.Runtime)
+                rt.run=SimpleNamespace(directory=Path(folder),progress=Mock())
+                rt.current={'body':bootstrap_profile(maximum_velocity=1000,chain_id='11'*16)[0]}
+                rt.config={'pwm_levels':[20,40],'probe_time_s':.5}
+                rt.source=SimpleNamespace(servo=servo);rt.arm=Mock();rt.released=Mock()
+                def rest(command,record,checks,*,noise):
+                    servo.position=0
+                    row=replace(base,motor_unwrapped=1000,output_raw=1000)
+                    record.append(row);return [row]
+                def observe(duration,command,*,record):
+                    command(servo);sign=1 if servo.commands[-1][1][0]>0 else -1
+                    servo.position=sign*.1
+                    row=replace(base,motor_unwrapped=1000+sign*20,output_raw=1000+sign*10)
+                    record.append(row);return [row]
+                rt.settled_window=rest;rt.observe=observe
+                if inverted:
+                    with self.assertRaisesRegex(ValueError,'opposite polarity'):
+                        rt.range({'motor_unwrapped':1,'output_raw':1})
+                else:
+                    result=rt.range({'motor_unwrapped':1,'output_raw':1})
+                    self.assertEqual(result['working_levels'],[20,40])
+                    calls=rt.run.progress.call_args_list
+                    self.assertEqual([c.kwargs['fraction'] for c in calls],[(i+1)/12 for i in range(12)])
+                    self.assertIn('PWM 20/1023, direction +1, repetition 1/3',calls[0].kwargs['message'])
+                    self.assertIn('100%',calls[-1].kwargs['message'])
+                    self.assertIn('PWM 40/1023, direction -1, repetition 3/3',calls[-1].kwargs['message'])
+                rt.released.assert_called_once()
+                saved=json.loads((Path(folder)/'range-trials.json').read_bytes())
+                first=saved[0]
+                self.assertEqual((first['motor_delta'],first['output_delta'],first['moved']),(20,10,True))
+                self.assertAlmostEqual(first['source_delta_rad'],-.1 if inverted else .1)
+                self.assertEqual(first['complete'],not inverted)
+                self.assertEqual(len(first['receipts']),1)
+
     def test_identification_preparation_uses_original_handshake_without_motion_writes(self):
         from research.servoproject_sts import adapter,session
         from research.servoproject_sts.test_session import Firmware
@@ -375,9 +413,20 @@ class WorkflowTests(unittest.TestCase):
             with self.session.lock:held.set();release.wait(2)
         thread=threading.Thread(target=owner);thread.start();held.wait(1)
         before=time.monotonic()
-        try:run.progress('rotor',1)
+        try:
+            run.progress('rotor',1)
+            run.progress('range',None,message='Range probe',fraction=.5)
         finally:release.set();thread.join()
         self.assertLess(time.monotonic()-before,.1)
+
+    def test_probe_progress_uses_existing_bounded_status_publication(self):
+        run=workflow.Run(self.session,self.args,self.config,None,None)
+        with patch.object(workflow.time,'monotonic',side_effect=[100,100.1,100.3]):
+            run.progress('range',None,message='First completed probe',fraction=.25)
+            run.progress('range',None,message='Throttled',fraction=.5)
+            self.assertEqual((run.view['message'],run.view['progress']),('First completed probe',.25))
+            run.progress('range',None,message='Next completed probe',fraction=.5)
+        self.assertEqual((run.view['message'],run.view['progress']),('Next completed probe',.5))
 
     def test_rotor_restores_controller_gains_and_feedforward_before_comparison(self):
         self.perform_patch.stop()
