@@ -88,6 +88,12 @@ static void native_reply(struct bridge *b,unsigned length,unsigned bytes,uint8_t
     for(i=2;i<length;i++)sum+=b->parser.tx[i];
     assert((sum&255)==255);
 }
+static void rejected_receipt(struct bridge *b,unsigned length,enum sb_result result)
+{
+    native_reply(b,length,120,0);
+    assert(b->parser.read_size==120 && !memcmp(b->parser.tx+5,"SR\1",3));
+    assert(b->parser.tx[8]==result);
+}
 
 int main(void)
 {
@@ -134,8 +140,10 @@ int main(void)
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
     assert(!memcmp(old,b.parser.tx+5,120) && b.board.state.deadline==deadline && b.board.captures==calls);
     assert(b.board.receives==receives && b.board.cycles==cycles);
-    native_reply(&b,wire_request(&b,1,3,params,85),0,0x40);
+    rejected_receipt(&b,wire_request(&b,1,3,params,85),SB_SEQUENCE);
+    memcpy(old,b.parser.tx+5,120);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
+    assert(!memcmp(old,b.parser.tx+5,120));
     assert(b.parser.tx[8]==SB_SEQUENCE&&b.board.captures==calls&&b.board.state.deadline==deadline);
     /* No extension via broadcast, staged write/action, or either sync opcode. */
     assert(!wire_request(&b,254,3,params,85));
@@ -145,15 +153,17 @@ int main(void)
     assert(!wire_request(&b,254,0x83,params,87));
     assert(!wire_request(&b,254,0x82,(uint8_t[]){SB_AF,120,1},3));
     assert(b.board.captures==calls && b.board.receives==2 && b.board.state.deadline==deadline);
-    /* Invalid lengths reset the previous inline reply size and cannot reapply. */
+    /* An admitted AE carries its SR rejection; parser-level errors stay short. */
     request(q,9);params[0]=SB_AE;memcpy(params+1,q,84);
-    native_reply(&b,wire_request(&b,1,3,params,84),0,0x40);
-    assert(b.parser.read_size==0 && b.board.receives==2 && b.board.captures==calls);
+    rejected_receipt(&b,wire_request(&b,1,3,params,84),SB_PACKET);
+    assert(b.board.receives==2 && b.board.captures==calls && b.board.state.deadline==deadline);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,121},2),0,0x40);
     /* Wrong UID reaches AE validation but never reaches the source. */
     request(q,9);q[4]^=1;params[0]=SB_AE;memcpy(params+1,q,84);
-    native_reply(&b,wire_request(&b,1,3,params,85),0,0x40);
+    rejected_receipt(&b,wire_request(&b,1,3,params,85),SB_IDENTITY);
+    memcpy(old,b.parser.tx+5,120);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
+    assert(!memcmp(old,b.parser.tx+5,120));
     assert(b.parser.tx[8]==SB_IDENTITY && b.board.receives==2);
     /* Invalid native read still waits its original slot width, never the
      * shorter six-byte error-frame width. Regression for 287671f. */
@@ -183,10 +193,20 @@ int main(void)
     native_reply(&b,wire_request(&b,1,3,(uint8_t[]){40,0},2),0,0);
     assert(b.board.state.stopped&&!b.board.state.leased&&b.board.physical.released);
     assert(!sb_output_cap_now(&b.board.state));
+    calls=b.board.captures;receives=b.board.receives;deadline=b.board.state.deadline;
+    request(q,10);params[0]=SB_AE;memcpy(params+1,q,84);
+    rejected_receipt(&b,wire_request(&b,1,3,params,85),SB_INACTIVE);
+    assert(b.board.state.faults&SB_F_RELEASE);
+    assert(!memcmp(b.parser.tx+17,&b.board.state.faults,4));
+    assert(b.board.captures==calls && b.board.receives==receives && b.board.state.deadline==deadline);
+    memcpy(old,b.parser.tx+5,120);
+    native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AF,120},2),120,0);
+    assert(!memcmp(old,b.parser.tx+5,120));
     /* Ordinary writes remain addressed; the application baud is fixed. */
     bridge_init(&b);memset(&b.board.state,0,sizeof(b.board.state));
     sb_sts_init(&b.router,&b.board.state,&b.native,&b.parser,6000,0);
     native_reply(&b,wire_request(&b,1,2,(uint8_t[]){SB_AD,40},2),0,0x40);
+    native_reply(&b,wire_request(&b,1,3,params,85),0,0x40);
     assert(!b.board.state.ready); /* parser setup grants no implicit session */
     native_reply(&b,wire_request(&b,1,1,params,0),0,0);
     native_reply(&b,wire_request(&b,1,8,params,0),0,0x40);
