@@ -70,6 +70,32 @@ def prepare_loaded(source, *, persisted=False):
     observer.write_text(text)
 
 
+def prepare_persisted(runtime, core):
+    """Use the same 4892-byte profile layout in every MCU translation unit."""
+    values='''#pragma once
+#include <stdint.h>
+struct SetupValues { float l[7],a_inverse_k[3]; uint32_t cycle_us; int32_t complementary_a; };
+#ifdef __cplusplus
+static_assert(sizeof(SetupValues)==48,"exact setup values");
+#else
+_Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
+#endif
+'''
+    for directory in (runtime,core):
+        (directory/'setup_values.h').write_text(values)
+    header=runtime/'profile_store.h'
+    text=header.read_text()
+    for old,new in (
+        ('#include "runtime.h"','#include "runtime.h"\n#include "setup_values.h"'),
+        ('SP_BODY_BYTES=4844','SP_BODY_BYTES=4892'),
+        ('    uint8_t flags,reserved[3];','    uint8_t flags,reserved[3];\n    struct SetupValues initial_setup;')):
+        assert text.count(old)==1,(header,old)
+        text=text.replace(old,new)
+    header.write_text(text)
+    (core/'profile_store.h').write_text(text.replace('_Static_assert','static_assert'))
+    prepare_loaded(core,persisted=True)
+
+
 def build(base,include_file,out):
     base=base.resolve();out=out.resolve();out.mkdir(parents=True,exist_ok=True)
     original=json.loads((base/'core-proof.json').read_text())

@@ -26,23 +26,7 @@ def build(base,out):
     runtime=out/'runtime';reference=out/'reference';core=out/'core-source'
     router_header=reference/'source_banks_sts.h'
     router_header.write_text(router_header.read_text().replace('../../research/servoproject_runtime/',''))
-    values='''#pragma once
-#include <stdint.h>
-struct SetupValues { float l[7],a_inverse_k[3]; uint32_t cycle_us; int32_t complementary_a; };
-#ifdef __cplusplus
-static_assert(sizeof(SetupValues)==48,"exact setup values");
-#else
-_Static_assert(sizeof(struct SetupValues)==48,"exact setup values");
-#endif
-'''
-    for directory in (runtime,core):
-        (directory/'setup_values.h').write_text(values)
-    header=runtime/'profile_store.h'
-    replace(header,'#include "runtime.h"','#include "runtime.h"\n#include "setup_values.h"')
-    replace(header,'SP_BODY_BYTES=4844','SP_BODY_BYTES=4892')
-    replace(header,'    uint8_t flags,reserved[3];','    uint8_t flags,reserved[3];\n    struct SetupValues initial_setup;')
-    (core/'profile_store.h').write_text(header.read_text().replace('_Static_assert','static_assert'))
-    setup.prepare_loaded(core,persisted=True)
+    setup.prepare_persisted(runtime,core)
     # Retain actual route ownership and every runtime guard; no artificial roots.
     flags=proof['command'][1:proof['command'].index(proof['objects'][0])]
     includes=json.loads((base/'storage/include-paths.json').read_text());includes[0]='-I'+str(core)

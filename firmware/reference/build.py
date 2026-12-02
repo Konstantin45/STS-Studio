@@ -22,6 +22,8 @@ import cpp_application
 from experiment_float_math import float_copy
 from lean_platform_sources import prepare
 from optimization_flags import c_flags,compact_memory_flags
+from experiments.precomputed_setup.build import prepare_persisted
+from firmware.tools.encrypt import encrypt_firmware,AES,KEY
 
 
 def digest(path):
@@ -33,9 +35,12 @@ def source_identity(eigen, version):
     for directory in (HERE, RUNTIME, ROOT/'firmware/src', ROOT/'firmware/lib',
                       ROOT/'diagnostics/servoproject_oracle'):
         files.update(p for p in directory.rglob('*') if p.is_file() and
-                     p.suffix in ('.c', '.cpp', '.h', '.s', '.ld', '.py'))
+                     (p.suffix in ('.c', '.cpp', '.h', '.s', '.ld', '.py', '.inc') or
+                      (p.name=='manifest.json' and 'upstream' in p.parts)))
     files.add(HERE/'VERSION')
     files.add(ROOT/'firmware/linker/startup_gd32f130.s')
+    files.add(ROOT/'firmware/tools/encrypt.py')
+    files.add(ROOT/'diagnostics/servoproject_oracle/data/reference_coefficients.json')
     sources = {p.relative_to(ROOT).as_posix(): hashlib.sha256(
         p.read_bytes().replace(b'\r\n', b'\n')).hexdigest() for p in sorted(files)}
     dependency = hashlib.sha256()
@@ -46,7 +51,8 @@ def source_identity(eigen, version):
     if compiler != '13.2.1':
         raise ValueError('Revalidate numerical oracle for compiler '+compiler)
     identity = dict(version=version, compiler=compiler, sources=sources,
-                    eigen_sha256=dependency.hexdigest(), math='float6', variant='oz-release-one')
+                    eigen_sha256=dependency.hexdigest(), math='persisted-exact-setup48',
+                    profile_body_bytes=4892,variant='oz-release-one')
     source_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return identity, source_hash, bytes.fromhex(source_hash)[:16]
 
@@ -66,6 +72,8 @@ def symbols(elf):
 
 def build(out, eigen):
     out=out.resolve();eigen=eigen.resolve();out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise ValueError('Release output must be empty; cached objects/overlays are not release inputs')
     required = [HERE/'app.c', HERE/'profile_wire.c', RUNTIME/'board_control.c']
     for path in required:
         if not path.exists():
@@ -85,20 +93,39 @@ def build(out, eigen):
     includes=[x.replace(str(storage/'source'),str(core/'source')) for x in includes]
     proof=float_copy(core, selected, includes, 'core-proof.json', 'command',
                      'NONFLASHABLE-cpp-core.elf', round_cycle=True)
+    # All final objects are compiled afresh from this inspected loaded overlay.
+    # The original setup calculator above remains available for host derivation.
+    loaded=out/'loaded-core';shutil.copytree(selected/'source',loaded,dirs_exist_ok=True)
+    runtime=out/'runtime';reference=out/'reference'
+    for original,destination in ((RUNTIME,runtime),(HERE,reference)):
+        destination.mkdir(exist_ok=True)
+        for path in original.iterdir():
+            if path.suffix in ('.c','.h'):shutil.copyfile(path,destination/path.name)
+    router=reference/'source_banks_sts.h'
+    router.write_text(router.read_text().replace('../../research/servoproject_runtime/',''))
+    prepare_persisted(runtime,loaded)
     source=out/'source';prepare(ROOT/'firmware', source)
     (source/'build_identity.h').write_text(
         '#pragma once\n#define REFERENCE_BUILD_VERSION '+json.dumps(version)+'\n'
         '#define REFERENCE_BUILD_ID {'+','.join(map(str,build_id))+'}\n')
-    old=proof['command'];flags=c_flags(old[1:old.index(proof['objects'][0])])
+    old=proof['command'];cppflags=old[1:old.index(proof['objects'][0])]
+    if any('fast-math' in flag or 'EIGEN_UNROLLING_LIMIT' in flag for flag in cppflags):
+        raise ValueError('The release must preserve strict FP and original Eigen evaluation')
+    flags=c_flags(cppflags)
     flags += ['-DGD32F130_150']
-    include=['-I'+str(HERE), '-I'+str(RUNTIME), '-I'+str(source),
+    include=['-I'+str(reference), '-I'+str(runtime), '-I'+str(source),
              '-I'+str(ROOT/'firmware/lib/CMSIS'), '-I'+str(ROOT/'firmware/lib/SPL/Include')]
-    objects=[Path(p) for p in proof['objects']]
+    cppinclude=['-I'+str(loaded),*json.loads((storage/'include-paths.json').read_text())[1:]]
+    cppfiles=[loaded/'cpp_core.cpp',*sorted((loaded/'Control').glob('*.cpp')),
+              loaded/'Communication/CommunicationHandlers.cpp']
+    objects=[]
+    for path in cppfiles:
+        obj=out/(path.stem+'.o');objects.append(obj)
+        subprocess.run(['arm-none-eabi-g++',*cppflags,*cppinclude,'-c',str(path),'-o',str(obj)],check=True)
     generated=['sensor_bus','sensor_i2c','sensor_output','hardware_init','adc']
-    runtime=['profile_store','lean_sts','lean_registers','board_control']
     cfiles=[source/(name+'.c') for name in generated]
-    cfiles += [RUNTIME/(name+'.c') for name in runtime]
-    cfiles += [p for p in sorted(HERE.glob('*.c')) if p.name!='flash_store.c']
+    cfiles += [runtime/(name+'.c') for name in ('profile_store','lean_sts','lean_registers','board_control','profile_validate')]
+    cfiles += [p for p in sorted(reference.glob('*.c')) if p.name!='flash_store.c']
     for index, path in enumerate(cfiles):
         obj=out/(str(index)+'-'+path.stem+'.o');objects.append(obj)
         selected_flags=compact_memory_flags(flags) if path.name=='compact_memory.c' else flags
@@ -112,13 +139,18 @@ def build(out, eigen):
              '-Wl,--gc-sections', '-Wl,-T,'+str(HERE/'application.ld'),
              '-Wl,-Map,'+str(out/'sts3215-reference.map'), '-lm', '-lnosys', '-o', str(elf)]
     (out/'build-inputs.json').write_text(json.dumps(dict(provenance, source_sha256=source_hash,
-        build_id=build_id.hex(), compile_sources=list(map(str,cfiles)), link=command), indent=2)+'\n')
+        build_id=build_id.hex(), compile_sources=list(map(str,cppfiles+cfiles)), link=command,
+        generated_sources={path.relative_to(out).as_posix():hashlib.sha256(path.read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+                           for directory in (loaded,runtime,reference,source)
+                           for path in sorted(directory.rglob('*')) if path.is_file() and path.suffix in ('.c','.cpp','.h','.inc')}), indent=2)+'\n')
     subprocess.run(command, check=True)
     nm, sym=symbols(elf);(out/'symbols.txt').write_text(nm)
     if sym['Reset_Handler'] & ~1 != 0x080000cc:
         raise ValueError('Bootloader reset address changed')
     if 'sp_native_' in nm or 'Communication3run' in nm or 'link_support' in nm or 'oracle_' in nm:
         raise ValueError('Obsolete/test-only protocol or budget glue linked')
+    if any(name in nm for name in ('__ieee754_expf','__ieee754_logf','calculateNewKVector','setFilterSpeed')):
+        raise ValueError('Unexpected on-device setup calculator')
     binary=out/'sts3215-reference.bin'
     subprocess.run(['arm-none-eabi-objcopy', '-O', 'binary', str(elf), str(binary)], check=True)
     image=binary.read_bytes()
@@ -126,17 +158,28 @@ def build(out, eigen):
         raise ValueError('Binary exceeds or disagrees with the application region')
     if int.from_bytes(image[:4],'little') != 0x20001000 or int.from_bytes(image[4:8],'little') != 0x08007801:
         raise ValueError('Bootloader vector contract changed')
+    encoded=out/'sts3215-reference.enc'
+    programmed=image.ljust(25600,b'\xff');ciphertext=encrypt_firmware(programmed)
+    if AES.new(KEY,AES.MODE_ECB).decrypt(ciphertext)!=programmed:
+        raise ValueError('Encrypted application failed exact round-trip verification')
+    encoded.write_bytes(ciphertext)
     size=subprocess.check_output(['arm-none-eabi-size',str(elf)],text=True)
     print(size)
     text,data,bss=map(int,size.splitlines()[-1].split()[:3])
+    if source_identity(eigen,version)[1]!=source_hash:
+        raise ValueError('Build inputs changed during compilation; rebuild a frozen source tree')
     result=dict(schema=1,target='sts3215-gd32f130f6p6',version=version,build_id=build_id.hex(),
                 source_sha256=source_hash,compiler=provenance['compiler'],application_linked=True,
-                hardware_qualified=False,math='float6; one L2 ULP differs in recorded source corpus',
+                hardware_qualified=False,math='persisted exact ARM setup; original runtime equations and Eigen evaluation',
+                profile_body_bytes=4892,initial_setup_bytes=48,programmed_bytes=25600,
+                setup_calculator='Pinned host ARM calculator; never linked as fixture objects',
                 app_limit=25600,flash=len(image),text=text,data=data,bss_including_heap_stack_reservation=bss,
                 static_ram_end=sym['_ebss'],ramfunc_bytes=sym['__ramfunc_end']-sym['__ramfunc_start'],
+                static_ram_bytes=sym['_ebss']-0x20000000,available_stack_bytes=0x20001000-sym['_ebss'],
+                linker_minimum_stack_bytes=1024,heap_bytes=0,
                 profile_region=[0x08006400,0x08007800],settings_region=None,
                 bootloader_region=[0x08007800,0x08008000],artifacts={})
-    for path in (elf,binary):
+    for path in (elf,binary,encoded):
         result['artifacts'][path.name]=dict(size=path.stat().st_size,sha256=digest(path))
     (out/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps({key:result[key] for key in ('flash','ramfunc_bytes','source_sha256','build_id')},indent=2))

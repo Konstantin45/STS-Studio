@@ -22,8 +22,17 @@ def slot_image(body):
 def main():
     p=argparse.ArgumentParser();p.add_argument('build',type=Path);p.add_argument('payloads',type=Path);p.add_argument('baseline',type=Path);a=p.parse_args()
     out=a.build.resolve();data=a.payloads.resolve();baseline=a.baseline.resolve()
-    proof=json.loads((out/'proof.json').read_text());link=proof['link'];first=next(i for i,x in enumerate(link) if x.endswith('.o'));flags=link[1:first]
-    assert hashlib.sha256((out/'NONFLASHABLE-full-setup.elf').read_bytes()).hexdigest()==proof['elf_sha256']
+    release_manifest=None
+    if (out/'manifest.json').exists():
+        release_manifest=json.loads((out/'manifest.json').read_text())
+        proof=json.loads((out/'build-inputs.json').read_text())
+        elf_name='sts3215-reference.elf'
+        proof.update(elf_sha256=release_manifest['artifacts'][elf_name]['sha256'],static_ram=release_manifest['static_ram_end']-0x20000000)
+        assert release_manifest['profile_body_bytes']==4892 and release_manifest['application_linked']
+    else:
+        proof=json.loads((out/'proof.json').read_text());elf_name='NONFLASHABLE-full-setup.elf'
+    link=proof['link'];first=next(i for i,x in enumerate(link) if x.endswith('.o'));flags=link[1:first]
+    assert hashlib.sha256((out/elf_name).read_bytes()).hexdigest()==proof['elf_sha256']
     fixture=out/'fixture';fixture.mkdir(exist_ok=True)
     c=fixture/'slot_check.c';c.write_text('''#include "profile_store.h"
 #include "source_banks.h"
@@ -127,7 +136,7 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
                 rejected_gains.append(changed_index)
             assert bytes(m.uc.mem_read(0x08100000,5120))==slot
 
-        full=ArmImage(out,'NONFLASHABLE-full-setup.elf');full.uc.mem_map(0x48000000,0x1000)
+        full=ArmImage(out,elf_name);full.uc.mem_map(0x48000000,0x1000)
         full.uc.mem_write(0x08100000,slot)
         uid=bytes(range(12));full.uc.mem_write(full.symbols['uid'],uid)
         full.uc.mem_write(full.symbols['profiles'],struct.pack('<I12sB3xI',0x08100000,uid,1,crc))
@@ -146,6 +155,9 @@ uint32_t test_slot_crc(void){struct sp_store_status s;
         full.uc.mem_write(full.symbols['profiles']+16,b'\1')
         full.call('extension_read',0xa0,0x2003d000,44);assert r0(full)==44
         build_id=bytes(full.uc.mem_read(0x2003d000+16,16))
+        if release_manifest:
+            assert build_id.hex()==release_manifest['build_id']
+            assert bytes(full.uc.mem_read(0x2003d000+32,12)).split(b'\0')[0].decode()==release_manifest['version']
         packet=b'SV01'+uid+struct.pack('<II',19,crc)+build_id+changed;assert len(packet)==100
         for energized in (False,True):
             full.uc.mem_write(0x48000014,struct.pack('<I',64 if energized else 0))
