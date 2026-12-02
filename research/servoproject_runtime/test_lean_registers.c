@@ -45,8 +45,8 @@ static void init(struct fixture *f)
     regs[11]=255;regs[12]=15;regs[16]=232;regs[17]=3;regs[30]=1;regs[31]=85;
     for(unsigned i=78;i<87;i++)regs[i]=(uint8_t)(i+1);
     lean_registers_encode(f->payload,regs);f->baud=1;
-    struct lean_register_io io={released,owned,snapshot,validate,apply,persist,stop,baud,f};
-    assert(lean_registers_init(&f->table,f->payload,io));
+    static const struct lean_register_io io={released,owned,snapshot,validate,apply,persist,stop,baud};
+    assert(lean_registers_init(&f->table,f->payload,&io,f));
 }
 static bool write_bytes(struct fixture *f,uint8_t a,const uint8_t *p,unsigned n)
 {return lean_registers_write(&f->table,a,p,n,true);}
@@ -113,9 +113,9 @@ static unsigned transact(struct lean_sts *parser,uint8_t node,uint8_t op,const u
 static void parser_and_deferred_baud(void)
 {
     struct fixture f;struct lean_sts parser;uint8_t old[88];init(&f);
-    struct lean_sts_io io={lean_registers_id,lean_registers_status,lean_registers_reply_level,
-        lean_registers_read,lean_registers_write,lean_registers_pending,0,&f.table};
-    lean_sts_init(&parser,io,6000);
+    static const struct lean_sts_io io={lean_registers_id,lean_registers_status,lean_registers_reply_level,
+        lean_registers_read,lean_registers_write,lean_registers_pending,0};
+    lean_sts_init(&parser,&io,&f.table,6000);
     assert(transact(&parser,1,3,(uint8_t[]){55,0},2)==6);
     assert(transact(&parser,1,3,(uint8_t[]){5,9},2)==6);
     assert(parser.tx[2]==1&&f.table.regs[5]==9&&f.payload[5]==9);

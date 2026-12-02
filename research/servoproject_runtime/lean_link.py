@@ -19,7 +19,7 @@ def build(core,out,normal_optimization=True,variant='oz-release-one'):
     source=out/'source';prepare(ROOT/'firmware',source)
     for name in ['profile_store.c','profile_store.h','settings_store.c','settings_store.h','runtime.h','lean_sts.c','lean_sts.h','lean_registers.c','lean_registers.h']:
         shutil.copyfile(HERE/name,source/name)
-    for name in ['source_banks.c','source_banks.h','source_banks_sts.c','source_banks_sts.h']:
+    for name in ['source_banks.c','source_banks.h','source_banks_sts.c','source_banks_sts.h','sample_check.h']:
         shutil.copyfile(ROOT/'firmware/reference'/name,source/name)
     router_header=source/'source_banks_sts.h'
     router_header.write_text(router_header.read_text().replace('../../research/servoproject_runtime/',''))

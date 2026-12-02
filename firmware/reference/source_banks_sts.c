@@ -29,15 +29,16 @@ static void pending(void *v,bool set)
 static bool command(void *v,uint8_t instruction,const uint8_t *p,unsigned length)
 {
     struct sb_sts_router *r=v;
-    return r->native_command(r->native->io.context,instruction,p,length);
+    return r->native_command(r->native->context,instruction,p,length);
 }
 void sb_sts_init(struct sb_sts_router *r,struct sb_state *source,struct lean_registers *native,
                  struct lean_sts *parser,uint32_t gap,
                  bool (*handler)(void *,uint8_t,const uint8_t *,unsigned))
 {
     *r=(struct sb_sts_router){.source=source,.native=native,.parser=parser,.native_command=handler};
-    struct lean_sts_io io={node,status,level,read_bank,write_bank,pending,handler?command:0,r};
-    lean_sts_init(parser,io,gap);
+    static const struct lean_sts_io io={node,status,level,read_bank,write_bank,pending,command};
+    static const struct lean_sts_io no_command={node,status,level,read_bank,write_bank,pending,0};
+    lean_sts_init(parser,handler?&io:&no_command,r,gap);
 }
 void sb_sts_after_tx(struct sb_sts_router *r)
 {

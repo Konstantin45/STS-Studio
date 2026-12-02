@@ -1,4 +1,5 @@
 #include "source_banks.h"
+#include "sample_check.h"
 #include <string.h>
 
 /* No packed structs or unaligned loads: this is also valid on Cortex-M3. */
@@ -7,8 +8,6 @@ static uint32_t get32(const uint8_t *p) { return (uint32_t)get16(p) | (uint32_t)
 static void put16(uint8_t *p, uint16_t x) { p[0]=(uint8_t)x; p[1]=(uint8_t)(x>>8); }
 static void put32(uint8_t *p, uint32_t x) { put16(p,(uint16_t)x); put16(p+2,(uint16_t)(x>>16)); }
 static int expired(uint32_t now, uint32_t deadline) { return now-deadline < UINT32_C(0x80000000); }
-static int fresh(uint32_t now, uint32_t tick, uint32_t limit) { return now-tick <= limit; }
-static uint32_t magnitude(int32_t value) { return value<0 ? 0u-(uint32_t)value : (uint32_t)value; }
 
 static void stop_with(struct sb_state *s, uint32_t fault, int idle_now)
 {
@@ -33,13 +32,13 @@ static uint32_t inspect(const struct sb_state *s, const struct sb_snapshot *p, u
     if ((p->flags&3)!=3 || (p->flags&~7u) || p->motor_phase>=16384 || p->output_raw>=4096 ||
         ((uint32_t)p->motor_unwrapped&16383u)!=p->motor_phase ||
         ((uint32_t)p->output_unwrapped&4095u)!=p->output_raw ||
-        !fresh(now,p->motor_tick,s->limits.sensor_age_ticks) ||
-        !fresh(now,p->output_tick,s->limits.sensor_age_ticks)) faults|=SB_F_SENSOR;
-    if (!p->current_valid || !fresh(now,p->current_tick,s->limits.current_age_ticks) ||
-        magnitude(p->current_native)>s->limits.current_max_native) faults|=SB_F_CURRENT;
+        !sample_fresh(now,p->motor_tick,s->limits.sensor_age_ticks,p->flags&1) ||
+        !sample_fresh(now,p->output_tick,s->limits.sensor_age_ticks,p->flags&2)) faults|=SB_F_SENSOR;
+    if (!sample_fresh(now,p->current_tick,s->limits.current_age_ticks,p->current_valid) ||
+        sample_magnitude(p->current_native)>s->limits.current_max_native) faults|=SB_F_CURRENT;
     if (p->motor_unwrapped<s->limits.motor_min || p->motor_unwrapped>s->limits.motor_max ||
         p->output_unwrapped<s->limits.output_min || p->output_unwrapped>s->limits.output_max) faults|=SB_F_POSITION;
-    if (magnitude(p->physical_pwm)>s->limits.pwm_max) faults|=SB_F_PWM;
+    if (sample_magnitude(p->physical_pwm)>s->limits.pwm_max) faults|=SB_F_PWM;
     if (p->alarms) faults|=SB_F_ALARM;
     if (p->board_inhibit) faults|=SB_F_RELEASE;
     if (now-s->last_tick>=UINT32_C(0x80000000) || now-p->cycle_tick>=UINT32_C(0x80000000) ||
@@ -81,39 +80,26 @@ int sb_init(struct sb_state *s, const struct sb_config *c, const struct sb_limit
     return 1;
 }
 
-int sb_check(struct sb_state *s)
+static int check(struct sb_state *s,int idle_now)
 {
     struct sb_snapshot p;
     uint32_t now,faults;
     if (!s->ready) return 0;
-    if (s->stopped) { stop_with(s,0,1); return 0; }
+    if (s->stopped) { stop_with(s,0,idle_now); return 0; }
     physical(s,&p);
     now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     s->motor_errors=p.motor_errors; s->output_errors=p.output_errors;
     if (s->leased && expired(now,s->deadline)) faults|=SB_F_LEASE;
     s->last_tick=now;
-    if (faults) { stop_with(s,faults,1); return 0; }
+    if (faults) { stop_with(s,faults,idle_now); return 0; }
     return 1;
 }
 
+int sb_check(struct sb_state *s) { return check(s,1); }
+
 uint16_t sb_output_cap_now(struct sb_state *s)
-{
-    struct sb_snapshot p;
-    uint32_t now,faults;
-    if (!s->ready || s->stopped || !s->leased) return 0;
-    physical(s,&p);
-    now=s->ops->ticks(s->ctx);
-    faults=inspect(s,&p,now);
-    s->motor_errors=p.motor_errors; s->output_errors=p.output_errors;
-    if (expired(now,s->deadline)) faults|=SB_F_LEASE;
-    s->last_tick=now;
-    if (faults) {
-        stop_with(s,faults,0);
-        return 0;
-    }
-    return s->limits.pwm_max;
-}
+{ return s->ready && !s->stopped && s->leased && check(s,0) ? s->limits.pwm_max:0; }
 
 void sb_stop(struct sb_state *s) { if (s->ready) stop_with(s,SB_F_RELEASE,1); }
 

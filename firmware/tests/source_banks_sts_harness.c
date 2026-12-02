@@ -50,9 +50,9 @@ static void bridge_init(struct bridge *b)
     memset(b,0,sizeof(*b));prepare(&b->board);
     payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[6]=1;payload[8]=1;
     payload[11]=255;payload[12]=15;payload[16]=232;payload[17]=3;b->baud=1;
-    struct lean_register_io io={native_released,native_owned,native_snapshot,native_validate,
-        native_apply,native_persist,native_release,native_baud,b};
-    assert(lean_registers_init(&b->native,payload,io));
+    static const struct lean_register_io io={native_released,native_owned,native_snapshot,native_validate,
+        native_apply,native_persist,native_release,native_baud};
+    assert(lean_registers_init(&b->native,payload,&io,b));
     sb_sts_init(&b->router,&b->board.state,&b->native,&b->parser,6000,0);
 }
 static unsigned wire_packet(uint8_t *out,uint8_t node,uint8_t op,const uint8_t *p,unsigned size)

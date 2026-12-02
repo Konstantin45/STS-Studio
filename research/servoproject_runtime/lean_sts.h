@@ -22,10 +22,10 @@ struct lean_sts_io {
      * is deferred until UART TX completes; factory6 also schedules reset8.
      * Handler must release before reset/boot/factory operations. */
     bool (*command)(void *,uint8_t instruction,const uint8_t *,unsigned length);
-    void *context;
 };
 struct lean_sts {
-    struct lean_sts_io io;
+    const struct lean_sts_io *io;
+    void *context;
     uint8_t packet[LS_PACKET_BYTES],tx[LS_PACKET_BYTES],staged[LS_NATIVE_BYTES];
     uint32_t gap_ticks,last_tick,received_tick;
     uint16_t used,left;
@@ -33,7 +33,8 @@ struct lean_sts {
     uint8_t slot,read_size;
     bool skip,ready,has_staged,scheduled_reply,reset_after_tx;
 };
-void lean_sts_init(struct lean_sts *,struct lean_sts_io,uint32_t inter_byte_gap_ticks);
+/* The immutable callbacks outlive the parser; context remains per instance. */
+void lean_sts_init(struct lean_sts *,const struct lean_sts_io *,void *context,uint32_t inter_byte_gap_ticks);
 /* Feed only when no reply is in flight. A true return requires immediate
  * dispatch before more bytes. Interior FF FF bytes never resynchronize a
  * declared-length frame. now is acquisition time from the board's RX path. */

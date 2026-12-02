@@ -1,6 +1,7 @@
 #include "board_control.h"
 #include "servo_types.h"
 #include "lean_registers.h"
+#include "sample_check.h"
 #include <math.h>
 #include <string.h>
 
@@ -159,11 +160,11 @@ void board_release(void *unused,uint32_t reason)
 static uint32_t health(uint32_t now,const struct lean_sensor_snapshot *s)
 {
     uint32_t result=0;
-    if(!s->motor_count || !s->output_count || now-s->motor_tick>SENSOR_AGE ||
-       now-s->output_tick>SENSOR_AGE)result|=SB_F_SENSOR;
-    unsigned current=current_native<0 ? -current_native:current_native;
-    if(!current_valid || now-current_tick>CURRENT_AGE || !word(SR_MAX_CURRENT_LO) ||
-       current>word(SR_MAX_CURRENT_LO))result|=SB_F_CURRENT;
+    if(!sample_fresh(now,s->motor_tick,SENSOR_AGE,s->motor_count) ||
+       !sample_fresh(now,s->output_tick,SENSOR_AGE,s->output_count))result|=SB_F_SENSOR;
+    unsigned current_limit=word(SR_MAX_CURRENT_LO);
+    if(!sample_fresh(now,current_tick,CURRENT_AGE,current_valid) || !current_limit ||
+       sample_magnitude(current_native)>current_limit)result|=SB_F_CURRENT;
     if(!voltage_valid || temperature_samples<3 || now-voltage_tick>VOLTAGE_AGE ||
        now-temperature_tick>TEMPERATURE_AGE || servo_regs_arr[SR_ERROR_FLAGS])result|=SB_F_ALARM;
     if((servo_regs_arr[SR_CONFIG]&0x60)!=0)result|=SB_F_PROFILE;

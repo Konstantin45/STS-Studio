@@ -33,8 +33,8 @@ static bool reject_command(void *v,uint8_t op,const uint8_t *p,unsigned n)
 static void init(struct lean_sts *s,struct fixture *f)
 {
     memset(f,0,sizeof *f);f->id=1;f->level=1;
-    struct lean_sts_io io={id,status,level,read_regs,write_regs,pending,command,f};
-    lean_sts_init(s,io,300000);
+    static const struct lean_sts_io io={id,status,level,read_regs,write_regs,pending,command};
+    lean_sts_init(s,&io,f,300000);
 }
 static unsigned frame(uint8_t *dst,uint8_t node,uint8_t op,const uint8_t *p,unsigned n)
 {
@@ -138,7 +138,9 @@ int main(void)
     init(&s,&f);f.fail_write=true;check_reply(&s,request(&s,1,6,p,0),1,0,0x40);
     assert(!s.reset_after_tx);lean_sts_after_tx(&s);assert(f.command==6);
     init(&s,&f);assert(!request(&s,254,8,p,0)&&!f.command&&!s.reset_after_tx);
-    init(&s,&f);s.io.command=reject_command;
+    init(&s,&f);
+    const struct lean_sts_io rejected={id,status,level,read_regs,write_regs,pending,reject_command};
+    s.io=&rejected;
     check_reply(&s,request(&s,1,11,p,0),1,0,0x40);
     lean_sts_after_tx(&s);assert(!f.command&&!s.reset_after_tx);
     init(&s,&f);check_reply(&s,request(&s,1,11,p,0),1,0,0);

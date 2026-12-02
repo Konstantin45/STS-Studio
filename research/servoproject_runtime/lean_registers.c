@@ -26,31 +26,31 @@ void lean_registers_encode(uint8_t payload[49],const uint8_t regs[88])
     memcpy(payload,regs,40);memcpy(payload+40,regs+78,9);
 }
 
-bool lean_registers_init(struct lean_registers *s,const uint8_t payload[49],struct lean_register_io io)
+bool lean_registers_init(struct lean_registers *s,const uint8_t payload[49],const struct lean_register_io *io,void *context)
 {
-    memset(s,0,sizeof(*s));s->io=io;
-    if (!io.released || !io.source_owned || !io.snapshot || !io.validate || !io.apply ||
-        !io.persist || !io.release || !io.baud_after_tx) return false;
+    memset(s,0,sizeof(*s));s->io=io;s->context=context;
+    if (!io || !io->released || !io->source_owned || !io->snapshot || !io->validate || !io->apply ||
+        !io->persist || !io->release || !io->baud_after_tx) return false;
     return lean_registers_decode(s->regs,payload);
 }
 
-bool lean_registers_boot(struct lean_registers *s,const struct ns_store *store,struct lean_register_io io)
+bool lean_registers_boot(struct lean_registers *s,const struct ns_store *store,const struct lean_register_io *io,void *context)
 {
     uint8_t payload[LR_PERSISTENT_BYTES];
-    if(ns_store_read(store,payload)&&lean_registers_init(s,payload,io))return true;
+    if(ns_store_read(store,payload)&&lean_registers_init(s,payload,io,context))return true;
     /* These are explicit recovery values, not recovered or factory settings.
      * Reading/rewriting native settings remains possible without any profile. */
     memset(payload,0,sizeof payload);
     payload[0]=3;payload[3]=9;payload[4]=3;payload[5]=1;payload[8]=1;
     payload[11]=255;payload[12]=15;payload[16]=120; /* 12% recovery drive ceiling */
-    if(!lean_registers_init(s,payload,io))return false;
-    s->recovered_settings=true;s->io.release(s->io.context);return true;
+    if(!lean_registers_init(s,payload,io,context))return false;
+    s->recovered_settings=true;s->io->release(s->context);return true;
 }
 
 static bool refresh(struct lean_registers *s)
 {
     uint8_t status[22],torque,pending=s->regs[64];
-    if (!s->io.snapshot(s->io.context,status,&torque) || torque>1) return false;
+    if (!s->io->snapshot(s->context,status,&torque) || torque>1) return false;
     memcpy(s->regs+56,status,22);s->regs[64]=pending;s->regs[40]=torque;
     return true;
 }
@@ -72,7 +72,7 @@ bool lean_registers_write(void *ctx,uint8_t address,const uint8_t *data,unsigned
     /* This exact stop is available despite alarms, stale telemetry, EEPROM
      * lock, invalid old settings or another source-bank movement owner. */
     if (address==40 && length==1 && !data[0]) {
-        if (apply) { s->io.release(s->io.context);s->regs[40]=0; }
+        if (apply) { s->io->release(s->context);s->regs[40]=0; }
         return true;
     }
     if (s->baud_pending) return false;
@@ -81,22 +81,22 @@ bool lean_registers_write(void *ctx,uint8_t address,const uint8_t *data,unsigned
         if (persistent(a)) save=true;
         kind |= (a>=40 && a<50) ? LR_CONTROL : LR_CONFIG;
     }
-    if (s->io.source_owned(s->io.context) || !refresh(s)) return false;
+    if (s->io->source_owned(s->context) || !refresh(s)) return false;
     memcpy(candidate,s->regs,LR_BYTES);memcpy(candidate+address,data,length);
     if (!valid_config(candidate) || candidate[40]>1 || candidate[55]>1 || word(candidate+48)>1000) return false;
     if (save && s->regs[55]) return false;
-    if ((kind&LR_CONFIG) && (!s->io.released(s->io.context) || candidate[40])) return false;
-    if (!s->io.validate(s->io.context,candidate,address,length,kind)) return false;
+    if ((kind&LR_CONFIG) && (!s->io->released(s->context) || candidate[40])) return false;
+    if (!s->io->validate(s->context,candidate,address,length,kind)) return false;
     if (!apply) return true;
     changed=memcmp(s->regs+address,candidate+address,length)!=0;
     if (save && (changed || s->recovered_settings)) {
         /* No buffer overrun: primary uses the exact49-byte legacy grouping. */
         memcpy(primary,candidate,40);memcpy(primary+40,candidate+78,9);
-        if (!s->io.persist(s->io.context,primary)) { s->recovered_settings=true;return false; }
+        if (!s->io->persist(s->context,primary)) { s->recovered_settings=true;return false; }
         s->recovered_settings=false;
     }
     if (changed || (kind&LR_CONTROL))
-        s->io.apply(s->io.context,candidate,address,length,kind);
+        s->io->apply(s->context,candidate,address,length,kind);
     if (candidate[6]!=s->regs[6]) {
         s->deferred_baud=candidate[6];s->baud_pending=true;
     }
@@ -116,6 +116,6 @@ void lean_registers_after_tx(struct lean_registers *s)
 {
     if (s->baud_pending) {
         uint8_t index=s->deferred_baud;s->baud_pending=false;
-        s->io.baud_after_tx(s->io.context,index);
+        s->io->baud_after_tx(s->context,index);
     }
 }

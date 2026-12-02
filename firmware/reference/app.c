@@ -210,9 +210,9 @@ int main(void)
     board_init();
     const struct ns_store_io nio={enter_storage,quiescent,erase_settings,program_settings,finish_settings,0};
     ns_store_boot(&settings,(const uint8_t *)SETTINGS_BASE,nio);
-    const struct lean_register_io rio={released,source_owned,board_native_snapshot,board_native_validate,
-        board_native_apply,persist,release,baud_after_tx,0};
-    lean_registers_boot(&native,&settings,rio);memcpy(servo_regs_arr,native.regs,88);
+    static const struct lean_register_io rio={released,source_owned,board_native_snapshot,board_native_validate,
+        board_native_apply,persist,release,baud_after_tx};
+    lean_registers_boot(&native,&settings,&rio,0);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
     const struct sp_store_io pio={enter_storage,quiescent,erase_profile,program_profile,finish_profile,0};
     sp_store_boot(&profiles,(const uint8_t *)PROFILE_BASE,uid,pio);

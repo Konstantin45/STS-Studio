@@ -55,11 +55,11 @@ static void boot(struct fixture *f)
     f->held=f->owned=f->torque=false;f->powered=true;f->cut=-1;f->steps=0;
     struct ns_store_io io={enter,quiescent,erase,program,finish,f};
     ns_store_boot(&f->store,f->page,io);
-    struct lean_register_io native={released,owned,snapshot,validate,apply,persist,release,baud,f};
-    assert(lean_registers_boot(&f->native,&f->store,native));f->baud=f->native.regs[6];
-    struct lean_sts_io parser={.id=lean_registers_id,.status=lean_registers_status,.reply_level=lean_registers_reply_level,
-        .read=lean_registers_read,.write=lean_registers_write,.pending=lean_registers_pending,.context=&f->native};
-    lean_sts_init(&f->parser,parser,6000);
+    static const struct lean_register_io native={released,owned,snapshot,validate,apply,persist,release,baud};
+    assert(lean_registers_boot(&f->native,&f->store,&native,f));f->baud=f->native.regs[6];
+    static const struct lean_sts_io parser={.id=lean_registers_id,.status=lean_registers_status,.reply_level=lean_registers_reply_level,
+        .read=lean_registers_read,.write=lean_registers_write,.pending=lean_registers_pending};
+    lean_sts_init(&f->parser,&parser,&f->native,6000);
 }
 static void init(struct fixture *f)
 {memset(f,0,sizeof *f);memset(f->page,255,sizeof f->page);memset(f->before,0x35,2);memset(f->after,0x53,2);boot(f);}

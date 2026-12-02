@@ -25,11 +25,11 @@ struct lean_register_io {
     bool (*persist)(void *,const uint8_t primary[49]);
     void (*release)(void *); /* unconditional physical STOP + source inhibit */
     void (*baud_after_tx)(void *,uint8_t index);
-    void *context;
 };
 
 struct lean_registers {
-    struct lean_register_io io;
+    const struct lean_register_io *io;
+    void *context;
     uint8_t regs[LR_BYTES],deferred_baud;
     bool baud_pending,recovered_settings;
 };
@@ -40,12 +40,13 @@ struct ns_store;
  * Invalid settings require explicit released recovery; never a silent reset. */
 bool lean_registers_decode(uint8_t regs[88],const uint8_t primary[49]);
 void lean_registers_encode(uint8_t primary[49],const uint8_t regs[88]);
-bool lean_registers_init(struct lean_registers *,const uint8_t primary[49],struct lean_register_io);
+/* The immutable callbacks outlive the table; context remains per instance. */
+bool lean_registers_init(struct lean_registers *,const uint8_t primary[49],const struct lean_register_io *,void *context);
 /* Boot normally from journal, otherwise explicit released recovery settings:
  * ID1, baud index0 (1Mbps), position range0..4095, torque off and EEPROM locked.
  * Board source control stays inhibited after ns_store.finish(false). Standard
  * STS unlock+WRITE can create a fresh journal; no hidden recovery protocol. */
-bool lean_registers_boot(struct lean_registers *,const struct ns_store *,struct lean_register_io);
+bool lean_registers_boot(struct lean_registers *,const struct ns_store *,const struct lean_register_io *,void *context);
 int lean_registers_read(void *,uint8_t address,uint8_t *,unsigned length);
 bool lean_registers_write(void *,uint8_t address,const uint8_t *,unsigned length,bool apply);
 void lean_registers_pending(void *,bool);
