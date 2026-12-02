@@ -34,6 +34,8 @@ int main(int argc,char **argv)
     p=valid;p.initial_gains.inertia=NAN;assert(!sp_profile_validate(&p));
     p=valid;p.initial_gains.velocity_speed=0;assert(sp_profile_validate(&p));
     p=valid;p.output_scaling=100;assert(sp_profile_validate(&p));
+    p=valid;p.pwm[255]=1025;assert(sp_profile_validate(&p));
+    p=valid;for(unsigned i=1;i<256;i++)p.pwm[i]=65535;assert(sp_profile_validate(&p));
     p=valid;p.pwm[8]=1024;assert(!sp_profile_validate(&p));
     p=valid;p.pwm[0]=100;assert(!sp_profile_validate(&p));
     p=valid;p.pwm[8]=0;assert(!sp_profile_validate(&p));

@@ -17,7 +17,7 @@ bool sp_profile_validate(const struct sp_profile *p)
        (!finite_vector(p->plant.a_inverse,9)||!finite_vector(p->plant.poly_k,21)))return false;
     /* The board's physical PWM cap searches this table monotonically. */
     if(p->pwm[0])return false;
-    for(unsigned i=1;i<256;i++)if(p->pwm[i]>1023||p->pwm[i]<p->pwm[i-1])return false;
+    for(unsigned i=1;i<256;i++)if(p->pwm[i]<p->pwm[i-1])return false;
     /* Calibration admission belongs to the host. Construction and execution
      * check the arithmetic actually used before enabling physical output. */
     return true;
