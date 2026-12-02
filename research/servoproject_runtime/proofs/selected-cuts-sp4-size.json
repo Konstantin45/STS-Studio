@@ -139,5 +139,16 @@
     "python": "repo .venv Python3.11.5",
     "artifact_sha256": "1e2cbd3826a537343e7500a758f6e9cf63b0655b5b5d67b9626e05b3a867cc92",
     "hardware": false
-  }
+  },
+  "host_provisioner_windows_tests": {
+    "passed": 28,
+    "pycryptodome": "4.7.0",
+    "real_helper_manifests": [
+      "program",
+      "read-only",
+      "preservation-probe"
+    ],
+    "hardware": false
+  },
+  "integrated_helper_proof": "firmware/provisioner/proof.json"
 }

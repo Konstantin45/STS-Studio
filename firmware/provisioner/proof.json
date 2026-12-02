@@ -8,15 +8,15 @@
         "firmware/provisioner/startup.s": "e5160acc073ae87ac0bd9318682791355cab787211527b12ea1a9659e7aeb749",
         "firmware/provisioner/application.ld": "50ee986d15583cc2b2efb5ac50c866982876abe590f289f73210b76fe6ef75ea",
         "firmware/reference/flash_store.c": "809f8f8b634b7e49fd51364f813c99c38e2c6590b41d2a2dd68238d43ebf1882",
-        "research/servoproject_runtime/lean_sts.c": "1d9da37bae12e6ce46c8fc9213859704f3ff1dca5c24d6297b38a1cc4da6e444",
-        "research/servoproject_runtime/lean_sts.h": "dc8004525d6fa82d0a540f1b64b5bf03770b956e2dede0961da725ac5d5c3856",
+        "research/servoproject_runtime/lean_sts.c": "e170299edc9449549656f785bb72aa3266fc8eeae55cd1c8633be71e92c97064",
+        "research/servoproject_runtime/lean_sts.h": "9a7e8b6b510b1cc6e9f12868d0d1398dca7151b56b93e072c8a0b9c765c7401b",
         "firmware/provisioner/build.py": "41c96fdba96f6e4619416e67b8f8c82f7bad33f66adb8d7b41dd355b5b3dc6fd"
       },
       "expected_uid": "000102030405060708090a0b",
       "slot_sha256": "7c5bd3eebeb93f91ca64ce5e4ab02fcc5cb70cd2b8ada0c3d30e2677a6fd1109",
       "read_only": false,
       "preservation_probe": false,
-      "build_id": "51c588e37a9fd7053dc943f99e648373",
+      "build_id": "e33d22aa1d8c0adfa3c205a1067e8747",
       "compiler": "13.2.1",
       "flash": 8656,
       "padded_bytes": 8704,
@@ -33,9 +33,9 @@
       "deployment_qualified": false,
       "blocker": "Exact loader preservation of 0x6400..0x77ff has not been established",
       "artifacts": {
-        "provisioner.elf": "b5f18f687c6276cccab43a0b496b7cb7318596a8ab20541fde58bc485a674336",
-        "provisioner.bin": "d1e68803fcdaf6300bddd1ba913f8294b43c5b29cddc98a92863198313fa1f6f",
-        "provisioner.enc": "1e7e9c732c2f8a3d3b588824ebd65e8f049207ef4554005b166010f021ca0998"
+        "provisioner.elf": "b1949f776e74cd02f0a28ea6fecffea6fd1fea2a5dc8473d25dc08980e3ab26a",
+        "provisioner.bin": "39fb542ca044c2d648b272976b4312cfac3c9088e01af3ddab8ad6bd86935873",
+        "provisioner.enc": "24d489381f553076dbb93d06c7d1bb0ec8e80f9942198ab520a901192a2963a5"
       }
     },
     {
@@ -46,17 +46,17 @@
         "firmware/provisioner/startup.s": "e5160acc073ae87ac0bd9318682791355cab787211527b12ea1a9659e7aeb749",
         "firmware/provisioner/application.ld": "50ee986d15583cc2b2efb5ac50c866982876abe590f289f73210b76fe6ef75ea",
         "firmware/reference/flash_store.c": "809f8f8b634b7e49fd51364f813c99c38e2c6590b41d2a2dd68238d43ebf1882",
-        "research/servoproject_runtime/lean_sts.c": "1d9da37bae12e6ce46c8fc9213859704f3ff1dca5c24d6297b38a1cc4da6e444",
-        "research/servoproject_runtime/lean_sts.h": "dc8004525d6fa82d0a540f1b64b5bf03770b956e2dede0961da725ac5d5c3856",
+        "research/servoproject_runtime/lean_sts.c": "e170299edc9449549656f785bb72aa3266fc8eeae55cd1c8633be71e92c97064",
+        "research/servoproject_runtime/lean_sts.h": "9a7e8b6b510b1cc6e9f12868d0d1398dca7151b56b93e072c8a0b9c765c7401b",
         "firmware/provisioner/build.py": "41c96fdba96f6e4619416e67b8f8c82f7bad33f66adb8d7b41dd355b5b3dc6fd"
       },
       "expected_uid": "000102030405060708090a0b",
       "slot_sha256": "dec46103d51c7f72655de13d150415c284d97003363a65ddb2b126319fc105ba",
       "read_only": true,
       "preservation_probe": false,
-      "build_id": "95218dbf83c2e34781a72a0c80f6fdbf",
+      "build_id": "bab517487891721c87a30a1318be40b3",
       "compiler": "13.2.1",
-      "flash": 2888,
+      "flash": 2884,
       "padded_bytes": 2944,
       "static_ram": 472,
       "ramfunc_bytes": 0,
@@ -71,9 +71,9 @@
       "deployment_qualified": false,
       "blocker": "Exact loader preservation of 0x6400..0x77ff has not been established",
       "artifacts": {
-        "provisioner.elf": "51ab13456cfd3f27938b8e1faeeb66115df3d3ccf1c0b6198e89aec637f48c5a",
-        "provisioner.bin": "eae82a59e92515531a9ea479a50fd5cdd522c6ea7625487a4d30ac3074c8f328",
-        "provisioner.enc": "0b2fba47d6248bf860f9e8c97938de77fc6603215868c32966fb7f5e2e1b8097"
+        "provisioner.elf": "daa6113f574e89d06d9b724bdfbbd605b41a3de76b11ee457fa5c4e6bf2d710d",
+        "provisioner.bin": "9cf546dd628851fef194939c55036b390bbb59783c46763cce08eab03f6f7f28",
+        "provisioner.enc": "fea8215fa043a8331c5d0503c14a3c65ac18a66246e64e826def3a1f4fa89fed"
       }
     },
     {
@@ -84,17 +84,17 @@
         "firmware/provisioner/startup.s": "e5160acc073ae87ac0bd9318682791355cab787211527b12ea1a9659e7aeb749",
         "firmware/provisioner/application.ld": "50ee986d15583cc2b2efb5ac50c866982876abe590f289f73210b76fe6ef75ea",
         "firmware/reference/flash_store.c": "809f8f8b634b7e49fd51364f813c99c38e2c6590b41d2a2dd68238d43ebf1882",
-        "research/servoproject_runtime/lean_sts.c": "1d9da37bae12e6ce46c8fc9213859704f3ff1dca5c24d6297b38a1cc4da6e444",
-        "research/servoproject_runtime/lean_sts.h": "dc8004525d6fa82d0a540f1b64b5bf03770b956e2dede0961da725ac5d5c3856",
+        "research/servoproject_runtime/lean_sts.c": "e170299edc9449549656f785bb72aa3266fc8eeae55cd1c8633be71e92c97064",
+        "research/servoproject_runtime/lean_sts.h": "9a7e8b6b510b1cc6e9f12868d0d1398dca7151b56b93e072c8a0b9c765c7401b",
         "firmware/provisioner/build.py": "41c96fdba96f6e4619416e67b8f8c82f7bad33f66adb8d7b41dd355b5b3dc6fd"
       },
       "expected_uid": "000102030405060708090a0b",
       "slot_sha256": "dec46103d51c7f72655de13d150415c284d97003363a65ddb2b126319fc105ba",
       "read_only": true,
       "preservation_probe": true,
-      "build_id": "4a5785fdbb998583503174c132c61996",
+      "build_id": "1593b0b578c73730fcf251e2e5d34805",
       "compiler": "13.2.1",
-      "flash": 2888,
+      "flash": 2884,
       "padded_bytes": 25600,
       "static_ram": 472,
       "ramfunc_bytes": 0,
@@ -109,9 +109,9 @@
       "deployment_qualified": false,
       "blocker": "Exact loader preservation of 0x6400..0x77ff has not been established",
       "artifacts": {
-        "provisioner.elf": "f6553ec54abfe645436b990d489f579215c64bfca7f8ae116f17f5adc4b8d0ad",
-        "provisioner.bin": "f7f3f18fec878e07fb6f793ebd9838e427733192e10c1d239f2ddefc19d6aa62",
-        "provisioner.enc": "2201f7bb26660467ec6d7225d25a60ab3a9857c2d36b0521cd4c94aec8a1c87f"
+        "provisioner.elf": "148f2740531c812fe091af210d3605163fed5ab708ee8bae6e2e5c504cfc8e17",
+        "provisioner.bin": "b7a7b032c05948ce2b3b10e293230d779be5fbdf4ecda8da1e812754c632d130",
+        "provisioner.enc": "75864006641614a65190c5426fe98d100aadd00a5b3eea2d5908ee54cc0d37a1"
       }
     }
   ],
