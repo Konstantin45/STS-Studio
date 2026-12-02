@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 from host import device
 
 def ack(node,status):
@@ -21,6 +21,27 @@ class Port:
         result=self.rx[:min(n,2)];del self.rx[:len(result)];return result
 
 class WriteAckTests(unittest.TestCase):
+    def test_ack_does_not_wait_for_windows_fifty_ms_flush_poll(self):
+        port=Port();now=[0.0]
+        port.flush=Mock(side_effect=lambda:now.__setitem__(0,now[0]+.05))
+        with patch.object(device.time,'monotonic',side_effect=lambda:now[0]):
+            device.send_write_ack(port,1,0xae,b'x',timeout=.02)
+        port.flush.assert_not_called()
+        self.assertEqual(now[0],0);self.assertEqual(len(port.sent),1);self.assertFalse(port.rx)
+
+    def test_fire_and_forget_still_drains_and_legacy_guard_keeps_its_readback_contract(self):
+        normal,confirmed,guarded=Port(),Port(),Port()
+        for port in (normal,confirmed,guarded):port.flush=Mock()
+        device.send_write(normal,1,0xae,b'x')
+        device.send_write_ack(confirmed,1,0xae,b'x')
+        self.assertEqual(normal.sent,confirmed.sent)
+        normal.flush.assert_called_once();confirmed.flush.assert_not_called()
+        device.send_write(guarded,1,0xa5,b'x',guard_readback=True)
+        guarded.flush.assert_not_called()
+        with self.assertRaisesRegex(ValueError,'requires register A5'):
+            device.send_write(guarded,1,0xae,b'x',guard_readback=True)
+        self.assertEqual(len(guarded.sent),1)
+
     def test_fragmented_echo_and_foreign_reply_do_not_finish_before_own_ack(self):
         port=Port();device.send_write_ack(port,1,0xae,b'\xff\xff\1\2\0\xfc')
         self.assertEqual(len(port.sent),1);self.assertFalse(port.rx)

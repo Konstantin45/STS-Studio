@@ -115,15 +115,19 @@ def require_free_id(port, node):
         raise ValueError(f"ID {node} returned an ambiguous response. Choose a free address.")
 
 
-def send_write(port, node, address, payload, *, guard_readback=False):
+def _send_write_frame(port, node, address, payload):
     if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= len(payload) <= 250:
         raise ValueError("Invalid addressed write.")
-    if guard_readback and address!=0xA5:
-        raise ValueError("Immediate guard readback requires register A5.")
     body = bytes((node, len(payload) + 3, 3, address)) + bytes(payload)
     packet = b"\xff\xff" + body + bytes((~sum(body) & 255,))
     if port.write(packet) != len(packet):
         raise OSError("Incomplete STS register write.")
+
+
+def send_write(port, node, address, payload, *, guard_readback=False):
+    if guard_readback and address!=0xA5:
+        raise ValueError("Immediate guard readback requires register A5.")
+    _send_write_frame(port, node, address, payload)
     if not guard_readback:
         port.flush()
 
@@ -138,7 +142,8 @@ def send_write_ack(port, node, address, payload, *, timeout=0.065, allow_alarm_s
         raise ValueError('A positive acknowledgement timeout is required.')
     port.reset_input_buffer()
     deadline = time.monotonic() + timeout
-    send_write(port, node, address, payload)
+    # The complete ACK proves transmission; Windows flush() can sleep 50 ms before reading it.
+    _send_write_frame(port, node, address, payload)
     buffer = bytearray()
     while time.monotonic() < deadline:
         buffer.extend(port.read(max(1, min(512, port.in_waiting))))
