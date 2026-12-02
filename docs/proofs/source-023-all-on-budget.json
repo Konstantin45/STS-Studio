@@ -1,0 +1,105 @@
+{
+  "build_id": "6146dab727867fb1eccca1ddb629e80c",
+  "cases": [
+    {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "slot_sha256": "71fe3e6c48ded67dcc068ba2a9f5f9e500a86e3286b4dd7ea3c4fafb2156453c",
+      "acquisition_model_sha256": "5525f9f444bf5d077f9654b1259c218430411d7a119dc8279331f55665616550",
+      "bus_hz": 400000,
+      "body_cycles_per_instruction_assumption": 2,
+      "exception_entry_return_assumed_cycles": 24,
+      "elapsed_ms": 100.0,
+      "passed": true,
+      "protocol_errors": [],
+      "received_bytes": 754,
+      "rx_dropped_while_tx": 0,
+      "rx_overruns": 0,
+      "instructions": {
+        "timer": 82707,
+        "foreground": 1942878,
+        "i2c": 271933,
+        "uart": 47318
+      },
+      "irq_calls": {
+        "timer": 800,
+        "i2c": 3013,
+        "uart": 784
+      },
+      "irq_max_instructions": {
+        "timer": 323,
+        "i2c": 179,
+        "uart": 72
+      },
+      "max_continuous_primask_instructions": 67,
+      "core_steps": 163,
+      "max_core_entry_interval_ticks": 9620,
+      "max_active_core_entry_interval_ticks": 5383,
+      "max_active_due_lateness_ticks": 2056,
+      "minimum_sp": "0x20000d4c",
+      "stack_bytes_from_top": 692,
+      "board_faults": 0,
+      "source_faults": 0,
+      "motor_count": 200,
+      "motor_errors": 0,
+      "output_count": 101,
+      "output_errors": 0,
+      "scope": "Actual full ARM main/core/IRQs with explicit I2C events and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification.",
+      "max_core_body_ticks_including_irqs": 2524,
+      "max_core_body_instructions": 5399
+    },
+    {
+      "elf_sha256": "604cd52e79ae62f9725b4e4ac054710285060a8f359b5c97cda33b57bf604e44",
+      "slot_sha256": "71fe3e6c48ded67dcc068ba2a9f5f9e500a86e3286b4dd7ea3c4fafb2156453c",
+      "acquisition_model_sha256": "5525f9f444bf5d077f9654b1259c218430411d7a119dc8279331f55665616550",
+      "bus_hz": 400000,
+      "body_cycles_per_instruction_assumption": 3,
+      "exception_entry_return_assumed_cycles": 24,
+      "elapsed_ms": 100.0,
+      "passed": false,
+      "protocol_errors": [
+        "SR 2",
+        "SR 3",
+        "SR 4",
+        "SR 5",
+        "SR 6",
+        "SR 7",
+        "latched fault"
+      ],
+      "received_bytes": 754,
+      "rx_dropped_while_tx": 0,
+      "rx_overruns": 0,
+      "instructions": {
+        "timer": 86741,
+        "i2c": 266535,
+        "foreground": 1162698,
+        "uart": 47318
+      },
+      "irq_calls": {
+        "timer": 800,
+        "i2c": 3005,
+        "uart": 784
+      },
+      "irq_max_instructions": {
+        "timer": 323,
+        "i2c": 179,
+        "uart": 72
+      },
+      "max_continuous_primask_instructions": 67,
+      "core_steps": 63,
+      "max_core_entry_interval_ticks": 9527,
+      "max_active_core_entry_interval_ticks": 4890,
+      "max_active_due_lateness_ticks": 2403,
+      "minimum_sp": "0x20000d5c",
+      "stack_bytes_from_top": 676,
+      "board_faults": 128,
+      "source_faults": 128,
+      "motor_count": 200,
+      "motor_errors": 0,
+      "output_count": 101,
+      "output_errors": 0,
+      "scope": "Actual full ARM main/core/IRQs with explicit I2C events and 1Mbps single-byte RX. Synthetic all-on performance profile; no physical plant. Constant-CPI sensitivity model excludes Flash/bus wait variation and is NOT hardware deadline qualification.",
+      "max_core_body_ticks_including_irqs": 3828,
+      "max_core_body_instructions": 4169
+    }
+  ]
+}
