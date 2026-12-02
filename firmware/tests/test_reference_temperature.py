@@ -7,7 +7,7 @@ lookup, clamp, threshold and native register publication execute unchanged.
 import argparse, hashlib, json, re, struct, subprocess
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS
-from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1
+from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_XPSR
 
 parser=argparse.ArgumentParser()
 parser.add_argument('release',type=Path)
