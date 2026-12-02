@@ -101,7 +101,7 @@ int main(void)
     memcpy(identity+48,pv_image+PV_CRC,4);put32(identity+52,pv_crc(SLOT,PV_CRC));
     if(pv_valid(SLOT))memcpy(identity+56,SLOT+4,4);
     put32(identity+60,PV_BASE);
-    lean_sts_init(&parser,&io,0,12000);
+    lean_sts_init(&parser,&io,0,60000); /* 10ms at SysTick's AHB/8 clock. */
     REG(0x48000020u)=(REG(0x48000020u)&~0xf00u)|0x100u;
     REG(0x48000000u)=(REG(0x48000000u)&~0x30u)|0x20u;REG(0x48000008u)|=0x10u;
     REG(0x4002101cu)|=0x20000u;
