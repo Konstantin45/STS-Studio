@@ -17,7 +17,7 @@ DEFAULTS=dict(inertia_margin=2.0,outer_speed=2,automatic=True,
               position_span_deg=30.0,max_position_span_deg=120.0,speed_mode='measured',
               speeds_deg_s=[5.0,20.0,50.0],maximum_pwm=1000)
 GUARDED_BUILD='31463ae3a6115827264d133361b0e0e4'
-GUARDED_BUILDS={GUARDED_BUILD,'5aaac48cadf345845365db5659f12b36','370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c'}
+GUARDED_BUILDS={GUARDED_BUILD,'5aaac48cadf345845365db5659f12b36','370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c','47fad58054af79341779ae6896179012'}
 
 
 class QualityRejected(ValueError):
