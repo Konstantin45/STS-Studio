@@ -52,6 +52,11 @@ static bool persist(void *unused,const uint8_t p[49])
     source_bank.ready=0;board_unbind();profile_bound=false;return true;
 }
 
+void profile_write_begin(void)
+{
+    release(0);persist(0,0);parser.has_staged=false;native.regs[64]=0;
+}
+
 /* A bounded session is explicitly prepared by the host before source cycles.
  * Its physical envelope is independent of renewable command leases. */
 static bool arm_source(const uint8_t *p,unsigned n)

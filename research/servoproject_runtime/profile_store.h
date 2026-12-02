@@ -1,4 +1,4 @@
-/* Read-only SP4 image; replacement belongs to the external provisioner. */
+/* SP4 single slot; direct writes remain inactive until the normal coldboot load. */
 #pragma once
 #include "runtime.h"
 #include <stddef.h>

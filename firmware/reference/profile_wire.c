@@ -1,5 +1,6 @@
 #include "profile_wire.h"
 #include "byte_io.h"
+#include "profile_flash.h"
 #include <string.h>
 
 int profile_wire_read(struct profile_wire *w,uint8_t address,uint8_t *out,unsigned n)
@@ -16,11 +17,33 @@ int profile_wire_read(struct profile_wire *w,uint8_t address,uint8_t *out,unsign
 }
 bool profile_wire_write(struct profile_wire *w,const uint8_t *p,unsigned n)
 {
-    unsigned result=SP_BAD_COMMAND;
-    if(n==7 && !memcmp(p,"SP4",3) && (p[3]==PW_WINDOW || p[3]==PW_FLASH_WINDOW) && p[6] && p[6]<=120){
-        unsigned limit=p[3]==PW_FLASH_WINDOW ? SP_FLASH_BYTES:SP_SLOT_BYTES;
-        if(get16(p+4)<=limit-p[6]){
+    unsigned result=SP_BAD_COMMAND,offset=0,bytes=0;
+    const uint8_t *data=0;
+    const uint16_t marker=SP_MARKER;
+    if(n>=4 && !memcmp(p,"SP4",3)){
+        switch(p[3]){
+        case PW_BEGIN:
+            if(n==4)bytes=SP_SLOT_BYTES;
+            break;
+        case PW_BLOCK:
+            if(n<=6 || n>70)break;
+            offset=get16(p+4);bytes=n-6;data=p+6;
+            if((offset|bytes)&1u || offset>SP_MARKER_OFFSET-bytes)bytes=0;
+            break;
+        case PW_FINISH:
+            if(n!=4)break;
+            offset=SP_MARKER_OFFSET;data=(const uint8_t *)&marker;bytes=2;break;
+        case PW_WINDOW:
+        case PW_FLASH_WINDOW: {
+            if(n!=7 || !p[6] || p[6]>120)break;
+            unsigned limit=p[3]==PW_FLASH_WINDOW?SP_FLASH_BYTES:SP_SLOT_BYTES;
+            if(get16(p+4)>limit-p[6])break;
             w->offset=get16(p+4);w->count=p[6];w->flash=p[3]==PW_FLASH_WINDOW;result=SP_OK;
+        }
+        }
+        if(bytes){
+            profile_write_begin();w->store->valid=false;
+            profile_flash(offset,data,bytes);result=SP_OK;
         }
     }
     w->result=(uint8_t)result;return result==SP_OK;
