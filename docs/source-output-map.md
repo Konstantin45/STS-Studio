@@ -13,6 +13,29 @@ A bare shaft or a lever limited to a small angle cannot qualify this full-turn
 map. Recorded load mass and radius describe the fixture; they do not prove
 that the applied torque is constant or that a loaded controller is stable.
 
+For the current one-turn sweep, start with two side-by-side cable turns and
+secure the cable end to the drum. One turn accommodates the full travel and
+one remains as reserve; allow room for a third when winding in. Keep the turns
+in a single layer so the effective radius does not change. Enter the radius
+to the cable centre, not the drum diameter or the distance to an overhead
+guide pulley. The weight needs at least one drum circumference of clear
+travel, with additional end clearance. Support it before changing direction.
+A cable attached to a rigid lever, including a symmetric lever, has a changing
+perpendicular moment arm as it rotates; an overhead guide pulley does not
+make that torque constant. The separate external-fixture illustration shows
+this distinction. The support checkbox confirms load support, not geometry.
+
+The preparation calculator accepts winding diameter or effective radius and
+total hanging mass (including container/hook). Static torque is `m*g*r`;
+one-turn mass travel is `2*pi*r`. Its first-trial suggestion for this STS3215
+bench is 40 mm winding diameter and 200 g total mass, giving 0.03923 N m.
+The 30–50 mm starting diameter range is a fixture-convenience suggestion, not
+a tested servo capacity or an upstream ServoProject requirement. Equivalent
+masses in that range target the same provisional preload. The calculator
+does not infer a torque capacity from PWM duty or a stall specification;
+the actual load must be qualified on the bench. No input or checkbox is
+automatically accepted, and no calculation sends a motion command.
+
 Start with the existing `calibrate` command, exact servo UID and chain, and
 `guided:true`, `ready:true`, `test_stage:"output_map"`. This opens the released
 prepare gate; fixture fields are not required to open it. At Ready, supply

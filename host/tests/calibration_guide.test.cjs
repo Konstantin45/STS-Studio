@@ -574,6 +574,15 @@ test('source released output gates never auto-advance and bind Ready Skip Cancel
   assert.equal(prevented,true);assert.equal(f.calls.length,0);
   f.el('source-gate-ready').onclick();assert.equal(f.calls.length,0);
   f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-mass').value='200';f.el('source-gate-radius').value='40';
+  f.el('source-gate-fixture').onchange();
+  assert.equal(f.el('source-gate-picture').src,'/assets/fixture-external.svg');
+  assert.match(f.el('source-gate-picture-note').textContent,/perpendicular moment arm changes/);
+  assert.equal(f.el('source-gate-mass').value,'200');assert.equal(f.calls.length,0);
+  f.el('source-gate-fixture').value='drum';f.el('source-gate-fixture').onchange();
+  assert.equal(f.el('source-gate-picture').src,'/assets/fixture-drum.svg');
+  assert.match(f.el('source-gate-picture-note').textContent,/2 side-by-side cable turns/);
+  assert.match(f.el('source-gate-picture-note').textContent,/room for a third turn/);
+  f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-fixture').onchange();
   f.el('source-gate-supported').checked=true;f.el('source-gate-ready').onclick();f.el('source-gate-ready').onclick();
   assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0],{name:'calibrate_step',args:{id:1,uid:f.device.uid,
     run_id:f.record.run_id,stage:'output_map',token:'output_map-prepare',action:'continue',fixture:'external_constant_torque',
@@ -585,6 +594,28 @@ test('source released output gates never auto-advance and bind Ready Skip Cancel
   const before=f.calls.length;f.gate('output_map','cw','foreign',{uid:'different-unit'});
   assert.equal(f.el('source-stage-gate').open,false);f.el('source-gate-ready').onclick();assert.equal(f.calls.length,before);
   f.gate('output_map','cw','wrong-id',{id:2});assert.equal(f.el('source-stage-gate').open,false);
+});
+
+test('output fixture calculator distinguishes diameter, radius, torque and a provisional starting load',()=>{
+  const f=sourceFixture();f.gate('output_map','prepare');
+  f.el('source-gate-fixture').value='drum';f.el('source-gate-fixture').onchange();
+  f.el('source-gate-mass').value='200';f.el('source-gate-diameter').value='40';f.el('source-gate-diameter').oninput();
+  assert.equal(f.el('source-gate-radius').value,'20');
+  assert.match(f.el('source-gate-calculation').textContent,/0.039 N·m \(0.40 kgf·cm\)/);
+  assert.match(f.el('source-gate-calculation').textContent,/126 mm.*180 mm/);
+  assert.match(f.el('source-gate-suggestion').textContent,/not a measured load limit/);
+  assert.match(f.el('source-gate-suggestion').textContent,/approximately 200 g/);
+  f.el('source-gate-radius').value='15';f.el('source-gate-radius').oninput();
+  assert.equal(f.el('source-gate-diameter').value,'30');
+  assert.match(f.el('source-gate-suggestion').textContent,/approximately 267 g/);
+  f.el('source-gate-radius').value='100';f.el('source-gate-radius').oninput();
+  assert.match(f.el('source-gate-suggestion').textContent,/no load recommendation/);
+  f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-fixture').onchange();
+  assert.equal(f.el('source-gate-diameter-label').hidden,true);
+  assert.doesNotMatch(f.el('source-gate-calculation').textContent,/weight travel/);
+  f.el('source-gate-mass').value='';f.el('source-gate-mass').oninput();
+  assert.match(f.el('source-gate-calculation').textContent,/Enter the actual/);
+  assert.equal(f.calls.length,0);assert.equal(f.el('source-gate-supported').checked,false);
 });
 
 test('source output Apply waits for its recorded plot and bare gate requires only explicit Ready',async()=>{

@@ -237,7 +237,7 @@
               <div id="guided-source-fixture" hidden>
                 <label id="guided-source-fixture-label">Output-map fixture<select id="guided-source-fixture-type">
                   <option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option>
-                  <option value="external_constant_torque">External constant torque</option><option value="lever">Rigid lever — limited-arc diagnostic only</option>
+                  <option value="external_constant_torque">Other constant-torque fixture</option><option value="lever">Rigid lever — limited-arc diagnostic only</option>
                 </select></label>
                 <label id="guided-source-amplitude-label" hidden>Lever travel each side (°)<input id="guided-source-amplitude" type="number" min="0.01" max="10" step="any" value="3"></label>
                 <label id="guided-source-clamped-label" class="check" hidden><input id="guided-source-clamped" type="checkbox">The output is securely clamped in both directions.</label>
@@ -500,10 +500,15 @@
               <p id="source-stage-gate-message"></p>
               <p>Torque is released. This step waits for your action; it does not continue on a timer.</p>
               <fieldset id="source-gate-fixture-fields" hidden><legend>Full-turn constant-torque fixture</legend>
-                <label>Fixture<select id="source-gate-fixture"><option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option><option value="external_constant_torque">External constant torque</option></select></label>
-                <label>Hanging mass (g)<input id="source-gate-mass" type="number" min="0" step="any"></label>
-                <label>Drum radius / effective moment arm (mm)<input id="source-gate-radius" type="number" min="0" step="any"></label>
-                <label class="check"><input id="source-gate-supported" type="checkbox">The hanging load is supported during torque-off preparation and direction changes.</label>
+                <label>Fixture<select id="source-gate-fixture"><option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option><option value="external_constant_torque">Other constant-torque fixture</option></select></label>
+                <div class="source-gate-values">
+                  <label>Mass including container and hook (g)<input id="source-gate-mass" type="number" min="0" step="any"></label>
+                  <label id="source-gate-diameter-label">Cable winding diameter (mm)<input id="source-gate-diameter" type="number" min="0" step="any"></label>
+                  <label>Radius / perpendicular moment arm (mm)<input id="source-gate-radius" type="number" min="0" step="any"></label>
+                </div>
+                <p id="source-gate-calculation" class="source-load-calculation" role="status" aria-live="polite"></p>
+                <p id="source-gate-suggestion"></p>
+                <label class="check"><input id="source-gate-supported" type="checkbox">I have supported the weight so it cannot pull the released shaft during preparation. I will support it again before changing the load direction.</label>
               </fieldset>
               <img id="source-gate-picture" class="source-fixture-picture" alt="" />
               <p id="source-gate-picture-note"></p>

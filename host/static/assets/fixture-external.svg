@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" role="img" aria-labelledby="title desc">
+<title id="title">A lever and guide pulley do not provide constant torque</title>
+<desc id="desc">The same fixed guide pulley and hanging mass are shown with the lever pointing right and down. The perpendicular distance from the shaft to the cable line changes. A symmetric lever also has this problem. Full-turn output mapping needs approximately constant torque throughout the turn.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#b26b16"/></marker></defs>
+<rect width="960" height="560" rx="16" fill="#f6f9f8"/>
+<g font-family="Segoe UI, sans-serif" fill="#213d45" text-anchor="middle">
+<text x="480" y="35" font-size="23" font-weight="600">Same weight does not always mean same torque</text>
+<text x="480" y="65" font-size="16">Torque = cable tension × perpendicular moment arm</text>
+<rect x="24" y="89" width="444" height="380" rx="12" fill="white" stroke="#d5e0dd"/>
+<rect x="492" y="89" width="444" height="380" rx="12" fill="white" stroke="#d5e0dd"/>
+<text x="246" y="119" font-size="18" font-weight="600">Lever pointing right</text>
+<text x="714" y="119" font-size="18" font-weight="600">Same lever pointing down</text>
+<g stroke="#78918b" stroke-width="3" fill="#e4eceb">
+<path d="M200 151H240 M668 151H708"/><circle cx="220" cy="181" r="16"/><circle cx="688" cy="181" r="16"/>
+<path d="M220 151V181 M688 151V181"/>
+</g>
+<g stroke="#18675d" stroke-width="12" stroke-linecap="round"><path d="M220 326H330 M688 326V436"/></g>
+<g fill="white" stroke="#18675d" stroke-width="3"><circle cx="220" cy="326" r="9"/><circle cx="688" cy="326" r="9"/></g>
+<g fill="none" stroke="#b26b16" stroke-width="3">
+<path d="M330 326L233.5 172.4A16 16 0 0 0 204 181V386"/>
+<path d="M688 436L704 182A16 16 0 0 0 672 181V386"/>
+<path d="M319 308L294 268 M690 409L693 365" marker-end="url(#arrow)"/>
+</g>
+<g fill="#eaf0fb" stroke="#5c799d" stroke-width="2"><rect x="186" y="386" width="36" height="46" rx="4"/><rect x="654" y="386" width="36" height="46" rx="4"/></g>
+<text x="204" y="416" font-size="19">m</text><text x="672" y="416" font-size="19">m</text>
+<g fill="none" stroke="#4e79a7" stroke-width="2" stroke-dasharray="5 4"><path d="M220 326L298.9 276.5 M688 326H694.9"/></g>
+<text x="253" y="287" font-size="17" fill="#4e79a7">d</text>
+<path d="M786 307L700 326" fill="none" stroke="#4e79a7" stroke-width="1.5"/>
+<text x="801" y="298" font-size="16" fill="#4e79a7">Small d</text>
+<text x="324" y="229" font-size="16" fill="#9c5b0d">Cable tension</text>
+<text x="128" y="353" font-size="15">Shaft centre</text><path d="M166 346L211 329" stroke="#78918b" fill="none"/>
+<text x="246" y="455" font-size="15">Larger moment arm</text><text x="714" y="455" font-size="15">Much smaller moment arm</text>
+<text x="480" y="501" font-size="17" font-weight="600">A fixed guide pulley redirects the pull; it does not keep the moment arm constant.</text>
+<text x="480" y="529" font-size="16">A symmetric lever has the same limitation. Use it for limited-arc load checks.</text>
+</g></svg>

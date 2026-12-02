@@ -590,4 +590,7 @@ progress[hidden],
 .source-fixture-picture { display: block; width: 100%; max-width: 760px; height: auto; background: white; border-radius: 8px; margin: 12px 0; }
 #source-stage-gate { width: min(900px, 92vw); max-height: 90vh; overflow: auto; }
 #source-stage-gate label { display: block; margin: 8px 0; }
+#source-stage-gate .source-gate-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); align-items: end; gap: 12px; }
+#source-stage-gate .source-gate-values input { width: 100%; box-sizing: border-box; }
+.source-load-calculation { padding: 12px; border-radius: 8px; background: #eef5f3; font-variant-numeric: tabular-nums; }
 .source-gate-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }

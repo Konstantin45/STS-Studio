@@ -100,6 +100,23 @@ const CalibrationGuide = (() => {
         'Original ServoProject complete design with motor loops, force compensation, output-encoder correction and outer feedback.';
     }
   }
+  function renderFixtureCalculation() {
+    const drum=el('source-gate-fixture').value==='drum';
+    el('source-gate-diameter-label').hidden=!drum;
+    const mass=Number(el('source-gate-mass').value),radius=Number(el('source-gate-radius').value);
+    const kgcm=mass*radius/10000,nm=kgcm*.0980665,travel=2*Math.PI*radius;
+    const valid=[mass,radius,kgcm,nm,travel].every(v=>Number.isFinite(v) && v>0);
+    text('source-gate-calculation',valid?
+      `Static load moment: ${nm.toFixed(3)} N·m (${kgcm.toFixed(2)} kgf·cm).`+
+      (drum?` One-turn weight travel: ${travel.toFixed(0)} mm; allow about ${Math.ceil((travel+50)/10)*10} mm of clear travel including end clearance.`:' Assumes the entered perpendicular moment arm stays constant.'):
+      'Enter the actual total mass and winding diameter or moment arm to calculate the load.');
+    let suggestion=drum?'First-trial suggestion for this STS3215 bench: diameter 40 mm (radius 20 mm), total mass 200 g. A practical starting diameter range is 30–50 mm. This is not a measured load limit.':'';
+    if (drum && Number.isFinite(radius) && radius>0) suggestion+=(radius>=15 && radius<=25?
+      ` At your diameter, approximately ${Math.round(4000/radius)} g gives the same 0.039 N·m starting load.`:
+      ' This diameter is outside the suggested starting range; no load recommendation has been established for it.');
+    text('source-gate-suggestion',suggestion);
+    el('source-gate-suggestion').hidden=!suggestion;
+  }
   function renderReleasedGate() {
     const step=waitingStep,dialog=el('source-stage-gate');
     if (!releasedGate(step) || !tracker?.active || state?.view!=='calibration') {
@@ -115,6 +132,8 @@ const CalibrationGuide = (() => {
         el('source-gate-fixture').value=sourceFixtureDraft?.fixture || el('guided-source-fixture-type').value;
         el('source-gate-mass').value=sourceFixtureDraft?.load_mass_g ?? el('guided-load-mass').value;
         el('source-gate-radius').value=sourceFixtureDraft?.pulley_radius_mm ?? el('guided-load-radius').value;
+        const radius=Number(el('source-gate-radius').value);
+        el('source-gate-diameter').value=Number.isFinite(radius) && radius>0?String(radius*2):'';
         el('source-gate-supported').checked=false;
       }
     }
@@ -124,12 +143,17 @@ const CalibrationGuide = (() => {
       (review?'Review ':'Prepare ')+(step.stage==='lever_load'?'lever + weight measurement':'clamped-output measurement');
     text('source-stage-gate-title',title);text('source-stage-gate-message',step.message || '');
     el('source-gate-fixture-fields').hidden=!fields;
-    const picture=step.stage==='lever_load'?'lever':step.stage==='fixed_output'?'clamped':'drum';
+    if (fields) renderFixtureCalculation();
+    const external=output && el('source-gate-fixture').value==='external_constant_torque';
+    const picture=step.stage==='lever_load'?'lever':step.stage==='fixed_output'?'clamped':external?'external':'drum';
     el('source-gate-picture').src='/assets/fixture-'+picture+'.svg';
-    el('source-gate-picture').alt=picture==='drum'?'Constant-radius drum with CW and CCW hanging-load arrangements':
+    el('source-gate-picture').alt=picture==='external'?'A lever and fixed guide pulley at two angles: the perpendicular moment arm changes despite the same hanging mass':
+      picture==='drum'?'Constant-radius drum with CW and CCW hanging-load arrangements':
       picture==='lever'?'Lever load showing shaft-to-load distance':'Output lever restrained by rigid stops in both directions';
     el('source-gate-picture').hidden=review || step.stage==='returns';
-    text('source-gate-picture-note',output && !review?'A rigid lever or a free shaft cannot supply a full-turn constant-torque measurement.':
+    text('source-gate-picture-note',output && !review?(external?
+      'Other fixtures must maintain approximately the same torque through the complete turn. A fixed guide pulley with a cable tied to a lever does not: the perpendicular moment arm changes. Enter that constant moment arm, not the cable length or distance to the guide pulley.':
+      'For this one-turn sweep, start with 2 side-by-side cable turns and leave room for a third turn when winding. Secure the cable end; keep all turns in one layer. Enter the radius from the shaft centre to the cable centre, not the diameter. Allow at least one drum circumference of clear weight travel (2 × pi × radius), with extra clearance at both ends. An overhead guide pulley may redirect the cable. Rewind in the opposite direction only when the wizard asks, with the weight supported.'):
       step.stage==='lever_load'?'This is a bounded-load diagnostic, not a full-turn encoder map.':'');
     const plots=review?stagePlots([],true):[];
     el('source-gate-plots').hidden=!review || !plots.length;
@@ -1807,6 +1831,18 @@ const CalibrationGuide = (() => {
     }
     el('wizard-continue').onclick=()=>advance('continue');
     el('source-gate-ready').onclick=()=>{if (!el('source-gate-ready').disabled) advance('continue');};
+    el('source-gate-fixture').onchange=renderReleasedGate;
+    el('source-gate-mass').oninput=renderFixtureCalculation;
+    el('source-gate-radius').oninput=()=>{
+      const radius=Number(el('source-gate-radius').value);
+      el('source-gate-diameter').value=Number.isFinite(radius) && radius>0?String(radius*2):'';
+      renderFixtureCalculation();
+    };
+    el('source-gate-diameter').oninput=()=>{
+      const diameter=Number(el('source-gate-diameter').value);
+      el('source-gate-radius').value=Number.isFinite(diameter) && diameter>0?String(diameter/2):'';
+      renderFixtureCalculation();
+    };
     el('source-gate-skip').onclick=()=>{if (!el('source-gate-skip').disabled) advance('skip');};
     el('source-gate-cancel').onclick=()=>{if (!el('source-gate-cancel').disabled) advance('cancel');};
     el('source-stage-gate').oncancel=event=>event.preventDefault();

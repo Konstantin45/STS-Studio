@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 390" role="img" aria-labelledby="title desc">
 <title id="title">Full-turn drum with constant torque in each direction</title><desc id="desc">A mass hangs on a cable tangent to a fixed-radius drum. Place it on the right for clockwise torque and on the left for counterclockwise torque, viewed from the output-shaft end. Support the load before releasing torque.</desc>
-<rect width="760" height="330" fill="white"/><g font-family="sans-serif" fill="#213d45" font-size="17" text-anchor="middle">
+<rect width="760" height="390" fill="white"/><g font-family="sans-serif" fill="#213d45" font-size="17" text-anchor="middle">
 <text x="380" y="27">Viewed from the output-shaft end — housing secured</text>
 <text x="190" y="62">CW torque</text><text x="570" y="62">CCW torque</text>
 <g fill="#e4eceb" stroke="#346475" stroke-width="3"><circle cx="170" cy="145" r="55"/><circle cx="590" cy="145" r="55"/></g>
@@ -10,4 +10,6 @@
 <g fill="#dee9f8" stroke="#346475" stroke-width="2"><rect x="201" y="242" width="48" height="40"/><rect x="511" y="242" width="48" height="40"/></g>
 <text x="225" y="268">m</text><text x="535" y="268">m</text>
 <text x="380" y="205" font-size="15">One cable layer; fixed radius r</text><text x="380" y="229" font-size="15">Clear the full cable travel</text>
-<text x="380" y="316" font-weight="bold">Support the mass while torque is off. Change sides only at Ready gates.</text></g></svg>
+<text x="380" y="313" font-weight="bold">Start with 2 side-by-side turns; leave room for a third turn.</text>
+<text x="380" y="339">Secure the cable end. Keep all turns in one layer.</text>
+<text x="380" y="373" font-size="16">Support the mass while torque is off. Change sides only at Ready gates.</text></g></svg>
