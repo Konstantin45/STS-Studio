@@ -51,8 +51,18 @@ const CalibrationGuide = (() => {
     ['returns','Returns','Measure bidirectional returns'],['verify','Readback','Verify stored profile and torque']
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
+  const sourceSequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'];
+  const sourceRail=new Set([...sourceSequence,'output_map']);
+  function sourceScopeNote(item) {
+    const missing=['output_map','backlash','fixed_output'].every(id=>
+      ['unavailable','not_run','pending','outside','preparation'].includes(item.steps?.find(s=>s.id===id)?.state));
+    return item.output_map_present===false && missing ?
+      'Output map, backlash and clamped-output tests have not been performed in this profile.':
+      'Output map, backlash and clamped-output tests are outside the free-shaft sequence.';
+  }
   function visualStatus(step) {
     if (step.internalCheck) return ['?',step.internalCheck==='verify'?'Verifying':'Preparing','active'];
+    if (step.state==='preparation') return ['○','Preparation required','gray'];
     if (step.chainScoped) {
       if (completedStates.has(step.state)) return ['✓','Complete','green'];
       if (['failed','rejected','stopped','inconclusive','partial'].includes(step.state)) return ['×','Rejected','red'];
@@ -190,6 +200,7 @@ const CalibrationGuide = (() => {
       else if (mounted) setup='Support the joint even when torque is released and keep the allowed arc clear.';
       else if (loaded && s.id==='backlash') setup='Start with the pulley unloaded and support it during torque release. Apply, reverse and remove the selected mass when Studio prompts.';
       else if (loaded) setup='Secure the pulley, clear a full turn and support the load whenever torque is released. Start unloaded and change the load only when prompted.';
+      else if (s.id==='output_map' && tracker.item.method==='servoproject_7a80c914_sts_banks_v1') setup='A constant opposing torque is required in each direction. A free shaft cannot provide this measurement.';
       else if (s.id==='backlash') setup='Record Output map with the constant-torque pulley at two different masses, then select the pulley here to compare reversals.';
       else setup=bareSetup;
       if (resume && el('guided-resume-drive').checked)
@@ -716,7 +727,8 @@ const CalibrationGuide = (() => {
     }
     const sequence=raw.sequence || (!archived && sequenceForUnit && sequenceForUnit.uid===uid ? sequenceForUnit.order : null);
     const order=new Map((sequence || []).map((id,i)=>[id,i]));
-    const ordered=groups.flatMap(([,ids])=>railStages.filter(([id])=>ids.includes(id)).sort((a,b)=>
+    const sourceView=sourceMethod || (!raw.method && !raw.archive && Boolean(launchDevice?.source_calibration));
+    const ordered=groups.flatMap(([,ids])=>railStages.filter(([id])=>ids.includes(id) && (!sourceView || sourceRail.has(id))).sort((a,b)=>
       (order.get(a[0])??99)-(order.get(b[0])??99)));
     const steps=ordered.map(([id,short,label])=>{
       const data=recorded.get(id);
@@ -727,6 +739,9 @@ const CalibrationGuide = (() => {
         else if (id==='output_map') row.detail='Full-turn output mapping was not included in this run.';
         else row.detail='Outside the selected sequence.';
       }
+      if (sourceView && id==='output_map' && ['unavailable','not_run','pending','outside'].includes(row.state))
+        Object.assign(row,{state:'preparation',criterion:'Record a full clockwise sweep under constant opposing torque, pause six seconds to reverse the load, then record the counterclockwise sweep.',
+          detail:'The original loaded-output capture is not connected to this Studio workflow yet.'});
       if (!active && row.state==='running') Object.assign(row,{state:'partial',detail:'The recording ended during this stage.'});
       if (checking && !localStage && id==='preflight' && !inChain)
         Object.assign(row,{state:'outside',detail:''});
@@ -777,7 +792,8 @@ const CalibrationGuide = (() => {
       }
     }
     const current=steps.indexOf(currentStep);
-    const focused=inspected===null?current:steps.findIndex(s=>s.id===inspected);
+    const inspectedIndex=steps.findIndex(s=>s.id===inspected);
+    const focused=inspectedIndex<0?current:inspectedIndex;
     const runState=raw.archive?.outcome || raw.state;
     if (active) lastActive=currentStep.id;
     const failureState=['failed','rejected','stopped'].includes(runState);
@@ -823,6 +839,11 @@ const CalibrationGuide = (() => {
     text('wizard-previous','');
     el('wizard-previous').hidden=true;
     const measurements=drawOperations(s,item,active);
+    if (sourceMethod && s.id==='drive') {
+      measurements.push(['Observer','Included in the source controller; its coefficients come from the motor model.']);
+      const ff=item.internal_feedforward ?? (item.saved_profile || item.archive?undefined:launchDevice?.source_profile?.internal_feedforward);
+      measurements.push(['Feedforward',ff===true?'Enabled in the saved profile.':ff===false?'Disabled in the saved profile.':'Saved profile state has not been read.']);
+    }
     const summarized=s.id==='rotor' && !active && s.tasks?.coverage?.[0]==='rejected' && actual;
     if (summarized) measurements.push(['Recorded decision',actual]);
     if (s.criterion) measurements.push(['Acceptance criterion',s.criterion]);
@@ -1309,11 +1330,14 @@ const CalibrationGuide = (() => {
     const steps = result.steps || [];
     const rejected = steps.some(step => step.state === 'rejected');
     const headings = {stopped:'Calibration stopped', failed:'Calibration interrupted', rejected:'Calibration rejected',snapshot:'Saved progress'};
-    text('guided-outcome', headings[outcome] || (rejected ? 'Finished with a rejected result' : 'Calibration complete'));
+    const sourceResult=result.method==='servoproject_7a80c914_sts_banks_v1';
+    const freeComplete=sourceResult && sourceSequence.every(id=>steps.some(s=>s.id===id && completedStates.has(s.state)));
+    text('guided-outcome', headings[outcome] || (rejected ? 'Finished with a rejected result' :
+      sourceResult?freeComplete?'Free-shaft calibration complete':'Source test complete':'Calibration complete'));
     const message = analysis.summary?.decision || result.message || '';
     const decision = result.guided && outcome === 'completed' && message ? '' :
       result.profile_decision || result.metrics?.profile_decision || '';
-    text('guided-decision', [message, decision && !message.includes(decision) ? decision : '']
+    text('guided-decision', [message, decision && !message.includes(decision) ? decision : '',freeComplete?sourceScopeNote(result):'']
       .filter(Boolean).join(' · '));
     const scoped=result.steps?.some(s=>s.id) ? tracker?.stage : null;
     el('guided-outcome').hidden=el('guided-decision').hidden=Boolean(scoped && scoped!=='verify');
@@ -1388,11 +1412,13 @@ const CalibrationGuide = (() => {
     const afterOutput=['returns','verify'].includes(sequenceStage);
     el('guided-open').disabled=!available || !sameUnit || submitting || resetPending || Boolean(tracker?.active) || incompatibleFixture || !sequenceStage;
     text('guided-open',currentChain?'Continue calibration':'Start calibration');
-    text('wizard-start-note',!sequenceStage?'All automatic tests in this calibration are complete. Select an earlier test to repeat it, or Reset to start again.':
+    text('wizard-start-note',!sequenceStage?(device?.source_calibration?
+      'Free-shaft calibration complete. '+sourceScopeNote(tracker.raw)+' Select an earlier test to repeat it, or Reset to start again.':
+      'All automatic tests in this calibration are complete. Select an earlier test to repeat it, or Reset to start again.'):
       incompatibleFixture?'Continuing calibration requires a free shaft. Remove the fixture, then clear the pulley setting or select Free shaft in Returns.':
       !currentChain?'Start calibration begins at Preflight on a free shaft. Remove the lever or load and keep the full travel clear.':
       'Continue calibration from '+nextLabel+' through Readback. Completed tests in this calibration are kept. Keep the shaft free.');
-    el('guided-open').title=!currentChain?'Run the full calibration sequence from Preflight':sequenceStage?'Continue from '+nextLabel+' through Readback':'Automatic calibration is complete';
+    el('guided-open').title=!currentChain?'Run the calibration sequence from Preflight':sequenceStage?'Continue from '+nextLabel+' through Readback':device?.source_calibration?'Free-shaft calibration is complete':'Automatic calibration is complete';
     el('wizard-reset').disabled=!resetAvailable || submitting || resetPending || Boolean(tracker?.active);
     el('wizard-start-note').hidden=Boolean(tracker?.active) || !available;
     el('guided-sequence-options').hidden=!available || !sameUnit || Boolean(tracker?.active);

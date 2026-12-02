@@ -679,12 +679,15 @@ class WorkflowTests(unittest.TestCase):
         rows={r['id']:r['state'] for r in current['persisted_profile']['steps']}
         self.assertEqual(rows['preflight'],'completed');self.assertEqual(rows['drive'],'pending')
         self.assertEqual(rows['output_map'],'unavailable')
+        self.assertFalse(current['persisted_profile']['output_map_present'])
+        self.assertFalse(current['persisted_profile']['internal_feedforward'])
         saved=self.session.devices[1]['source_profile'];saved['completed_stage_mask']=0
         current=workflow.status(self.session)
         self.assertFalse(any(r['state']=='completed' for r in current['persisted_profile']['steps']))
         saved['completed_stage_mask']=255;saved['stage_metadata_valid']=False
         current=workflow.status(self.session)
         self.assertFalse(any(r['state']=='completed' for r in current['persisted_profile']['steps']))
+        self.assertIsNone(current['persisted_profile']['internal_feedforward'])
 
     def test_unchanged_completed_mask_does_not_provision_again(self):
         self.run_job(test_stage='preflight')

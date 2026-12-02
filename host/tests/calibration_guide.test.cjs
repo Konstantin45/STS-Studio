@@ -478,7 +478,7 @@ test('source reconnect restores only device stage bits despite a newer complete 
     const cal={persisted_profile:saved(7)};
     f.render(cal);f.guide.renderResult(archive,cal,uid);
     for (const name of ['Preflight','Encoders','PWM range']) assert.equal(f.stageButton(name).dataset.tone,'green');
-    for (const name of ['Motor model','Gains','Rotor map','Readback','Output map','Backlash'])
+    for (const name of ['Motor model','Gains','Rotor map','Readback','Output map'])
       assert.notEqual(f.stageButton(name).dataset.tone,'green');
     f.selectStage('Encoders');
     const tasks=f.el('wizard-tasks').children.map(row=>row.children.map(c=>c.textContent).join(' ')).join('|');
@@ -487,6 +487,42 @@ test('source reconnect restores only device stage bits despite a newer complete 
     f.render({persisted_profile:saved(0)});
     assert.notEqual(f.stageButton('Preflight').dataset.tone,'green');
   }
+});
+
+test('source rail shows working stages and honest output-map preparation, with functions inside Motor model',()=>{
+  const f=fixture(),method='servoproject_7a80c914_sts_banks_v1',chain='c'.repeat(32);
+  const order=['preflight','encoders','range','drive','controller','rotor','returns','verify'];
+  const manual=['output_filter','observer','trajectory_feedforward','output_map','backlash','fixed_output'];
+  const saved={uid:f.device.uid,method,guided:true,saved_profile:true,state:'completed',chain_id:chain,
+    profile_generation:28,profile_body_crc32:123,sequence:order,output_map_present:false,internal_feedforward:true,
+    steps:[...order.map(id=>({id,state:'completed',criterion:'Original source criterion'})),
+      ...manual.map(id=>({id,state:'unavailable'}))]};
+  f.device.source_calibration={sequence:order};
+  const cal={persisted_profile:saved};f.render(cal);
+  const labels=()=>f.el('wizard-rail').children.flatMap(g=>g.children[1].children.map(li=>li.children[0].children[1].textContent));
+  assert.deepEqual(labels(),['Preflight','Encoders','PWM range','Motor model','Gains','Rotor map','Output map','Returns','Readback']);
+  assert.equal(f.stageButton('Output map').children[2].textContent,'Preparation required');
+  assert.notEqual(f.stageButton('Output map').dataset.tone,'green');
+  assert.match(f.el('wizard-start-note').textContent,/Free-shaft calibration complete/);
+  assert.match(f.el('wizard-start-note').textContent,/Output map, backlash and clamped-output tests have not been performed in this profile/);
+  f.selectStage('Output map');
+  assert.equal(f.el('wizard-rerun').disabled,true);
+  assert.match(f.el('wizard-explanation').textContent,/constant opposing torque/);
+  assert.match(f.el('wizard-explanation').textContent,/six seconds/);
+  assert.doesNotMatch(f.el('wizard-explanation').textContent,/remove the lever and load/);
+  f.selectStage('Motor model');
+  let facts=f.el('wizard-facts').children.map(x=>x.textContent).join(' ');
+  assert.match(facts,/Observer.*Included in the source controller/);
+  assert.match(facts,/Feedforward.*Enabled in the saved profile/);
+  saved.internal_feedforward=false;f.render(cal);f.selectStage('Motor model');
+  facts=f.el('wizard-facts').children.map(x=>x.textContent).join(' ');
+  assert.match(facts,/Feedforward.*Disabled in the saved profile/);
+  const analysis={...saved,archive:{uid:f.device.uid,run_id:chain,outcome:'completed'}};
+  f.guide.renderResult(analysis,cal,f.device.uid);
+  assert.equal(f.el('guided-outcome').textContent,'Free-shaft calibration complete');
+  assert.match(f.el('guided-decision').textContent,/have not been performed in this profile/);
+  saved.output_map_present=true;f.render(cal);
+  assert.doesNotMatch(f.el('wizard-start-note').textContent,/have not been performed in this profile/);
 });
 
 test('active original source stages use their own completed criteria without legacy check fabrication',()=>{

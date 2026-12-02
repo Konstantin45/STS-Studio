@@ -90,6 +90,8 @@ def status(session):
     persisted=dict(state='idle',method=METHOD,guided=True,id=session.selected,uid=dev.get('uid'),
         steps=steps,sequence=list(PLAN),profile_generation=saved.get('generation'),
         profile_body_crc32=saved.get('body_crc32'),chain_id=saved.get('chain_id'),
+        output_map_present=saved.get('output_map_present') if saved.get('valid') else None,
+        internal_feedforward=saved.get('internal_feedforward') if saved.get('valid') and saved.get('stage_metadata_valid') else None,
         message=saved.get('stage_metadata_error','Saved stages read from the current servo profile.'),
         saved_profile=True)
     if (not isinstance(run,Run) or run.uid!=dev.get('uid') or run.node!=session.selected
@@ -217,6 +219,7 @@ class Run:
             self.session.devices.get(self.node,{}).setdefault('source_profile',{}).update(
                 valid=True,generation=current['generation'],body_crc32=current['body_crc32'],model_bytes=current['model_bytes'],
                 raw_output_matches_native=raw_output_matches_native(current['body'][2048:4098],current['body'][4792:4796]),
+                output_map_present=any(current['body'][2048:4098]),
                 **stage_metadata(current['body'][4808:4844]))
 
     def perform(self,key):

@@ -96,7 +96,8 @@ def prepare_neutral(session,*,node,expected_uid,maximum_velocity,chain_id,
     image.validate_native(native49)
     raw=slot.encode(body,native49=native49,generation=generation)
     with _owned(session,node,expected_uid) as (port,uid):
-        session.devices.get(node,{}).get('source_profile',{}).pop('raw_output_matches_native',None)
+        for key in ('raw_output_matches_native','output_map_present'):
+            session.devices.get(node,{}).get('source_profile',{}).pop(key,None)
         session.overview={}
         STSProfileEndpoint(port,node,uid).write_slot(raw)
         session.selected=native49[5]

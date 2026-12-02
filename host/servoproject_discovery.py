@@ -88,15 +88,18 @@ def discover(read,port,node):
             endpoint=STSProfileEndpoint(port,node,identity['uid'])
             raw=endpoint.read(16+4808,36)
             matches_native=False
+            output_map_present=None
             if result['source_paired_snapshot']:
                 scaling=endpoint.read(16+4792,4)
                 output_map=b''.join(endpoint.read(16+2048+offset,min(120,2050-offset)) for offset in range(0,2050,120))
                 matches_native=raw_output_matches_native(output_map,scaling)
+                output_map_present=any(output_map)
             after,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
             if last_result or any(saved[k]!=v for k,v in asdict(after).items()):
                 raise ValueError('Profile changed while reading saved stages.')
             saved.update(stage_metadata(raw))
             saved['raw_output_matches_native']=matches_native
+            saved['output_map_present']=output_map_present
         except (OSError,ValueError) as error:
             saved.update(stage_metadata_valid=False,stage_metadata_error=str(error))
     return result

@@ -85,17 +85,21 @@ class SourcePairedDiscoveryTests(unittest.TestCase):
         info=self.probe()
         self.assertTrue(info['source_paired_snapshot']);self.assertEqual(info['timed'],0)
         self.assertTrue(info['source_profile']['raw_output_matches_native'])
+        self.assertFalse(info['source_profile']['output_map_present'])
         self.assertEqual(len(self.windows),20)
         self.assertNotIn('caps',info)
         self.mutate=True;info=self.probe()
         self.assertFalse(info['source_profile']['stage_metadata_valid'])
         self.assertNotIn('raw_output_matches_native',info['source_profile'])
+        self.assertNotIn('output_map_present',info['source_profile'])
 
     def test_negative_scaling_or_output_correction_keeps_raw_sensor_label(self):
         self.scale=-1.
         self.assertFalse(self.probe()['source_profile']['raw_output_matches_native'])
         self.scale=1.;self.output_map=b'\1'+bytes(2049)
-        self.assertFalse(self.probe()['source_profile']['raw_output_matches_native'])
+        saved=self.probe()['source_profile']
+        self.assertFalse(saved['raw_output_matches_native'])
+        self.assertTrue(saved['output_map_present'])
 
 
 if __name__=='__main__':unittest.main()
