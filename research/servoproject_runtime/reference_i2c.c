@@ -2,6 +2,7 @@
 #include "servo_types.h"
 #include "encoder_bus.h"
 #include "reference_i2c.h"
+#include "lean_board.h"
 
 extern uint8_t encoder_i2c_arr[];
 void i2c_master_reset(uint8_t *);
@@ -12,18 +13,15 @@ enum { START=1<<8, STOP=1<<9, ACK=1<<10, POS=1<<11 };
 /* Byte 3 is receive length, byte 6 slave address, as in the old AS driver. */
 static void start(unsigned address,unsigned reg,unsigned bytes)
 {
-    uint32_t mask;
-    asm volatile("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
     uint8_t *p=encoder_i2c_arr;
     p[0]=1;p[3]=bytes;p[4]=0;p[5]=reg;p[6]=address;
     bus[0]=(bus[0]&~(POS|ACK)) | (bytes==2 ? ACK : 0) | START;
     bus[1]|=0x300u;
-    asm volatile("msr primask,%0"::"r"(mask):"memory");
 }
 
 void lean_i2c_motor_start(unsigned reg) { start(6,reg,1); }
 
-/* Foreground and IRQ share one serialized engine for the current owner. */
+/* Only equal-priority acquisition IRQs enter this engine; UART owns no I2C state. */
 static void service(uint8_t *p)
 {
     static const uint8_t expected[]={0,1,1,4,2,6,0,0,0x40};
@@ -61,25 +59,17 @@ static void service(uint8_t *p)
     bus[1]&=~0x700u;
 }
 
-static void service_locked(uint8_t *p)
-{
-    uint32_t mask;
-    asm volatile("mrs %0,primask\n\tcpsid i":"=r"(mask)::"memory");
-    service(p);
-    asm volatile("msr primask,%0"::"r"(mask):"memory");
-}
-
 unsigned lean_i2c_motor_step(void)
 {
-    service_locked(encoder_i2c_arr);
+    service(encoder_i2c_arr);
     unsigned state=encoder_i2c_arr[0];
     if(state==6)encoder_i2c_arr[0]=0;
     return state;
 }
 unsigned lean_i2c_motor_byte(void) { return encoder_i2c_arr[1]; }
-void i2c_service_output(uint8_t *p) { service_locked(p); }
+void i2c_service_output(uint8_t *p) { service(p); }
 /* encoder_init enables only IRQ23, as on the retained board. */
-void I2C0_ER_IRQHandler(void) { i2c_service_output(encoder_i2c_arr); }
+void I2C0_ER_IRQHandler(void) { encoder_acquisition_irq(); }
 
 void i2c_configure(uint8_t *p)
 {

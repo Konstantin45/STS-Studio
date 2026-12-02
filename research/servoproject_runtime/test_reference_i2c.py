@@ -221,10 +221,12 @@ def checks(elf):
                 if fault=='busy':x.word(0x40005418,2)
                 if fault=='late':
                     if sensor=='motor':x.motor(501,finish=False)
-                    else:x.output(501,finish=False)
+                    else:
+                        x.clear();assert x.tick()==1
+                        for flag in (1,2,4,1,2):x.event(flag,irq=True)
                     x.clock(start+6000)
                     if sensor=='motor':x.tick()
-                    else:x.call('encoder_read_complete',x.s['encoder_ctrl_arr']);x.tick();x.tick()
+                    else:x.event(4,(1,245),irq=True);x.tick();x.tick()
                 else:
                     x.tick(now=start)
                     if fault=='nack':
@@ -367,33 +369,30 @@ def motor_irq_checks(elf,negative=False):
             assert ien()==(0x700 if state==8 else 0x300)
             assert d.snapshot()[1:4]==before[1:4]
         d.clock(d.now+50);d.event(0x40,(byte,),irq=True)
-        assert d.value('encoder_i2c_arr',1)==6 and ien()==0
+        assert d.value('encoder_i2c_arr',1)==0 and ien()==0
         assert d.snapshot()[1:4]==before[1:4]
-        # Main calls this AS consumer every iteration. An MT IRQ can complete
-        # after its foreground step but before this call, for either byte.
         pending=bytes(d.m.mem_read(d.s['encoder_i2c_arr'],28))
         d.call('encoder_read_complete',d.s['encoder_ctrl_arr'])
         assert bytes(d.m.mem_read(d.s['encoder_i2c_arr'],28))==pending
         assert d.snapshot()[1:]==before[1:] and d.m.mem_read(d.s['servo_regs_arr']+65,1)==b'\0'
-        d.event(0x40,(255,),irq=True)  # Old pending IRQ cannot reread a finished byte.
-        assert d.value('encoder_i2c_arr',1)==6
-        d.clear();d.tick();d.tick()
-        if index==0:d.tick();assert ien()==0x300
+        d.event(0x40,(255,),irq=True)  # A stale IRQ cannot reread the consumed byte.
+        assert d.value('encoder_i2c_arr',1)==0
+        d.clear();d.call(d.irq)  # Timer observes STOP complete.
+        if index==0:assert ien()==0x300
     after=d.snapshot()
     assert after[3]==1 and after[11]==501 and after[1]==d.now
-    # A terminal IRQ error still leaves publication/error accounting to foreground.
+    # IRQ owns terminal retirement/error accounting; AS cannot consume MT data.
     d.clock(d.now+3000);d.word(d.s['motor_due'],d.now);d.clear();d.tick()
     before=d.snapshot();d.event(0x400,irq=True)
-    assert d.value('encoder_i2c_arr',1)==7 and ien()==0
-    assert d.snapshot()==before
-    d.call('encoder_read_complete',d.s['encoder_ctrl_arr'])
-    assert d.value('encoder_i2c_arr',1)==7 and d.snapshot()==before
-    assert d.m.mem_read(d.s['servo_regs_arr']+65,1)==b'\0'
-    d.tick();after=d.snapshot()
+    assert d.value('encoder_i2c_arr',1)==0 and ien()==0
+    after=d.snapshot()
     assert after[3]==before[3] and after[1]==before[1] and after[5]==before[5]+1
-    return dict(irq_vector=23,irq_only_motor_bytes=2,foreground_only_publication=True,
+    d.call('encoder_read_complete',d.s['encoder_ctrl_arr'])
+    assert d.snapshot()==after and d.m.mem_read(d.s['servo_regs_arr']+65,1)==b'\0'
+    return dict(irq_vector=23,irq_only_motor_bytes=2,irq_owned_publication=True,
                 no_event_preserves_irq=True,buffer_irq_enabled_only_for_single_rx=True,
                 terminal_irq_error_accounted_once=True,as_consumer_preserves_mt_bytes_and_error=True)
+
 
 
 def angle_only_checks(elf):
@@ -405,6 +404,7 @@ def angle_only_checks(elf):
     for register in (7,8,11,14,26,27):
         d=Device(elf);d.clear()
         d.m.mem_write(d.s['encoder_i2c_arr']+5,bytes([register]))
+        d.m.mem_write(d.s['stock_pending'],b'\x01');d.word(d.s['started'],d.now)
         d.call('encoder_start_read',d.s['encoder_ctrl_arr']);d.finish_output(700)
         assert d.writes==[0x6c,0x0c,0x6d] and d.snapshot()[12]==700
     return dict(enabled_i2c_irq=23,irq_vector_routes_to_service=True,

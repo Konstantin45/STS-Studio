@@ -58,6 +58,7 @@ def prepare(firmware,out):
             }''','''            ++stock.errors;
             stock_due=now+STOCK_PERIOD;''')
     text=text.replace('(stock_pending==2 ? TIMEOUT/2 : TIMEOUT)','TIMEOUT')
+    text=text.replace(' && !(bus[1]&0x200u)','')
     text=text.replace('            encoder_i2c_arr[EI2C_REG_ADDR]=0x0c;\n','')
     # The angle scheduler/deadlines/publication remain; both sensors share the
     # address/register/receive engine without optional AS transactions.
@@ -81,7 +82,11 @@ def prepare(firmware,out):
         break;
         }
 '''+text[end:]
+    text=text.replace('        lean_i2c_motor_start(reg);','    motor_start:\n        lean_i2c_motor_start(reg);')
+    text=text.replace('if (reg == 3) { reg = 4; phase = BUS_FREE; break; }', 'if (reg == 3) { reg = 4; goto motor_start; }')
     text=text.replace('    ++motor.errors;', '    encoder_i2c_arr[0]=0;\n    ++motor.errors;')
+    # Advance a completed byte at the same IRQ; STOP/BUSY is retried by the timer.
+    text=text.replace('            phase=STOPPED;\n        }\n        break;\n        }\n    case STOPPED:','            phase=STOPPED;\n        }else break;\n        }\n        /* fall through */\n    case STOPPED:')
     # Bound both acquisition instants, not just the interval between publications.
     text=text.replace('latest, max_gap;', 'latest, previous_start;')
     text=text.replace('''    uint32_t gap = now - sensor->latest;
@@ -100,19 +105,20 @@ def prepare(firmware,out):
     text+='''
 void lean_sensor_snapshot(struct lean_sensor_snapshot *s)
 {
-    /* Sensor/frame publication has this foreground owner. Only PWM is IRQ-owned. */
+    /* Acquisition and PWM are IRQ-owned; copy their raw fields together. */
+    uint32_t mask;asm volatile("mrs %0,primask\\n\\tcpsid i":"=r"(mask)::"memory");
     s->motor_tick=motor.latest;s->output_tick=stock.latest;
     s->motor_count=motor.count;s->output_count=stock.count;
     s->motor_errors=motor.errors;s->output_errors=stock.errors;
     s->motor_unwrapped=(int32_t)total_motor;s->output_unwrapped=(int32_t)total_output;
     s->motor_phase=previous_motor;s->output_raw=paired_output;
     s->valid=(motor.count!=0)|((stock.count!=0)<<1);
-    uint32_t mask;asm volatile("mrs %0,primask\\n\\tcpsid i":"=r"(mask)::"memory");
     s->pwm_tick=pwm_changed_at;s->pwm_sequence=pwm_sequence;s->physical_pwm=applied_pwm;
     s->now=clock_sample();
     asm volatile("msr primask,%0"::"r"(mask):"memory");
 }
 '''
+    text+='\nextern uint8_t encoder_ctrl_arr[];\nvoid encoder_acquisition_irq(void)\n{\n    if(encoder_bus_tick())encoder_start_read(encoder_ctrl_arr);\n    encoder_read_complete(encoder_ctrl_arr);\n}\n'
     (out/'sensor_bus.c').write_text(text)
     i2c=(src/'i2c.c').read_text()
     names=['i2c_master_reset','i2c_start_reinit']
@@ -144,6 +150,8 @@ void i2c_configure(uint8_t *);uint8_t i2c_get_state(uint8_t *);uint16_t i2c_read
 extern uint8_t encoder_i2c_arr[];
 '''
     hardware+='\n'.join(function(main,n) for n in ['SystemInit','gpio_config_pin','timer0_hw_init'])
+    # 8 kHz acquisition deadlines, while board ISR preserves the 1 kHz ADC cadence.
+    hardware=hardware.replace('movs %0, #23','movs %0, #2')
     encoder_init=function(encoder,'encoder_init')
     a=encoder_init.index('    /* Configure NVIC for I2C0 error')
     b=encoder_init.index('    /* Enable I2C0 peripheral */',a)

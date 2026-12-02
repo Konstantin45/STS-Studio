@@ -1,4 +1,4 @@
-/* Foreground acquisition seam used by the reference application. */
+/* Interrupt-owned acquisition seam used by the reference application. */
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
@@ -23,6 +23,7 @@ int motion_exclusive(void); /* optional AS diagnostic ownership predicate */
 uint32_t encoder_ticks(void);
 void encoder_bus_init(void);
 int encoder_bus_tick(void);
+void encoder_acquisition_irq(void);
 void encoder_start_read(uint8_t *);
 uint32_t encoder_read_complete(uint8_t *);
 void encoder_pwm_update(void);

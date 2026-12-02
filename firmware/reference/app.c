@@ -199,6 +199,7 @@ int main(void)
         board_native_apply,persist,release};
     lean_registers_load(&native,sp_store_native(&profiles),&rio,0);memcpy(servo_regs_arr,native.regs,88);
     encoder_init();
+    REG(0xe000e100u)=1u<<13; /* Acquisition starts only after I2C setup. */
     /* Transparent USB/UART forwarding can pause between packet fragments.
      * Complete frames dispatch immediately; overrun/length/checksum still reject. */
     sb_sts_init(&router,&source_bank,&native,&parser,LEAN_CLOCK_HZ/100u,native_command);
@@ -209,8 +210,6 @@ int main(void)
     REG(0x40003000)=0xaaaa;REG(0x40003000)=0xcccc;
     for(;;){
         REG(0x40003000)=0xaaaa;
-        if(encoder_bus_tick())encoder_start_read(encoder_ctrl_arr);
-        encoder_read_complete(encoder_ctrl_arr);
         board_poll();uart_poll();
         if(!profile_bound && profiles.valid && board_released())
             profile_bound=board_bind(sp_store_active(&profiles),sp_store_generation(&profiles));

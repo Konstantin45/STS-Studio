@@ -44,3 +44,36 @@ owner allowed to retire its one-byte completion/error. Tests inject the AS
 consumer between IRQ completion and foreground MT handling for both angle
 bytes and for a terminal error. The transfer, publication and gap limits are
 unchanged.
+
+
+### 0.5.23: acquisition has an interrupt owner
+
+0.5.22 still retired each MT byte, waited for STOP, started its second read,
+and published the pair in the foreground. The first return experiment after
+the successful Rotor fit lost that epoch at generation54 (SENSOR2, MTcount0,
+errors1, ASerrors0); this is the 9000tick guard, not evidence of an electrical
+NACK. Controller work could postpone those remaining transaction steps.
+
+The reference-only scheduler now runs from equal-priority IRQ13/23. UART28
+remains higher priority. Hardware events advance the shared state machine;
+the timer also checks due slots and STOP/BUSY every125us. MT2kHz and AS1kHz
+remain time-based schedules, rather than an unbounded full-bus polling chain.
+A high-byte STOP completion immediately starts the low-byte transaction.
+The main loop only consumes completed samples. Its 52byte raw snapshot copies
+IRQ-owned values under one short PRIMASK section. I2C start/service themselves
+need no PRIMASK because neither equal-priority IRQ can preempt the other and
+UART never owns their state. IRQ13 starts only after encoder initialization.
+
+TIMER0 repetition changes23 to2 (8kHz update); ADC executes every eighth
+update. The original current/voltage/NTC channel schedule, sampling times,
+filters, thresholds and1kHz ADC cadence remain. Every selected conversion is
+still triggered at a PWM update edge; the initial boot conversion can shift
+while initialization completes. No acquisition timestamp is fabricated, and
+the 9000tick previous-start/current-completion bound is unchanged.
+
+`test_reference_acquisition_irq.py` executes full-image IRQs while foreground
+is paused, with explicit400kHz byte events and2us STOP tail, and records ARM
+instruction counts. These are not measured chip cycles or physical latency.
+The old022 image is the negative control. The component fault/retry suite and
+full-image gap/reseed/ARM tests cover failure and recovery. Combined all-on
+controller/UART scheduling evidence is required before hardware installation.

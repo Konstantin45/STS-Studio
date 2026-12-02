@@ -34,6 +34,7 @@ volatile uint32_t *board_test_register(uint32_t address)
 uint32_t encoder_ticks(void){return test_tick;}
 void lean_sensor_snapshot(struct lean_sensor_snapshot *s){*s=measured;s->now=test_tick;}
 void encoder_pwm_update(void){}
+void encoder_acquisition_irq(void){}
 void timer0_hw_init(uint8_t *p){assert(p[4]==0xe8 && p[5]==3);}
 void i2c_hw_init(uint8_t *p){assert(p[I2C_CURR_CH]==1 && p[I2C_ADC_PA1+7]==7 && p[I2C_ADC_PA3+7]==1 && p[I2C_ADC_PA4+7]==1);}
 uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}

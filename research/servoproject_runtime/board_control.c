@@ -482,7 +482,7 @@ void board_poll(void)
     reason|=health(&next);
     if(!(native_enabled || source_bank.leased))reason=0;
     if(reason)board_release(0,reason);
-    /* I2C completion runs first; inspect its new frame once per control period. */
+    /* Inspect the latest complete IRQ acquisition frame once per control period. */
     frame=next;
     if(source_bank.ready && !sb_check(&source_bank))return;
     if(reason)board_idle(0);
@@ -541,19 +541,23 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
 void TIMER0_BRK_UP_TRG_COM_IRQHandler(void)
 {
     MMIO(PWM_TIMER+0x10)=~1u;
-    encoder_pwm_update();
     if(MMIO(0x4002200cu)&1u)return;
-    if(MMIO(ADC)&2u){(void)MMIO(ADC+0x4c);MMIO(ADC)&=~2u;}
     unsigned count=adc_counter++;
-    unsigned channel=(count&255)==0 ? 1:(count&7)==0 ? 4:3;
-    MMIO(ADC+0x2c)=0;MMIO(ADC+0x34)=channel;
-    MMIO(0x42248158u)=1;
-    for(unsigned wait=0;wait<200;++wait)if(MMIO(ADC)&2u)break;
-    if(MMIO(ADC)&2u){
-        uint16_t raw=MMIO(ADC+0x4c)&4095u;
-        MMIO(ADC)&=~2u;
-        board_adc_sample(channel,raw,encoder_ticks());
+    if(!(count&7u)){
+        encoder_pwm_update();
+        count>>=3;
+        if(MMIO(ADC)&2u){(void)MMIO(ADC+0x4c);MMIO(ADC)&=~2u;}
+        unsigned channel=(count&255)==0 ? 1:(count&7)==0 ? 4:3;
+        MMIO(ADC+0x2c)=0;MMIO(ADC+0x34)=channel;
+        MMIO(0x42248158u)=1;
+        for(unsigned wait=0;wait<200;++wait)if(MMIO(ADC)&2u)break;
+        if(MMIO(ADC)&2u){
+            uint16_t raw=MMIO(ADC+0x4c)&4095u;
+            MMIO(ADC)&=~2u;
+            board_adc_sample(channel,raw,encoder_ticks());
+        }
     }
+    encoder_acquisition_irq();
 }
 void board_init(void)
 {
@@ -570,5 +574,4 @@ void board_init(void)
     i2c_hw_init(i2c_ctrl_arr);
     MMIO(PWM_TIMER+0x0c)|=1;
     MMIO8(0xe000e400u+13)=2u<<4; /* UART byte IRQ28 at priority1 may preempt ADC waits. */
-    MMIO(0xe000e100u)=1u<<13;
 }

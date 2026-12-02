@@ -91,6 +91,15 @@ def reset(origin,window,active=True):
 
 def iteration():
     before=loops();g['pause']=False
+    if 'encoder_acquisition_irq' in s:
+        # Current firmware's timer owns acquisition; run its non-ADC slot
+        # before foreground control, exactly as a pending IRQ would preempt it.
+        put('adc_counter',1,size=2)
+        context=m.context_save();g['irq_active']=True
+        m.reg_write(UC_ARM_REG_LR,0x08007ff1)
+        m.emu_start(s['TIMER0_BRK_UP_TRG_COM_IRQHandler']|1,0x08007ff0,count=20000)
+        assert m.reg_read(UC_ARM_REG_PC)==0x08007ff0
+        m.context_restore(context);g['irq_active']=False
     m.emu_start(m.reg_read(UC_ARM_REG_PC)|1,0,count=200000)
     assert g['pause']
     return dict(board_faults=get('faults'),source_faults=get('source_bank',204),
