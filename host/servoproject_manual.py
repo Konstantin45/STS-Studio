@@ -15,6 +15,7 @@ STAGES=('lever_load','fixed_output')
 PULSE_SECONDS=.05
 PULSE_LEASE_SECONDS=.06
 PULSE_LEVELS=(10,20,30)
+HOLD_SECONDS=6.
 
 
 def fixture(args):
@@ -60,7 +61,7 @@ def presentation(key,report):
         rows=[[[str(h['approach']),'Centre' if h['at_center'] else 'Side'],
                [f"{math.degrees(h['rows'][-1]['commanded_target_rad']):.4f}°",'Source output frame'],
                [f"{math.degrees(h['output_error_rad']['median']):.5f}°",'Internal output feedback'],
-               [f"{math.degrees(h['output_error_rad']['span']):.5f}°",'During hold'],
+               [f"{math.degrees(h['output_error_rad']['span']):.5f}°",str(h['raw_output_span_counts'])+' raw AS counts; 6-second hold'],
                [str(h['physical_pwm']['median']),'Physical /1000']] for h in report['holds']]
     else:
         facts += [['Requested pulse window','50 ms; 60 ms lease tail after last accepted command'],
@@ -88,6 +89,7 @@ def _lever(run,report,p):
     origin=rt.source.bus.last_receipt.output_raw
     move=ns['SmoothMoveHandler'](center,.4);frames=[]
     report.update(center_rad=center,holds=[],receipts=[],feedback='Original getPosition(True), corrected output frame',
+                  settle_seconds=run.config['settle_time_s'],hold_seconds=HOLD_SECONDS,
                   torque_note='Mass times radius times gravity is an upper bound; actual torque varies with lever orientation.')
 
     def sample(target,velocity):
@@ -109,11 +111,19 @@ def _lever(run,report,p):
                 pos,velocity=move.getNextRef(rt.period);sample(pos,velocity)
                 if pos==target and abs(velocity)<1e-12:break
             else:raise ValueError('Manual lever trajectory did not finish.')
-            hold=dict(approach=side,at_center=target==center,rows=[]);report['holds'].append(hold)
-            start=None
-            while start is None or delta(r.cycle_tick,start)<run.config['settle_time_s']*6_000_000:
-                r,row=sample(target,0);hold['rows'].append(row)
-                if start is None:start=r.cycle_tick
+            hold=dict(approach=side,at_center=target==center,rows=[],settling_rows=[]);report['holds'].append(hold)
+            start=rt.source.bus.last_receipt.cycle_tick;hold_start=None
+            while True:
+                r,row=sample(target,0)
+                if delta(r.cycle_tick,start)<run.config['settle_time_s']*6_000_000:
+                    hold['settling_rows'].append(row);continue
+                if hold_start is None:hold_start=r.cycle_tick
+                hold['rows'].append(row)
+                if delta(r.cycle_tick,hold_start)>=HOLD_SECONDS*6_000_000:break
+            raw=[0]
+            for a,b in zip(hold['rows'],hold['rows'][1:]):
+                raw.append(raw[-1]+signed_delta(b['receipt']['output_raw'],a['receipt']['output_raw'],4096))
+            hold['raw_output_span_counts']=max(raw)-min(raw)
             hold['output_error_rad']=_summary([v['output_position_rad']-v['commanded_target_rad'] for v in hold['rows']])
             hold['motor_control_error_rad']=_summary([v['original_motor_error_rad'] for v in hold['rows']])
             hold['physical_pwm']=_summary([v['receipt']['physical_pwm'] for v in hold['rows']])

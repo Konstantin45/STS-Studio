@@ -125,6 +125,12 @@ class ManualTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(manual,'ready'):
             run=run_at(d,'lever_load');manual.perform(run,'lever_load');r=run.metrics['manual_measurement']
             self.assertEqual(len(r['holds']),12)
+            self.assertEqual(r['hold_seconds'],6.)
+            for hold in r['holds']:
+                self.assertTrue(hold['settling_rows'])
+                self.assertLess(hold['settling_rows'][-1]['receipt']['cycle_tick'],hold['rows'][0]['receipt']['cycle_tick'])
+                self.assertGreaterEqual(manual.delta(hold['rows'][-1]['receipt']['cycle_tick'],hold['rows'][0]['receipt']['cycle_tick']),36_000_000)
+                self.assertEqual(hold['raw_output_span_counts'],0)
             self.assertTrue(all(h['output_error_rad']['maximum']==0 for h in r['holds']))
             self.assertTrue(all(abs(row['motor_position_rad']-row['output_position_rad']-.04)<1e-12 for row in r['receipts']))
             self.assertTrue(all(h['motor_control_error_rad']['median']==.001 for h in r['holds']))
