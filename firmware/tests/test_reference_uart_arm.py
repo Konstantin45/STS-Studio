@@ -65,6 +65,7 @@ for _ in range(5):
     assert r[4]==0 and r[5:7]==b'SB',r.hex()
     descriptors.append(r[5:-1].hex())
 assert len(set(descriptors))==1
+inline=bool(struct.unpack_from('<I',bytes.fromhex(descriptors[0]),36)[0]&32)
 assert g['request'](2,b'\xa0\x2c',50)[5:9]==b'FW1\0'
 receipts=[]
 for sequence in (1,2):
@@ -72,19 +73,44 @@ for sequence in (1,2):
     # Read-only source cycle: no reference, effort, PWM or gain write.
     struct.pack_into('<4s12sIIIHHHH',command,0,b'BC\1\0',g['uid'],sequence,1,
                      60000,0xffff,0xffff,0,0)
-    assert g['request'](3,b'\xae'+command,6)[4]==0
+    direct=g['request'](3,b'\xae'+command,126 if inline else 6)
+    assert direct[4]==0
+    accepted=bytes(m.mem_read(symbols['source_bank']+188,8)) # sequence/deadline
     receipt=g['request'](2,b'\xaf\x78',126)
     assert receipt[4]==0 and receipt[5:9]==b'SR\1\0'
     assert struct.unpack_from('<II',receipt,9)==(sequence,1)
     receipts.append(receipt[5:-1].hex())
+    assert bytes(m.mem_read(symbols['source_bank']+188,8))==accepted
+    if inline:assert direct==receipt,'AF recovery changed the inline frozen receipt'
+fault_receipts=[]
+if inline:
+    # Preserve an asynchronous board cause even though native alarms are zero.
+    # This is the real board_snapshot -> inspect -> UART rejection path.
+    u32('faults',128)
+    struct.pack_into('<I',command,16,3)
+    rejected=g['request'](3,b'\xae'+command,126)
+    assert rejected[4]==0 and rejected[5:9]==b'SR\1\6'
+    assert struct.unpack_from('<III',rejected,9)==(3,1,128),rejected.hex()
+    assert g['request'](2,b'\xaf\x78',126)==rejected
+    fault_receipts.append(rejected[5:-1].hex())
+    assert g['request'](3,b'\xa4'+payload,6)[4]==0
+
 overcurrent=True;g['ticks']+=6000
 assert g['request'](2,b'\xad\x28',46)[4]==0
 assert m.mem_read(state+3,1)==b'\1' and m.mem_read(state+2,1)==b'\0'
 assert m.reg_read(UC_ARM_REG_PRIMASK)==0
+if inline:
+    struct.pack_into('<I',command,16,1)
+    rejected=g['request'](3,b'\xae'+command,126)
+    assert rejected[5:9]==b'SR\1\6'
+    assert struct.unpack_from('<III',rejected,9)==(1,1,4),rejected.hex()
+    assert g['request'](2,b'\xaf\x78',126)==rejected
+    fault_receipts.append(rejected[5:-1].hex())
 assert minimum_sp>=symbols['_ebss']
 print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
     arm_ack=reply.hex(),descriptor_reads=len(descriptors),descriptor=descriptors[0],
     faulted_session_descriptor_read=True,minimum_sp=hex(minimum_sp),static_ram_end=hex(symbols['_ebss']),
     modeled_stack_bytes=0x20001000-minimum_sp,
-    readonly_ae_af_cycles=len(receipts),receipts=receipts,
+    inline_receipts=inline,readonly_ae_af_cycles=len(receipts),receipts=receipts,
+    fault_receipts=fault_receipts,
     scope='Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command'),indent=2))
