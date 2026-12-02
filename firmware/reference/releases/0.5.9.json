@@ -1,0 +1,1130 @@
+{
+  "source_commit": "1dbd0264a39721c65cfa3b0c5b9a8dc1c00dc2cb",
+  "equivalent_root_tree": "ff7b861",
+  "main_source_inputs_verified": true,
+  "manifest": {
+    "schema": 1,
+    "target": "sts3215-gd32f130f6p6",
+    "version": "0.5.9",
+    "build_id": "37f4e5e250c42d4ce1e8e72fd38b682b",
+    "source_sha256": "37f4e5e250c42d4ce1e8e72fd38b682b52c8b7c043af6ce0e3b50a52180dc8a2",
+    "compiler": "13.2.1",
+    "application_linked": true,
+    "hardware_qualified": false,
+    "math": "persisted exact ARM setup; original runtime equations and Eigen evaluation",
+    "profile_body_bytes": 4892,
+    "initial_setup_bytes": 48,
+    "programmed_bytes": 25600,
+    "setup_calculator": "Pinned host ARM calculator; never linked as fixture objects",
+    "app_limit": 25600,
+    "flash": 25244,
+    "text": 25080,
+    "data": 164,
+    "bss_including_heap_stack_reservation": 3004,
+    "static_ram_end": 536873052,
+    "ramfunc_bytes": 0,
+    "static_ram_bytes": 2140,
+    "available_stack_bytes": 1956,
+    "linker_minimum_stack_bytes": 1024,
+    "heap_bytes": 0,
+    "profile_region": [
+      134243328,
+      134248448
+    ],
+    "settings_region": null,
+    "bootloader_region": [
+      134248448,
+      134250496
+    ],
+    "artifacts": {
+      "sts3215-reference.elf": {
+        "size": 69144,
+        "sha256": "2d13263aea185f7a2e8b71fcb250c1eb5ecb9b0f8ccd86cbdd65e10ffa125a3d"
+      },
+      "sts3215-reference.bin": {
+        "size": 25244,
+        "sha256": "63a132d5410755d779200eee7def3744408ce86183c7389f1980dd008bbc78e0"
+      },
+      "sts3215-reference.enc": {
+        "size": 25600,
+        "sha256": "d89ac72e47ca7dd40372ae8d1e9b8048d1f5756db749ec82f1beba039c0516b4"
+      }
+    }
+  },
+  "clean_source_rebuild": {
+    "elf_bin_enc_and_manifest_identical": true,
+    "archive_sha256": "f650bf5c928db96b4550170e31a67e481555d6e9feded3fe385139709d19375e",
+    "archive_bytes": 3196965,
+    "archive_entries": 691,
+    "every_source_hash_verified": true,
+    "licenses": [
+      "LICENSE",
+      "calibration/LICENSE-ServoProject.txt",
+      "diagnostics/servoproject_oracle/upstream/LICENSE.txt",
+      "firmware/licenses/ARM-CMSIS.txt",
+      "firmware/licenses/GCC-runtime-notices.txt",
+      "firmware/licenses/GPL-3.txt",
+      "firmware/licenses/GigaDevice.txt",
+      "firmware/licenses/firmware-base-MIT.txt",
+      "firmware/licenses/newlib.txt",
+      "research/servoproject_runtime/LICENSE.ServoProject.txt",
+      "research/servoproject_runtime/upstream/LICENSE.txt",
+      "research/servoproject_sts/upstream/LICENSE.txt"
+    ]
+  },
+  "loaded_runtime_comparison_058": {
+    "files": 35,
+    "changed_files": [
+      "cpp_core.cpp"
+    ],
+    "note": "Only leading cpp_core.cpp documentation changed; all executable core bodies/tables identical."
+  },
+  "hardware_tested": false,
+  "proofs": {
+    "startup": {
+      "elf_sha256": "2d13263aea185f7a2e8b71fcb250c1eb5ecb9b0f8ccd86cbdd65e10ffa125a3d",
+      "bootstrap_sha256": "7bb17fd7b57fc119dd52490e2174a38f7f197e10d92a558b6b165ecd7593d541",
+      "startup_instructions": 456772,
+      "total_instructions": 458875,
+      "minimum_stack": "0x20000eb0",
+      "enabled_irqs": [
+        13,
+        23,
+        28
+      ],
+      "irq_priority_bytes": {
+        "13": 32,
+        "23": 32,
+        "28": 16
+      },
+      "uart_dma_reply": "ffff012e0046573100564a574c30343107484b373537f4e5e250c42d4ce1e8e72fd38b682b302e352e3900000000000000db",
+      "scope": "Actual Reset_Handler through UART DMA submission; modeled clock/ADC readiness, manually injected UART IRQ, no automatic I2C/ADC IRQ or electrical timing"
+    },
+    "rx-gap": {
+      "elf_sha256": "2d13263aea185f7a2e8b71fcb250c1eb5ecb9b0f8ccd86cbdd65e10ffa125a3d",
+      "passed": [
+        "50us_service_jitter",
+        "120us_idle_resync",
+        "bad_checksum_rejected",
+        "hardware_overrun_rejected",
+        "fresh_packet_after_error",
+        "uint32_wrap"
+      ],
+      "scope": "Actual ARM RX/parser with explicit service-time gaps and UART ORE; no electrical-timing or dropped-byte recovery claim"
+    },
+    "tx-timeout": {
+      "elf_sha256": "2d13263aea185f7a2e8b71fcb250c1eb5ecb9b0f8ccd86cbdd65e10ffa125a3d",
+      "passed": [
+        "stalled_dma_late_dispatch",
+        "missing_final_tc_late_dispatch",
+        "clock_wrap_recovery",
+        "failed_write_ack_no_replay",
+        "pending_reset_after_failed_ack"
+      ],
+      "timeout_ticks": 18000,
+      "clock_hz": 6000000,
+      "scope": "Actual linked ARM plus modeled peripheral readiness, DMA count, TC and device time; no hardware claim"
+    },
+    "uart-arm": {
+      "elf_sha256": "2d13263aea185f7a2e8b71fcb250c1eb5ecb9b0f8ccd86cbdd65e10ffa125a3d",
+      "arm_ack": "ffff010200fc",
+      "descriptor_reads": 5,
+      "descriptor": "53420100000102030405060708090a0b01000000808d5b00100e000060e316005400780007000000",
+      "faulted_session_descriptor_read": true,
+      "minimum_sp": "0x20000dc8",
+      "static_ram_end": "0x2000085c",
+      "modeled_stack_bytes": 568,
+      "readonly_ae_af_cycles": 2,
+      "receipts": [
+        "5352010001000000010000000000000000000000ac0d0000200d00006e0500006e050000000000008e0d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a0000000a0000000000000000000000",
+        "5352010002000000010000000000000000000000ac120000201200006e0500006e050000000000008e1200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000003000a0000000a0000000000000000000000"
+      ],
+      "scope": "Actual ARM UART/ARM1/core bind/AD handler; modeled healthy sensor/ADC publications and peripheral timing; no motion command"
+    },
+    "irq-spans": {
+      "baseline": {
+        "elf": "37bf4eae4db7a98aa7e10cdd44ee8b322ca4882569618121d51da2d0df19e786",
+        "bind": {
+          "result": 1,
+          "instructions": 11801,
+          "masked": 65,
+          "max_masked": 49,
+          "min_sp": "0x20000f18",
+          "spans": [
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ],
+            [
+              16,
+              "0x8001b24",
+              "0x8001b4e"
+            ]
+          ]
+        },
+        "sb_check_healthy": {
+          "result": 1,
+          "instructions": 384,
+          "masked": 239,
+          "max_masked": 239,
+          "min_sp": "0x20000f10",
+          "spans": [
+            [
+              239,
+              "0x8001174",
+              "0x800117a"
+            ]
+          ]
+        },
+        "physical_healthy": {
+          "result": 0,
+          "instructions": 249,
+          "masked": 239,
+          "max_masked": 239,
+          "min_sp": "0x20000f78",
+          "spans": [
+            [
+              239,
+              "0x8001174",
+              "0x800117a"
+            ]
+          ]
+        },
+        "snapshot_members": "000000000000000040420f0040420f0040420f0000000000000000000100000001000000000000000000000001000000000000000000000040420f0000000000000000000000000000000000030000000000010100",
+        "capture_initial": {
+          "result": 0,
+          "instructions": 110,
+          "masked": 0,
+          "max_masked": 0,
+          "min_sp": "0x20000ff0",
+          "spans": []
+        },
+        "capture_cycle": {
+          "result": 1,
+          "instructions": 497,
+          "masked": 0,
+          "max_masked": 0,
+          "min_sp": "0x20000fb8",
+          "spans": []
+        },
+        "core_released": {
+          "result": 166666,
+          "instructions": 1421,
+          "masked": 78,
+          "max_masked": 31,
+          "min_sp": "0x20000f30",
+          "spans": [
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ],
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ],
+            [
+              16,
+              "0x8001b24",
+              "0x8001b4e"
+            ]
+          ]
+        },
+        "AE1": {
+          "result": 1,
+          "instructions": 3287,
+          "masked": 960,
+          "max_masked": 240,
+          "min_sp": "0x20000e10",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ]
+          ]
+        },
+        "AF1": "535201000100000001000000010000000000000040420f0040420f0040420f0040420f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000001000000010000000000000000000000",
+        "enabled_step1": {
+          "result": 167266,
+          "instructions": 2873,
+          "masked": 481,
+          "max_masked": 240,
+          "min_sp": "0x20000e48",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              99,
+              "0x8001c94",
+              "0x8001cce"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ],
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ]
+          ]
+        },
+        "AE2": {
+          "result": 1,
+          "instructions": 3182,
+          "masked": 991,
+          "max_masked": 240,
+          "min_sp": "0x20000e10",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ]
+          ]
+        },
+        "AF2": "5352010002000000010000000200000050500f0050500f0050500f0050500f0050500f000000000000000000000000000000000000000000000000000000ffff0000000000000000000000000000000000000000000000020000000100000000000000000000070001000000010000000000000000000000",
+        "enabled_step2": {
+          "result": 167866,
+          "instructions": 3240,
+          "masked": 481,
+          "max_masked": 240,
+          "min_sp": "0x20000e48",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              99,
+              "0x8001c94",
+              "0x8001cce"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ],
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ]
+          ]
+        },
+        "AE3": {
+          "result": 1,
+          "instructions": 3492,
+          "masked": 991,
+          "max_masked": 240,
+          "min_sp": "0x20000e10",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ]
+          ]
+        },
+        "AF3": "53520100030000000100000003000000605e0f00605e0f00605e0f00605e0f00605e0f000000000000000000000000000000000000000000000000000000ffff0000000000000000000000000000000000000000000000030000000100000000000000000000070001000000010000000000000000000000",
+        "enabled_step3": {
+          "result": 168466,
+          "instructions": 3508,
+          "masked": 481,
+          "max_masked": 240,
+          "min_sp": "0x20000e48",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              99,
+              "0x8001c94",
+              "0x8001cce"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ],
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ]
+          ]
+        },
+        "AE4": {
+          "result": 1,
+          "instructions": 3477,
+          "masked": 991,
+          "max_masked": 240,
+          "min_sp": "0x20000e10",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ]
+          ]
+        },
+        "AF4": "53520100040000000100000004000000706c0f00706c0f00706c0f00706c0f00706c0f000000000000000000000000000000000000000000000000000000ffff0000000000000000000000000000000000000000000000040000000100000000000000000000070001000000010000000000000000000000",
+        "enabled_step4": {
+          "result": 169066,
+          "instructions": 3437,
+          "masked": 481,
+          "max_masked": 240,
+          "min_sp": "0x20000e48",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              99,
+              "0x8001c94",
+              "0x8001cce"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ],
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ]
+          ]
+        },
+        "output_cap20": {
+          "result": 20,
+          "instructions": 1092,
+          "masked": 387,
+          "max_masked": 240,
+          "min_sp": "0x20000ea8",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              98,
+              "0x8001c94",
+              "0x8001cce"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ]
+          ]
+        },
+        "output_cap1000": {
+          "result": 123,
+          "instructions": 1085,
+          "masked": 387,
+          "max_masked": 240,
+          "min_sp": "0x20000ea8",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              98,
+              "0x8001c94",
+              "0x8001cce"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ]
+          ]
+        },
+        "board_micros": {
+          "result": 169066,
+          "instructions": 35,
+          "masked": 31,
+          "max_masked": 31,
+          "min_sp": "0x20000ff0",
+          "spans": [
+            [
+              31,
+              "0x8001188",
+              "0x80011bc"
+            ]
+          ]
+        },
+        "output_fault": {
+          "result": 0,
+          "instructions": 1098,
+          "masked": 399,
+          "max_masked": 240,
+          "min_sp": "0x20000ea8",
+          "spans": [
+            [
+              240,
+              "0x8001174",
+              "0x800117a"
+            ],
+            [
+              110,
+              "0x8001c94",
+              "0x8001cac"
+            ],
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ]
+          ]
+        },
+        "output_fault_injected_unmasked": true,
+        "output_fault_gate": 0,
+        "snapshot_adc_interleave": {
+          "result": 1,
+          "instructions": 206,
+          "masked": 49,
+          "max_masked": 49,
+          "min_sp": "0x20000f88",
+          "spans": [
+            [
+              49,
+              "0x8000fc4",
+              "0x800102e"
+            ]
+          ]
+        },
+        "adc_interleaved": true,
+        "adc_snapshot_tick": 1014406,
+        "adc_snapshot_cycle": 1014400,
+        "adc_snapshot_current": [
+          123,
+          1014406
+        ],
+        "adc_snapshot_alarm": 128
+      },
+      "candidate": {
+        "elf": "2d13263aea185f7a2e8b71fcb250c1eb5ecb9b0f8ccd86cbdd65e10ffa125a3d",
+        "bind": {
+          "result": 1,
+          "instructions": 11856,
+          "masked": 90,
+          "max_masked": 51,
+          "min_sp": "0x20000f18",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ],
+            [
+              16,
+              "0x8001b2c",
+              "0x8001b56"
+            ]
+          ]
+        },
+        "sb_check_healthy": {
+          "result": 1,
+          "instructions": 355,
+          "masked": 74,
+          "max_masked": 51,
+          "min_sp": "0x20000f30",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "physical_healthy": {
+          "result": 0,
+          "instructions": 220,
+          "masked": 74,
+          "max_masked": 51,
+          "min_sp": "0x20000f98",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "snapshot_members": "000000000000000040420f0040420f0040420f0000000000000000000100000001000000000000000000000001000000000000000000000040420f0000000000000000000000000000000000030000000000010100",
+        "capture_initial": {
+          "result": 0,
+          "instructions": 110,
+          "masked": 0,
+          "max_masked": 0,
+          "min_sp": "0x20000ff0",
+          "spans": []
+        },
+        "capture_cycle": {
+          "result": 1,
+          "instructions": 497,
+          "masked": 0,
+          "max_masked": 0,
+          "min_sp": "0x20000fb8",
+          "spans": []
+        },
+        "core_released": {
+          "result": 166666,
+          "instructions": 1421,
+          "masked": 78,
+          "max_masked": 31,
+          "min_sp": "0x20000f30",
+          "spans": [
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ],
+            [
+              16,
+              "0x8001b2c",
+              "0x8001b56"
+            ]
+          ]
+        },
+        "AE1": {
+          "result": 1,
+          "instructions": 3171,
+          "masked": 296,
+          "max_masked": 51,
+          "min_sp": "0x20000e30",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ]
+          ]
+        },
+        "AF1": "535201000100000001000000010000000000000040420f0040420f0040420f0040420f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000001000000010000000000000000000000",
+        "enabled_step1": {
+          "result": 167266,
+          "instructions": 2893,
+          "masked": 259,
+          "max_masked": 51,
+          "min_sp": "0x20000e68",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ]
+          ]
+        },
+        "AE2": {
+          "result": 1,
+          "instructions": 3066,
+          "masked": 327,
+          "max_masked": 51,
+          "min_sp": "0x20000e30",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ]
+          ]
+        },
+        "AF2": "5352010002000000010000000200000050500f0050500f0050500f0050500f0050500f000000000000000000000000000000000000000000000000000000ffff0000000000000000000000000000000000000000000000020000000100000000000000000000070001000000010000000000000000000000",
+        "enabled_step2": {
+          "result": 167866,
+          "instructions": 3260,
+          "masked": 259,
+          "max_masked": 51,
+          "min_sp": "0x20000e68",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ]
+          ]
+        },
+        "AE3": {
+          "result": 1,
+          "instructions": 3376,
+          "masked": 327,
+          "max_masked": 51,
+          "min_sp": "0x20000e30",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ]
+          ]
+        },
+        "AF3": "53520100030000000100000003000000605e0f00605e0f00605e0f00605e0f00605e0f000000000000000000000000000000000000000000000000000000ffff0000000000000000000000000000000000000000000000030000000100000000000000000000070001000000010000000000000000000000",
+        "enabled_step3": {
+          "result": 168466,
+          "instructions": 3528,
+          "masked": 259,
+          "max_masked": 51,
+          "min_sp": "0x20000e68",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ]
+          ]
+        },
+        "AE4": {
+          "result": 1,
+          "instructions": 3361,
+          "masked": 327,
+          "max_masked": 51,
+          "min_sp": "0x20000e30",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ]
+          ]
+        },
+        "AF4": "53520100040000000100000004000000706c0f00706c0f00706c0f00706c0f00706c0f000000000000000000000000000000000000000000000000000000ffff0000000000000000000000000000000000000000000000040000000100000000000000000000070001000000010000000000000000000000",
+        "enabled_step4": {
+          "result": 169066,
+          "instructions": 3457,
+          "masked": 259,
+          "max_masked": 51,
+          "min_sp": "0x20000e68",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ],
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ]
+          ]
+        },
+        "output_cap20": {
+          "result": 20,
+          "instructions": 1112,
+          "masked": 165,
+          "max_masked": 51,
+          "min_sp": "0x20000ec8",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "output_cap1000": {
+          "result": 123,
+          "instructions": 1105,
+          "masked": 165,
+          "max_masked": 51,
+          "min_sp": "0x20000ec8",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "board_micros": {
+          "result": 169066,
+          "instructions": 35,
+          "masked": 31,
+          "max_masked": 31,
+          "min_sp": "0x20000ff0",
+          "spans": [
+            [
+              31,
+              "0x800115c",
+              "0x8001190"
+            ]
+          ]
+        },
+        "output_fault": {
+          "result": 0,
+          "instructions": 1118,
+          "masked": 177,
+          "max_masked": 51,
+          "min_sp": "0x20000ec8",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              29,
+              "0x8001ca6",
+              "0x8001cb8"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "output_fault_injected_unmasked": true,
+        "output_fault_gate": 0,
+        "output_alarm": {
+          "result": 0,
+          "instructions": 1114,
+          "masked": 173,
+          "max_masked": 51,
+          "min_sp": "0x20000ec8",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              25,
+              "0x8001ca6",
+              "0x8001cb8"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "output_alarm_gate": 0,
+        "output_late_fault": {
+          "result": 0,
+          "instructions": 1118,
+          "masked": 177,
+          "max_masked": 51,
+          "min_sp": "0x20000ec8",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              29,
+              "0x8001ca6",
+              "0x8001cb8"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "output_late_fault_gate": 0,
+        "snapshot_adc_interleave": {
+          "result": 0,
+          "instructions": 217,
+          "masked": 74,
+          "max_masked": 51,
+          "min_sp": "0x20000f98",
+          "spans": [
+            [
+              51,
+              "0x8001306",
+              "0x800134e"
+            ],
+            [
+              23,
+              "0x8000ff6",
+              "0x8001012"
+            ]
+          ]
+        },
+        "adc_interleaved": true,
+        "adc_snapshot_tick": 1014406,
+        "adc_snapshot_cycle": 1014406,
+        "adc_snapshot_current": [
+          123,
+          1014406
+        ],
+        "adc_snapshot_alarm": 0
+      }
+    }
+  },
+  "limits": [
+    "ARM instruction counts are not MCU cycles or electrical UART timing.",
+    "Peripheral readiness, DMA, sensor/ADC publications and IRQ injection are modeled.",
+    "Available stack is capacity; measured test paths are not an all-path stack bound.",
+    "Physical long-packet reception after ARM must be verified separately."
+  ],
+  "build_command": "python firmware/reference/build.py --eigen EIGEN3_INCLUDE --out build/release-0.5.9",
+  "focused_commands": [
+    "python firmware/tests/test_reference_startup.py RELEASE SLOT --uid UID",
+    "python firmware/tests/test_reference_rx_gap.py RELEASE SLOT",
+    "python firmware/tests/test_reference_tx_timeout.py RELEASE SLOT",
+    "python firmware/tests/test_reference_uart_arm.py RELEASE SLOT",
+    "python research/servoproject_runtime/test_irq_spans.py BASELINE_058 RELEASE SLOT OUTPUT_JSON"
+  ]
+}
