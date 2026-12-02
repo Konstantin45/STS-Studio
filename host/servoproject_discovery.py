@@ -54,7 +54,7 @@ def _describe(read,port,node,identity):
                 source_transport=dict(application_baud=APPLICATION_BAUD,fixed_baud=True,loader_baud=500000))
     try:
         status,last_result=decode_status(read(port,node,0xa1,STATUS.size,allow_alarm_status=True),identity['uid'])
-        writable=tuple(map(int,identity['version'].split('.')))>=(0,5,18)
+        writable=int(identity['version'].rsplit('.',1)[1])>=18
         result['source_profile']=dict(protocol='SP4',available=True,runtime_upload=writable,
             save_transport='sts_begin_block_finish' if writable else 'unavailable',
             **asdict(status),last_result=last_result)
