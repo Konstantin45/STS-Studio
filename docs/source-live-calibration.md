@@ -175,3 +175,12 @@ after release; status polls do not copy full recordings while a lease is live.
 Stop signals the worker immediately; a whole-image save already in progress
 finishes its bounded transaction before the worker checks cancellation.
 No hardware result is established by the unit tests.
+
+The streaming C3 adapter advertises `stream-v1`. Its PC link stays at 1 Mbps,
+including servo programming. UART BREAK opens local adapter control and must
+receive `STS-CONTROL` before one management command is sent. This keeps all
+ordinary servo bytes outside the adapter command parser. The loader owner
+explicitly sets only the servo-side UART to 500 kbaud and restores it to 1 Mbps
+after transfer; it never retries a missing programming acknowledgement.
+The existing packet adapter and direct UART transfer paths remain available.
+Installing the streaming adapter requires a 1 Mbps host session before I/O.

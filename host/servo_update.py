@@ -3,6 +3,7 @@ import base64
 import binascii
 import hashlib
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -26,10 +27,12 @@ class LoaderEntryFailed(OSError):
     erase_started = False
     quiet_seconds = 10.1
 
-    def __init__(self, cause):
+    def __init__(self, cause, *, quiet=True):
+        self.quiet_seconds=10.1 if quiet else 0
+        handoff=('Completed 10.1 seconds without host traffic for the adapter handoff. ' if quiet else
+                 'Streaming adapter bus-speed restoration was requested. ')
         super().__init__('Loader entry failed before BEGIN; no erase or programming command was sent. '
-                         'Completed 10.1 seconds without host traffic for the adapter handoff. '
-                         'MCU identity remains unverified; no RESET or install was replayed. '+str(cause))
+                         +handoff+'MCU identity remains unverified; no RESET or install was replayed. '+str(cause))
 
 
 def _quiet_handoff():
@@ -87,10 +90,20 @@ def frames(image):
 def transfer(port, node, image, progress=None):
     """Exclusive port owner until success or completed pre-BEGIN quiet handoff.
 
-    The quiet interval applies to every adapter; no adapter auto-detection or
-    extra request is made after RESET. A sent BEGIN remains an uncertain write.
+    Streaming adapters receive explicit local bus-speed commands. Other ports
+    retain the legacy quiet handoff. A sent BEGIN remains an uncertain write.
     """
     packets = list(frames(image))
+    from adapter_update import _identity, _maintenance_port, set_bus_baud
+    if hasattr(port,'send_break') and getattr(port,'sts_stream_adapter',None) is None:
+        with _maintenance_port(port):
+            try:_identity(port)
+            except ValueError:
+                if getattr(port,'sts_stream_adapter',False):raise
+                port.sts_stream_adapter=False
+    stream=getattr(port,'sts_stream_adapter',False)
+    if stream and port.baudrate!=1000000:
+        raise ValueError('The streaming adapter host link stays at 1 Mbps.')
     old_baud, old_timeout = port.baudrate, port.timeout
     reset_attempted = begin_sent = False
 
@@ -134,7 +147,8 @@ def transfer(port, node, image, progress=None):
         # without spending the old 200 ms delay before this loader's preamble.
         port.read(12)
         time.sleep(max(0, .030 - (time.monotonic() - reset_sent)))
-        port.baudrate = 500000
+        if stream:set_bus_baud(port,500000)
+        else:port.baudrate = 500000
         time.sleep(.010)
         port.timeout = .7
         ack(b'1fBVA')
@@ -147,12 +161,19 @@ def transfer(port, node, image, progress=None):
             time.sleep(.002)
     except BaseException as error:
         if reset_attempted and not begin_sent:
-            _quiet_handoff()
+            if not stream:_quiet_handoff()
             if isinstance(error, Exception):
-                raise LoaderEntryFailed(error) from error
+                raise LoaderEntryFailed(error,quiet=not stream) from error
         raise
     finally:
-        port.baudrate, port.timeout = old_baud, old_timeout
+        try:
+            if stream and reset_attempted:
+                original=sys.exception()
+                try:set_bus_baud(port,1000000)
+                except Exception as restore:
+                    if original is None:raise
+                    original.add_note('Adapter bus-speed restoration failed: '+str(restore))
+        finally:port.baudrate, port.timeout = old_baud, old_timeout
     return len(packets)
 
 
