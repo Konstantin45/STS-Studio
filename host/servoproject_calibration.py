@@ -26,6 +26,11 @@ from guided_calibration import STAGES
 from research.servoproject_sts.adapter import SourceCycleRejected
 
 METHOD='servoproject_7a80c914_sts_banks_v1'
+ACQUISITION_FIRMWARE_CONTINUATIONS={
+    ('370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c'):dict(
+        before_version='0.5.22',after_version='0.5.23',implementation_commits=['779d2b7','c7cc296'],
+        proof='docs/reference-motor-irq.md',
+        scope='Acquisition scheduling/ownership only; unchanged 400 kHz I2C, MT 2 kHz, AS 1 kHz, 600 us control, model4892 and source math.')}
 PLAN=('preflight','encoders','range','drive','controller','rotor','returns','verify')
 STAGE_BITS={name:1<<index for index,name in enumerate(PLAN)}
 STAGE_BITS['output_map']=1<<8
@@ -66,7 +71,7 @@ def is_source(session):
 
 
 def configuration_change(previous,path,config,first):
-    """Only not-yet-reused drive timing may change within a measured chain."""
+    """Keep completed prerequisites bound to reviewed settings and firmware."""
     try:old_raw=path.with_name('configuration.json').read_bytes()
     except OSError as error:raise ValueError('Previous configuration snapshot is required to continue with changed settings.') from error
     if hashlib.sha256(old_raw).hexdigest()!=previous.get('configuration_sha256'):
@@ -79,10 +84,19 @@ def configuration_change(previous,path,config,first):
     changes={key:dict(before=old.get(key),after=new.get(key)) for key in old.keys()|new.keys()
              if old.get(key)!=new.get(key) or (key in old)!=(key in new)}
     allowed={'drive_acquisition_period_s','drive_motor_settle_time_s'} if first in PLAN and PLAN.index(first)<=PLAN.index('drive') else set()
+    migration=ACQUISITION_FIRMWARE_CONTINUATIONS.get((old.get('build_id'),new.get('build_id')))
+    if migration and set(changes)=={'build_id'} and old.get('model_bytes')==new.get('model_bytes')==4892:
+        expected=previous.get('committed_slot_sha256')
+        if not isinstance(expected,str) or len(expected)!=64 or any(c not in '0123456789abcdef' for c in expected):
+            raise ValueError('Acquisition firmware continuation requires the previous exact committed profile hash.')
+        allowed={'build_id'}
+    else:migration=None
     if set(changes)-allowed:
         raise ValueError('Changed settings affect completed prerequisites; start a new chain: '+', '.join(sorted(set(changes)-allowed)))
-    return dict(previous_run_id=previous['run_id'],start_stage=first,
+    result=dict(previous_run_id=previous['run_id'],start_stage=first,
                 before_sha256=previous['configuration_sha256'],after_sha256=config['sha256'],changes=changes)
+    if migration:result['acquisition_firmware']=dict(migration,expected_slot_sha256=expected)
+    return result
 
 
 def status(session):
@@ -199,6 +213,7 @@ class Run:
         self.observation_only=self.first=='verify' and not args.get('chain_id')
         self.steps={s['id']:s for s in plan()}
         self.expected_slot=None
+        self.configuration_change=None
         if self.first!='preflight' and (self.first!='verify' or args.get('chain_id')):
             candidates=[]
             paths=list(self.directory.parent.glob('*/result.json'))
@@ -213,8 +228,12 @@ class Run:
             for row in previous['steps']:
                 if row['id'] in self.steps:self.steps[row['id']].update(row)
             self.metrics=previous['metrics']
-            if change:self.metrics.setdefault('configuration_changes',[]).append(change)
+            if change:
+                self.metrics.setdefault('configuration_changes',[]).append(change)
+                self.configuration_change=change
             self.expected_slot=previous.get('committed_slot_sha256')
+            if not self.expected_slot and self.metrics.get('configuration_changes'):
+                self.expected_slot=self.metrics['configuration_changes'][-1].get('acquisition_firmware',{}).get('expected_slot_sha256')
             if 'control_qualification' not in self.args and 'control_qualification' in previous:
                 self.args['control_qualification']=previous['control_qualification']
         from servoproject_control import options
@@ -492,6 +511,8 @@ class Run:
             raw,_=self.initial_snapshot
             if self.expected_slot and hashlib.sha256(raw).hexdigest()!=self.expected_slot:
                 raise ValueError('Committed profile changed after the prerequisite chain; start a new chain.')
+            if self.configuration_change and 'acquisition_firmware' in self.configuration_change:
+                self.configuration_change['acquisition_firmware']['verified_slot_sha256']=hashlib.sha256(raw).hexdigest()
             if self.first!='preflight':
                 if not self.observation_only and int.from_bytes(self.runtime.current['native49'][16:18],'little')!=self.config['arm']['pwm_max']:
                     raise ValueError('Configured PWM ceiling differs from the saved native environment; begin a fresh Preflight.')
