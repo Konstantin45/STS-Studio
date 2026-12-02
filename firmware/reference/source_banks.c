@@ -131,7 +131,7 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     struct sb_snapshot p;
     uint16_t ints[16];
     uint8_t chars[16];
-    uint32_t sequence=0,lease,now,key,faults,next;
+    uint32_t sequence=0,lease,now,faults,next;
     unsigned i;
     if (size>=20 && data) sequence=get32(data+16);
     if (!s->ready) return reject(s,SB_INACTIVE,sequence);
@@ -153,18 +153,16 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     now=s->ops->ticks(s->ctx);
     if (now-received>=lease) return reject(s,SB_LEASE,sequence);
     if (!sb_check(s)) return reject(s,SB_SAFETY,sequence);
-    key=s->ops->lock_snapshot(s->ctx);
-    s->ops->physical_snapshot(s->ctx,&p);
+    physical(s,&p);
     now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (faults) {
-        s->ops->unlock_snapshot(s->ctx,key);
         stop_with(s,faults,1);
         return reject(s,SB_SAFETY,sequence);
     }
     s->ops->capture_bank(s->ctx,ints,chars,s->seen);
-    s->ops->physical_snapshot(s->ctx,&p);
+    physical(s,&p);
     now=s->ops->ticks(s->ctx);
     faults=inspect(s,&p,now);
     /* Receipt clocks are in the device clock domain, not host/dispatch time. */
@@ -172,14 +170,13 @@ enum sb_result sb_write(struct sb_state *s, unsigned address, const uint8_t *dat
     if (p.cycle_tick-received>=UINT32_C(0x80000000)) faults|=SB_F_CLOCK;
     if (now-received>=lease) faults|=SB_F_LEASE;
     if (!faults) freeze(s,&p,sequence,received,ints,chars);
-    s->ops->unlock_snapshot(s->ctx,key);
     if (faults) { stop_with(s,faults,1); return reject(s,SB_SAFETY,sequence); }
     s->sequence=sequence; s->seen=1; s->reply_error=0;
     s->deadline=received+lease; s->leased=1; s->last_tick=now;
     for (i=0;i<16;i++) ints[i]=get16(data+36+i*2);
     memcpy(chars,data+68,16);
-    /* Immutable reply was copied before writes. Core gain calculations occur
-     * after unlocking; core steps cannot interleave in this foreground owner. */
+    /* Core steps/bank writes share this foreground owner. IRQs may acquire
+     * sensors or release outputs; each physical snapshot checks those changes. */
     s->ops->receive_bank(s->ctx,ints,chars,get16(data+32),get16(data+34));
     if (!sb_check(s)) {
         return reject(s,SB_SAFETY,sequence);

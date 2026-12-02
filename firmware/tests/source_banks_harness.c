@@ -12,7 +12,7 @@ struct board {
     uint32_t now, receive_delay;
     unsigned lock, snapshots, captures, cycles, receives, releases, idles, in_core;
     uint16_t write_int, write_char;
-    uint8_t mismatch_loop;
+    uint8_t mismatch_loop, capture_fault;
 };
 static void p16(uint8_t *p,uint16_t v) { p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8); }
 static void p32(uint8_t *p,uint32_t v) { p16(p,(uint16_t)v);p16(p+2,(uint16_t)(v>>16)); }
@@ -26,12 +26,16 @@ static void snapshot(void *ctx,struct sb_snapshot *p)
 }
 static void capture(void *ctx,uint16_t ints[16],uint8_t chars[16],bool cycle)
 {
-    struct board *b=ctx;assert(b->lock);b->captures++;
+    struct board *b=ctx;assert(!b->lock);b->captures++;
     if (cycle) {
         b->cycles++;b->ints[5]++;
         b->chars[11]=(uint8_t)(b->physical.loop_number+b->mismatch_loop);
     }
     memcpy(ints,b->ints,sizeof(b->ints));memcpy(chars,b->chars,sizeof(b->chars));
+    /* IRQ-owned safety changes can occur during unlocked bank calculations. */
+    if(b->capture_fault==1)b->physical.board_inhibit=1;
+    if(b->capture_fault==2)b->physical.current_native=501;
+    if(b->capture_fault==3)b->physical.alarms=2;
 }
 static void receive(void *ctx,const uint16_t ints[16],const uint8_t chars[16],uint16_t wi,uint16_t wc)
 {
@@ -242,6 +246,14 @@ static void envelope(void)
         if (variant) b.physical.board_inhibit=1;else b.physical.alarms=2;
         assert(!sb_output_cap_now(&b.state));assert(b.releases==1 && !b.idles);
         b.in_core=0;assert(!sb_check(&b.state));assert(b.idles==1);
+    }
+    for(variant=1;variant<=3;variant++) {
+        uint8_t before[SB_REPLY_SIZE];
+        prepare(&b);first(&b,q);memcpy(before,b.state.frozen,sizeof before);
+        request(q,8);b.capture_fault=(uint8_t)variant;
+        assert(sb_write(&b.state,SB_AE,q,84,b.now-1,1)==SB_SAFETY);
+        assert(b.receives==1 && b.releases==1 && b.idles==1);
+        assert(!memcmp(before,b.state.frozen,sizeof before));
     }
 }
 

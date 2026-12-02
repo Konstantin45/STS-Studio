@@ -196,16 +196,17 @@ LOCAL int board_output(void *unused,int nominal,bool damping,bool brake)
     if(saved<cap)cap=saved;
     if(cap>BOARD_PWM_MAX)cap=BOARD_PWM_MAX;
     if(!cap){board_release(0,0);return 0;}
+    /* Immutable table math must not delay UART/ADC IRQs. Recheck after it. */
+    int limited=board_pwm_limit(profile->pwm,nominal,cap);
+    unsigned duty=board_pwm_value(profile->pwm,limited<0 ? -limited:limited);
+    if(duty>cap){board_release(0,SB_F_PWM);return 0;}
+    int direction=limited;
+    if(profile->flags&SP_PWM_INVERTED)direction=-direction;
+    if(!(servo_regs_arr[SR_CONFIG]&1))direction=-direction;
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
     uint32_t key=board_lock(0),reason=health(encoder_ticks(),&live);
     if(reason || faults){board_release(0,reason);board_unlock(0,key);return 0;}
-    int limited=board_pwm_limit(profile->pwm,nominal,cap);
-    unsigned duty=board_pwm_value(profile->pwm,limited<0 ? -limited:limited);
-    if(duty>cap){board_release(0,SB_F_PWM);board_unlock(0,key);return 0;}
-    int direction=limited;
-    if(profile->flags&SP_PWM_INVERTED)direction=-direction;
-    if(!(servo_regs_arr[SR_CONFIG]&1))direction=-direction;
     MMIO(PWM_TIMER+0x34)=direction<0 ? duty:0;
     MMIO(PWM_TIMER+0x3c)=direction<0 ? 0:duty;
     MMIO(GPIO+0x18)=64;
@@ -219,7 +220,7 @@ void board_snapshot(void *unused,struct sb_snapshot *s)
     (void)unused;
     struct lean_sensor_snapshot live;
     lean_sensor_snapshot(&live);
-    memset(s,0,sizeof *s);
+    /* Every member is assigned below; clearing padding needlessly masks UART. */
     s->loop_number=bound ? sp_cpp_loop_count():0;
     s->loop_tick=loop_tick;s->cycle_tick=live.now;
     /* Bank10/rawMainPos belongs to this executed frame, never newer I2C data. */

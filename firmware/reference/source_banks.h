@@ -55,8 +55,8 @@ struct sb_ops {
     uint32_t (*lock_snapshot)(void *ctx);
     void (*unlock_snapshot)(void *ctx, uint32_t key);
     void (*physical_snapshot)(void *ctx, struct sb_snapshot *out);
-    /* false: copy initialized bank, no source onComCycleEvent. true: invoke
-     * that original method once (including averages/reference timing), copy. */
+    /* Foreground-only core owner; no snapshot IRQ lock covers this callback.
+     * false: copy initialized bank. true: original onComCycleEvent, then copy. */
     void (*capture_bank)(void *ctx, uint16_t ints[16], uint8_t chars[16], bool run_cycle_event);
     /* Apply masked bit patterns, mark their original Changed fields while
      * preserving unmasked Changed state, then original onReceiveCompleteEvent.
@@ -88,7 +88,7 @@ int sb_init(struct sb_state *, const struct sb_config *, const struct sb_limits 
  * steps. UART ISR only queues a completely checked native packet and its
  * receive tick; it must NOT directly copy AF while this call is running.
  * No broadcast/REG_WRITE/ACTION.
- * Snapshot lock is bounded and ends before potentially costly gain changes. */
+ * Lock only individual physical snapshots, never bank math or serialization. */
 enum sb_result sb_write(struct sb_state *, unsigned address, const uint8_t *,
                         size_t size, uint32_t received_tick, int direct_unicast);
 int sb_read(const struct sb_state *, unsigned address, uint8_t *, size_t size);

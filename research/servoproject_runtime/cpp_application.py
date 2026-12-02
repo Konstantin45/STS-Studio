@@ -50,9 +50,10 @@ inline uint32_t millis(){return micros()/1000;}
 #include <Arduino.h>
 struct Thread { void (*callback)(void*);void* context;void run(){callback(context);} };
 struct ThreadInterruptBlocker {
-    uint32_t mask;
-    ThreadInterruptBlocker(){asm volatile("mrs %0,primask\\n\\tcpsid i":"=r"(mask)::"memory");}
-    ~ThreadInterruptBlocker(){asm volatile("msr primask,%0"::"r"(mask):"memory");}
+    // Original guard excludes the source timer thread, not UART. Here all
+    // source core/bank work has one foreground owner; board IRQ data locks itself.
+    ThreadInterruptBlocker(){asm volatile("":::"memory");}
+    ~ThreadInterruptBlocker(){asm volatile("":::"memory");}
 };
 struct InterruptTimer { static InterruptTimer* getInstance(){static InterruptTimer t;return &t;}void enableTimerSyncEvents(bool){} };
 // Each run supplies wall-clock elapsed values to the original deadline test.
