@@ -181,8 +181,6 @@ class Run:
             self.steps={s['id']:s for s in previous['steps']};self.metrics=previous['metrics']
             if change:self.metrics.setdefault('configuration_changes',[]).append(change)
             self.expected_slot=previous.get('committed_slot_sha256')
-            for key in PLAN[:PLAN.index(self.first)]:
-                if self.steps[key]['state']!='completed':raise ValueError('Complete source prerequisite '+key+' first.')
         minutes=args.get('max_minutes',30)
         if type(minutes) not in (int,float) or not 0<minutes<=180:raise ValueError('Select a run limit of at most 180 minutes.')
         self.deadline=time.monotonic()+minutes*60

@@ -543,8 +543,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.performed,['preflight','encoders'])
         states={row['id']:row['state'] for row in after['steps']}
         self.assertEqual(states['preflight'],'completed');self.assertEqual(states['encoders'],'completed');self.assertEqual(states['range'],'pending')
-        with self.assertRaisesRegex(ValueError,'prerequisite range'):
-            self.run_job(request_id='three',chain_id=before['chain_id'],test_stage='drive')
+        rejected=self.run_job(request_id='three',chain_id=before['chain_id'],test_stage='drive')
+        self.assertEqual(rejected['state'],'failed');self.assertIn('prerequisite range',rejected['message'])
 
     def test_profile_changed_after_prerequisite_fails_before_any_stage(self):
         before=self.run_job(test_stage='preflight')
@@ -562,8 +562,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result['state'],'failed')
         self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],3)
         self.assertEqual([c.args[1] for c in self.runtime.save.call_args_list],['completed-stages']*2+['range-restore'])
-        with self.assertRaisesRegex(ValueError,'prerequisite range'):
-            self.run_job(request_id='two',chain_id=result['chain_id'],test_stage='drive')
+        rejected=self.run_job(request_id='two',chain_id=result['chain_id'],test_stage='drive')
+        self.assertEqual(rejected['state'],'failed');self.assertIn('prerequisite range',rejected['message'])
+
+    def test_failed_local_retest_keeps_device_prerequisites_for_the_next_stage(self):
+        before=self.run_job()
+        def fail_range(run,key):
+            self.perform(run,key)
+            p=profile.decode(self.runtime.current['body']);p['provenance']['stage_mask']=0
+            self.runtime.save(profile.encode(p),'range-preparation')
+            raise ValueError('Local range trial failed')
+        with patch.object(workflow.Run,'perform',fail_range):
+            failed=self.run_job(request_id='failed-range',chain_id=before['chain_id'],test_stage='range')
+        self.assertEqual(failed['state'],'failed')
+        self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],255)
+        self.performed=[]
+        resumed=self.run_job(request_id='following-drive',chain_id=before['chain_id'],test_stage='drive')
+        self.assertEqual(resumed['state'],'completed');self.assertEqual(self.performed,['drive'])
 
     def test_worker_saves_first_fault_fields_before_cleanup_even_if_release_fails(self):
         from research.servoproject_sts.adapter import Receipt,SourceCycleRejected
