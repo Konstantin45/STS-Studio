@@ -300,9 +300,10 @@ void board_unbind(void)
 bool board_bind(const struct sp_profile *p,uint32_t epoch)
 {
     board_unbind();
+    faults=0; /* Later acquisition/ADC IRQ faults must survive this rebind. */
     lean_sensor_snapshot(&frame);
     if(!p || health(&frame))return false;
-    profile=p;generation=epoch;faults=0;loop_tick=0;
+    profile=p;generation=epoch;loop_tick=0;
     applied_tick=applied_sequence=pending_tick=pending_sequence=0;
     struct sp_cpp_frame first=board_frame(p,&frame,(servo_regs_arr[SR_CONFIG]&128)!=0);
     int32_t initial;
