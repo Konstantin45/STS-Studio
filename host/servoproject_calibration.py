@@ -19,6 +19,7 @@ import servoproject_parameters as parameters
 import servoproject_runner as runner
 from calibration_plot_artifacts import publish
 from guided_calibration import STAGES
+from research.servoproject_sts.adapter import SourceCycleRejected
 
 METHOD='servoproject_7a80c914_sts_banks_v1'
 PLAN=('preflight','encoders','range','drive','controller','rotor','returns','verify')
@@ -304,6 +305,9 @@ class Run:
             self.persist_passes()
             self.view.update(state='completed',message='Requested source experiments and completed-stage profile readback finished. Fixture stages and external mechanical accuracy remain unqualified.')
         except Exception as error:
+            if isinstance(error,SourceCycleRejected):
+                self.metrics['failure']=copy.deepcopy(dict(stage=key,run_id=self.id,
+                    result=error.result,faults=error.faults,diagnostic=error.diagnostic))
             outcome='stopped' if isinstance(error,runner.Stopped) else 'failed'
             self.steps[key].update(state=outcome,detail=str(error))
             self.view.update(state=outcome,message=str(error),final_phase=key)

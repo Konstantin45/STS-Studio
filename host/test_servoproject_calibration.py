@@ -319,6 +319,33 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'prerequisite range'):
             self.run_job(request_id='two',chain_id=result['chain_id'],test_stage='drive')
 
+    def test_worker_saves_first_fault_fields_before_cleanup_even_if_release_fails(self):
+        from research.servoproject_sts.adapter import Receipt,SourceCycleRejected
+        from research.servoproject_sts.test_adapter import first_fault_reply
+        for cleanup_fails in (False,True):
+            with self.assertRaises(SourceCycleRejected) as caught:
+                Receipt.decode(first_fault_reply(),7,19,clock_hz=6000000)
+            failure=caught.exception;diagnostic=copy.deepcopy(failure.diagnostic)
+            def perform(run,key):
+                if key=='range':raise failure
+            def release():
+                stored=self.session.calibration_run.metrics['failure']
+                self.assertEqual(stored['diagnostic'],diagnostic)
+                failure.diagnostic['snapshot']['motor_errors']=999
+                if cleanup_fails:raise SourceCycleRejected(6,512)
+            self.runtime.released.side_effect=release
+            with patch.object(workflow.Run,'perform',perform):
+                result=self.run_job(request_id='fault-'+str(cleanup_fails))
+            expected=dict(stage='range',run_id=result['run_id'],result=6,faults=514,diagnostic=diagnostic)
+            saved=json.loads((Path(result['directory'])/'result.json').read_bytes())
+            self.assertEqual(saved['metrics']['failure'],expected)
+            self.assertEqual(result['metrics']['failure'],expected)
+            self.assertEqual(saved['state'],'failed')
+            self.assertEqual(saved['release_verified'],not cleanup_fails)
+            self.assertIn('First fault 0x2',saved['message'])
+            states={row['id']:row['state'] for row in saved['steps']}
+            self.assertEqual(states['range'],'failed');self.assertEqual(states['drive'],'pending')
+
     def test_manual_wait_accepts_bound_token_and_stop_is_nonblocking(self):
         workflow.execute(self.session,'calibrate',dict(self.args,step_mode='manual'))
         run=self.session.calibration_run
