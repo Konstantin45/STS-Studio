@@ -24,7 +24,7 @@ signed effort, scaling, wrapping and control-parameter conversions unchanged.
 All messages use addressed native STS READ/WRITE, ID, length and checksum. No
 ASCII envelope, second serial protocol or unsolicited half-duplex stream is
 introduced. One port owner must serialize the calibration and UI traffic.
-Addresses B0..FF remain profile chunks; the candidate banks use AD, AE and AF.
+Profile transfer uses A1..A3; the candidate banks use AD, AE and AF.
 
 AD is a 40-byte descriptor, little-endian:
 
@@ -64,10 +64,10 @@ original handler (including unconsumed earlier flags); a plain AF read does
 **not** execute another cycle. Board emergency release and
 the device lease remain outside the numerical controller.
 
-Duplicate identical AE requests must return the original frozen result without
-loading the reference, restarting its timing or extending the lease a second
-time. A different payload with the same sequence is rejected. A lost receipt
-is retried by AF READ only, within the same `execute()` and command lease. If
+Duplicate AE sequences are rejected without loading the reference, restarting
+its timing or extending the lease. The firmware retains the frozen AF receipt,
+not a second copy of the AE request. A lost receipt is retried by AF READ only,
+within the same `execute()` and command lease. If
 that bounded retry fails or is late, the original communicator has already
 partly advanced its host queues. The segment ends; calling an external
 `recover()` can retrieve evidence but cannot resume that half-completed source

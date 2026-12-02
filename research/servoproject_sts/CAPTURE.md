@@ -157,7 +157,7 @@ commit-timing and feedforward-delay qualification limits still apply.
 For a released 0.5 source device, `session.arm_sts` prepares the explicit A4
 envelope. Its caller supplies the committed generation, signed unwrapped
 MT14/AS12 limits, native current limit, physical PWM cap and 6 MHz durations.
-It checks FW1/UID/version, the valid committed SP1 profile, released torque and
+It checks FW1/UID/version, the valid committed SP2 profile, released torque and
 the native output cap before one addressed ARM. It then checks the AD identity,
 generation, clock, lease and STS-only capability and released readback. AD is
 not readable before the first ARM. A lost acknowledgement is terminal for the
