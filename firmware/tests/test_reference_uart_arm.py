@@ -53,6 +53,7 @@ def fresh(cpu,address,size,user):
         m.mem_write(symbols[name],bytes([value]))
     m.mem_write(symbols['current_native'],struct.pack('<h',1000 if overcurrent else 0))
     m.mem_write(symbols['servo_regs_arr']+65,b'\0')
+    if snapshot_bytes==92:u32('temperature_observation',400|(4095<<12)|(40<<24))
 
 
 m.hook_add(UC_HOOK_CODE,fresh,begin=symbols['clock_sample'],end=symbols['clock_sample'])
@@ -126,7 +127,9 @@ for encoded in fault_receipts:
         assert (snapshot,tick) in inspected,'Diagnostic is not an actual inspect input'
         first_mask,=struct.unpack_from('<I',raw,112)
         assert first_mask==struct.unpack_from('<I',raw,12)[0]
-        first_failures.append(dict(tick=tick,first_mask=first_mask,snapshot=raw[16:104].hex()))
+        first_failures.append(dict(tick=tick,first_mask=first_mask,snapshot=raw[16:104].hex(),
+            extension=raw[108:112].decode('ascii').rstrip('\0'),
+            temperature_observation=struct.unpack_from('<I',raw,116)[0]))
 print(json.dumps(dict(elf_sha256=hashlib.sha256((g['release']/'sts3215-reference.elf').read_bytes()).hexdigest(),
     arm_ack=reply.hex(),descriptor_reads=len(descriptors),descriptor=descriptors[0],
     faulted_session_descriptor_read=True,minimum_sp=hex(minimum_sp),static_ram_end=hex(symbols['_ebss']),

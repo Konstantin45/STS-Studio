@@ -7,11 +7,12 @@ lookup, clamp, threshold and native register publication execute unchanged.
 import argparse, hashlib, json, re, struct, subprocess
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS
-from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR
+from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1
 
 parser=argparse.ArgumentParser()
 parser.add_argument('release',type=Path)
 parser.add_argument('--sanitize-dir',type=Path)
+parser.add_argument('--observation-only',action='store_true')
 args=parser.parse_args()
 root=Path(__file__).resolve().parents[2]
 image=(args.release/'sts3215-reference.bin').read_bytes()
@@ -68,6 +69,26 @@ def sample(value,history=None,alarm=0):
     m.emu_start(symbols['TIMER0_BRK_UP_TRG_COM_IRQHandler']|1,0x08007ff0,count=2000)
     assert m.reg_read(UC_ARM_REG_PC)==0x08007ff0
     return get('servo_regs_arr',63),get('servo_regs_arr',65)&4
+
+if args.observation_only:
+    cases=[]
+    for value,history in ((1060,(1060,1060)),(4095,(1060,1060)),(4095,(1060,4095)),
+                          (0,(1060,0)),(360,(360,360))):
+        temperature,alarm=sample(value,history)
+        median=sorted((*history,value))[1]
+        word=median|(value<<12)|(temperature<<24)
+        assert get('temperature_observation',size=4)==word
+        m.reg_write(UC_ARM_REG_SP,0x20001000);m.reg_write(UC_ARM_REG_LR,0x08007ff1)
+        m.reg_write(UC_ARM_REG_R0,0);m.reg_write(UC_ARM_REG_R1,0x20000a00)
+        m.emu_start(symbols['board_snapshot']|1,0x08007ff0,count=2000)
+        assert m.reg_read(UC_ARM_REG_PC)==0x08007ff0
+        assert int.from_bytes(m.mem_read(0x20000a58,4),'little')==word
+        assert int.from_bytes(m.mem_read(0x20000a4e,2),'little')&4==alarm
+        cases.append(dict(raw=value,median=median,temperature=temperature,alarm=alarm,word=word))
+    print(json.dumps(dict(elf_sha256=manifest['artifacts']['sts3215-reference.elf']['sha256'],
+        cases=cases,scope='Actual ADC IRQ and board snapshot; supplied ADC input/EOC, no electrical timing'),indent=2))
+    raise SystemExit
+
 outputs=[]
 for value in range(4096):
     temperature,alarm=sample(value,(value,value))

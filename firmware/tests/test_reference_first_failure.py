@@ -9,6 +9,7 @@ assert [f['first_mask'] for f in failures]==[128,4]
 for f in failures:
     snapshot=bytes.fromhex(f['snapshot'])
     assert len(snapshot)==88
+    if f['extension']=='FD2':assert f['temperature_observation']==400|(4095<<12)|(40<<24)
     if f['first_mask']==128:
         assert struct.unpack_from('<I',snapshot,84)[0]==128
     else:
