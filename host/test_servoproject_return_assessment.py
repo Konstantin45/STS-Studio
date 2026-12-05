@@ -57,7 +57,7 @@ class ReturnAssessmentTests(unittest.TestCase):
             checks.append(dict(median_error_rad=error,maximum_error_rad=abs(error)))
             return [SimpleNamespace(output_raw=123)]
         runtime.settled_window=settled
-        with patch('servoproject_runner.profile.decode',return_value={'initial_gains':{}}),patch('servoproject_runner.cadence'):
+        with patch('servoproject_runner.profile.decode',return_value={'initial_gains':{'outer_speed':0}}),patch('servoproject_runner.cadence'):
             report=runtime.returns()
         self.assertEqual(report['motor_rms_rad'],0)
         self.assertEqual(len(report['settling']),12)
