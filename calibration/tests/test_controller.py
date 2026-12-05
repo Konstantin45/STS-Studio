@@ -57,10 +57,14 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(result['state'],'proposed')
         self.assertEqual(result['candidate_gains'],dict(position_gain=9,velocity_kp=1,velocity_ki=7))
         design=result['gain_design']
-        self.assertAlmostEqual(design['unconstrained_gains']['velocity_kp'],-.021399068064727744,places=10)
-        self.assertAlmostEqual(design['median_decay_per_s'],134.70979973062862,places=8)
-        self.assertAlmostEqual(result['baseline_worst_discrete_pole'],.9982919306480318,places=12)
-        self.assertAlmostEqual(result['worst_discrete_pole'],.9968460884169097,places=12)
+        # The fitted PWM curve varies slightly with the platform's LAPACK.
+        # Diagnostic floats are approximate; the actual register proposal above
+        # and the infeasible sign remain exact behavioral requirements.
+        self.assertAlmostEqual(design['unconstrained_gains']['velocity_kp'],-.021399068064727744,delta=1e-6)
+        self.assertFalse(design['positive_repeated_poles_feasible'])
+        self.assertAlmostEqual(design['median_decay_per_s'],134.70979973062862,delta=1e-5)
+        self.assertAlmostEqual(result['baseline_worst_discrete_pole'],.9982919306480318,delta=1e-8)
+        self.assertAlmostEqual(result['worst_discrete_pole'],.9968460884169097,delta=1e-8)
         self.assertEqual(design['register_bounds'],dict(position_gain=[1,9],velocity_kp=[1,18],velocity_ki=[1,7]))
         self.assertIn('matched physical returns',result['reason'])
         self.assertEqual(json.dumps(model,sort_keys=True),before)
