@@ -4,13 +4,15 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = readFileSync(path.join(__dirname, '../static/overview.js'), 'utf8');
+const source = readFileSync(path.join(__dirname, '../static/angle-units.js'), 'utf8')+'\n'+
+  readFileSync(path.join(__dirname, '../static/overview.js'), 'utf8');
 
 function consoleFixture() {
   const elements = new Map();
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
-      value: '', dataset: {}, style: {setProperty() {}}, parentElement: {},
+      value: '', dataset: {}, style: {setProperty() {}}, parentElement: {},children:[],
+      append(...children){this.children.push(...children);},replaceChildren(){this.children=[];},
       classList: {toggle() {}}, setAttribute() {}, addEventListener() {},
       validity: {valid: true}, reportValidity: () => true,
       get valueAsNumber() { return Number(this.value); }
@@ -33,12 +35,55 @@ function consoleFixture() {
     return new Promise(resolve => { unblock = resolve; });
   };
   const window = {render: () => render(), addEventListener() {}};
-  const overview = vm.runInNewContext(source + '\nOverview', {document: {getElementById: el, addEventListener() {}},
+  const overview = vm.runInNewContext(source + '\nOverview', {document: {getElementById: el, createElement:()=>el(Symbol()), addEventListener() {}},
     window, state, api, fmt: (v,d=2)=>v.toFixed(d), refresh: () => render(), notice() {}, performance, crypto: {randomUUID: () => 'test'}});
   render = () => overview.render(state, device, state.calibration?.state==='running', state.maintenance?.state==='running');
   render();
   return {el, feedback, state, device, calls, render, complete: async () => { unblock(); await new Promise(setImmediate); }};
 }
+
+function groupedFixture() {
+  const f=consoleFixture(),{state,device,feedback,el,render}=f;
+  state.selected=1;state.devices=[{id:2,uid:'factory',model:'9.3'},device];
+  state.monitor_nodes=[
+    {id:1,overview:feedback,telemetry_fresh:true,control:{mode_options:[0],position_min_deg:0,position_max_deg:359.9,speed_min_deg_s:.088,speed_max_deg_s:285.64}},
+    {id:2,overview:{...feedback,id:2,torque:1,position:2048},telemetry_fresh:true,
+      control:{mode_options:[0],position_min_deg:10.3,position_max_deg:270.9,speed_min_deg_s:4.39,speed_max_deg_s:359.91}}];
+  render();
+  const checkbox=id=>el('ov-device-options').children[id-1].children[0];
+  const pick=(id,checked)=>{const input=checkbox(id);input.checked=checked;input.onchange();};
+  return {...f,pick,checkbox};
+}
+test('checkboxes target the checked IDs with common bounds and enable only released members',async()=>{
+  const {el,state,feedback,pick,checkbox,calls,complete}=groupedFixture();
+  assert.ok(checkbox(1).checked && !checkbox(2).checked);
+  pick(2,true);
+  assert.equal(el('ov-angle-actual').textContent,'2 selected');
+  assert.equal(el('ov-enable').textContent,'Enable remaining');assert.equal(el('ov-go').disabled,true);
+  assert.deepEqual([el('ov-target').min,el('ov-target').max,el('ov-speed').min,el('ov-speed').max],[10.3,270.9,5,285]);
+  el('ov-speed').value='100';el('ov-enable').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{name:'group_enable',args:{ids:[1],speed_deg_s:100}});
+  feedback.torque=1;await complete();
+  assert.equal(el('ov-enable').textContent,'Enabled');
+  el('ov-target').value='90';el('ov-motion').onsubmit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{name:'group_move',args:{ids:[1,2],degrees:90,speed_deg_s:100}});
+  el('ov-stop').onclick();await complete();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{name:'group_stop',args:{ids:[1,2]}});
+  await complete();assert.equal(state.selected,1);
+});
+test('a secondary device can move while the primary is stale; deselect all and stale group cannot move',async()=>{
+  const {el,state,feedback,pick,calls,render,complete}=groupedFixture();
+  pick(2,true);pick(1,false);
+  state.error='ID 1 timed out';state.monitor_nodes[0].telemetry_fresh=false;render();
+  assert.equal(el('ov-angle-actual').textContent,'Actual 180.00°');assert.equal(el('ov-loop').disabled,true);
+  el('ov-speed').value='20';el('ov-target').value='150';el('ov-motion').onsubmit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),{name:'group_move',args:{ids:[2],degrees:150,speed_deg_s:20}});
+  await complete();
+  state.monitor_nodes[1].telemetry_fresh=false;render();
+  assert.equal(el('ov-go').disabled,true);assert.equal(el('ov-stop').disabled,false);
+  pick(2,false);render();assert.equal(el('ov-enable').disabled,true);assert.equal(el('ov-stop').disabled,true);
+  assert.equal(el('ov-angle-actual').textContent,'0 selected');assert.equal(calls.length,1);
+});
 
 test('Actual turns displays calibrated signed position independently of the relative command', () => {
   const {el, state, render} = consoleFixture();
@@ -50,6 +95,142 @@ test('Actual turns displays calibrated signed position independently of the rela
     assert.equal(el('ov-actual-turns').textContent, label);
     assert.equal(el('ov-turns').value, '30');
   }
+});
+
+test('Actual angle uses the measured output while the native goal keeps its own role',()=>{
+  const {el,state,feedback,render}=consoleFixture();
+  feedback.position=1884;feedback.output_position=2110;feedback.goal_position=2110;
+  state.angle_references={1:{counts:2110,angle_degrees:90,token:'output'}};
+  render();
+  assert.equal(el('ov-angle-actual').textContent,'Actual 90.00°');
+  assert.equal(el('ov-goal-feedback').textContent,'90.00°');
+});
+
+test('zero button addresses checked servos only and changes drafts without issuing a move',async()=>{
+  const f=groupedFixture(),{el,state,calls,render,complete}=f;
+  el('ov-device-options').children[1].children[0].checked=true;
+  el('ov-device-options').children[1].children[0].onchange();
+  assert.equal(el('ov-reference').disabled,false);
+  el('ov-reference').onclick();
+  assert.equal(calls.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),{name:'set_reference',args:{ids:[1,2],degrees:90}});
+  state.angle_references={1:{counts:300,angle_degrees:90,token:'one'},2:{counts:2048,angle_degrees:90,token:'two'}};
+  Object.assign(state.monitor_nodes[1].control,{position_min_deg:-169.7,position_max_deg:90.9});
+  await complete();
+  assert.equal(el('ov-target').value,'90.00');
+  assert.equal(calls.length,1);
+  state.monitor_nodes.forEach(n=>n.overview.torque=1);render();
+  el('ov-target').value='90';el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).args.relative_to_zero,true);
+  await complete();
+  state.monitor_nodes[1].telemetry_fresh=false;render();
+  assert.equal(el('ov-reference').disabled,true);
+});
+
+test('single control shows and commands its working zero while raw feedback stays intact',async()=>{
+  const {el,state,feedback,calls,render,complete}=consoleFixture();
+  state.angle_references={1:{counts:300,token:'zero'}};render();
+  assert.equal(el('ov-target').value,'0.00');
+  assert.equal(el('ov-angle-actual').textContent,'Actual 0.00°');
+  assert.equal(el('ov-goal-feedback').textContent,'0.00°');
+  assert.equal(feedback.position,300);
+  feedback.torque=1;render();
+  el('ov-target').value='45';el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).args.position,512);
+  assert.equal(calls.at(-1).args.relative_to_zero,true);
+  await complete();
+});
+
+test('unit switch preserves the draft and sends no command; counts map back once',async()=>{
+  const {el,state,device,feedback,calls,render,complete}=consoleFixture();
+  feedback.torque=1;device.source_firmware={version:'0.5.27'};render();
+  el('ov-target').value='90';el('ov-speed').value='90';el('ov-speed').oninput();
+  el('ov-units').onclick();
+  assert.equal(calls.length,0);
+  assert.equal(el('ov-target').value,'1024');
+  assert.equal(el('ov-speed').value,'1024');
+  assert.equal(el('ov-target').max,4095);
+  assert.equal(el('ov-speed-label').textContent,'Speed (counts/s)');
+  assert.equal(el('ov-angle-actual').textContent,'Actual 300 counts');
+  assert.equal(el('ov-goal-feedback').textContent,'300 counts');
+  el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).args.position,1024);
+  assert.equal(calls.at(-1).args.speed,1024);
+  await complete();
+  el('ov-units').onclick();
+  assert.equal(el('ov-target').value,'90.00');assert.equal(el('ov-speed').value,'90.00');
+  assert.equal(calls.length,1);
+});
+
+test('counts use each member speed conversion and keep zero offsets in the common command',async()=>{
+  const {el,state,pick,calls,complete,render}=groupedFixture();
+  pick(2,true);state.monitor_nodes.forEach(n=>n.overview.torque=1);
+  state.angle_references={1:{counts:300,token:'one'},2:{counts:2048,token:'two'}};
+  Object.assign(state.monitor_nodes[1].control,{position_min_deg:-169.7,position_max_deg:90.9});render();
+  el('ov-target').value='45';el('ov-speed').value='90';el('ov-units').onclick();
+  assert.equal(calls.length,0);assert.equal(el('ov-target').value,'512');
+  el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).args.degrees,45);assert.equal(calls.at(-1).args.speed_deg_s,90);
+  assert.equal(calls.at(-1).args.relative_to_zero,true);await complete();
+});
+
+test('assigned reference sets current and sent angles, converts the input, and Enter never moves',async()=>{
+  const {el,state,feedback,calls,render,complete}=groupedFixture();
+  state.angle_references={1:{counts:300,angle_degrees:90,token:'ref'}};render();
+  assert.equal(el('ov-angle-actual').textContent,'Actual 90.00°');
+  assert.equal(el('ov-goal-feedback').textContent,'90.00°');
+  assert.equal(el('ov-target').value,'90.00');
+  el('ov-units').onclick();
+  assert.equal(el('ov-reference-value').value,'1024');
+  assert.equal(el('ov-target').value,'1024');
+  el('ov-reference-value').value='512';
+  el('ov-reference-value').onkeydown({key:'Enter',preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{name:'set_reference',args:{ids:[1],degrees:45}}]);
+  state.angle_references[1]={counts:300,angle_degrees:45,token:'ref2'};
+  await complete();
+  assert.equal(el('ov-target').value,'512');
+  feedback.position=310;render();assert.equal(el('ov-angle-actual').textContent,'Actual 522 counts');
+  for(let i=0;i<3;i++){
+    el('ov-units').onclick();
+    for(const id of ['ov-target','ov-speed','ov-reference-value']) assert.match(el(id).value,/^\d+\.\d{2}$/);
+    el('ov-units').onclick();
+    for(const id of ['ov-target','ov-speed','ov-reference-value']) assert.match(el(id).value,/^\d+$/);
+  }
+  assert.equal(calls.length,1);
+});
+
+test('counts display as integers in drafts, feedback and acceleration without sending commands',()=>{
+  const {el,state,device,calls,render}=consoleFixture();
+  device.kinematics=true;
+  state.details={kinematics:{output:{speed_deg_s:-0.001}}};
+  el('ov-setting').value='41';render();
+  el('ov-target').value='91.23';el('ov-speed').value='90.15';
+  el('ov-units').onclick();
+  for (const id of ['ov-target','ov-speed','ov-setting-value']) assert.match(String(el(id).value),/^\d+$/);
+  assert.equal(el('ov-speed-feedback').textContent,'0 counts/s');
+  assert.equal(el('ov-angle-value').textContent,'1038');
+  assert.equal(calls.length,0);
+});
+
+test('counts toggle preserves unsupported speed registers and fractional PWM values',async()=>{
+  const {el,feedback,calls,render,complete}=consoleFixture();
+  feedback.mode=1;feedback.speed_divisor=1;feedback.torque=1;render();
+  el('ov-target').value='-90';el('ov-units').onclick();
+  assert.equal(el('ov-target').value,'-90');
+  assert.equal(el('ov-target').max,3250);
+  el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).args.value,-90);await complete();
+  feedback.mode=2;render();el('ov-target').value='12.3';
+  el('ov-units').onclick();el('ov-units').onclick();
+  assert.equal(el('ov-target').value,'12.3');
+});
+
+test('latched native stop remains visible after the live alarm clears',()=>{
+  const {el,feedback,render,calls}=consoleFixture();
+  feedback.alarm=0;feedback.torque=0;feedback.stop_reason='current limit';render();
+  assert.equal(el('ov-status').textContent,'Stopped: current limit');
+  assert.equal(calls.length,0);
+  feedback.stop_reason='';render();assert.equal(el('ov-status').hidden,true);
 });
 
 test('draft target stays editable while sent goal and torque follow fresh native feedback',()=>{
@@ -252,7 +433,7 @@ test('speed, PWM, step and current entries reach the native API in the right uni
 test('position speed preserves its existing register until edited and honors configured limits', async () => {
   const {el,feedback,calls,render,complete}=consoleFixture();
   const speed=el('ov-speed');
-  assert.equal(speed.value,'6');
+  assert.equal(speed.value,'6.00');
   assert.equal(Number(speed.max),286);
   el('ov-enable').onclick();
   assert.equal(calls.at(-1).args.speed,72);

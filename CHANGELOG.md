@@ -1,5 +1,15 @@
 # Studio releases
 
+## 0.1.91 — 2026-12-05
+
+Consolidated publication of Studio changes through 0.1.91 and servo firmware 0.5.27:
+
+- Control selected factory and modified servos together, retain connection preferences and show one shaft-angle chart per servo. Assign the current output position an arbitrary reference angle without moving the motor; switch Overview between degrees and integer counts.
+- Record chart samples with their original acquisition timestamps and reference metadata for later comparison. Preserve completed reports and plots across reruns, cancellation and recovered interruptions.
+- Add clamped-output, lever/load and two-stop diagnostics with stage-specific setup, live and saved plots, and measured settling. Include the recorded load, response and gain studies with their limitations.
+- Correct native STS acceleration, position/velocity interpolation and retargeting in firmware 0.5.27. Keep current protection and the qualified calibration profile unchanged; retain the stop reason for Studio readback.
+- Include all UI tests and original-calibration Python dependencies in CI. Update legacy test fixtures for current profile readback and separately tested holding observations.
+
 ## 0.1.8 — 2026-12-01
 
 - Show calibration plots in two columns on desktop and one on narrow screens. Collapse descriptions and individual checks together while keeping the local Run action and recorded decision visible.

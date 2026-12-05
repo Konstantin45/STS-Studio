@@ -86,6 +86,50 @@ class SelectedReportTests(unittest.TestCase):
         self.select(first, self.uid)
         self.assertEqual(first.state({})["analysis"]["archive"]["run_id"], self.old)
 
+    def test_recorded_manual_run_replaces_old_error_and_survives_restart(self):
+        session=self.session();self.select(session,self.uid)
+        session.run('archive_open',dict(run_id=self.old));self.wait(session)
+        path=self.root/'calibrations'/self.uid/'id-1'/self.new/'result.json'
+        result=json.loads(path.read_text());result['state']='recorded'
+        path.write_text(json.dumps(result),encoding='utf8')
+        self.flow.status.return_value=dict(state='recorded',run_id=self.new,uid=self.uid)
+        session.state({});self.wait(session)
+        self.assertEqual(session.report_selection['run_id'],self.new)
+        self.flow.status.return_value={'state':'idle'}
+        restarted=self.session();self.wait(restarted)
+        self.assertEqual(restarted.analysis['archive']['run_id'],self.new)
+        self.assertEqual(restarted.analysis['archive']['outcome'],'recorded')
+        self.assertIsNone(restarted.serial)
+
+    def test_cancelled_unstarted_manual_run_preserves_independent_reports_on_restart(self):
+        path=self.root/'calibrations'/self.uid/'id-1'/self.old/'result.json'
+        result=json.loads(path.read_text())
+        result.update(state='recorded',manual_measurement=True,manual_result=dict(
+            id='fixed_output',uid=self.uid,state='recorded',profile_generation=96,
+            trial_report=dict(rows=[['measured']]),plot_artifact=None))
+        path.write_text(json.dumps(result))
+        session=self.session();self.select(session,self.uid)
+        session.run('archive_open',dict(run_id=self.old));self.wait(session)
+        self.flow.status.return_value=dict(state='stopped',run_id=self.new,uid=self.uid,
+            manual_measurement=True,current_stage='lever_load',manual_result=None)
+        session.state({})
+        self.assertEqual(session.report_selection['run_id'],self.old)
+        self.assertEqual(session.manual_reports[self.uid]['fixed_output']['source_run'],self.old)
+        restarted=self.session()
+        self.assertEqual(restarted.manual_reports[self.uid]['fixed_output']['trial_report']['rows'],[['measured']])
+        self.assertNotIn(self.other,restarted.manual_reports)
+
+    def test_empty_cancel_cannot_replace_same_manual_test_but_partial_measurement_can(self):
+        reports={};base=dict(uid=self.uid,run_id=self.old)
+        record=dict(id='fixed_output',uid=self.uid,trial_report=dict(rows=[['old']]),plot_artifact=None)
+        report_selection.remember_manual(reports,dict(base,manual_result=record))
+        report_selection.remember_manual(reports,dict(base,run_id=self.new,
+            manual_result=dict(record,trial_report=dict(rows=[]))))
+        self.assertEqual(reports[self.uid]['fixed_output']['source_run'],self.old)
+        report_selection.remember_manual(reports,dict(base,run_id=self.new,
+            manual_result=dict(record,state='failed',trial_report=dict(rows=[['partial']]))))
+        self.assertEqual(reports[self.uid]['fixed_output']['source_run'],self.new)
+
     def test_reset_survives_host_restart_and_suppresses_same_finished_run(self):
         first = self.session()
         self.select(first, self.uid)

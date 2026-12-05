@@ -145,16 +145,17 @@ class SessionTests(unittest.TestCase):
         write.assert_not_called()
 
     def test_each_servo_keeps_independent_clock_origin_frequency_and_wrap(self):
-        results = []
+        results = [];origins=[]
         for firmware in (Firmware(start=0xffff0000), Firmware(uid='12'*12, hz=12_000_000, start=300)):
             with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_reply', side_effect=firmware.exchange):
                 session = self.make(firmware, Recipe())
+                session.initialize_cycle();origins.append((session.clock.last,session._source_time))
                 self.initialize(session); session.cycle()
                 results.append(session)
-        self.assertNotEqual(results[0].observations[0]['receipt']['cycle_tick'], results[1].observations[0]['receipt']['cycle_tick'])
+        self.assertNotEqual(origins[0][0],origins[1][0])
         self.assertNotEqual(results[0].provenance['clock_domain'], results[1].provenance['clock_domain'])
-        self.assertEqual(results[0].observations[-1]['device_cycle_time_s'], results[1].observations[-1]['device_cycle_time_s'])
-        self.assertEqual(results[0].observations[0]['device_cycle_time_s'], 0)
+        self.assertEqual(results[0]._source_time,results[1]._source_time)
+        self.assertEqual(origins[0][1],0);self.assertEqual(origins[1][1],0)
 
     def test_recipe_clock_must_match_selected_device_before_source_setup(self):
         from .capture import CaptureRecipe
@@ -230,12 +231,12 @@ class SessionTests(unittest.TestCase):
         with patch.object(a.device, 'read_registers', side_effect=firmware.read), patch.object(a.device, 'send_write_reply', side_effect=firmware.exchange):
             session = self.make(firmware, recipe)
             self.initialize(session); session.cycle()
-            prior = len(session.observations)
+            prior=(session._source_time,session.clock.last,session.clock.total,session.bus.last_receipt)
             firmware.tick = 0
             with self.assertRaisesRegex(ValueError, 'clock reset'): session.cycle()
         self.assertTrue(session.failed); self.assertTrue(recipe.failed)
         self.assertEqual(len(recipe.rows), 1)
-        self.assertEqual(len(session.observations), prior)
+        self.assertEqual((session._source_time,session.clock.last,session.clock.total,session.bus.last_receipt),prior)
 
 
 if __name__ == '__main__': unittest.main()

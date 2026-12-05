@@ -70,8 +70,13 @@ class STSProfileEndpoint:
             from .servoproject_discovery import decode_identity
         except ImportError:
             from servoproject_discovery import decode_identity
-        result = decode_identity(device.read_registers(self.port, self.node, 0xa0, 44,
-                                                       allow_alarm_status=True))
+        # Identity reads have no cursor or motion side effects. A missed reply
+        # during released preparation may be reacquired once, unlike writes.
+        try:
+            raw=device.read_registers(self.port,self.node,0xa0,44,allow_alarm_status=True)
+        except TimeoutError:
+            raw=device.read_registers(self.port,self.node,0xa0,44,allow_alarm_status=True)
+        result = decode_identity(raw)
         if result['uid'] != self.uid:
             raise ValueError('Source application UID changed.')
         return result
@@ -80,11 +85,12 @@ class STSProfileEndpoint:
         """Write once; FINISH acknowledges then reboots. No reads or retries."""
         raw=slot._bytes(raw,slot.SLOT_BYTES,'complete slot')
         device.send_write_ack(self.port,self.node,0xa2,b'SP4\x01',timeout=5.0,allow_alarm_status=True)
+        # Released Flash operations may wait through host stalls; live command deadlines are unchanged.
         for offset in range(0,slot.MARKER_OFFSET,slot.CHUNK_BYTES):
             data=raw[offset:min(offset+slot.CHUNK_BYTES,slot.MARKER_OFFSET)]
             device.send_write_ack(self.port,self.node,0xa2,b'SP4\x02'+struct.pack('<H',offset)+data,
-                                  allow_alarm_status=True)
-        device.send_write_ack(self.port,self.node,0xa2,b'SP4\x03',allow_alarm_status=True)
+                                  timeout=.75,allow_alarm_status=True)
+        device.send_write_ack(self.port,self.node,0xa2,b'SP4\x03',timeout=.75,allow_alarm_status=True)
 
     def _command(self, payload, timeout=0.75):
         # Window selections are not replayed after
@@ -107,15 +113,16 @@ class STSProfileEndpoint:
                 or not 0 < count <= 120 or not 0 <= offset <= limit-count):
             raise ValueError('Read window is outside the supported range.')
         selected = self._command(struct.pack('<4sHB', b'SP4'+bytes([operation]), offset, count))
+        # Static Flash windows can wait through host scheduling stalls; motion deadlines stay unchanged.
         try:
-            return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)
+            return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True, timeout=.25)
         except TimeoutError:
             # A3 never advances the acknowledged window; this endpoint owns the
             # port exclusively. A1 checks identity/state, not the cursor itself.
             current, result = self._status()
             if result or current != selected:
                 raise ValueError('Profile endpoint changed after a timed-out read; window recovery stopped.')
-        return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True)
+        return device.read_registers(self.port, self.node, 0xa3, count, allow_alarm_status=True, timeout=.25)
 
     def read(self, offset, count):
         return self._read(6, slot.SLOT_BYTES, offset, count)

@@ -194,6 +194,54 @@ class RunnerTests(unittest.TestCase):
         write.assert_called_once_with(rt.run.start_port,1,40,b'\0',allow_alarm_status=True)
         rt.endpoint.assert_released.assert_called_once();self.assertIsNone(rt.source)
 
+    def test_full_collection_is_before_arm_and_gc_state_is_restored_on_release(self):
+        for enabled in (False,True):
+            events=[];rt=object.__new__(runner.Runtime)
+            rt.run=SimpleNamespace(uid=UID,node=1,start_port=object(),metrics={})
+            rt.config=dict(acquisition_period_s=.01,arm={'max_lease_ticks':1500000})
+            rt.current=dict(body=b'profile',native49=bytes(49),generation=1)
+            rt.check=Mock();rt.snapshot=Mock();rt.wait_cycle=Mock()
+            rt.endpoint=Mock(spec=['assert_released']);rt.endpoint.assert_released.side_effect=lambda:events.append('released')
+            caps=SimpleNamespace(loop_ticks=3600,clock_hz=6000000)
+            with patch.object(runner,'gc') as gc,patch.object(runner.device,'send_write_ack'),\
+                 patch.object(runner,'arm_sts',side_effect=lambda *a,**k:events.append('arm') or caps),\
+                 patch.object(runner,'select_sts',return_value=SimpleNamespace(bound=True,initialize_cycle=Mock())),\
+                 patch.object(runner.slot,'encode',return_value=b'profile'):
+                gc.isenabled.return_value=enabled
+                gc.collect.side_effect=lambda:events.append('collect')
+                rt.arm(Mock());self.assertEqual(events,['released','collect','arm'])
+                gc.disable.assert_called_once();gc.enable.assert_not_called()
+                rt.released();self.assertEqual(gc.enable.call_count,int(enabled))
+                rt.released();self.assertEqual(gc.enable.call_count,int(enabled))
+                self.assertEqual(len(rt.run.metrics['host_gc']),1)
+
+    def test_read_only_arm_reuses_profile_but_keeps_device_binding_and_requires_initial_read(self):
+        rt=object.__new__(runner.Runtime)
+        rt.run=SimpleNamespace(uid=UID,node=1,start_port=object(),metrics={})
+        rt.config=dict(acquisition_period_s=.01,arm={'max_lease_ticks':1500000})
+        rt.current=dict(body=b'profile',native49=bytes(49),generation=9)
+        rt.check=Mock();rt.snapshot=Mock();rt.wait_cycle=Mock();rt.released=Mock();rt.identity_checked=False
+        with self.assertRaisesRegex(ValueError,'Read the device profile'):rt.arm(Mock(),reuse_profile=True)
+        rt.identity_checked=True
+        caps=SimpleNamespace(loop_ticks=3600,clock_hz=6000000)
+        with patch.object(runner,'gc'),patch.object(runner,'arm_sts',return_value=caps) as arm,\
+             patch.object(runner,'select_sts',return_value=SimpleNamespace(bound=True,initialize_cycle=Mock())) as select,\
+             patch.object(runner.slot,'encode',return_value=b'committed'):
+            rt.arm(Mock(),reuse_profile=True)
+        rt.snapshot.assert_not_called()
+        self.assertEqual(arm.call_args.kwargs['generation'],9)
+        self.assertEqual(arm.call_args.kwargs['expected_uid'],UID)
+        self.assertEqual(select.call_args.kwargs['committed_slot'],b'committed')
+        self.assertEqual(select.call_args.kwargs['expected_uid'],UID)
+
+    def test_failed_release_still_restores_host_gc(self):
+        rt=object.__new__(runner.Runtime);rt.restore_gc=True
+        rt.run=SimpleNamespace(start_port=object(),node=1)
+        with patch.object(runner.gc,'enable') as enable,\
+             patch.object(runner.device,'send_write_ack',side_effect=TimeoutError('release')):
+            with self.assertRaises(TimeoutError):rt.released()
+        enable.assert_called_once();self.assertFalse(rt.restore_gc)
+
     def test_stop_consumes_alarm_ack_before_released_readback(self):
         from host.test_write_ack import Port,reply
         class AlarmPort(Port):
@@ -553,6 +601,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(final['state'],'completed')
         self.assertEqual(final['metrics']['completed_stage_mask'],511)
 
+    def test_repeated_stage_starts_with_new_evidence_and_keeps_other_stage_results(self):
+        def recorded(run,key):
+            self.perform(run,key)
+            run.steps[key].update(trial_report={'rows':[[['Old measurement','']]]},
+                plot_artifact={'run_id':run.id},parameter_table={'old':True})
+            run.metrics.update(failure={'run_id':run.id,'message':'Old fault'},restoration_required='Old restore',cleanup_errors=[])
+        with patch.object(workflow.Run,'perform',recorded):before=self.run_job()
+        old_rotor=next(row for row in before['steps'] if row['id']=='rotor')
+        def fresh(run,key):
+            self.assertEqual(key,'returns')
+            self.assertEqual(run.steps['rotor'],old_rotor)
+            self.assertEqual(run.steps[key]['source_run'],run.id)
+            for field in ('failure','restoration_required','cleanup_errors'):
+                self.assertNotIn(field,run.metrics)
+            for field in ('trial_report','plot_artifact','parameter_table'):
+                self.assertNotIn(field,run.steps[key])
+            self.assertIsNone(run.view['progress'])
+            run.progress(key,None,message='New return measured',trial_report={'rows':[[['New measurement','']]],'completed_moves':1})
+            self.assertEqual(run.steps[key]['completed_moves'],1)
+            self.perform(run,key)
+        with patch.object(workflow.Run,'perform',fresh):
+            result=self.run_job(request_id='repeat-returns',chain_id=before['chain_id'],test_stage='returns')
+        self.assertEqual(result['state'],'completed',result.get('message'))
+        previous=json.loads((Path(before['directory'])/'result.json').read_bytes())
+        self.assertEqual(next(row for row in previous['steps'] if row['id']=='returns')['trial_report']['rows'][0][0][0],
+                         'Old measurement')
+
     def test_same_bits_but_wrong_saved_parameters_fail_before_green_and_next_stage(self):
         save=self.runtime.save.side_effect
         def wrong_save(body,purpose):
@@ -634,6 +709,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result['state'],'recorded');self.assertEqual(self.raw,raw)
         perform.assert_called_once();self.runtime.save.assert_not_called()
         self.assertNotIn('lever_load',workflow.STAGE_BITS)
+
+    def test_manual_fixture_is_confirmed_only_in_bound_ready_gate_and_kept_in_archive_report(self):
+        before=self.run_job();self.session.devices[1]['source_paired_snapshot']=True
+        import servoproject_manual as manual
+        for stage,fields in [('fixed_output',dict(fixture='clamped_output',clamped=True,release_supported=True,output_guard_counts=3)),
+                             ('lever_load',dict(fixture='lever',load_mass_g=200,lever_distance_mm=111,amplitude_deg=3,release_supported=True))]:
+            with patch.object(manual,'_fixed',side_effect=RuntimeError('past Ready')) as fixed,patch.object(manual,'_lever',side_effect=RuntimeError('past Ready')) as lever:
+                workflow.execute(self.session,'calibrate',dict(self.args,request_id='manual-ready-'+stage,
+                                 chain_id=before['chain_id'],test_stage=stage))
+                run=self.session.calibration_run
+                try:
+                    for _ in range(200):
+                        if run.view.get('waiting_step') or not run.thread.is_alive():break
+                        threading.Event().wait(.005)
+                    pending=copy.deepcopy(run.view['waiting_step'])
+                    self.assertEqual(pending['stage'],stage);self.assertTrue(pending['requires_fixture'])
+                    fixed.assert_not_called();lever.assert_not_called()
+                    for invalid in ({},dict(fields,release_supported=False)):
+                        with self.assertRaises(ValueError):workflow.execute(self.session,'calibrate_step',dict(pending,action='continue',**invalid))
+                        self.assertEqual(run.view['waiting_step'],pending);self.assertFalse(run.wake.is_set())
+                    workflow.execute(self.session,'calibrate_step',dict(pending,action='continue',**fields))
+                    run.thread.join(2);self.assertFalse(run.thread.is_alive())
+                    (fixed if stage=='fixed_output' else lever).assert_called_once()
+                    self.assertEqual(run.metrics['manual_measurement']['fixture']['type'],fields['fixture'])
+                    if stage=='fixed_output':self.assertEqual(run.metrics['manual_measurement']['fixture']['output_guard_counts'],3)
+                    run.view['manual_result']={'id':stage,'plot_artifact':{'id':'proof'}}
+                    self.assertEqual(workflow.report(run.view)['manual_result'],run.view['manual_result'])
+                finally:run.stop.set();run.wake.set();run.thread.join(2)
 
     def test_local_range_restores_accepted_model_and_preserves_saved_downstream_stages(self):
         before=self.run_job();accepted=profile.decode(self.runtime.current['body'])
@@ -722,6 +825,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(result['observed_environment']['allowed_for_motion'])
         self.assertEqual(self.session.calibration_run.config['arm']['pwm_max'],120)
 
+    def test_early_read_failure_keeps_latest_checkpoint_instead_of_old_migration_hash(self):
+        before=self.run_job();self.session.devices[1]['source_paired_snapshot']=True
+        snapshot=self.runtime.snapshot.side_effect
+        self.runtime.snapshot.side_effect=TimeoutError('read failed')
+        failed=self.run_job(request_id='lost-read',chain_id=before['chain_id'],test_stage='output_map')
+        path=Path(failed['directory'])/'result.json';record=json.loads(path.read_bytes())
+        record['metrics']['configuration_changes']=[{'acquisition_firmware':{'expected_slot_sha256':'00'*32}}]
+        path.write_text(json.dumps(record))
+        self.runtime.snapshot.side_effect=snapshot
+        after=self.run_job(request_id='retry-read',chain_id=before['chain_id'],test_stage='output_map')
+        self.assertEqual(after['state'],'completed')
+
     def test_profile_changed_after_prerequisite_fails_before_any_stage(self):
         before=self.run_job(test_stage='preflight')
         self.raw=b'changed'
@@ -774,7 +889,8 @@ class WorkflowTests(unittest.TestCase):
             self.runtime.released.side_effect=release
             with patch.object(workflow.Run,'perform',perform):
                 result=self.run_job(request_id='fault-'+str(cleanup_fails))
-            expected=dict(stage='range',run_id=result['run_id'],result=6,faults=514,diagnostic=diagnostic)
+            expected=dict(stage='range',run_id=result['run_id'],result=6,faults=514,diagnostic=diagnostic,
+                          error_type='SourceCycleRejected',message=str(failure))
             saved=json.loads((Path(result['directory'])/'result.json').read_bytes())
             self.assertEqual(saved['metrics']['failure'],expected)
             self.assertEqual(result['metrics']['failure'],expected)
@@ -882,6 +998,8 @@ class WorkflowTests(unittest.TestCase):
         before_config=self.configuration()
         def fail_fit(run,key):
             self.perform(run,key)
+            run.metrics['effective_environment']=dict(base_configuration_sha256=self.config['sha256'],
+                base_pwm_max=120,effective_pwm_max=120)
             if key=='drive':raise ValueError('math domain error')
         with patch.object(workflow.Run,'perform',fail_fit):
             before=self.run_job()
@@ -891,8 +1009,10 @@ class WorkflowTests(unittest.TestCase):
         self.performed=[]
         after_config=self.configuration(drive_acquisition_period_s=.010,drive_motor_settle_time_s=.3)
         after=self.run_job(request_id='new-drive',chain_id=before['chain_id'],test_stage='drive')
-        self.assertEqual(after['state'],'completed');self.assertEqual(self.performed,['drive'])
+        self.assertEqual(after['state'],'completed',after.get('message'));self.assertEqual(self.performed,['drive'])
         self.assertEqual(profile.decode(self.runtime.current['body'])['provenance']['stage_mask'],15)
+        self.assertEqual(self.session.calibration_run.config['arm']['pwm_max'],120)
+        self.assertEqual(after['metrics']['effective_environment']['base_configuration_sha256'],self.config['sha256'])
         change=after['metrics']['configuration_changes'][-1]
         self.assertEqual(change['previous_run_id'],before['run_id'])
         self.assertEqual(change['before_sha256'],before['configuration_sha256'])
@@ -994,6 +1114,7 @@ class WorkflowTests(unittest.TestCase):
         try:
             run.progress('rotor',1)
             run.progress('range',None,message='Range probe',fraction=.5)
+            run.progress('returns',None,trial_report={'rows':[[['Measured','']]],'completed_moves':1})
         finally:release.set();thread.join()
         self.assertLess(time.monotonic()-before,.1)
 

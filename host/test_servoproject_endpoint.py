@@ -12,6 +12,20 @@ def response(result=0,size=4844):
 
 
 class WireTests(unittest.TestCase):
+    def test_identity_retries_one_lost_read_but_never_a_wrong_device_or_second_timeout(self):
+        endpoint=STSProfileEndpoint(object(),1,UID)
+        with patch('host.servoproject_endpoint.device.read_registers',side_effect=[TimeoutError(),b'identity']) as read,\
+             patch('host.servoproject_discovery.decode_identity',return_value={'uid':UID}):
+            self.assertEqual(endpoint.identity(),{'uid':UID})
+            self.assertEqual(read.call_count,2)
+        with patch('host.servoproject_endpoint.device.read_registers',side_effect=TimeoutError()) as read:
+            with self.assertRaises(TimeoutError):endpoint.identity()
+            self.assertEqual(read.call_count,2)
+        with patch('host.servoproject_endpoint.device.read_registers',return_value=b'identity') as read,\
+             patch('host.servoproject_discovery.decode_identity',return_value={'uid':'other-device'}):
+            with self.assertRaisesRegex(ValueError,'UID changed'):endpoint.identity()
+            self.assertEqual(read.call_count,1)
+
     def test_window_commands_keep_their_read_only_wire_format(self):
         endpoint=STSProfileEndpoint(object(),1,UID)
         for method in ('begin','chunk','commit','abort'):self.assertFalse(hasattr(endpoint,method))
@@ -34,6 +48,7 @@ class WireTests(unittest.TestCase):
         self.assertEqual([struct.unpack_from('<H',p,4)[0] for p in blocks],list(range(0,5118,64)))
         self.assertTrue(all(p[:4]==b'SP4\2' and 2<=len(p)-6<=64 and len(p)%2==0 for p in blocks))
         self.assertEqual(write.call_args_list[0].kwargs['timeout'],5.0)
+        self.assertTrue(all(call.kwargs['timeout']==.75 for call in write.call_args_list[1:]))
         self.assertTrue(all(call.args[:3]==(endpoint.port,1,0xa2) for call in write.call_args_list))
         read.assert_not_called()
 
@@ -71,6 +86,7 @@ class WireTests(unittest.TestCase):
         self.assertEqual(write.call_args.args[3],b'SP4\6\x40\0\x40')
         self.assertEqual([(c.args[2],c.args[3]) for c in read.call_args_list],
                          [(0xa1,32),(0xa3,64),(0xa1,32),(0xa3,64)])
+        self.assertEqual([c.kwargs['timeout'] for c in read.call_args_list if c.args[2]==0xa3],[.25,.25])
 
     def test_second_data_timeout_is_not_retried(self):
         endpoint=STSProfileEndpoint(object(),1,UID)

@@ -5,6 +5,7 @@ timestamps qualify and label every measurement. A failed AE is never replayed.
 """
 import ast
 import copy
+import gc
 from dataclasses import asdict
 import hashlib
 import json
@@ -53,7 +54,7 @@ def load_config(path, uid):
             or any(type(v) is not int or not 1<=v<=1023 for v in levels)):
         raise ValueError('Supply increasing source PWM search levels in 1..1023.')
     arm=c.get('arm',{})
-    for key,lo,hi in [('max_lease_ticks',1,6000000),('current_max_native',1,4095),
+    for key,lo,hi in [('max_lease_ticks',1,6000000),('current_max_native',1,1023),
                      ('sensor_age_ticks',1,300000),('current_age_ticks',1,300000),('pwm_max',1,1000)]:
         if type(arm.get(key)) is not int or not lo<=arm[key]<=hi:
             raise ValueError('Invalid explicit ARM limit: '+key)
@@ -165,9 +166,13 @@ class Runtime:
 
     def released(self):
         # Safe native release is independent of the failed source transaction.
-        device.send_write_ack(self.run.start_port,self.run.node,40,b'\0',allow_alarm_status=True)
-        self.endpoint.assert_released()
-        self.source=None
+        try:
+            device.send_write_ack(self.run.start_port,self.run.node,40,b'\0',allow_alarm_status=True)
+            self.endpoint.assert_released()
+            self.source=None
+        finally:
+            if getattr(self,'restore_gc',False):
+                self.restore_gc=False;gc.enable()
 
     def _cleanup(self,stage,failure,*artifacts):
         diagnostic=getattr(failure,'diagnostic',None)
@@ -220,7 +225,7 @@ class Runtime:
         if self.current and self.current['body']==body and self.current['native49']==native:return None
         desired=slot.encode(body,native49=native,generation=self.current['generation']+1 if self.current else 1)
         self.install_pending=True
-        for key in ('raw_output_matches_native','output_map_present'):
+        for key in ('raw_output_matches_native','output_map_present','output_transform'):
             self.run.session.devices.get(self.run.node,{}).get('source_profile',{}).pop(key,None)
         self.run.session.overview={}
         self.source=None
@@ -235,16 +240,31 @@ class Runtime:
         self.run.metrics.setdefault('profile_saves',{})[purpose]=receipt
         return receipt
 
-    def arm(self,recipe,period=None):
+    def arm(self,recipe,period=None,*,pwm_max=None,reuse_profile=False):
         if getattr(self.run,'observation_only',False):raise ValueError('Standalone Verify has no motion permission.')
-        self.check();self.released();self.snapshot()
+        began=time.monotonic()
+        self.check();self.released()
+        if reuse_profile:
+            if not self.identity_checked or self.current is None:
+                raise ValueError('Read the device profile before reusing it within a measurement.')
+            # Exclusive owner, no writes in this measurement. arm_sts checks
+            # UID/generation/native cap; select_sts also checks the body CRC.
+        else:self.snapshot()
+        # Full cyclic collection can outlast a motion lease on large recordings.
+        # Reference-counted objects still free normally; collect only while released.
+        self.restore_gc=gc.isenabled();gc.disable()
+        started=time.monotonic();gc.collect()
+        self.run.metrics.setdefault('host_gc',[]).append(dict(released_collection_s=time.monotonic()-started))
+        limits=dict(self.config['arm'])
+        if pwm_max is not None:limits['pwm_max']=min(limits['pwm_max'],pwm_max)
         capabilities=arm_sts(self.run.start_port,self.run.node,expected_uid=self.run.uid,
-                             generation=self.current['generation'],**self.config['arm'])
+                             generation=self.current['generation'],**limits)
         self.control_period=capabilities.loop_ticks/capabilities.clock_hz
         self.period=period or self.config['acquisition_period_s'];self.next_cycle=None
         if self.period>=128*self.control_period:
             raise ValueError('Acquisition cadence exceeds the original 8-bit loop-clock estimator domain.')
         self.previous=None
+        self.angle_epoch=getattr(self,'angle_epoch',0)+1
         self.source=select_sts(self.run.start_port,self.run.node,expected_uid=self.run.uid,
             committed_slot=slot.encode(self.current['body'],native49=self.current['native49'],generation=self.current['generation']),
             lease_ticks=self.config['arm']['max_lease_ticks'],recipe=recipe)
@@ -252,6 +272,7 @@ class Runtime:
             self.wait_cycle();self.source.initialize_cycle()
             if self.source.bound:break
         else:raise ValueError('Original source handshake did not finish.')
+        self.run.metrics.setdefault('host_arm',[]).append(dict(reused_profile=reuse_profile,seconds=time.monotonic()-began))
         return capabilities
 
     def wait_cycle(self):

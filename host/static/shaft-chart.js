@@ -8,12 +8,23 @@ const ShaftChart = (() => {
   const recentPoints = (points, end) => points.filter(p => Math.max(p[0], p[2]) >= end - windowSeconds);
   const singleTurn = degrees => ((degrees % 360) + 360) % 360;
   const signedStep = (step, period) => step - Math.floor(step / period + .5) * period;
+  function referenced(trace, reference) {
+    if (!reference) return trace;
+    const outputOrigin=trace.output_frame==='servo'?reference.counts*360/4096:reference.sensor_degrees;
+    const assigned=reference.angle_degrees || 0;
+    const points=trace.points.map(point=>{
+      const copy=[...point];
+      if (Number.isFinite(copy[3]) && Number.isFinite(outputOrigin)) copy[3]+=assigned-outputOrigin;
+      return copy;
+    });
+    return {...trace,points};
+  }
   // Keep the signed travel as well as the phase so a complete revolution survives sampling.
   function shaftSeries(points, col, start) {
     const samples = [], axis = col / 2;
     let min = Infinity, max = -Infinity, previous, previousEpoch;
     for (const [index, point] of points.entries()) {
-      if (point[col] < start) {
+      if (!Number.isFinite(point[col]) || !Number.isFinite(point[col+1]) || point[col] < start) {
         previous = previousEpoch = null;
         continue;
       }
@@ -41,23 +52,24 @@ const ShaftChart = (() => {
     return {samples, min, max};
   }
 
-  function angleScale(series, mode) {
+  function angleScale(series, mode, countsPerTurn=360) {
     if (mode === 'full' || !series.samples.length) return fullScale;
-    const pad = Math.max(.35, (series.max - series.min) * .035);
-    const lo = Math.max(0, series.min - pad);
-    const hi = Math.min(360, series.max + pad);
-    const steps = [.25,.5,1,2,5,10,15,30,45,60,90];
+    const factor=countsPerTurn/360, counts=countsPerTurn!==360;
+    const pad = Math.max(counts?1:.35, (series.max - series.min) * factor * .035);
+    const lo = Math.max(0, series.min*factor - pad);
+    const hi = Math.min(countsPerTurn, series.max*factor + pad);
+    const steps = counts?[1,2,5,10,20,50,100,200,500,1000,2000,4096]:[.25,.5,1,2,5,10,15,30,45,60,90];
     for (const step of steps) {
       const low = Math.floor(lo / step), high = Math.ceil(hi / step);
       if (high - low > 4) continue;
       let base = Math.max(high - 4, Math.min(low, Math.round((hi + lo) / (2 * step)) - 2));
-      base = Math.max(0, Math.min(360 / step - 4, base));
-      return {min: base * step, max: (base + 4) * step, step};
+      base = Math.max(0, Math.min(countsPerTurn / step - 4, base));
+      return {min: base * step/factor, max: (base + 4) * step/factor, step:step/factor};
     }
     return fullScale;
   }
 
-  function draw(canvas, points, selected, mode = 'fit', end = Math.max(points.at(-1)?.[0], points.at(-1)?.[2])) {
+  function draw(canvas, points, selected, mode = 'fit', end = Math.max(points.at(-1)?.[0], points.at(-1)?.[2]), counts=false) {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -75,11 +87,15 @@ const ShaftChart = (() => {
     }
     const start = end - windowSeconds;
     const rotor = shaftSeries(points, 0, start), shaft = shaftSeries(points, 2, start);
-    const left = angleScale(rotor, mode), right = angleScale(shaft, mode);
-    const label = (axis, i) => Number((axis.min + i * axis.step).toFixed(2)).toLocaleString('en-US') + '°';
+    const left = angleScale(rotor, mode, counts?16384:360), right = angleScale(shaft, mode, counts?4096:360);
+    const label = (axis, i) => {
+      const value=(axis.min + i * axis.step)*(counts?(axis===left?16384:4096)/360:1);
+      return counts?String(Math.round(value)||0):Number(value.toFixed(2)).toLocaleString('en-US')+'°';
+    };
     const rows = [0, 1, 2, 3, 4];
     const margin = axis => Math.max(...rows.map(i => c.measureText(label(axis, i)).width)) + 8;
-    const xLeft = margin(left), xRight = width - margin(right), top = 10, bottom = height - 23;
+    const outputOnly=!rotor.samples.length && shaft.samples.length>0;
+    const xLeft = outputOnly?8:margin(left), xRight = width - margin(right), top = 10, bottom = height - 23;
     scales.set(canvas, {start, end, xLeft, xRight});
     const x = stamp => xLeft + (stamp - start) / windowSeconds * (xRight - xLeft);
     function grid(x1, y1, x2, y2) {
@@ -89,8 +105,10 @@ const ShaftChart = (() => {
     for (const i of rows) {
       const row = bottom - i * (bottom - top) / 4;
       grid(xLeft, row, xRight, row);
-      c.textAlign = 'right'; c.fillStyle = motor;
-      c.fillText(label(left, i), xLeft - 5, row + 3);
+      if (!outputOnly) {
+        c.textAlign = 'right'; c.fillStyle = motor;
+        c.fillText(label(left, i), xLeft - 5, row + 3);
+      }
       c.textAlign = 'left'; c.fillStyle = output;
       c.fillText(label(right, i), xRight + 5, row + 3);
     }
@@ -110,6 +128,7 @@ const ShaftChart = (() => {
       c.moveTo(x(cursor.time), top); c.lineTo(x(cursor.time), bottom); c.stroke();
     }
     for (const [series, axis, color] of [[rotor, left, motor], [shaft, right, output]]) {
+      if (!series.samples.length) continue;
       const y = value => bottom - (value - axis.min) / (axis.max - axis.min) * (bottom - top);
       c.lineWidth = 2; c.strokeStyle = color; c.beginPath();
       let previous;
@@ -164,11 +183,34 @@ const ShaftChart = (() => {
     const time = axes.start + fraction * (axes.end - axes.start);
     let best = null, closest = Infinity;
     for (const [index, p] of points.entries()) {
-      const distance = Math.min(p[0] >= axes.start ? Math.abs(p[0] - time) : Infinity,
-                                p[2] >= axes.start ? Math.abs(p[2] - time) : Infinity);
+      const distance = Math.min(Number.isFinite(p[0]) && p[0] >= axes.start ? Math.abs(p[0] - time) : Infinity,
+                                Number.isFinite(p[2]) && p[2] >= axes.start ? Math.abs(p[2] - time) : Infinity);
       if (distance < closest) { best = index; closest = distance; }
     }
     return best;
   }
-  return {draw, nearest, recentPoints};
+  function calibrationFeed() {
+    let scope='', epoch='', previous, elapsed=0, segment=0, points=[];
+    return function observe(cal) {
+      const live=cal?.live_shafts;
+      const next=live ? JSON.stringify([cal.uid,cal.id,cal.run_id,cal.current_stage||cal.phase,live.epoch?.[0]]) : '';
+      if (scope!==next) {scope=next; previous=null; elapsed=segment=0; points=[];}
+      const currentEpoch=JSON.stringify(live?.epoch);
+      if (epoch!==currentEpoch) {epoch=currentEpoch; segment++;}
+      const p=live?.point;
+      if (p && p[0]!==previous?.[0]) {
+        const dt=previous ? (p[0]-previous[0])>>>0 : 0;
+        if (dt>=2**31) {points=[]; elapsed=segment=0;}
+        else {elapsed+=dt/6e6; if (dt>6e6) segment++;}
+        const stamp=tick=>elapsed-((p[0]-tick)>>>0)/6e6;
+        const last=points.at(-1);
+        const motor=last && last[4]===segment ? last[1]+((p[2]-previous[2])|0)*360/16384 : p[2]*360/16384;
+        points.push([stamp(p[1]),motor,stamp(p[3]),p[4]*360/4096,segment]);
+        while (points.length && (points.length>128 || Math.max(points[0][0],points[0][2])<elapsed-windowSeconds)) points.shift();
+        previous=p;
+      }
+      return {points,scope,end:elapsed,tick:previous?.[0]};
+    };
+  }
+  return {draw, nearest, recentPoints, calibrationFeed, referenced};
 })();

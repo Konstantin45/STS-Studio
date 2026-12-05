@@ -1,0 +1,66 @@
+{
+  "profile_crc32": 4151346222,
+  "scope": "Installed release objects with matched full profiles and exact ARM-derived setup; construction, readback and 60 ms stationary execution; not a plant stability proof",
+  "records": [
+    {
+      "velocity_speed": 80,
+      "readback_velocity_speed": 80,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "1433cfbfc64547f03ff4637f638fee71a8807b78770e2bce465c5bbd896c40be"
+    },
+    {
+      "velocity_speed": 64,
+      "readback_velocity_speed": 64,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "1433cfbfc64547f03ff4637f638fee71a8807b78770e2bce465c5bbd896c40be"
+    },
+    {
+      "velocity_speed": 96,
+      "readback_velocity_speed": 96,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "1433cfbfc64547f03ff4637f638fee71a8807b78770e2bce465c5bbd896c40be"
+    },
+    {
+      "velocity_speed": 80,
+      "readback_velocity_speed": 80,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "1433cfbfc64547f03ff4637f638fee71a8807b78770e2bce465c5bbd896c40be"
+    }
+  ]
+}

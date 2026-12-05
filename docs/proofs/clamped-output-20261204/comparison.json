@@ -1,0 +1,554 @@
+{
+  "analysis": "Stable endpoints from device motor timestamps; output medians over the same windows. Raw output angles, not an external metrology reference.",
+  "output_resolution_degrees": 0.087890625,
+  "gear_ratio": 345,
+  "runs": [
+    {
+      "run_id": "5b5cb8165d7d4b61b6aa0525625fda4e",
+      "source": "C:\\Users\\user\\AppData\\Local\\sts-studio\\calibrations\\564a574c30343107484b3735\\id-1\\5b5cb8165d7d4b61b6aa0525625fda4e\\manual-measurement.json",
+      "sha256": "98d2aed9d08127459aa0b596a9748878d551d0be3bc5a8ea3b2e5237984ded95",
+      "guard_counts": 2,
+      "guard_event": null,
+      "range_complete": false,
+      "profile_generation": 96,
+      "profile_body_crc32": 4151346222,
+      "profile_changed": false,
+      "pairs": [
+        {
+          "source_pwm": 10,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 1.4,
+              "settled_after_ms": 160.1115
+            },
+            "-1": {
+              "output_raw": 1020.0,
+              "pwm_percent": -1.4,
+              "settled_after_ms": 166.73083333333332
+            }
+          },
+          "motor_referred_degrees": 0.0017832880434782608,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.0017832880434782608
+        },
+        {
+          "source_pwm": 10,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 1.4,
+              "settled_after_ms": 157.85383333333334
+            },
+            "-1": {
+              "output_raw": 1020.0,
+              "pwm_percent": -1.4,
+              "settled_after_ms": 177.85116666666667
+            }
+          },
+          "motor_referred_degrees": 0.0017195991847826087,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.0017195991847826087
+        },
+        {
+          "source_pwm": 10,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 1.4,
+              "settled_after_ms": 165.4785
+            },
+            "-1": {
+              "output_raw": 1020.0,
+              "pwm_percent": -1.4,
+              "settled_after_ms": 158.10616666666667
+            }
+          },
+          "motor_referred_degrees": 0.0017832880434782608,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.0017832880434782608
+        },
+        {
+          "source_pwm": 20,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 2.3,
+              "settled_after_ms": 189.10533333333333
+            },
+            "-1": {
+              "output_raw": 1020,
+              "pwm_percent": -2.3,
+              "settled_after_ms": 198.60516666666666
+            }
+          },
+          "motor_referred_degrees": 0.017004925271739132,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.017004925271739132
+        },
+        {
+          "source_pwm": 20,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 2.3,
+              "settled_after_ms": 169.10083333333333
+            },
+            "-1": {
+              "output_raw": 1020,
+              "pwm_percent": -2.3,
+              "settled_after_ms": 175.72916666666666
+            }
+          },
+          "motor_referred_degrees": 0.020571501358695652,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.020571501358695652
+        },
+        {
+          "source_pwm": 20,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 2.3,
+              "settled_after_ms": 175.2425
+            },
+            "-1": {
+              "output_raw": 1020.0,
+              "pwm_percent": -2.3,
+              "settled_after_ms": 192.73066666666668
+            }
+          },
+          "motor_referred_degrees": 0.020889945652173912,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.020889945652173912
+        },
+        {
+          "source_pwm": 30,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 3.2,
+              "settled_after_ms": 182.85716666666667
+            },
+            "-1": {
+              "output_raw": 1019,
+              "pwm_percent": -3.2,
+              "settled_after_ms": 224.35366666666667
+            }
+          },
+          "motor_referred_degrees": 0.054071841032608696,
+          "output_travel_raw_degrees": 0.087890625,
+          "relative_motor_output_travel_degrees": -0.033818783967391304
+        },
+        {
+          "source_pwm": 30,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 3.2,
+              "settled_after_ms": 183.85116666666667
+            },
+            "-1": {
+              "output_raw": 1019,
+              "pwm_percent": -3.2,
+              "settled_after_ms": 212.48016666666666
+            }
+          },
+          "motor_referred_degrees": 0.057001528532608696,
+          "output_travel_raw_degrees": 0.087890625,
+          "relative_motor_output_travel_degrees": -0.030889096467391304
+        },
+        {
+          "source_pwm": 30,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 3.2,
+              "settled_after_ms": 195.97683333333333
+            },
+            "-1": {
+              "output_raw": 1019,
+              "pwm_percent": -3.2,
+              "settled_after_ms": 200.47983333333335
+            }
+          },
+          "motor_referred_degrees": 0.05693783967391304,
+          "output_travel_raw_degrees": 0.087890625,
+          "relative_motor_output_travel_degrees": -0.03095278532608696
+        },
+        {
+          "source_pwm": 40,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 3.9,
+              "settled_after_ms": 188.48
+            },
+            "-1": {
+              "output_raw": 1018.0,
+              "pwm_percent": -3.9,
+              "settled_after_ms": 302.476
+            }
+          },
+          "motor_referred_degrees": 0.5791227921195652,
+          "output_travel_raw_degrees": 0.17578125,
+          "relative_motor_output_travel_degrees": 0.4033415421195652
+        },
+        {
+          "source_pwm": 40,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 3.9,
+              "settled_after_ms": 309.47833333333335
+            },
+            "-1": {
+              "output_raw": 1018.0,
+              "pwm_percent": -3.9,
+              "settled_after_ms": 294.60433333333333
+            }
+          },
+          "motor_referred_degrees": 0.5942807404891305,
+          "output_travel_raw_degrees": 0.17578125,
+          "relative_motor_output_travel_degrees": 0.4184994904891305
+        },
+        {
+          "source_pwm": 40,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 3.9,
+              "settled_after_ms": 328.10266666666666
+            },
+            "-1": {
+              "output_raw": 1018.0,
+              "pwm_percent": -3.9,
+              "settled_after_ms": 287.23516666666666
+            }
+          },
+          "motor_referred_degrees": 0.5923063858695652,
+          "output_travel_raw_degrees": 0.17578125,
+          "relative_motor_output_travel_degrees": 0.4165251358695652
+        }
+      ]
+    },
+    {
+      "run_id": "1478738f83f1412587616fd0afda69e9",
+      "source": "C:\\Users\\user\\AppData\\Local\\sts-studio\\calibrations\\564a574c30343107484b3735\\id-1\\1478738f83f1412587616fd0afda69e9\\manual-measurement.json",
+      "sha256": "2b90ef3ab86c508a694c1b2d60c39455c5052f1d5acd5da6f67dd8257e182baa",
+      "guard_counts": 2,
+      "guard_event": {
+        "anchor_raw": 1018,
+        "level": 60,
+        "limit_counts": 2,
+        "movement_counts": 3,
+        "output_raw": 1021,
+        "output_tick": 108375044,
+        "physical_pwm": 51
+      },
+      "range_complete": false,
+      "profile_generation": 96,
+      "profile_body_crc32": 4151346222,
+      "profile_changed": false,
+      "pairs": [
+        {
+          "source_pwm": 10,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018,
+              "pwm_percent": 1.4,
+              "settled_after_ms": 156.35416666666666
+            },
+            "-1": {
+              "output_raw": 1018.0,
+              "pwm_percent": -1.4,
+              "settled_after_ms": 174.48033333333333
+            }
+          },
+          "motor_referred_degrees": 0.004330842391304348,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.004330842391304348
+        },
+        {
+          "source_pwm": 10,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018.0,
+              "pwm_percent": 1.4,
+              "settled_after_ms": 169.47916666666666
+            },
+            "-1": {
+              "output_raw": 1018,
+              "pwm_percent": -1.4,
+              "settled_after_ms": 184.60416666666666
+            }
+          },
+          "motor_referred_degrees": 0.0016559103260869565,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.0016559103260869565
+        },
+        {
+          "source_pwm": 10,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018,
+              "pwm_percent": 1.4,
+              "settled_after_ms": 156.727
+            },
+            "-1": {
+              "output_raw": 1018.0,
+              "pwm_percent": -1.4,
+              "settled_after_ms": 159.72766666666666
+            }
+          },
+          "motor_referred_degrees": 0.0015285326086956522,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.0015285326086956522
+        },
+        {
+          "source_pwm": 20,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018,
+              "pwm_percent": 2.3,
+              "settled_after_ms": 182.35616666666667
+            },
+            "-1": {
+              "output_raw": 1018.0,
+              "pwm_percent": -2.3,
+              "settled_after_ms": 185.35166666666666
+            }
+          },
+          "motor_referred_degrees": 0.012546705163043478,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.012546705163043478
+        },
+        {
+          "source_pwm": 20,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018.0,
+              "pwm_percent": 2.3,
+              "settled_after_ms": 211.8545
+            },
+            "-1": {
+              "output_raw": 1018,
+              "pwm_percent": -2.3,
+              "settled_after_ms": 168.9795
+            }
+          },
+          "motor_referred_degrees": 0.014138926630434782,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.014138926630434782
+        },
+        {
+          "source_pwm": 20,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018.0,
+              "pwm_percent": 2.3,
+              "settled_after_ms": 180.10433333333333
+            },
+            "-1": {
+              "output_raw": 1018,
+              "pwm_percent": -2.3,
+              "settled_after_ms": 172.602
+            }
+          },
+          "motor_referred_degrees": 0.0146484375,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.0146484375
+        },
+        {
+          "source_pwm": 30,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018,
+              "pwm_percent": 3.2,
+              "settled_after_ms": 206.237
+            },
+            "-1": {
+              "output_raw": 1018,
+              "pwm_percent": -3.2,
+              "settled_after_ms": 177.3515
+            }
+          },
+          "motor_referred_degrees": 0.047639266304347824,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.047639266304347824
+        },
+        {
+          "source_pwm": 30,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1018,
+              "pwm_percent": 3.2,
+              "settled_after_ms": 238.35383333333334
+            },
+            "-1": {
+              "output_raw": 1018,
+              "pwm_percent": -3.2,
+              "settled_after_ms": 179.97683333333333
+            }
+          },
+          "motor_referred_degrees": 0.052606997282608696,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.052606997282608696
+        },
+        {
+          "source_pwm": 30,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1019.0,
+              "pwm_percent": 3.2,
+              "settled_after_ms": 384.1085
+            },
+            "-1": {
+              "output_raw": 1019,
+              "pwm_percent": -3.2,
+              "settled_after_ms": 218.2375
+            }
+          },
+          "motor_referred_degrees": 0.08228600543478261,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.08228600543478261
+        },
+        {
+          "source_pwm": 40,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1019.0,
+              "pwm_percent": 3.9,
+              "settled_after_ms": 201.84916666666666
+            },
+            "-1": {
+              "output_raw": 1019.0,
+              "pwm_percent": -3.9,
+              "settled_after_ms": 238.8605
+            }
+          },
+          "motor_referred_degrees": 0.25558338994565216,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.25558338994565216
+        },
+        {
+          "source_pwm": 40,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1019,
+              "pwm_percent": 3.9,
+              "settled_after_ms": 343.8555
+            },
+            "-1": {
+              "output_raw": 1019.0,
+              "pwm_percent": -3.9,
+              "settled_after_ms": 325.4771666666667
+            }
+          },
+          "motor_referred_degrees": 0.10183848505434782,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.10183848505434782
+        },
+        {
+          "source_pwm": 40,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1019.0,
+              "pwm_percent": 3.9,
+              "settled_after_ms": 187.46983333333333
+            },
+            "-1": {
+              "output_raw": 1019,
+              "pwm_percent": -3.9,
+              "settled_after_ms": 211.97716666666668
+            }
+          },
+          "motor_referred_degrees": 0.07833729619565218,
+          "output_travel_raw_degrees": 0.0,
+          "relative_motor_output_travel_degrees": 0.07833729619565218
+        },
+        {
+          "source_pwm": 50,
+          "repeat": 1,
+          "endpoints": {
+            "1": {
+              "output_raw": 1019.0,
+              "pwm_percent": 4.5,
+              "settled_after_ms": 181.47766666666666
+            },
+            "-1": {
+              "output_raw": 1017,
+              "pwm_percent": -4.5,
+              "settled_after_ms": 297.602
+            }
+          },
+          "motor_referred_degrees": 0.5844089673913043,
+          "output_travel_raw_degrees": 0.17578125,
+          "relative_motor_output_travel_degrees": 0.4086277173913043
+        },
+        {
+          "source_pwm": 50,
+          "repeat": 2,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020.0,
+              "pwm_percent": 4.5,
+              "settled_after_ms": 302.60566666666665
+            },
+            "-1": {
+              "output_raw": 1017,
+              "pwm_percent": -4.5,
+              "settled_after_ms": 313.7316666666667
+            }
+          },
+          "motor_referred_degrees": 0.7534391983695652,
+          "output_travel_raw_degrees": 0.263671875,
+          "relative_motor_output_travel_degrees": 0.4897673233695652
+        },
+        {
+          "source_pwm": 50,
+          "repeat": 3,
+          "endpoints": {
+            "1": {
+              "output_raw": 1020,
+              "pwm_percent": 4.5,
+              "settled_after_ms": 306.72866666666664
+            },
+            "-1": {
+              "output_raw": 1017.0,
+              "pwm_percent": -4.5,
+              "settled_after_ms": 310.2341666666667
+            }
+          },
+          "motor_referred_degrees": 0.756241508152174,
+          "output_travel_raw_degrees": 0.263671875,
+          "relative_motor_output_travel_degrees": 0.49256963315217395
+        }
+      ]
+    }
+  ]
+}

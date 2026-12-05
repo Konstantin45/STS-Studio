@@ -3,6 +3,7 @@ import time
 
 from controls import checked
 from device import read_registers, send_write
+from servoproject_discovery import output_phase_q4
 
 MODES = ("Position", "Speed", "PWM", "Multi-turn", "Current")
 
@@ -23,6 +24,28 @@ def output_zero(word):
     if value < 8192:
         return (4096 - value) % 4096
     return 0
+
+
+def trace_coordinate(dev, state, raw):
+    zero = state.get("output_zero")
+    if zero is not None and dev.get("source_firmware"):
+        profile = dev.get("source_profile", {})
+        transform = profile.get("output_transform")
+        if transform:
+            return dict(output_zero=zero, output_q4=output_phase_q4(raw, zero, transform),
+                        frame_crc=transform["crc32"])
+        if not profile.get("raw_output_matches_native"):
+            return {}
+    return dict(output_zero=zero)
+
+
+def measured_position(dev, state, row, details):
+    """Output encoder in the same coordinate frame as the output chart."""
+    if row is None:return details.get('position_counts')
+    coordinate=trace_coordinate(dev,state,row[4])
+    if coordinate.get('output_q4') is not None:return coordinate['output_q4']/16
+    if coordinate.get('output_zero') is not None:return (row[4]-coordinate['output_zero'])%4096
+    return None
 
 
 def read(port, dev):
@@ -54,8 +77,17 @@ def read(port, dev):
     result["output_zero"] = (output_zero(word(31)) if board and dev.get("output") == 2 and byte(33) == 0 and
                              not byte(18) & 0x10 else None)
     if source:
-        result['output_zero']=(signed(word(31),0x800)%4096 if byte(33)==0 and
-                              dev.get('source_profile',{}).get('raw_output_matches_native') else None)
+        result['raw_current'] = word(73)
+        if tuple(map(int, dev['source_firmware']['version'].split('.'))) >= (0, 5, 26):
+            result['stop_faults'] = byte(75)
+            causes = ((1, 'invalid profile'), (2, 'encoder sample gap'), (4, 'current limit'),
+                      (8, 'position limit'), (16, 'PWM limit'), (32, 'hardware alarm'),
+                      (128, 'control timing or calculation fault'))
+            result['stop_reason'] = ', '.join(name for bit, name in causes if byte(75) & bit)
+        profile = dev.get('source_profile', {})
+        # Native modes 0–2 report single-turn position. Mode 3 reports distance remaining.
+        result['output_zero']=(signed(word(31),0x800)%4096 if byte(33) in (0,1,2) and
+                              (profile.get('raw_output_matches_native') or profile.get('output_transform')) else None)
     if dev.get("caps",0)&4:
         dual=read_registers(port,node,0xa0,40,allow_alarm_status=True)
         if len(dual)!=40 or dual[:3]!=b"DF\x01" or dual[4]>1:

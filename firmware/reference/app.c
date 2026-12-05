@@ -75,7 +75,7 @@ static bool arm_source(const uint8_t *p,unsigned n)
     uint32_t lease=get32(p+20);
     struct sb_limits l={(int32_t)get32(p+24),(int32_t)get32(p+28),
         (int32_t)get32(p+32),(int32_t)get32(p+36),get32(p+40),get32(p+44),get32(p+48),get16(p+52)};
-    if(!lease || lease>LEAN_CLOCK_HZ || !l.current_max_native || l.current_max_native>4095 ||
+    if(!lease || lease>LEAN_CLOCK_HZ || !l.current_max_native || l.current_max_native>1023 ||
        l.pwm_max>get16(native.regs+48) || l.sensor_age_ticks>LEAN_CLOCK_HZ/20 ||
        l.current_age_ticks>LEAN_CLOCK_HZ/20)return false;
     source_bank.ready=0;board_unbind();profile_bound=false;

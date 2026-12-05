@@ -1,5 +1,9 @@
 # STS Studio
 
+**Current software: Studio 0.1.91 and servo firmware 0.5.27.** The current firmware adapts the original ServoProject C++ controller and numerical calibration tools to the STS3215 board and an extended STS bus. It builds on a community STS3215 firmware reimplementation, **not manufacturer-released factory source**. See [source attribution](THIRD_PARTY.md), [current calibration](docs/source-live-calibration.md), [final controller qualification](docs/source-final-control.md) and [firmware sources](firmware/reference/). References below to firmware 0.2–0.4 describe the earlier implementation.
+
+Studio supports factory and modified servos on the same bus, grouped position/speed commands, per-servo output references, degrees/counts and graph-data recording. Manual diagnostics include a lever with a load, a clamped output and movement between two stops. Each retains its measurements, tables and plots; diagnostic completion alone does not change controller coefficients. See [host controls](host/README.md), [manual measurement method](docs/manual-dynamics-method.md) and [native motion correction and measured verification](docs/native-motion-0.5.27.md).
+
 STS Studio is a Linux and Windows calibration and control application for **modified Feetech STS3215 servos with an added encoder on the motor shaft, before the gearbox**. The goal is to return to the same output angle more consistently from either direction. When the drive reverses, the motor can turn through gear play before the output shaft moves. The extra encoder lets the servo regulate motor speed during that interval. The original output encoder then shows how much farther the joint needs to move.
 
 The tested **Dual feedback** profile runs two nested control loops inside the servo:
@@ -20,7 +24,7 @@ Firmware 0.4.0 adds three independently selectable corrections. A model-based ob
 Use Python 3.11 or later. From the checkout, install the host dependencies and open the application.
 
 ```sh
-python -m pip install -r host/requirements.txt
+python -m pip install -r host/requirements-source.txt
 python host/studio.py
 ```
 
@@ -44,7 +48,7 @@ Studio's application version is `STUDIO_VERSION` in `host/studio.py`. Increment 
 
 - [Control architecture and calibration decisions](docs/control-and-calibration.md)
 - [Bus protocol and storage design](docs/device-protocol.md)
-- [Complete firmware sources](firmware/src/) and [native STS command dispatch](firmware/src/uart_protocol.c)
+- [Current firmware sources and build](firmware/reference/) and [original-controller board integration](research/servoproject_runtime/)
 - [Application workflow and acceptance criteria](docs/host-workflow.md)
 - [Numerical calibration methods](calibration/README.md)
 - [Physical bench verification](docs/bench-verification.md)

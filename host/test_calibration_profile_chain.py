@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zlib
 
 import calibration_profile_chain as chain
@@ -121,7 +122,7 @@ class ProfileChainTests(unittest.TestCase):
                                       chain_stages=(result["stage"],),run=self.run)
                 self.assertTrue(control._source(self.run,folder,result,stages=[result["stage"]])[1])
         self.run.active.update(observer=True,trajectory_feedforward=True)
-        for target in ("observer","trajectory_feedforward","output_map","returns"):
+        for target in ("observer","trajectory_feedforward","output_map"):
             # Every consumer sees the newest stored profile and each source's
             # own historical proof; no full-sequence baseline exists here.
             args={"chain_id":self.chain,"test_stage":target}
@@ -136,6 +137,19 @@ class ProfileChainTests(unittest.TestCase):
             with self.subTest(consumer=target):
                 control.require_prerequisites(current)
                 self.assertEqual(current.metrics["prerequisite_source"]["model_run_id"],sources[3][0].name)
+
+    def test_returns_assesses_the_installed_profile_without_importing_historical_stages(self):
+        self.run.args=dict(test_stage="returns")
+        self.run.guide=Guide(None,test_stage="returns")
+        self.run.session=SimpleNamespace(devices={1:dict(as5600_diagnostics=True)})
+        with patch.object(control,"read_boundary",return_value=self.before) as boundary:
+            control.require_prerequisites(self.run)
+        boundary.assert_called_once_with(self.run)
+        assessment=self.run.metrics["installed_profile_assessment"]
+        self.assertEqual(assessment["profile"],self.before)
+        self.assertEqual(assessment["imported_stages"],[])
+        self.assertEqual(assessment["output_sensor_configuration"],4)
+        self.assertNotIn("prerequisite_source",self.run.metrics)
 
     def test_missing_foreign_corrupt_failed_or_changed_sensor_receipts_do_not_bridge(self):
         folder,result=self.record("drive",self.before)

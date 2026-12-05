@@ -19,14 +19,26 @@ import servoproject_profile as profile
 import servoproject_slot as slot
 import servoproject_parameters as parameters
 import servoproject_runner as runner
-from servoproject_discovery import stage_metadata,raw_output_matches_native
-from servoproject_manual import STAGES as MANUAL_TESTS
+from servoproject_discovery import stage_metadata,output_frame_metadata
+from servoproject_manual import STAGES as MANUAL_TESTS,report_metrics,report_view
 from calibration_plot_artifacts import publish
 from guided_calibration import STAGES
-from research.servoproject_sts.adapter import SourceCycleRejected
+from research.servoproject_sts.adapter import Receipt, SourceCycleRejected
 
 METHOD='servoproject_7a80c914_sts_banks_v1'
 REVIEWED_FIRMWARE_CONTINUATIONS={
+    ('34bdf0268fc45b7ce0a0afab74f1bb77','57e2d15eac9298a2cd62ad129b44a3cb'):dict(
+        before_version='0.5.25',after_version='0.5.27',
+        proof='docs/native-motion-0.5.27.md',
+        scope='Native STS planner and latched fault reporting; equivalent finite-bound predicates. Unchanged calibration math, model4892, tables, setup calculator and source-bank trajectories. Native motion requires fresh qualification.'),
+    ('d02fc14414648eea66ce652e27b6bb82','57e2d15eac9298a2cd62ad129b44a3cb'):dict(
+        before_version='0.5.26',after_version='0.5.27',
+        proof='docs/native-motion-0.5.27.md',
+        scope='Native STS planner; equivalent finite-bound predicates. Unchanged calibration math, model4892, tables, setup calculator and source-bank trajectories. Native motion requires fresh qualification.'),
+    ('47fad58054af79341779ae6896179012','34bdf0268fc45b7ce0a0afab74f1bb77'):dict(
+        before_version='0.5.24',after_version='0.5.25',
+        proof='docs/source-current-units-0.5.25.md',
+        scope='Current protection now uses R69/R28 baseline-relative units; unchanged control math, maps, setup, model4892 and acquisition. Fresh Returns and Readback required.'),
     ('370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c'):dict(
         before_version='0.5.22',after_version='0.5.23',implementation_commits=['779d2b7','c7cc296'],
         proof='docs/reference-motor-irq.md',
@@ -59,6 +71,7 @@ DETAILS={
  'returns':'Adaptive bidirectional speed tests with original dual feedback and six-second output holds; loaded stability needs a separate test.',
  'fixed_output':'Optional clamped-shaft measurement; no profile writes or calibration-stage bits.',
  'lever_load':'Optional bounded lever-load measurement; no profile writes or calibration-stage bits.',
+ 'stop_contact':'Approach both mechanical stops, preload and retreat; measure reversal delay and settling without changing the profile.',
  'verify':'Exact final SP4/app identity and released native state. This is persistence verification.'}
 
 
@@ -72,6 +85,8 @@ def plan():
                  state='pending' if k in TESTS+MANUAL_TESTS else 'unavailable',detail=MANUAL.get(k,'')) for k in STAGES]
     rows.append(dict(id='lever_load',short='Loaded check',title='Measure bounded lever-load response',
                      criterion=DETAILS['lever_load'],state='pending',detail=''))
+    rows.append(dict(id='stop_contact',short='Approach to stops',title='Measure contact and release response',
+                     criterion=DETAILS['stop_contact'],state='pending',detail=''))
     return rows
 
 
@@ -114,6 +129,23 @@ def configuration_change(previous,path,config,first):
     return result
 
 
+def live_shafts(run):
+    # The status reader samples immutable receipts. Chart work never runs on the lease loop.
+    runtime=run.runtime
+    epoch=getattr(runtime,'angle_epoch',0)
+    sample=None
+    paused=getattr(run,'angle_pause',None)
+    if paused and len(paused[0])>paused[1]:
+        row=paused[0][-1]
+        sample=[row[k] for k in ('tick','motor_tick','motor_unwrapped','output_tick','output_raw')]
+    elif runtime.source is not None:
+        receipt=getattr(runtime,'previous',None)
+        if isinstance(receipt,Receipt) and receipt is not getattr(run,'angle_stage_start',None):
+            sample=[receipt.cycle_tick,receipt.motor_tick,receipt.motor_unwrapped,receipt.output_tick,receipt.output_raw]
+    current=getattr(runtime,'angle_epoch',0)
+    return dict(epoch=[getattr(run,'angle_attempt',0),current],point=sample if epoch==current else None,output_frame='sensor')
+
+
 def status(session):
     run=getattr(session,'calibration_run',None)
     dev=session.devices.get(session.selected,{})
@@ -129,15 +161,18 @@ def status(session):
         output_map_present=saved.get('output_map_present') if saved.get('valid') else None,
         internal_feedforward=saved.get('internal_feedforward') if saved.get('valid') and saved.get('stage_metadata_valid') else None,
         message=saved.get('stage_metadata_error','Saved stages read from the current servo profile.'),
-        saved_profile=True)
+        saved_profile=True,manual_results=copy.deepcopy(getattr(session,'manual_reports',{}).get(dev.get('uid'),{})))
     if (not isinstance(run,Run) or run.uid!=dev.get('uid') or run.node!=session.selected
             or run.start_port is not session.serial):
         return dict(state='idle',method=METHOD,wizard_plan=plan(),test_plans={k:[k] for k in TESTS+MANUAL_TESTS},persisted_profile=persisted)
     with session.lock:
         # Never copy/encode full recordings while a worker renews a motion lease.
         result=copy.deepcopy({k:v for k,v in run.view.items() if k!='metrics'})
+        result['manual_results']=persisted['manual_results']
+        if result['state']=='running' and run.thread.is_alive():
+            result['live_shafts']=live_shafts(run)
         if not run.thread.is_alive():
-            result['metrics']=copy.deepcopy(run.metrics)
+            result['metrics']=copy.deepcopy(report_metrics(run.metrics))
             if run.chain_id==persisted['chain_id']:
                 persisted.update({k:result[k] for k in ('state','message','final_phase','current_stage','run_id','final_control','control_qualification') if k in result})
                 for row in steps:
@@ -169,8 +204,17 @@ def execute(session,command,args):
                 if not session.devices[session.selected].get('source_paired_snapshot'):
                     raise ValueError('Released output pauses require the source paired snapshot in firmware 0.5.19 or newer.')
                 from servoproject_output import fixture
-                proposed=dict(run.args,**{k:args[k] for k in ('fixture','load_mass_g','pulley_radius_mm','release_supported') if k in args})
-                fixture(proposed);run.args.update({k:proposed[k] for k in ('fixture','load_mass_g','pulley_radius_mm','release_supported')})
+                keys=('fixture','load_mass_g','pulley_radius_mm','release_supported','drum_ready')
+                proposed=dict(run.args,**{k:args[k] for k in keys if k in args})
+                fixture(proposed);run.args.update({k:proposed[k] for k in keys if k in proposed})
+            if action=='continue' and pending.get('requires_fixture') and pending['stage'] in MANUAL_TESTS:
+                from servoproject_manual import fixture
+                keys=('fixture','load_mass_g','lever_distance_mm','amplitude_deg','release_supported','clamped','output_guard_counts',
+                      'stops_ready','speed_levels_deg_s','acceleration_levels_deg_s2','retreat_deg','pwm_limits_percent',
+                      'contact_hold_s','phase_timeout_s','stop_repeats','gain_study','gain_confirmation','gain_confirmation_condition','unloaded_confirmed','comparison_center_deg','recenter_max_deg')
+                proposed=dict(test_stage=pending['stage'],**{k:args[k] for k in keys if k in args})
+                fixture(proposed)
+                run.args.update(proposed)
             if action=='cancel':run.stop.set()
             run.action=action;run.view.pop('waiting_step');run.wake.set()
             return dict(accepted=True,action=action)
@@ -182,8 +226,6 @@ def execute(session,command,args):
             or args.get('guided') is not True):
         raise ValueError('Select the source servo, UID and explicitly prepared experiment.')
     if args.get('test_stage') in MANUAL_TESTS:
-        from servoproject_manual import fixture
-        fixture(args)
         if not session.devices[session.selected].get('source_paired_snapshot'):
             raise ValueError('Manual measurements require source paired snapshots in firmware 0.5.19 or newer.')
     elif args.get('test_stage')=='output_map':
@@ -241,10 +283,18 @@ class Run:
             for row in previous['steps']:
                 if row['id'] in self.steps:self.steps[row['id']].update(row)
             self.metrics=previous['metrics']
+            for field in ('failure','restoration_required','persistence_error','cleanup_errors','host_gc'):
+                self.metrics.pop(field,None)
             if change:
+                environment=self.metrics.get('effective_environment')
+                if (environment and 'arm' not in change['changes'] and
+                        environment.get('base_configuration_sha256')==change['before_sha256']):
+                    environment['base_configuration_sha256']=change['after_sha256']
                 self.metrics.setdefault('configuration_changes',[]).append(change)
                 self.configuration_change=change
-            self.expected_slot=previous.get('committed_slot_sha256')
+            # An early read failure has no checkpoint; keep the newest known device state.
+            self.expected_slot=next((v['committed_slot_sha256'] for _,_,v in
+                sorted(candidates,key=lambda pair:pair[0],reverse=True) if v.get('committed_slot_sha256')),None)
             if not self.expected_slot and self.metrics.get('configuration_changes'):
                 self.expected_slot=self.metrics['configuration_changes'][-1].get('acquisition_firmware',{}).get('expected_slot_sha256')
             if 'control_qualification' not in self.args and 'control_qualification' in previous:
@@ -268,7 +318,16 @@ class Run:
         self.thread=threading.Thread(target=self.worker,daemon=False)
         self.last_progress=0
 
-    def progress(self,stage,seconds,*,message=None,fraction=None):
+    def begin_stage(self,stage):
+        with self.session.lock:
+            self.angle_stage_start=getattr(self.runtime,'previous',None)
+            self.angle_attempt=getattr(self,'angle_attempt',0)+1
+            self.steps[stage].clear()
+            self.steps[stage].update(next(row for row in plan() if row['id']==stage),state='running',source_run=self.id)
+            self.view.update(phase=stage,current_stage=stage,message=DETAILS[stage],
+                             progress=None if stage=='returns' else 0)
+
+    def progress(self,stage,seconds,*,message=None,fraction=None,trial_report=None):
         now=time.monotonic()
         if now-self.last_progress<.25:return
         if not self.session.lock.acquire(blocking=False):return
@@ -276,6 +335,8 @@ class Run:
             self.view['message']=message if message is not None else f'Original {stage} capture: {seconds:.1f} device seconds.'
             if seconds is not None:self.view['elapsed_s']=seconds
             if fraction is not None:self.view['progress']=fraction
+            if trial_report is not None:
+                self.steps[stage].update(trial_report=trial_report,completed_moves=trial_report['completed_moves'])
         finally:self.session.lock.release()
         self.last_progress=now
 
@@ -283,13 +344,12 @@ class Run:
         if raw is None:raw,_=self.runtime.snapshot()
         self.view['committed_slot_sha256']=hashlib.sha256(raw).hexdigest()
         self.view['steps']=list(self.steps.values())
-        archive.durable_json(self.directory/'wizard-progress.json',self.view)
+        archive.durable_json(self.directory/'wizard-progress.json',report_view(self.view))
         with self.session.lock:
             current=self.runtime.current
             self.session.devices.get(self.node,{}).setdefault('source_profile',{}).update(
                 valid=True,generation=current['generation'],body_crc32=current['body_crc32'],model_bytes=current['model_bytes'],
-                raw_output_matches_native=raw_output_matches_native(current['body'][2048:4098],current['body'][4792:4796]),
-                output_map_present=any(current['body'][2048:4098]),
+                **output_frame_metadata(current['body'][2048:4098],current['body'][4792:4796]),
                 **stage_metadata(current['body'][4808:4844]))
 
     def perform(self,key):
@@ -418,12 +478,14 @@ class Run:
             self.metrics['source_returns']=qualify(self)
             evidence=self.metrics['source_control_qualification']
             self.steps[key]['trial_report']=report(evidence)
-            self.steps['verify']['trial_report']=report(evidence)
             self.view['final_control']={k:evidence[k] for k in ('gains','outer_coefficient','complementary_a','loaded_verification')}
             self.view['final_control']['qualification_scope']='Measured bare-shaft envelope only'
             self.view['final_control']['envelope']=evidence['measurements']['envelope']
         elif key=='verify':
             rt.endpoint.assert_released()  # persist_passes supplies the actual final readback.
+            if self.metrics.get('source_control_qualification',{}).get('qualified'):
+                from servoproject_control import report
+                self.steps[key]['trial_report']=report(self.metrics['source_control_qualification'])
             if self.observation_only:
                 self.view['observed_environment']=dict(pwm_max=int.from_bytes(rt.native[16:18],'little'),
                     generation=rt.current['generation'],allowed_for_motion=False)
@@ -543,9 +605,7 @@ class Run:
             for key in keys:
                 while True:
                     self.runtime.check()
-                    with self.session.lock:
-                        self.view.update(phase=key,current_stage=key,message=DETAILS[key],progress=0)
-                        self.steps[key].update(state='running',detail=DETAILS[key])
+                    self.begin_stage(key)
                     accepted=self.runtime.current['body'][:4844] if key in ('range','drive') else None
                     experiment_complete=False
                     try:candidate=self.perform(key)
@@ -577,9 +637,11 @@ class Run:
                 if self.args.get('reset') else 'Requested source experiments and completed-stage profile readback finished. External mechanical accuracy remains unqualified.')
             if self.observation_only:message=f"Saved profile read back: PWM ceiling {self.view['observed_environment']['pwm_max']}/1000. Parameters and stage bits unchanged; no motion permission adopted."
         except Exception as error:
+            diagnostic=self.metrics.get('failure',{}).get('diagnostic',getattr(error,'diagnostic',None))
+            self.metrics['failure']=dict(stage=key,run_id=self.id,error_type=type(error).__name__,message=str(error))
+            if diagnostic is not None:self.metrics['failure']['diagnostic']=copy.deepcopy(diagnostic)
             if isinstance(error,SourceCycleRejected):
-                self.metrics['failure']=copy.deepcopy(dict(stage=key,run_id=self.id,
-                    result=error.result,faults=error.faults,diagnostic=error.diagnostic))
+                self.metrics['failure'].update(result=error.result,faults=error.faults)
             from servoproject_output import Skipped
             outcome='skipped' if isinstance(error,Skipped) else 'stopped' if isinstance(error,runner.Stopped) else 'failed'
             self.steps[key].update(state=outcome,detail=str(error))
@@ -609,11 +671,12 @@ class Run:
                         self.session.devices.get(self.node,{}).setdefault('source_profile',{}).update(
                             stage_metadata_valid=False,stage_metadata_error=str(error))
             self.view.update(state=outcome,message=message,steps=list(self.steps.values()))
-            if self.directory.is_dir():archive.durable_json(self.directory/'result.json',self.view)
+            if self.directory.is_dir():archive.durable_json(self.directory/'result.json',report_view(self.view))
 
 
 def report(result):
     return dict(summary=dict(run_outcome=result['state'],decision=result['message']),plots=[],
-                guided=True,steps=result['steps'],metrics=result['metrics'],wizard_plan=plan(),
+                guided=True,steps=result['steps'],metrics=report_metrics(result['metrics']),wizard_plan=plan(),
                 chain_id=result['chain_id'],method=METHOD,fixture=result.get('fixture','bare'),test_stage=result.get('test_stage'),
-                start_stage=result.get('start_stage'),sequence=list(TESTS),prerequisite_steps=[])
+                start_stage=result.get('start_stage'),sequence=list(TESTS),prerequisite_steps=[],
+                manual_result=result.get('manual_result'))

@@ -25,7 +25,7 @@ void board_snapshot(void *,struct sb_snapshot *);
 void board_capture_bank(void *,uint16_t ints[16],uint8_t chars[16],bool cycle);
 void board_receive_bank(void *,const uint16_t ints[16],const uint8_t chars[16],uint16_t im,uint16_t cm);
 void board_idle(void *);
-/* source-bank current_native and native SR28 limits use raw 12-bit ADC units. */
+/* Source-bank current_native, R69 and SR28 share (raw >> 2) - boot baseline units. */
 void TIMER0_BRK_UP_TRG_COM_IRQHandler(void);
 
 /* Pure board-domain conversions; table arithmetic follows the source. */

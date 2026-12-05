@@ -1,15 +1,17 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const key = location.hash.slice(1) || sessionStorage.getItem('sts-key') || '';
+const pageVersion = document.querySelector('.studio-version')?.textContent.trim();
+try {
+  const savedId = localStorage.getItem('sts-last-id');
+  if (savedId !== null && /^\d+$/.test(savedId) && Number(savedId) <= 253) $('node').value = savedId;
+} catch {} // Browsing with storage disabled must still allow a connection.
 if (location.hash) {
   sessionStorage.setItem('sts-key', key);
   history.replaceState(null, '', location.pathname + location.search);
 }
 let state,
-  paused = false,
   busy = false,
-  hover = null,
-  frozen = null,
   report = null,
   candidate = null,
   deviceKey = '';
@@ -66,7 +68,11 @@ async function refresh() {
     next = await api('state', {compact:true, known_analysis:known, chart_window:true});
   } catch (error) {
     if (request < lastStateResponse) return;
-    if (state) {state.telemetry_fresh=false;render();}
+    if (state) {
+      state.telemetry_fresh=false;
+      for (const node of state.monitor_nodes || []) node.telemetry_fresh=false;
+      render();
+    }
     if (error instanceof StudioConnectionError) {
       showConnectionStatus(state?.calibration?.state === 'running'
         ? 'Reconnecting to Studio. Calibration status may be out of date.'
@@ -78,6 +84,10 @@ async function refresh() {
   }
   if (request<lastStateResponse) return;
   lastStateResponse=request;
+  if (pageVersion && next.studio_version && pageVersion !== next.studio_version) {
+    location.reload();
+    return;
+  }
   // Running hosts from before chart windows still return the full preview.
   next.trace.points = ShaftChart.recentPoints(next.trace.points, next.trace.seconds);
   // An already running host can still report the former register view.
@@ -91,9 +101,6 @@ async function refresh() {
 async function action(command, args = {}) {
   try {
     const result = await api(command, args);
-    paused = false;
-    hover = null;
-    frozen = null;
     notice('');
     await refresh();
     return result;
@@ -220,11 +227,119 @@ function renderRegisters(nk, allow) {
   $('read-registers').disabled=!allow || Boolean(registerRead);
   if (visit && allow && !registerRead && registerAttempt!==visit) void readRegisters();
 }
+const monitorCards=new Map();
+let chartRecordingPending=false;
+function renderChartRecording() {
+  const r=state.chart_recording || {}, active=r.state==='recording', saving=r.state==='saving';
+  const button=$('record-charts'), status=$('record-charts-status'), link=$('download-chart-recording');
+  button.textContent=saving?'Saving…':active?'Stop & save':'Record data';
+  button.dataset.recording=String(active);
+  button.disabled=chartRecordingPending || saving || (!active && (state.source!=='live' || !state.port || !state.devices.length ||
+    state.scanning || state.calibration?.state==='running' || state.maintenance?.state==='running'));
+  const seconds=Math.floor(r.elapsed_s || 0), duration=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+  const samples=String(r.samples || 0)+' samples';
+  const counts=Object.entries(r.samples_by_id || {}).map(([id,n])=>'ID '+id+': '+n+' samples').join(' · ');
+  status.textContent=r.error?r.error:active?'Recording · '+duration+' · '+samples:saving?'Saving · '+samples:
+    r.state==='saved'?'Saved · '+duration+' · '+samples:'All displayed servos · data only';
+  status.title=[counts,r.path,r.reason].filter(Boolean).join('\n');
+  link.hidden=!r.name || !['saved','incomplete','failed'].includes(r.state);
+  link.disabled=chartRecordingPending;
+  link.title=r.path || '';
+}
+function createMonitorCard(key) {
+  const article=$('monitor-chart-template').content.firstElementChild.cloneNode(true);
+  const ui=Object.fromEntries([...article.querySelectorAll('[data-chart]')].map(el=>[el.dataset.chart,el]));
+  const card={article,ui,hover:null,frozen:null};
+  ui.cursor.id='monitor-cursor-'+key;
+  ui.canvas.setAttribute('aria-describedby',ui.cursor.id);
+  ui.pause.onclick=()=>{card.frozen=card.frozen?null:card.trace;paintMonitorCard(card);};
+  ui.canvas.onpointermove=event=>{
+    card.hover=ShaftChart.nearest(ui.canvas,(card.frozen || card.trace).points,event.clientX-ui.canvas.getBoundingClientRect().left);
+    paintMonitorCard(card);
+  };
+  ui.canvas.onpointerleave=ui.canvas.onblur=()=>{card.hover=null;paintMonitorCard(card);};
+  ui.canvas.onkeydown=event=>{
+    const last=(card.frozen || card.trace).points.length-1;
+    if (last<0 || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    card.hover=event.key==='Home'?0:event.key==='End'?last:
+      Math.min(last,Math.max(0,(card.hover??-1)+(event.key==='ArrowLeft'?-1:1)));
+    paintMonitorCard(card);
+  };
+  return card;
+}
+function paintMonitorCard(card) {
+  const {ui,live,fresh}=card, t=card.frozen || card.trace, hostTime=t.time_basis==='host_receipt';
+  ui.motorLegend.hidden=hostTime;
+  const status=hostTime?['Host receipt time',card.frozen?'Paused':fresh?'':'Waiting for position'].filter(Boolean).join(' · '):
+    card.frozen?'Paused':live?(fresh?'':'Waiting for paired samples'):state.name || 'No recording loaded';
+  ui.status.hidden=!status;
+  ui.status.textContent=status;
+  ui.canvas.setAttribute('aria-label',ui.title.textContent+'. '+(hostTime?'Output angle by host receipt time.':
+    'Motor and output angles by device time on separate scales.')+' Units: '+AngleUnits.suffix()+'. Use arrow keys to inspect samples.');
+  ui.outputLabel.textContent=(t.output_frame==='servo'?'Output':'Output sensor')+(AngleUnits.counts?' · counts':'');
+  ui.outputLabel.title=t.output_frame==='servo'?'Same zero as the position dial':'Output encoder zero';
+  const plot=ShaftChart.draw(ui.canvas,t.points,card.hover,angleMode,t.seconds,AngleUnits.counts);
+  [ui.motor,ui.output].forEach((el,index)=>{
+    el.textContent=Number.isFinite(plot?.latest[index])?AngleUnits.format(AngleUnits.axisValue(plot.latest[index],index))+
+      (AngleUnits.counts?' counts':'°'):'—';
+  });
+  ui.pause.disabled=!live || !t.count;
+  ui.pause.textContent=card.frozen?'Resume view':'Pause view';
+  const cursor=plot?.cursor;
+  ui.cursor.hidden=!cursor;
+  ui.cursor.textContent=cursor?fmt(cursor.find(Boolean).age,3)+' s · '+cursor.map((sample,i)=>
+    sample && (i?'Output ':'Motor ')+(AngleUnits.counts?AngleUnits.format(AngleUnits.axisValue(sample.angle,i))+' counts':
+      fmt(sample.angle,2)+'° ('+sample.count+' counts)')).filter(Boolean).join(' · '):'';
+}
+function renderMonitorCharts() {
+  renderChartRecording();
+  const live=state.source==='live', stack=$('monitor-charts'), files=$('trace-files');
+  const nodes=new Map((state.monitor_nodes || []).map(node=>[node.id,node]));
+  const devices=live && state.devices.length?[...state.devices].sort((a,b)=>a.id-b.id):[null];
+  const wanted=new Set();
+  for (const [index,device] of devices.entries()) {
+    const key=device?.id ?? 'recording';
+    wanted.add(key);
+    const selected=!device || device.id===state.selected;
+    const node=nodes.get(key) || (selected?state:null);
+    const factory=device?.model==='9.3' && !device.timed && !device.source_firmware;
+    const trace=node?.output_preview || (!factory && node?.trace) || {points:[],count:0,seconds:0,
+      capture_id:node?.trace?.capture_id,time_basis:factory?'host_receipt':'device',output_frame:'servo'};
+    let card=monitorCards.get(key);
+    if (!card) {card=createMonitorCard(key);monitorCards.set(key,card);}
+    const reference=live?state.angle_references?.[key]:null;
+    const scope=[state.source,state.port,device?.uid,trace.capture_id,trace.time_basis,state.name,reference?.token].join('/');
+    if (card.scope!==scope) {card.scope=scope;card.frozen=null;card.hover=null;}
+    Object.assign(card,{trace:reference?ShaftChart.referenced(trace,reference):trace,live,fresh:node?.telemetry_fresh});
+    card.ui.title.textContent=device?'ID '+key+' · Shaft angles':'Shaft angles';
+    const torque=node?.overview?.torque;
+    card.ui.torque.hidden=!device || !node?.telemetry_fresh || ![0,1].includes(torque);
+    card.ui.torque.textContent=torque?'Torque on':'Torque off';
+    if (stack.children[index]!==card.article) stack.insertBefore(card.article,stack.children[index] || null);
+    if (selected) {
+      if (files.parentElement!==card.ui.pause.parentElement) card.ui.pause.parentElement.append(files);
+      $('export').disabled=trace.time_basis==='host_receipt' || !trace.count;
+    }
+    paintMonitorCard(card);
+  }
+  for (const [id,card] of monitorCards) if (!wanted.has(id)) {
+    if (card.article.contains(files)) {$('monitor').append(files);$('export').disabled=true;}
+    card.article.remove();monitorCards.delete(id);
+  }
+}
+function rememberSelectedId() {
+  if (state.source !== 'live' || !Number.isInteger(state.selected)) return;
+  $('node').value = String(state.selected);
+  try {
+    if (localStorage.getItem('sts-last-id') !== String(state.selected))
+      localStorage.setItem('sts-last-id', String(state.selected));
+  } catch {}
+}
 function render() {
+  rememberSelectedId();
   if (state.view && $(state.view).hidden) showTab(state.view);
-  const live = state.source === 'live',
-    t = paused && frozen ? frozen : state.trace,
-    points = t.points;
+  const live = state.source === 'live';
   const names = {
     demo: 'Recorded demo',
     file: 'Imported recording',
@@ -247,26 +362,7 @@ function render() {
     $('bus-count').textContent = state.devices.length + ' IDs';
     $('bus-list').textContent = 'Bus IDs ' + state.devices.map(device => device.id).sort((a,b) => a-b).join(', ');
   }
-  $('trace-name').hidden = live && state.telemetry_fresh && !paused;
-  $('trace-name').textContent = live ? paused?'Paused view — recorded samples':
-    'Waiting for fresh paired samples — retained trace is not live' : state.name || 'No recording loaded';
-  const servoFrame = t.output_frame === 'servo';
-  $('output-axis').textContent = servoFrame ? 'Output' : 'Output sensor';
-  $('output-axis').title = servoFrame ? 'Same zero as the position dial' : 'Output encoder zero';
-  const plot = ShaftChart.draw($('shaft-chart'), points, hover, angleMode, t.seconds);
-  for (const [axis, shaft] of ['motor','output'].entries()) {
-    $(shaft).textContent = Number.isFinite(plot?.latest[axis]) ? fmt(plot.latest[axis], 2) + '°' : '—';
-  }
-  $('pause').disabled = !live || !t.count;
-  $('pause').textContent = paused ? 'Resume view' : 'Pause view';
-  $('export').disabled = !t.count;
-  const inspected = plot?.cursor;
-  $('cursor').hidden = !inspected;
-  $('cursor').textContent = inspected
-    ? fmt(inspected.find(Boolean).age, 3) + ' s · ' + inspected.map((sample, i) =>
-        sample && (i === 0 ? 'Motor ' : 'Output ') + fmt(sample.angle, 2) + '° (' + sample.count + ' counts)'
-      ).filter(Boolean).join(' · ')
-    : '';
+  if (state.view==='monitor') renderMonitorCharts();
   $('connection').textContent = live ? 'Disconnect' : 'Connect';
   $('port').required = !live;
   $('port').disabled = live;
@@ -485,7 +581,9 @@ function render() {
   StudioLayout.update(cal, state.analysis, active);
   if (!$('calibration').hidden) {
     updateHistory(d, cal, active);
-    renderLive(CalibrationGuide.isReset()?{}:cal, active);
+    const displayCal=CalibrationGuide.isReset()?{}:cal;
+    renderLive(displayCal, active);
+    renderCalibrationAngles(displayCal,active);
     $('results-card').hidden = active;
     const a = state.analysis || {};
     if (!active) {
@@ -493,10 +591,11 @@ function render() {
       CalibrationGuide.renderResult(selectedAnalysis, cal, d?.uid);
       renderAnalysis(selectedAnalysis);
     }
+    renderArchiveMenu(d);
   }
 }
 async function updateHistory(device, cal, active) {
-  const finished = cal.run_id && ['completed', 'rejected', 'failed', 'stopped'].includes(cal.state);
+  const finished = cal.run_id && ['completed', 'recorded', 'rejected', 'failed', 'stopped'].includes(cal.state);
   const latest = finished ? cal.run_id : '';
   const scope = [device?.id, device?.uid, active ? 'live-'+(cal.run_id || '') : latest].join(':');
   if (scope === archiveScope) return;
@@ -506,26 +605,47 @@ async function updateHistory(device, cal, active) {
     if (scope !== archiveScope) return;
     archiveData = runs;
     CalibrationGuide.loadHistory(device?.uid,runs);
-    const menu = $('archive-run');
-    const seen = state.analysis?.archive?.run_id;
-    menu.replaceChildren(...runs.map((r) => {
-      const date = new Date(r.completed_at).toLocaleString(undefined, {dateStyle:'short', timeStyle:'short'});
-      const option = new Option('ID ' + r.id + ' · ' + StudioLayout.stageLabel(r.stage) + ' · ' + date, r.run_id);
-      option.title = option.text + ' · ' + r.outcome;
-      return option;
-    }));
-    if (!runs.length) menu.add(new Option('No saved runs for this selection', ''));
-    $('archive-show').disabled = !runs.length;
-    const current = runs.some(r => r.run_id === seen);
-    if (current) menu.value = seen;
-    // Selection is restored by the host. Listing history must never select the newest run.
-    if (!current) menu.value = '';
+    renderArchiveMenu(device);
   } catch (error) {
     if (archiveScope === scope) {
       archiveScope = '';
       notice(error.message);
     }
   }
+}
+function renderArchiveMenu(device=state.devices?.find(d=>d.id===state.selected)) {
+  const stage=CalibrationGuide.inspectedStage?.(),uid=device?.uid || state.analysis?.archive?.uid;
+  const runs=archiveData.filter(r=>(!uid || r.uid===uid) && (!stage || (r.recorded_stages || [r.stage]).includes(stage)));
+  const seen=CalibrationGuide.inspectedRun?.() || state.analysis?.archive?.run_id;
+  const menu=$('archive-run'),key=JSON.stringify([uid,stage,seen,runs.map(r=>[r.run_id,r.outcome])]);
+  if (menu.dataset.scope===key)return;
+  menu.dataset.scope=key;
+  $('archive-run-label').textContent='Recorded run'+(stage?' · '+StudioLayout.stageLabel(stage):'');
+  menu.replaceChildren(...runs.map(r=>{
+    const date=new Date(r.completed_at).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'});
+    const option=new Option('ID '+r.id+' · '+date+' · '+r.outcome,r.run_id);
+    option.title=option.text;return option;
+  }));
+  const current=runs.some(r=>r.run_id===seen);
+  if (!current)menu.add(new Option(runs.length?'Select a recording':'No recordings for this test',''));
+  menu.value=current?seen:'';
+  menu.disabled=$('archive-show').disabled=!runs.length;
+}
+const observeCalibration=ShaftChart.calibrationFeed();
+let calShaftPaint=null;
+function renderCalibrationAngles(cal,active) {
+  const trace=observeCalibration(active ? cal : null), card=$('cal-shaft-live'), canvas=$('cal-shaft-chart');
+  card.hidden=!trace.points.length;
+  if (card.hidden) {calShaftPaint=null; return;}
+  const now=performance.now(), size=[canvas.clientWidth,canvas.clientHeight,window.devicePixelRatio].join('/');
+  if (calShaftPaint?.scope===trace.scope && calShaftPaint.size===size &&
+      (calShaftPaint.tick===trace.tick || now-calShaftPaint.time<250)) return;
+  const graph=ShaftChart.draw(canvas,trace.points,null,'fit',trace.end);
+  if (!graph) return;
+  calShaftPaint={scope:trace.scope,size,tick:trace.tick,time:now};
+  $('cal-motor-angle').textContent=fmt(graph.latest[0],2)+'°';
+  $('cal-output-angle').textContent=fmt(graph.latest[1],2)+'°';
+  $('cal-output-axis').textContent=cal.live_shafts.output_frame==='servo'?'Output':'Output sensor';
 }
 function renderLive(cal, active) {
   const live = cal.live_plot;
@@ -576,7 +696,6 @@ function renderAnalysis(a) {
   const k = JSON.stringify([a.run_id, a.state, a.method, !!a.deferred, selected]);
   if (k !== analysisKey) {
     analysisKey = k;
-    if (a.archive && archiveData.some(r => r.run_id === a.archive.run_id)) $('archive-run').value = a.archive.run_id;
     const levels = a.pwm_levels || [];
     $('archive-duty-label').hidden = !levels.length || (selected && selected!=='drive');
     $('archive-duty').replaceChildren(...levels.map(v => new Option(String(v),String(v))));
@@ -824,6 +943,25 @@ $('export').onclick = async () => {
     notice(e.message);
   }
 };
+$('record-charts').onclick=async()=>{
+  if ($('record-charts').disabled || chartRecordingPending) return;
+  const r=state.chart_recording || {}, stop=r.state==='recording';
+  chartRecordingPending=true;renderChartRecording();
+  try {
+    await api(stop?'chart_recording_stop':'chart_recording_start',stop?{name:r.name}:{});
+    notice('');
+  } catch(error) { notice(error.message); }
+  finally { chartRecordingPending=false;await refresh(); }
+};
+$('download-chart-recording').onclick=async()=>{
+  const r=state.chart_recording;
+  if (!r?.name || $('download-chart-recording').disabled) return;
+  try {
+    const response=await fetch('/recordings/'+encodeURIComponent(r.name),{headers:{'X-Studio-Key':key}});
+    if (!response.ok) throw Error((await response.json()).error || 'Recording download failed.');
+    download(await response.blob(),r.name,'application/x-ndjson');
+  } catch(error) { notice(error.message); }
+};
 $('connect').onsubmit = (e) => {
   e.preventDefault();
   return state.port
@@ -848,11 +986,6 @@ $('change-id').onsubmit = async (e) => {
     $('bus-id-result').textContent = 'ID ' + result.previous_id + ' changed to ' + result.id +
       (result.persistence==='ram_until_explicit_save'?'. Applied in RAM; explicit profile save required.':'. EEPROM locked.');
   }
-};
-$('pause').onclick = () => {
-  paused = !paused;
-  frozen = paused ? state.trace : null;
-  render();
 };
 async function readProfile() {
   const id = state.selected;
@@ -1088,26 +1221,6 @@ $('adapter-form').onsubmit = async (e) => {
   } catch (err) {
     notice(err.message);
   }
-};
-const shaftChart = $('shaft-chart');
-shaftChart.onpointermove = event => {
-  if (!state) return;
-  const points = (paused && frozen ? frozen : state.trace).points;
-  hover = ShaftChart.nearest(shaftChart, points, event.clientX - shaftChart.getBoundingClientRect().left);
-  render();
-};
-shaftChart.onpointerleave = shaftChart.onblur = () => {
-  hover = null;
-  if (state) render();
-};
-shaftChart.onkeydown = event => {
-  if (!state || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-  const last = (paused && frozen ? frozen : state.trace).points.length - 1;
-  if (last < 0) return;
-  event.preventDefault();
-  hover = event.key === 'Home' ? 0 : event.key === 'End' ? last :
-    Math.min(last, Math.max(0, (hover ?? -1) + (event.key === 'ArrowLeft' ? -1 : 1)));
-  render();
 };
 async function tick() {
   if (busy) return;

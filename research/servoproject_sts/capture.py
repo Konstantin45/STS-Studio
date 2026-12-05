@@ -183,12 +183,38 @@ class CaptureRecipe:
             if self.kind=='cogging' else ['runTime','minPos','maxPos','refPos','direction','filteredVel'])
         snapshot=ast.Lambda(args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],kw_defaults=[],defaults=[]),
                             body=ast.Dict(keys=[ast.Constant(k) for k in keys],values=[ast.Name(id=k,ctx=ast.Load()) for k in keys]))
+        begin=ast.Constant(None)
+        if self.kind=='output':
+            factory.body+=ast.parse('''
+def begin_output(minimum,maximum,start,start_direction):
+    nonlocal t,minPos,maxPos,refPos,direction,out
+    minPos,maxPos,refPos,direction=minimum,maximum,start,start_direction
+    t=0.0
+    out=[]
+''').body
+            begin=ast.Name(id='begin_output',ctx=ast.Load())
         factory.body.append(ast.Return(ast.Tuple(elts=[ast.Name(id='sendCommandHandlerFunction',ctx=ast.Load()),
-            ast.Name(id='readResultHandlerFunction',ctx=ast.Load()),snapshot],ctx=ast.Load())))
+            ast.Name(id='readResultHandlerFunction',ctx=ast.Load()),snapshot,begin],ctx=ast.Load())))
         _compile([factory],namespace,self.path)
-        self._send,self._read,self._state=namespace['_bind']()
+        self._send,self._read,self._state,self._begin_output=namespace['_bind']()
         self.bound=True
         return self
+
+    def begin_output_range(self,start,span):
+        """Use a declared fixture range instead of upstream's hand-moved range discovery.
+
+        The original sweep callbacks and fit are unchanged. This supplies no
+        invented samples: full-turn coverage must still be measured by the fit.
+        """
+        if (self.kind!='output' or not self.bound or self.awaiting_read or self.failed or
+                self.cancelled or self.state()['t']>=0 or self.state()['out']):
+            raise ValueError('Declare the output range before its first recording cycle.')
+        if not all(math.isfinite(v) for v in (start,span)) or span==0:
+            raise ValueError('A finite nonzero output sweep range is required.')
+        end=start+span
+        self._begin_output(min(start,end),max(start,end),start,1 if span>0 else -1)
+        self.provenance['declared_output_range']=dict(start=start,end=end,
+            method='Operator-declared fixture travel; original manual discovery omitted; not measured coverage.')
 
     def send(self):
         if not self.bound or self.failed or self.cancelled or self.awaiting_read or self._state()['doneRunning']:

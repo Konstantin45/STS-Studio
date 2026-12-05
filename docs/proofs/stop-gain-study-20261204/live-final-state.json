@@ -1,0 +1,131 @@
+{
+  "studio_version": "0.1.80",
+  "overview": {
+    "id": 1,
+    "uid": "564a574c30343107484b3735",
+    "updated": 1796398737.9500725,
+    "mode": 0,
+    "mode_options": [],
+    "torque": 0,
+    "lock": 1,
+    "alarm": 0,
+    "pending": 0,
+    "moving": false,
+    "config": 12,
+    "position": 2758,
+    "goal_position": 0,
+    "min_position": 0,
+    "relative_base": -85,
+    "resolution": 1,
+    "effort_raw": 0,
+    "max_position": 4095,
+    "speed": 0,
+    "goal_speed": 0,
+    "limit": 1000,
+    "current_limit": 310,
+    "acceleration": 0,
+    "effort_goal": 0,
+    "current": 0,
+    "current_peak": null,
+    "load": 0,
+    "voltage": 12.0,
+    "temperature": 29,
+    "loop": null,
+    "speed_divisor": 50,
+    "max_profile_speed": 3250,
+    "max_acceleration": 50,
+    "default_acceleration": 50,
+    "output_zero": 85,
+    "raw_current": 1,
+    "stop_faults": 0,
+    "stop_reason": ""
+  },
+  "devices": [
+    {
+      "id": 1,
+      "model": "9.3",
+      "timed": 0,
+      "chip": null,
+      "uid": "564a574c30343107484b3735",
+      "source_firmware": {
+        "uid": "564a574c30343107484b3735",
+        "build_id": "57e2d15eac9298a2cd62ad129b44a3cb",
+        "version": "0.5.27"
+      },
+      "source_paired_snapshot": true,
+      "native_settings_persistence": "ram_until_explicit_save",
+      "source_transport": {
+        "application_baud": 1000000,
+        "fixed_baud": true,
+        "loader_baud": 500000
+      },
+      "source_profile": {
+        "protocol": "SP4",
+        "available": true,
+        "runtime_upload": true,
+        "save_transport": "sts_begin_block_finish",
+        "uid": "564a574c30343107484b3735",
+        "valid": true,
+        "updating": false,
+        "received": 0,
+        "generation": 99,
+        "body_crc32": 4151346222,
+        "model_bytes": 4892,
+        "last_result": 0,
+        "stage_metadata_valid": true,
+        "completed_stage_mask": 511,
+        "method_revision": 1,
+        "chain_id": "f161da72127249279235d4ba2db65b86",
+        "internal_feedforward": true,
+        "raw_output_matches_native": false,
+        "output_map_present": true
+      },
+      "source_calibration": {
+        "state": "not_qualified",
+        "preflight_available": true,
+        "neutral_preparation_available": true,
+        "motion_available": true,
+        "configuration_required": "source-calibration.json",
+        "supported_native_modes": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "current_control": false,
+        "temporary_gain_upload": false,
+        "gain_changes": "requires_profile_save",
+        "gain_change_reason": "Changed gains require a direct profile save and reboot; no A5/SV01 upload.",
+        "as5600_diagnostics": false,
+        "hysteresis_trial": false,
+        "hysteresis_persistence": false,
+        "reason": "Source recipes require the expected firmware identity, source calculator and explicit physical limits before motion.",
+        "sequence": [
+          "preflight",
+          "encoders",
+          "range",
+          "drive",
+          "controller",
+          "rotor",
+          "output_map",
+          "returns",
+          "verify"
+        ],
+        "output_map_fixture_required": true,
+        "final_control_qualification": true,
+        "manual_tests": [
+          "lever_load",
+          "fixed_output",
+          "stop_contact"
+        ],
+        "unavailable_stages": [
+          "output_filter",
+          "observer",
+          "trajectory_feedforward",
+          "backlash"
+        ]
+      }
+    }
+  ],
+  "analysis_state": "completed"
+}

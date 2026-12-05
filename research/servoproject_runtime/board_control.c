@@ -41,7 +41,7 @@ static uint32_t micro_tick,micro_total,micro_remainder;
 static volatile uint32_t faults,current_tick,voltage_tick,temperature_tick;
 static volatile uint32_t temperature_observation;
 static volatile int16_t current_native;
-static volatile int16_t current_delta;
+static volatile uint16_t current_raw;
 static volatile uint8_t current_valid,voltage_valid,temperature_samples,native_enabled;
 static uint16_t adc_counter;
 static uint16_t older_temperature,previous_temperature;
@@ -378,10 +378,12 @@ bool board_native_snapshot(void *unused,uint8_t status[22],uint8_t *torque)
     servo_regs_arr[66]=(uint8_t)(speed!=0 || (native_enabled && (mode==0 || mode==3) &&
         (native_velocity!=0 || native_goal!=native_position)));
     write_word(servo_regs_arr+67,status_count(target,offset),0x8000);
-    write_word(servo_regs_arr+69,current_delta,0x8000);
+    write_word(servo_regs_arr+69,current_native,0x8000);
     write_word(servo_regs_arr+71,native_speed(target_velocity,0),0x8000);
-    write_word(servo_regs_arr+73,current_native,0x8000);
+    uint16_t raw=current_raw;
+    memcpy(servo_regs_arr+73,&raw,2);
     memcpy(status,servo_regs_arr+56,22);
+    status[19]=(uint8_t)faults;
     *torque=(uint8_t)(native_enabled || (source_bank.leased && !board_released()));
     return true;
 }
@@ -402,35 +404,27 @@ bool board_native_validate(void *unused,const uint8_t p[88],unsigned address,uns
     }
     return true;
 }
+#define NATIVE_SQRT __ieee754_sqrtf
+#include "native_trajectory.h"
 static void native_reference(uint32_t now)
 {
     if(!native_enabled || (int32_t)(now-native_due)<0)return;
-    native_due=now+108000; /* Original reference load interval: 18 ms. */
+    native_due+=108000;
     unsigned mode=servo_regs_arr[33];
     float scale=native_scale(),speed=signed_word(word(46),0x8000)*scale;
     float maximum=profile->maximum_velocity;
     if(speed>maximum)speed=maximum;
     if(speed<-maximum)speed=-maximum;
-    float desired=speed;
-    if(mode==0 || mode==3){
-        float remaining=native_goal-native_position;
-        float magnitude=fabsf(speed);
-        if(!magnitude)magnitude=maximum;
-        desired=remaining<0 ? -magnitude:magnitude;
-        /* Native acceleration byte is 100 output counts/s^2 per unit. */
-        float accel=servo_regs_arr[41]*100.0f*scale;
-        if(accel && desired*desired>2*accel*fabsf(remaining))desired=copysignf(__ieee754_sqrtf(2*accel*fabsf(remaining)),remaining);
-    }
-    float delta=servo_regs_arr[41]*100.0f*scale*0.018f;
-    if(!delta)native_velocity=desired;
-    else if(desired>native_velocity)native_velocity=fminf(desired,native_velocity+delta);
-    else native_velocity=fmaxf(desired,native_velocity-delta);
-    float next=native_position+native_velocity*0.018f;
-    if((mode==0 || mode==3) && (native_goal-native_position)*(native_goal-next)<=0){next=native_goal;native_velocity=0;}
-    native_position=next;
+    bool positioning=mode==0 || mode==3;
+    if(positioning && !speed)speed=maximum;
+    unsigned acceleration=servo_regs_arr[41];
+    if(!acceleration)acceleration=servo_regs_arr[85]*servo_regs_arr[86];
+    native_plan(&native_position,&native_velocity,native_goal,speed,
+                acceleration*100.0f*scale,positioning);
     int effort=mode==2 ? signed_word(word(44),0x400)*1023/1000:0;
     sp_cpp_native_reference(native_position,native_velocity,effort,mode==2 ? 2:0,true);
 }
+
 void board_native_apply(void *unused,const uint8_t p[88],unsigned address,unsigned count,unsigned kind)
 {
     (void)unused;
@@ -530,7 +524,7 @@ LOCAL void board_adc_sample(unsigned channel,uint16_t raw,uint32_t tick)
         else servo_regs_arr[SR_ERROR_FLAGS]&=~1u;
     }else{
         bool warming=i2c_ctrl_arr[I2C_WARMUP_CTR]!=0;
-        current_delta=adc_read_current(i2c_ctrl_arr);current_native=raw;
+        current_native=adc_read_current(i2c_ctrl_arr);current_raw=raw;
         current_tick=tick;current_valid=!warming;
         unsigned magnitude=current_native<0 ? -current_native:current_native;
         if(current_valid && (raw==4095 || (word(SR_MAX_CURRENT_LO) && magnitude>word(SR_MAX_CURRENT_LO)))){

@@ -101,3 +101,12 @@ divisor 0→1, negative truncation, measured deadzone and planner moving, partia
 R42 writes, repeated relative commands, release/re-enable, nonbinary scale,
 extreme count saturation, and rejection of mode 4. Acquisition cadence, full
 physical command behavior and hardware timing are not established by these tests.
+
+## 0.5.25 current protection correction
+
+R73 still reports raw ADC12; R69 and source-bank `current_native` now both use
+`(raw >> 2) - boot baseline`, as does the R28 threshold. Earlier 0.5 source
+builds compared raw ADC12 directly with R28; their current snapshots must not
+be reinterpreted as the new units. Instant overload and raw saturation guards
+remain active. The nominal STS current scale is not a physical calibration of
+this board.

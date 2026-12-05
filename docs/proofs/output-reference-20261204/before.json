@@ -1,0 +1,20 @@
+{
+  "uid:564a574c30343107484b3735": {
+    "counts": 1884,
+    "angle_degrees": 90,
+    "motor_degrees": -26465.1416015625,
+    "sensor_degrees": 193.0078125,
+    "output_turns": null,
+    "token": "00675a559e414041b1c2a1e044af6d96",
+    "set_at": 1796406303.6584036
+  },
+  "port:COM10/id:2/model:9.3": {
+    "counts": 1356,
+    "angle_degrees": 90,
+    "motor_degrees": null,
+    "sensor_degrees": null,
+    "output_turns": null,
+    "token": "7d5f4ae914624d22896a45d087c9a560",
+    "set_at": 1796406249.9352658
+  }
+}

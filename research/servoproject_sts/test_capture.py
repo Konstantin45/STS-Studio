@@ -240,6 +240,27 @@ class CaptureTests(unittest.TestCase):
             recipe.bind(servo)
             self.assertEqual(recipe.state()['runTime'],duration)
 
+    def test_declared_drum_turn_starts_automatically_without_synthetic_samples(self):
+        for sign in (1,-1):
+            servo=Servo(initial=1.7)
+            recipe=CaptureRecipe('output',acquisition_period_s=.05)
+            recipe.configure(servo);servo.initialized=True;recipe.bind(servo)
+            recipe.begin_output_range(servo.position,sign*2*math.pi)
+            self.assertEqual(recipe.state()['out'],[])
+            lo,hi=sorted((1.7,1.7+sign*2*math.pi))
+            for _ in range(2600):
+                recipe.send();servo.advance(.05);recipe.read(receipt(servo,.05))
+                self.assertGreaterEqual(servo.position,lo)
+                self.assertLessEqual(servo.position,hi)
+                if recipe.state()['doneRunning']:break
+            result=recipe.result()
+            self.assertTrue(all(c[0]=='reference' for c in servo.commands))
+            self.assertEqual(len(result['rows']),len(result['receipts']))
+            self.assertGreater(sign*servo.commands[0][1][1],0)
+            self.assertAlmostEqual(max(c[1][0] for c in servo.commands),hi,places=2)
+            self.assertAlmostEqual(min(c[1][0] for c in servo.commands),lo,places=2)
+            with self.assertRaises(ValueError):recipe.begin_output_range(1.7,2*math.pi)
+
     def test_source_inversion_gate_preserved_without_usable_result(self):
         original_servo,new_servo=Servo(inverted=True),Servo(inverted=True)
         expected=reference('output',0,original_servo)

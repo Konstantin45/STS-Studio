@@ -1,0 +1,83 @@
+{
+  "run_id": "6ecb4e2a66fa4ab8b6f5f867869a3bc4",
+  "state": "recorded",
+  "release_verified": true,
+  "range_complete": true,
+  "pairs": 18,
+  "pulse_limit_s": 1.0,
+  "stable_tail_s": 0.15,
+  "lease_s": 0.15,
+  "output_limit_counts": 2,
+  "profile_generation": 96,
+  "profile_body_crc32": 4151346222,
+  "profile_changed": false,
+  "source_sha256": "9a6e72d0ec462dbdf05698c98dd16ca13e6803bacf3f166b53f71fa82098c1c7",
+  "levels": [
+    {
+      "nominal_source_pwm": 10,
+      "physical_pwm_percent": 1.4,
+      "motor_referred_degrees": [
+        0.0021017323369565215,
+        0.002165421195652174,
+        0.002229110054347826
+      ],
+      "minimum_settle_ms": 161.976,
+      "maximum_settle_ms": 200.24033333333333
+    },
+    {
+      "nominal_source_pwm": 20,
+      "physical_pwm_percent": 2.3,
+      "motor_referred_degrees": [
+        0.017960258152173912,
+        0.022673233695652172,
+        0.023055366847826088
+      ],
+      "minimum_settle_ms": 176.48116666666667,
+      "maximum_settle_ms": 195.11633333333333
+    },
+    {
+      "nominal_source_pwm": 30,
+      "physical_pwm_percent": 3.2,
+      "motor_referred_degrees": [
+        0.051779042119565216,
+        0.053052819293478264,
+        0.05330757472826087
+      ],
+      "minimum_settle_ms": 178.7305,
+      "maximum_settle_ms": 187.84933333333333
+    },
+    {
+      "nominal_source_pwm": 40,
+      "physical_pwm_percent": 3.9,
+      "motor_referred_degrees": [
+        0.39111328125,
+        0.4074813179347826,
+        0.40754500679347827
+      ],
+      "minimum_settle_ms": 178.72833333333332,
+      "maximum_settle_ms": 299.728
+    },
+    {
+      "nominal_source_pwm": 50,
+      "physical_pwm_percent": 4.5,
+      "motor_referred_degrees": [
+        0.43416694972826086,
+        0.4339758831521739,
+        0.4337211277173913
+      ],
+      "minimum_settle_ms": 241.103,
+      "maximum_settle_ms": 263.241
+    },
+    {
+      "nominal_source_pwm": 60,
+      "physical_pwm_percent": 5.1,
+      "motor_referred_degrees": [
+        0.4715523097826087,
+        0.4727623980978261,
+        0.47212550951086957
+      ],
+      "minimum_settle_ms": 224.72966666666667,
+      "maximum_settle_ms": 251.97983333333335
+    }
+  ]
+}

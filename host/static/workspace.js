@@ -3,11 +3,22 @@ const CalibrationSettings = (() => {
   const el = id => document.getElementById(id);
   let returnFocus=null, backdropPressed=false, busy=false;
 
-  function open({trigger,focusId,error=''}={}) {
+  function open({trigger,focusId,error='',onConfirm,confirmLabel='Continue to test',testTitle=''}={}) {
     if (busy) return;
     const dialog=el('cal-setup-view'), message=el('calibration-settings-error');
+    dialog.setAttribute('data-test-only',String(Boolean(testTitle)));
+    el('calibration-settings-title').textContent=testTitle || 'Calibration settings';
     message.textContent=error;
     message.hidden=!error;
+    const confirm=el('calibration-settings-confirm');
+    el('calibration-settings-actions').hidden=!onConfirm;
+    confirm.textContent=confirmLabel;
+    confirm.disabled=false;
+    confirm.onclick=async()=>{
+      if (busy || confirm.disabled || !dialog.open || !onConfirm) return;
+      confirm.disabled=true;
+      try { await onConfirm(); } finally { confirm.disabled=busy; }
+    };
     if (!dialog.open) {
       returnFocus=trigger || document.activeElement || el('calibration-settings');
       dialog.showModal(); // Native dialog supplies focus containment and inert background.
@@ -37,6 +48,8 @@ const CalibrationSettings = (() => {
       if (dialog.open) return;
       el('calibration-settings').setAttribute('aria-expanded','false');
       el('calibration-settings-error').hidden=true;
+      el('calibration-settings-actions').hidden=true;
+      el('calibration-settings-confirm').onclick=null;
       backdropPressed=false;
       const visible=node=>node && !node.disabled && !node.hidden && node.isConnected && node.getClientRects().length;
       const target=[returnFocus,el('calibration-settings'),el('stop-run')].find(visible);
@@ -86,7 +99,7 @@ const StudioLayout = (() => {
       const phase = {rest:'At rest', approach:'Approach', positive:'Positive move', negative:'Negative move', center:'Recenter'};
       return 'AS5600 · ' + (filter[1] === 'baseline' ? 'Original' : 'HYST 1') + ' · ' + phase[filter[3]] + ' ' + filter[2];
     }
-    const names={sequence:'Calibration sequence',drive:'Motor response',rotor:'Rotor compensation',returns:'Bidirectional returns',recenter:'Return to center',fixed_output:'Fixed-output pulse test','released-baseline':'Released baseline'};
+    const names={sequence:'Calibration sequence',drive:'Motor response',rotor:'Rotor compensation',returns:'Bidirectional returns',recenter:'Return to center',fixed_output:'Clamped output',stop_contact:'Approach to stops',lever_load:'Lever + weight','released-baseline':'Released baseline'};
     const pulse=/^fixed-(\d+)-pair-(\d+)-try-(\d+)-pwm-(-?\d+)-seat-(\d+)$/.exec(value);
     if(pulse)return 'PWM '+(Number(pulse[4])/10)+'% · pair '+pulse[2]+' · seat '+pulse[5]+(pulse[3]==='1'?'':' · attempt '+pulse[3]);
     let m=/^returns-(\d+)-(\d+)$/.exec(value);

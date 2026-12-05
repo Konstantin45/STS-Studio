@@ -48,6 +48,12 @@ def first_fault(raw,clock_hz):
     return diagnostic
 
 
+class SourceLeaseExpired(TimeoutError):
+    def __init__(self,elapsed,lease):
+        self.elapsed,self.lease=elapsed,lease
+        super().__init__(f'Reference cycle took {elapsed*1000:.1f} ms, exceeding its {lease*1000:.1f} ms lease; end this recording segment.')
+
+
 class SourceCycleRejected(ValueError):
     def __init__(self,result,faults,diagnostic=None):
         self.result,self.faults,self.diagnostic=result,faults,diagnostic
@@ -261,7 +267,8 @@ class STSReferenceBus:
         self.pending = (self.sequence, tuple(self._masks), payload)
         self._masks = [0]*4
         # Mark pending before any I/O: even a partial OS write is ambiguous.
-        deadline = time.monotonic() + self.lease_ticks/self.capabilities.clock_hz
+        started=time.monotonic();lease=self.lease_ticks/self.capabilities.clock_hz
+        deadline=started+lease
         try:
             try:
                 raw=device.send_write_reply(self.port,self.nodeNr,CYCLE,payload,RESPONSE.size,
@@ -273,8 +280,9 @@ class STSReferenceBus:
             except OSError:
                 if time.monotonic()>=deadline:raise
                 receipt=self._receive()  # Recover the frozen response only; never repeat AE.
-            if time.monotonic() >= deadline:
-                raise TimeoutError('Reference cycle exceeded its lease; end this recording segment.')
+            finished=time.monotonic()
+            if finished >= deadline:
+                raise SourceLeaseExpired(finished-started,lease)
             self._publish(receipt)
             return
         except Exception:

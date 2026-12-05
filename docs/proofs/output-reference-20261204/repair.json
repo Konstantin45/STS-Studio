@@ -1,0 +1,23 @@
+{
+  "before": {
+    "counts": 1884,
+    "angle_degrees": 90,
+    "motor_degrees": -26465.1416015625,
+    "sensor_degrees": 193.0078125,
+    "output_turns": null,
+    "token": "00675a559e414041b1c2a1e044af6d96",
+    "set_at": 1796406303.6584036
+  },
+  "after": {
+    "counts": 2111.0,
+    "angle_degrees": 90,
+    "sensor_degrees": 193.0078125,
+    "output_turns": null,
+    "token": "00675a559e414041b1c2a1e044af6d96",
+    "set_at": 1796406303.6584036,
+    "frame": "output"
+  },
+  "profile_body_crc32": 4151346222,
+  "basis": "Original captured output sample; current position was not recaptured.",
+  "device_writes": 0
+}

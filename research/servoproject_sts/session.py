@@ -34,8 +34,8 @@ def arm_sts(port, node, *, expected_uid, generation, max_lease_ticks, motor_limi
             output_limits, current_max_native, sensor_age_ticks, current_age_ticks, pwm_max):
     """Prepare one released 0.5 STS session; never replay an ambiguous ARM.
 
-    Position limits are unwrapped raw MT14/AS12 counts. Current is native ADC
-    units, PWM is physical 0..1000, and all durations use the board's 6 MHz
+    Position limits are unwrapped raw MT14/AS12 counts. On 0.5.25+, current
+    uses R69/R28 units: (ADC12 >> 2) minus the boot baseline. PWM is physical 0..1000, and all durations use the board's 6 MHz
     clock. This establishes an envelope, not motion or calibration acceptance.
     """
     def integer(value, low, high, name):
@@ -55,7 +55,7 @@ def arm_sts(port, node, *, expected_uid, generation, max_lease_ticks, motor_limi
     expected_uid = uid.hex()
     integer(generation, 1, 0xffffffff, 'generation')
     integer(max_lease_ticks, 1, 6_000_000, 'max_lease_ticks')
-    integer(current_max_native, 1, 4095, 'current_max_native')
+    integer(current_max_native, 1, 1023, 'current_max_native')
     integer(sensor_age_ticks, 1, 300_000, 'sensor_age_ticks')
     integer(current_age_ticks, 1, 300_000, 'current_age_ticks')
     integer(pwm_max, 1, 1000, 'pwm_max')
@@ -117,7 +117,6 @@ class SourceSession:
         if recipe_clock is not None and recipe_clock.hz != capabilities.clock_hz:
             raise ValueError('The recipe clock rate must match the selected device capabilities.')
         self._source_time = 0.0
-        self.observations = []
         self.bus = STSReferenceBus(port, node, capabilities, lease_ticks=lease_ticks,
                                    first_sequence=first_sequence, on_receipt=self._observe)
         self.source = source_communication()
@@ -164,9 +163,6 @@ class SourceSession:
     def _observe(self, receipt):
         elapsed = self.clock.observe(receipt.cycle_tick)
         self._source_time = elapsed
-        self.observations.append(dict(receipt=asdict(receipt),
-                                      device_cycle_time_s=elapsed,
-                                      clock_domain=self.bus.capabilities.uid))
         return receipt
 
     def initialize_cycle(self):

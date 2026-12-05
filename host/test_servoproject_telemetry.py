@@ -6,16 +6,30 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from host import device,overview
-from host.servoproject_discovery import raw_output_matches_native
+from host.servoproject_discovery import raw_output_matches_native,output_frame_metadata,output_phase_q4
 from host.servoproject_endpoint import STSProfileEndpoint,STATUS
 from host import test_servoproject_discovery as discovery_fixture
-from traces import Trace
+from traces import Trace,load_trace
 
 IDENTITY=discovery_fixture.IDENTITY
 UID=discovery_fixture.UID
 
 
 class SourceTelemetryTests(unittest.TestCase):
+    def test_native_stop_latch_survives_cleared_live_alarm_without_extra_reads(self):
+        raw=bytearray(84);raw[:3]=bytes((9,3,1));raw[75-3]=4
+        struct.pack_into('<H',raw,73-3,336)
+        dev=dict(id=1,uid=UID,source_firmware={'version':'0.5.26'})
+        with patch.object(overview,'read_registers',return_value=raw) as read:
+            state=overview.read('port',dev)
+        read.assert_called_once_with('port',1,3,84,allow_alarm_status=True)
+        self.assertEqual((state['torque'],state['alarm'],state['stop_faults']),(0,0,4))
+        self.assertEqual(state['stop_reason'],'current limit')
+        self.assertEqual(state['raw_current'],336)
+        dev['source_firmware']['version']='0.5.25'
+        with patch.object(overview,'read_registers',return_value=raw):
+            self.assertNotIn('stop_faults',overview.read('port',dev))
+
     def test_source_sample_uses_read_only_paired_device_clocks_and_preserves_raw_counts(self):
         row=(60,0xfffffff0,-16385,30,91)
         data=struct.pack('<IIiIHH',*row,3)
@@ -46,7 +60,7 @@ class SourceTelemetryTests(unittest.TestCase):
             row,_=device.decode_source_snapshot(raw)
             with self.assertRaisesRegex(ValueError,'old or has a future'):Trace(10).append(row)
 
-    def test_native_frame_requires_positive_scale_zero_map_and_applies_native_offset(self):
+    def test_identity_transform_applies_native_offset_in_single_turn_modes(self):
         empty=bytes(2050)
         for scale in (1.,-1.,0.,float('nan'),float('inf')):
             self.assertEqual(raw_output_matches_native(empty,struct.pack('<f',scale)),scale==1.)
@@ -59,8 +73,56 @@ class SourceTelemetryTests(unittest.TestCase):
             self.assertEqual(read.call_args.args,('port',1,3,84))
             raw[31-3:33-3]=struct.pack('<H',0x800|85)
             self.assertEqual(overview.read('port',dev)['output_zero'],4096-85)
+            for mode in (1,2,3):
+                raw[33-3]=mode
+                self.assertEqual(overview.read('port',dev)['output_zero'],None if mode==3 else 4096-85)
+            raw[33-3]=0
             dev['source_profile']['raw_output_matches_native']=False
             self.assertIsNone(overview.read('port',dev)['output_zero'])
+
+    def test_active_output_map_matches_board_interpolation_and_trace_replay(self):
+        knots = [0]*1025
+        knots[374:376] = [1,1]  # Verified gen90 correction at raw AS5600 code 1498.
+        knots[0:2] = [-2,3]
+        knots[-2:] = [2,-1]
+        table = struct.pack('<1025h', *knots)
+        for scale in (.0625,.25,-.0625):
+            profile = output_frame_metadata(table,struct.pack('<f',scale))
+            dev = dict(id=1,uid=UID,source_firmware={'version':'0.5.24'},source_profile=profile)
+            registers = bytearray(84)
+            registers[:3] = bytes((9,3,1))
+            struct.pack_into('<H',registers,31-3,85)
+            with patch.object(overview,'read_registers',return_value=registers):
+                state = overview.read('port',dev)
+            self.assertEqual(state['output_zero'],85)
+            trace = Trace(4)
+            for t, phase in enumerate((1498,1499),100):
+                row = (t,t-1,20,t-3,phase)
+                trace.append(row,**overview.trace_coordinate(dev,state,phase))
+                self.assertEqual(trace.raw[-1],row)
+                self.assertEqual(trace.points[-1][2],(t-103)/6_000_000)
+            self.assertEqual(trace.view()['output_frame'],'servo')
+            self.assertEqual(trace.segment,0)
+            if scale>0:
+                self.assertEqual(trace.points[0][3],1412*360/4096)
+            else:
+                self.assertLess(trace.view()['turns']['output'],0)
+            replay = load_trace(trace.csv())
+            self.assertEqual(replay.view()['points'],trace.view()['points'])
+            self.assertEqual(list(replay.raw),list(trace.raw))
+            trace.append((102,101,20,99,1499),output_zero=85,output_q4=0,frame_crc=0)
+            self.assertEqual(trace.segment,1)
+            self.assertEqual(load_trace(trace.csv()).view()['points'],trace.view()['points'])
+            # Negative rounded interpolation sum at AS phase 1: (-2*48+3*16)/4 = -12.
+            raw = 1 if scale>0 else 4094
+            expected = 28 if scale>0 else 43
+            self.assertEqual(output_phase_q4(raw,0,profile['output_transform']),expected)
+            # Opposite end: firmware clamps i=1023 and extrapolates t to 112.
+            raw = 4095 if scale>0 else 0
+            self.assertEqual(output_phase_q4(raw,0,profile['output_transform']),
+                             (65520 if scale>0 else 65535)+52-65536)
+        unknown = dict(dev,source_profile=output_frame_metadata(table,struct.pack('<f',0)))
+        self.assertEqual(overview.trace_coordinate(unknown,state,1498),{})
 
 
 class SourcePairedDiscoveryTests(unittest.TestCase):
@@ -92,14 +154,18 @@ class SourcePairedDiscoveryTests(unittest.TestCase):
         self.assertFalse(info['source_profile']['stage_metadata_valid'])
         self.assertNotIn('raw_output_matches_native',info['source_profile'])
         self.assertNotIn('output_map_present',info['source_profile'])
+        self.assertNotIn('output_transform',info['source_profile'])
 
-    def test_negative_scaling_or_output_correction_keeps_raw_sensor_label(self):
+    def test_negative_scaling_or_output_correction_exposes_verified_transform(self):
         self.scale=-1.
-        self.assertFalse(self.probe()['source_profile']['raw_output_matches_native'])
+        saved=self.probe()['source_profile']
+        self.assertFalse(saved['raw_output_matches_native'])
+        self.assertTrue(saved['output_transform']['reversed'])
         self.scale=1.;self.output_map=b'\1'+bytes(2049)
         saved=self.probe()['source_profile']
         self.assertFalse(saved['raw_output_matches_native'])
         self.assertTrue(saved['output_map_present'])
+        self.assertEqual(saved['output_transform']['knots'][0],1)
 
 
 if __name__=='__main__':unittest.main()

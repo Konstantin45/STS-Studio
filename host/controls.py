@@ -2,8 +2,10 @@
 
 import secrets
 import struct
+import math
+import time
 
-from device import probe, read_registers, require_free_id, send_write, send_write_ack, supports_relative_turns
+from device import probe, read_registers, require_free_id, send_write, send_write_ack, send_sync_write, supports_relative_turns
 
 # (name, size, permitted interval). Raw bytes remain available for undocumented fields.
 FIELDS = {
@@ -61,6 +63,139 @@ FIELDS = {
     86: ("Acceleration multiplier", 1),
 }
 COMMANDS = ("registers", "register_set", "hold", "move", "move_routed", "release")
+GROUP_COMMANDS = ('group_enable', 'group_move', 'group_stop')
+
+
+def group_limits(dev, state):
+    """Native position units, matching each firmware's speed interpretation."""
+    if state.get('mode') != 0 or state.get('resolution', 1) != 1 or state.get('config', 0) & 16:
+        return dict(mode_options=[])
+    factor = 1 if dev.get('source_firmware') or state.get('config', 0) & 4 else state.get('speed_divisor', 50)
+    scale = 360/4096 * factor
+    maximum = 4095
+    if state.get('max_profile_speed') is not None:
+        maximum = min(maximum, math.floor(state['max_profile_speed']/factor))
+    if state.get('loop') == 1 and not dev.get('source_firmware'):
+        scale = 360/4096 * min(50, factor)
+        maximum = min(maximum, math.ceil(4095/(1 if state.get('config', 0) & 4 else 50)))
+    return dict(mode_options=[0], position_min_deg=state.get('min_position', 0)*360/4096,
+                position_max_deg=state.get('max_position', 4095)*360/4096,
+                speed_min_deg_s=scale, speed_max_deg_s=maximum*scale, speed_step_deg_s=scale)
+
+
+def group_execute(session, command, args):
+    import overview
+
+    ids = args.get('ids')
+    if (session.serial is None or session.scanning or not isinstance(ids, list) or not ids or
+            any(type(node) is not int or node not in session.devices for node in ids) or len(set(ids)) != len(ids)):
+        raise ValueError('Choose distinct discovered IDs and finish scanning first.')
+    if command not in GROUP_COMMANDS:
+        raise ValueError('Unknown group operation.')
+    if command != 'group_stop' and len(ids) > 17:
+        raise ValueError('One coherent position command supports at most 17 selected servos.')
+    if any(session.devices[node].get('model') != '9.3' for node in ids):
+        raise ValueError('Group control requires STS3215 model 9.3 for every selected ID.')
+    port = session.serial
+
+    def readback(node, address, length, **kwargs):
+        try:
+            return read_registers(port, node, address, length, **kwargs)
+        except TimeoutError:
+            # A broadcast has no ACK; retry only its observation, never motion.
+            return read_registers(port, node, address, length, **kwargs)
+
+    def release():
+        # Stop remains available if one member has stopped replying. No motion replay.
+        errors = []
+        for start in range(0, len(ids), 60):
+            batch = ids[start:start+60]
+            try:
+                send_sync_write(port, 40, {node: b'\0' for node in batch})
+            except (OSError, ValueError) as exc:
+                errors.append(f'Stop frame for IDs {batch}: {exc}')
+        for node in ids:
+            try:
+                if readback(node, 40, 1, allow_alarm_status=True) != b'\0':
+                    raise OSError('torque is still enabled')
+            except (OSError, ValueError) as exc:
+                errors.append(f'ID {node}: {exc}')
+        return errors
+
+    if command == 'group_stop':
+        errors = release()
+        if errors:
+            raise OSError('Stop sent to every selected ID; release not confirmed: ' + '; '.join(errors))
+        return dict(ids=ids, torque=0)
+    for name in ('speed_deg_s',) + (('degrees',) if command == 'group_move' else ()):
+        if type(args.get(name)) not in (int, float) or not math.isfinite(args[name]):
+            raise ValueError(f'{name} must be a finite number.')
+    rows, results = {}, []
+    # Finish every member's validation before the first target/enable write.
+    for node in ids:
+        dev = session.devices[node]
+        state = overview.read(port, dev)
+        if dev.get('uid'):
+            source = bool(dev.get('source_firmware'))
+            identity = read_registers(port, node, 0xA0 if source else 0xA2, 44 if source else 40)
+            if (len(identity) != (44 if source else 40) or identity[:4] != (b'FW1\0' if source else b'SC\1\0') or
+                    identity[4:16].hex() != dev['uid'] or (not source and identity[35] != node)):
+                raise ValueError(f'ID {node}: identity changed; scan again.')
+        bounds = group_limits(dev, state)
+        if (not bounds['mode_options'] or state['lock'] != 1 or state['alarm'] or state['pending'] or
+                state['torque'] not in (0, 1) or state['limit'] <= 0):
+            raise ValueError(f'ID {node}: use healthy single-turn position mode with locked settings and a positive PWM limit.')
+        if command == 'group_move' and state['torque'] != 1:
+            raise ValueError(f'ID {node}: enable the selected servos before moving.')
+        low, high = state['min_position'], state['max_position']
+        if not 0 <= low < high <= 4095 or not low <= state['position'] <= high:
+            raise ValueError(f'ID {node}: current position or configured travel is outside single-turn limits.')
+        speed = args['speed_deg_s']
+        if not bounds['speed_min_deg_s'] <= speed <= bounds['speed_max_deg_s']:
+            raise ValueError(f'ID {node}: speed must be {bounds["speed_min_deg_s"]:g}–{bounds["speed_max_deg_s"]:g} degrees/s.')
+        velocity = math.floor(speed/bounds['speed_step_deg_s'] + .5)
+        if command == 'group_enable' and state['torque'] == 1:
+            results.append(dict(id=node, torque=1, unchanged=True))
+            continue
+        goal = state['position']
+        if command == 'group_move':
+            goal = math.floor(args['degrees']*4096/360 + .5)
+            if args.get('relative_to_zero') is True:
+                import angle_reference
+                goal = angle_reference.native(session, node, args['degrees']*4096/360, low, high)
+            if not low <= goal <= high:
+                raise ValueError(f'ID {node}: target is outside the shared position range.')
+        rows[node] = struct.pack('<HHH', goal, state['effort_raw'], velocity)
+        results.append(dict(id=node, target=goal, speed=velocity,
+                            degrees=goal*360/4096, speed_deg_s=velocity*bounds['speed_step_deg_s']))
+    try:
+        if rows:
+            send_sync_write(port, 42, rows)
+        for node, payload in rows.items():
+            if readback(node, 42, 6) != payload:
+                raise OSError(f'ID {node}: group target/speed did not verify.')
+        if command == 'group_enable' and rows:
+            send_sync_write(port, 40, {node: b'\1' for node in rows})
+        # Source enable may rebuild its observer. Wait for readback, never resend.
+        deadline = time.monotonic() + 1
+        for node in ids:
+            while True:
+                try:
+                    torque = read_registers(port, node, 40, 1)
+                    break
+                except TimeoutError:
+                    if time.monotonic() >= deadline:
+                        raise
+            if torque != b'\1':
+                raise OSError(f'ID {node}: group torque enable did not verify.')
+    except (OSError, ValueError) as exc:
+        try:
+            errors = release()
+        except (OSError, ValueError) as stop_error:
+            raise OSError(f'Group command failed ({exc}); stop could not be sent: {stop_error}') from exc
+        detail = '; release unconfirmed: ' + '; '.join(errors) if errors else '; selected servos released'
+        raise OSError(f'Group command failed: {exc}{detail}. No motion command was replayed.') from exc
+    return dict(ids=ids, torque=1, members=results, dispatch='sync_write')
 
 
 def checked(port, node, address, value, length, *, ack_timeout=None):
@@ -291,6 +426,9 @@ def execute(session, command, args):
     if not 0 <= low <= actual <= high <= 4095 or low == high:
         raise ValueError("Single-turn feedback and configured position limits are required.")
     goal = actual if command == "hold" else args.get("position")
+    if command != 'hold' and args.get('relative_to_zero') is True:
+        import angle_reference
+        goal = angle_reference.native(session, node, goal, low, high)
     speed = args.get("speed")
     if type(goal) is not int or not low <= goal <= high or type(speed) is not int or not 1 <= speed <= 4095:
         raise ValueError("Check target counts against the servo limits and speed against 1–4095.")

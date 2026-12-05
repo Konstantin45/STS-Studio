@@ -40,7 +40,7 @@ application must fit below `0x6400` and support direct SP4 writes. Example
     "max_lease_ticks": "<1..6000000>",
     "motor_limits": ["<raw unwrapped lower>", "<raw unwrapped upper>"],
     "output_limits": ["<raw unwrapped lower>", "<raw unwrapped upper>"],
-    "current_max_native": "<1..4095 native ADC units>",
+    "current_max_native": "<1..1023 R69 units, shifted ADC minus baseline on 0.5.25+>",
     "sensor_age_ticks": "<1..300000>",
     "current_age_ticks": "<1..300000>",
     "pwm_max": "<1..1000 physical PWM units>"

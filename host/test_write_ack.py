@@ -25,6 +25,33 @@ class Port:
         result=self.rx[:min(n,2)];del self.rx[:len(result)];return result
 
 class WriteAckTests(unittest.TestCase):
+    def test_released_flash_write_waits_for_delayed_ack_without_retransmission(self):
+        for timeout in (.065,.75):
+            now=[0.];port=Mock(in_waiting=0);port.write.side_effect=len
+            def read(n):
+                now[0]+=.02
+                return ack(1,0) if now[0]>=.12 else b''
+            port.read.side_effect=read
+            with patch.object(device.time,'monotonic',side_effect=lambda:now[0]):
+                if timeout==.065:
+                    with self.assertRaises(TimeoutError):device.send_write_ack(port,1,0xa2,b'SP4\2xx')
+                else:device.send_write_ack(port,1,0xa2,b'SP4\2xx',timeout=timeout)
+            port.write.assert_called_once()
+
+    def test_static_read_can_wait_for_a_delayed_reply_without_changing_default_deadline(self):
+        data=bytes(range(64))
+        for timeout in (.065,.25):
+            now=[0.0];port=Mock(in_waiting=0);port.write.side_effect=len
+            def read(n):
+                now[0]+=.02
+                return reply(1,data) if now[0]>=.12 else b''
+            port.read.side_effect=read
+            with patch.object(device.time,'monotonic',side_effect=lambda:now[0]):
+                if timeout==.065:
+                    with self.assertRaises(TimeoutError):device.read_registers(port,1,0xa3,64)
+                else:self.assertEqual(device.read_registers(port,1,0xa3,64,timeout=timeout),data)
+            port.write.assert_called_once()
+
     def test_inline_receipt_ignores_echo_stale_ack_foreign_and_bad_checksum(self):
         port=Port();data=bytes(range(120));port.flush=Mock()
         port.reset_input_buffer=Mock(wraps=port.reset_input_buffer)

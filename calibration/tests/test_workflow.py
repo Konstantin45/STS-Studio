@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -30,6 +31,7 @@ class Servo:
         self.raw0=1084
         self.origin=1000
         self.log=[]
+        self.profile=None
 
     def monotonic(self):
         self.seconds+=.0005
@@ -106,6 +108,10 @@ class Servo:
             deadline=round(self.pulse_end*6e6) if self.state==3 or self.reason==2 else now+1500000
             return struct.pack("<3sBIHBBIIHHIHH",b"SM\x01",0,self.token,self.seq,self.state,self.reason,
                                now,deadline,self.origin,self.raw0,self.stop_tick,968,1032)
+        if addr==0xa3 and self.profile is not None:
+            return b'SP\1'+struct.pack('<BIIIIHBBII',0,self.profile['generation'],self.profile['crc32'],0,0,0,0,0,0,0)
+        if addr==0xa0:
+            return b'DF\1'+bytes(37)
         assert addr==0xa1 and length==70
         raw=round(self.position+84)%4096
         rotor=round(self.position*4*345)
@@ -250,6 +256,7 @@ class WorkflowTests(unittest.TestCase):
              patch("calibration_motion.time",servo),patch("device.read_registers",read),patch("device.send_write",write), \
              patch.object(workflow.Run,"measure_upstream",lambda run,key,operation:operation()), \
              patch("measurement_profile.stage_released"), \
+             patch("holding_evidence.collect",return_value=dict(state="clear")) as holding, \
              patch("profile_transactions._read",return_value=profile),patch.object(workflow.Run,"prepare_drive_range",measured_range), \
              patch.object(workflow.Run,"record_drive_model",model),patch("commissioning.qualify_controller",controller), \
              patch("commissioning.qualify_rotor",rotor):
@@ -257,6 +264,7 @@ class WorkflowTests(unittest.TestCase):
             session.calibration_run.thread.join(8)
             end=workflow.status(session)
             self.assertEqual(end["state"],"completed",end["message"])
+            holding.assert_called_once()
             self.assertFalse(held[0])
             self.assertEqual(end["metrics"]["device_readback"],dict(torque=0,lock=1,alarm=0,generation=11,map_percent=100,purpose="final"))
             self.assertEqual([s["state"] for s in end["steps"]],["completed","completed","skipped","completed","completed","retained",
@@ -504,6 +512,8 @@ class WorkflowTests(unittest.TestCase):
     def test_guided_fixture_tests_use_the_confirmed_arc_and_act_only_on_the_selected_stage(self):
         servo=Servo()
         profile=dict(uid=servo.uid,generation=8,payload_hex=(bytes([1,1,6,24,5,12,100])+bytes(257)).hex())
+        profile["crc32"]=zlib.crc32(bytes.fromhex(profile["payload_hex"]))
+        servo.profile=profile
         dev=dict(uid=servo.uid,timed=2,clock=6_000_000,caps=18,board=1,motor=1,output=2)
         session=SimpleNamespace(lock=threading.RLock(),closed=threading.Event(),serial=servo,selected=3,
                                 scanning=False,devices={3:dev},trace=Trace(2048))
@@ -518,6 +528,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(test=test),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
                     patch("calibration_motion.time",servo),patch("device.read_registers",servo.read), \
                     patch("device.send_write",servo.write),patch("profile_transactions._read",return_value=profile), \
+                    patch("profile_transactions.read_registers",servo.read), \
                     patch("joint_reference.loaded",return_value=joint),patch("fixed_output.measure",side_effect=fixed_measure) as fixed:
                 workflow.execute(session,"calibrate",args)
                 run=session.calibration_run
@@ -766,11 +777,13 @@ class WorkflowTests(unittest.TestCase):
         args=dict(id=3,stage="returns",radius_counts=32,request_id="run-once")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,STS_STUDIO_HOME=tmp), \
              patch("calibration_motion.time",servo), patch("device.read_registers",servo.read), \
+             patch("holding_evidence.collect",return_value=dict(state="clear")) as holding, \
              patch("device.send_write",servo.write), patch("profile_transactions._read",return_value=profile):
             first=workflow.execute(session,"calibrate",args)
             session.calibration_run.thread.join(8)
             end=workflow.status(session)
             self.assertEqual(end["state"],"completed",end["message"])
+            holding.assert_called_once()
             self.assertEqual(session.trace.view()["output_frame"], "servo")
             self.assertEqual(end["metrics"]["returns"]["status"],"external_reference_required")
             self.assertEqual(servo.torque,0)

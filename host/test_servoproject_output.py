@@ -135,6 +135,9 @@ class OutputTests(unittest.TestCase):
         args=dict(fixture='drum',load_mass_g=200,pulley_radius_mm=20)
         with self.assertRaisesRegex(ValueError,'supported'):output.fixture(args)
         self.assertTrue(output.fixture(dict(args,release_supported=True))['release_supported'])
+        automatic=output.fixture(dict(args,drum_ready=True))
+        self.assertTrue(automatic['automatic_full_turn'])
+        self.assertFalse(automatic['release_supported'])
         from research.servoproject_sts.session import source_communication
         servo=source_communication().DCServoCommunicator(1,Mock())
         c=output.OutputCapture(model(),period=.01);c.configure(servo)

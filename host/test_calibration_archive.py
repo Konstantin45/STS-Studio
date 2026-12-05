@@ -10,11 +10,22 @@ from threading import RLock
 from unittest.mock import patch
 
 import studio
-from calibration_archive import list_runs, read_run, shaft_plot
+from calibration_archive import list_runs, read_run, shaft_plot, _recorded_stages
 from calibration_replay import execute
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_recording_scope_excludes_inherited_steps_and_unstarted_suffix(self):
+        result=dict(stage='sequence',run_id='this',steps=[
+            dict(id='preflight',state='completed',source_run='earlier'),
+            dict(id='drive',state='completed',source_run='this'),
+            dict(id='controller',state='failed'),dict(id='rotor',state='pending'),
+            dict(id='returns',state='completed',reused=True)])
+        self.assertEqual(_recorded_stages(result),['drive','controller'])
+        self.assertEqual(_recorded_stages(dict(result,test_stage='fixed_output')),['fixed_output'])
+        self.assertEqual(_recorded_stages(dict(result,manual_result={'id':'stop_contact'})),['stop_contact'])
+        self.assertEqual(_recorded_stages(dict(result,stage='rotor')),['rotor'])
+
     def test_unavailable_chart_does_not_overwrite_the_physical_verdict(self):
         from unittest.mock import patch
         from calibration_workflow import _add_guided_evidence

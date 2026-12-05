@@ -83,6 +83,25 @@ test('starting calibration closes settings and prevents edits; leaving the tab a
   assert.equal(el('cal-setup-view').open,false);
 });
 
+test('test preparation has a persistent explicit action; ordinary settings clear it',async()=>{
+  const {el,settings}=fixture();let starts=0,finish;
+  settings.open({testTitle:'Prepare clamped output',onConfirm:()=>{
+    starts++;return new Promise(resolve=>{finish=resolve;});
+  }});
+  assert.equal(el('cal-setup-view').attributes['data-test-only'],'true');
+  assert.equal(el('calibration-settings-title').textContent,'Prepare clamped output');
+  assert.equal(el('calibration-settings-actions').hidden,false);
+  assert.equal(starts,0);
+  const pending=el('calibration-settings-confirm').onclick();
+  await el('calibration-settings-confirm').onclick();assert.equal(starts,1);
+  finish();await pending;
+  settings.close();settings.open();
+  assert.equal(el('cal-setup-view').attributes['data-test-only'],'false');
+  assert.equal(el('calibration-settings-title').textContent,'Calibration settings');
+  assert.equal(el('calibration-settings-actions').hidden,true);
+  await el('calibration-settings-confirm').onclick();assert.equal(starts,1);
+});
+
 test('settings move as one copy; device forms retain their owners and run controls stay outside',()=>{
   const nodes=new Map(),stack=[],voids=new Set(['input','br','hr','img','meta','link']);
   for(const match of page.matchAll(/<(\/?)([a-z][a-z\d]*)\b([^>]*)>/gi)) {

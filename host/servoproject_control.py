@@ -9,7 +9,7 @@ import servoproject_archive as archive
 import servoproject_profile as profile
 from servoproject_runner import Observe,cadence,delta
 from research.servoproject_sts.capture import source_tree,_definition,_compile
-from research.servoproject_sts.adapter import DeviceClock
+from research.servoproject_sts.adapter import DeviceClock,SourceLeaseExpired
 
 
 MAX_INERTIA=1+255/128
@@ -17,7 +17,7 @@ DEFAULTS=dict(inertia_margin=2.0,outer_speed=2,automatic=True,
               position_span_deg=30.0,max_position_span_deg=120.0,speed_mode='measured',
               speeds_deg_s=[5.0,20.0,50.0],maximum_pwm=1000)
 GUARDED_BUILD='31463ae3a6115827264d133361b0e0e4'
-GUARDED_BUILDS={GUARDED_BUILD,'5aaac48cadf345845365db5659f12b36','370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c','47fad58054af79341779ae6896179012'}
+GUARDED_BUILDS={GUARDED_BUILD,'5aaac48cadf345845365db5659f12b36','370657d0d3d3ca9eec9b6b7e37e49e8f','6146dab727867fb1eccca1ddb629e80c','47fad58054af79341779ae6896179012','34bdf0268fc45b7ce0a0afab74f1bb77','57e2d15eac9298a2cd62ad129b44a3cb'}
 
 
 class QualityRejected(ValueError):
@@ -289,6 +289,8 @@ def measure(rt,selected,name,*,search_seed=None):
             legs.append(item)
             _extend_hold(item,hold,lambda:cycle(target,0,'hold'),commanded,quantum,cap)
             if qualifying:item['motion']=assess_motion(motion,speed,cap,1/motor_per_rad,16*scale*source_scale,abs(source_scale)/servo.velocityUpscaling)
+            rt.run.progress('returns',None,trial_report=report(dict(gains=p['initial_gains'],measurements=result)),
+                message=f"Returns: {len(legs)} measured moves; {speed_deg:g} degrees/s, hold recorded.")
             return item
         positioning_speed=min(20,max(1,seed/2),ceiling)
         while True:
@@ -386,9 +388,21 @@ def qualify(run):
             while True:
                 name=f'final-control-{i+1}-pwm-{cap}'
                 trial=dict(requested_pwm_max=cap,result='write_pending');item['cap_trials'].append(trial)
+                run.begin_stage('returns')
                 install(choice['body'],name,cap)
                 trial.update(effective_pwm_max=cap,result='not_measured')
-                measured=measure(rt,selected,name,search_seed=candidate_seed)
+                for attempt in range(2):
+                    capture_name=name if not attempt else name+'-attempt-2'
+                    cleanup_count=len(run.metrics.get('cleanup_errors',[]))
+                    try:
+                        measured=measure(rt,selected,capture_name,search_seed=candidate_seed)
+                        break
+                    except SourceLeaseExpired as error:
+                        trial.setdefault('interrupted_attempts',[]).append(dict(
+                            capture=capture_name+'-capture.json',elapsed_s=error.elapsed,lease_s=error.lease))
+                        if attempt or run.stop.is_set() or len(run.metrics.get('cleanup_errors',[]))!=cleanup_count:raise
+                        rt.check();rt.released()
+                        run.begin_stage('returns')
                 trial.update(measurements=measured,result=measured['assessment'])
                 item.update(measurements=measured,result=measured['assessment'])
                 run.steps['returns']['trial_report']=report(dict(gains=choice['gains'],measurements=measured))
@@ -440,9 +454,9 @@ def report(evidence):
              deg(m['original_output_tracking_rms_rad'])+' moving output RMS' if m else 'Positioning']])
     for b in chosen.get('envelope',{}).get('boundaries',[]):
         rows.append([[f"{b['requested_speed_deg_s']:.3f} degrees/s",b['kind']],[],[],[],['Search boundary' if b['kind'] in ('budget','source_limit') else 'Unqualified point',b['reason']]])
-    return dict(title='Final dual-feedback qualification',
+    return dict(title='Final dual-feedback qualification',completed_moves=len(chosen.get('legs',[])),
         columns=['Target / speed','Measured speed','Output hold','Oscillation / PWM','Assessment'],
-        note=f"Selected inertia {gains.get('inertia')}, outer speed {gains.get('outer_speed')}. "
+        note=f"Tested inertia {gains.get('inertia')}, outer speed {gains.get('outer_speed')}. "
              'Studio supervisory references, not upstream automatic criteria: 2 AS counts median error and span over 6 seconds; signed speed ratio 88..112%. '
              'Stable feedback remains active within the recorded usable envelope; a higher speed boundary is not whole-range qualification. '
              'Internal feedback only. Loaded stability has not been tested; no claim that all parameters are optimized. '

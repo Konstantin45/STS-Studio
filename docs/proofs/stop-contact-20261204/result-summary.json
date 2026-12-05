@@ -1,0 +1,895 @@
+{
+  "run_id": "15363dbab5c644bfb3639ddf5ef136df",
+  "state": "recorded",
+  "release_verified": true,
+  "profile_generation": 96,
+  "profile_body_crc32": 4151346222,
+  "free_arc_deg": 52.50366210937502,
+  "qualified_pwm": [
+    5.0,
+    8.0
+  ],
+  "reference_pwm": 8.0,
+  "range_complete": true,
+  "trial_count": 46,
+  "completed_trials": 44,
+  "plot_artifact": {
+    "id": "4024725c9f8d4f3734f53021bea0cb398b94c55386fe196f53cfb94303855a65",
+    "kind": "source_plot_artifact",
+    "plot_count": 6,
+    "run_id": "15363dbab5c644bfb3639ddf5ef136df",
+    "schema": 1,
+    "stage": "stop_contact",
+    "uid": "564a574c30343107484b3735"
+  },
+  "acquisition_samples": 52138,
+  "maximum_source_timing_angle_difference_deg": 0.8624267578124667,
+  "groups": [
+    {
+      "axis": "effort",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 3.0,
+      "side": 1,
+      "n": 1,
+      "complete": 0,
+      "boundaries": [
+        "No free output movement after 3 s at the 3% PWM ceiling."
+      ],
+      "release_delay_ms": null,
+      "release_relative_travel_deg": null,
+      "peak_after_retreat_deg": null,
+      "settling_s": null,
+      "preload_pwm_percent": null
+    },
+    {
+      "axis": "effort",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 3.0,
+      "side": -1,
+      "n": 1,
+      "complete": 0,
+      "boundaries": [
+        "No free output movement after 3 s at the 3% PWM ceiling."
+      ],
+      "release_delay_ms": null,
+      "release_relative_travel_deg": null,
+      "peak_after_retreat_deg": null,
+      "settling_s": null,
+      "preload_pwm_percent": null
+    },
+    {
+      "axis": "effort",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 5.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1843.4195,
+        "min": 1842.9613333333334,
+        "max": 1843.8776666666668
+      },
+      "release_relative_travel_deg": {
+        "median": 0.11244268002719471,
+        "min": 0.10804814877719805,
+        "max": 0.11683721127719135
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.15930175781251993,
+        "min": 0.11535644531251531,
+        "max": 0.20324707031252456
+      },
+      "settling_s": {
+        "median": 0.04599775,
+        "min": 0.0,
+        "max": 0.0919955
+      },
+      "preload_pwm_percent": {
+        "median": 5.0,
+        "min": 5.0,
+        "max": 5.0
+      }
+    },
+    {
+      "axis": "effort",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 5.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1751.2024166666665,
+        "min": 1714.1975,
+        "max": 1788.2073333333333
+      },
+      "release_relative_travel_deg": {
+        "median": 0.11153511379075615,
+        "min": 0.1089397927989107,
+        "max": 0.1141304347826016
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.07415771484373077,
+        "min": 0.054931640624961246,
+        "max": 0.09338378906250028
+      },
+      "settling_s": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "preload_pwm_percent": {
+        "median": 5.0,
+        "min": 5.0,
+        "max": 5.0
+      }
+    },
+    {
+      "axis": "effort",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1833.8870000000002,
+        "min": 1814.5671666666667,
+        "max": 1853.2068333333334
+      },
+      "release_relative_travel_deg": {
+        "median": 0.2585767663043679,
+        "min": 0.25790803328806117,
+        "max": 0.25924549932067464
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.20324707031252456,
+        "min": 0.20324707031252456,
+        "max": 0.20324707031252456
+      },
+      "settling_s": {
+        "median": 0.31700125,
+        "min": 0.27899783333333333,
+        "max": 0.3550046666666667
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "effort",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1552.596,
+        "min": 1547.2435,
+        "max": 1557.9485
+      },
+      "release_relative_travel_deg": {
+        "median": 0.08676014775813935,
+        "min": 0.07674507472825143,
+        "max": 0.09677522078802728
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.07141113281253614,
+        "min": 0.07141113281253614,
+        "max": 0.07141113281253614
+      },
+      "settling_s": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "baseline",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 884.9610833333334,
+        "min": 878.112,
+        "max": 891.8101666666666
+      },
+      "release_relative_travel_deg": {
+        "median": 0.3507982336956673,
+        "min": 0.3434421705163186,
+        "max": 0.35815429687501604
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.7360839843750202,
+        "min": 0.7360839843750202,
+        "max": 0.7360839843750202
+      },
+      "settling_s": {
+        "median": 0.9304968333333333,
+        "min": 0.9250038333333334,
+        "max": 0.9359898333333333
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "baseline",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 772.4566666666667,
+        "min": 771.4416666666667,
+        "max": 773.4716666666667
+      },
+      "release_relative_travel_deg": {
+        "median": 0.12642238451085347,
+        "min": 0.1188752547554171,
+        "max": 0.1339695142662898
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.4669189453125268,
+        "min": 0.4229736328125222,
+        "max": 0.5108642578125314
+      },
+      "settling_s": {
+        "median": 0.404508,
+        "min": 0.4010055,
+        "max": 0.4080105
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "speed",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1830.4209999999998,
+        "min": 1818.4806666666666,
+        "max": 1842.3613333333333
+      },
+      "release_relative_travel_deg": {
+        "median": 0.27959408967393207,
+        "min": 0.27675993546197386,
+        "max": 0.2824282438858902
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.20324707031252456,
+        "min": 0.20324707031252456,
+        "max": 0.20324707031252456
+      },
+      "settling_s": {
+        "median": 0.21400166666666667,
+        "min": 0.19899166666666668,
+        "max": 0.22901166666666667
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "speed",
+      "speed": 1,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1551.6841666666667,
+        "min": 1533.6515,
+        "max": 1569.7168333333334
+      },
+      "release_relative_travel_deg": {
+        "median": 0.07805069633150213,
+        "min": 0.076522163722801,
+        "max": 0.07957922894020325
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.07141113281253614,
+        "min": 0.07141113281253614,
+        "max": 0.07141113281253614
+      },
+      "settling_s": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "speed",
+      "speed": 6,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 751.4639999999999,
+        "min": 742.6323333333333,
+        "max": 760.2956666666666
+      },
+      "release_relative_travel_deg": {
+        "median": 0.31505286175273717,
+        "min": 0.2711871603261077,
+        "max": 0.3589185631793666
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.7360839843750202,
+        "min": 0.7360839843750202,
+        "max": 0.7360839843750202
+      },
+      "settling_s": {
+        "median": 1.0019945833333332,
+        "min": 0.9959958333333333,
+        "max": 1.0079933333333333
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "speed",
+      "speed": 6,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 661.4804166666667,
+        "min": 659.9898333333333,
+        "max": 662.971
+      },
+      "release_relative_travel_deg": {
+        "median": 0.08824091372280903,
+        "min": 0.07346509850541148,
+        "max": 0.10301672894020657
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.5987548828125407,
+        "min": 0.5987548828125407,
+        "max": 0.5987548828125407
+      },
+      "settling_s": {
+        "median": 0.502497,
+        "min": 0.5009935,
+        "max": 0.5040005
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "acceleration",
+      "speed": 3,
+      "acceleration": 30,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 762.0831666666667,
+        "min": 761.5558333333333,
+        "max": 762.6105
+      },
+      "release_relative_travel_deg": {
+        "median": 0.32070524796197847,
+        "min": 0.320004670516328,
+        "max": 0.3214058254076289
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.7360839843750202,
+        "min": 0.7360839843750202,
+        "max": 0.7360839843750202
+      },
+      "settling_s": {
+        "median": 0.9749983333333333,
+        "min": 0.9479956666666667,
+        "max": 1.002001
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "acceleration",
+      "speed": 3,
+      "acceleration": 30,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 664.98125,
+        "min": 663.0393333333334,
+        "max": 666.9231666666667
+      },
+      "release_relative_travel_deg": {
+        "median": 0.11680536684780948,
+        "min": 0.10403575067933216,
+        "max": 0.1295749830162868
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.5108642578125314,
+        "min": 0.5108642578125314,
+        "max": 0.5108642578125314
+      },
+      "settling_s": {
+        "median": 0.48249716666666664,
+        "min": 0.4629985,
+        "max": 0.5019958333333333
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "acceleration",
+      "speed": 3,
+      "acceleration": 60,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 732.5924166666666,
+        "min": 726.7071666666667,
+        "max": 738.4776666666667
+      },
+      "release_relative_travel_deg": {
+        "median": 0.3094960088315333,
+        "min": 0.2675250509510797,
+        "max": 0.3514669667119868
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.7360839843750202,
+        "min": 0.7360839843750202,
+        "max": 0.7360839843750202
+      },
+      "settling_s": {
+        "median": 0.9714928333333334,
+        "min": 0.9689971666666667,
+        "max": 0.9739885
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "acceleration",
+      "speed": 3,
+      "acceleration": 60,
+      "retreat": 2,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 635.0807500000001,
+        "min": 628.6843333333334,
+        "max": 641.4771666666667
+      },
+      "release_relative_travel_deg": {
+        "median": 0.11658245584237814,
+        "min": 0.10448157269020757,
+        "max": 0.1286833389945487
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.5108642578125314,
+        "min": 0.5108642578125314,
+        "max": 0.5108642578125314
+      },
+      "settling_s": {
+        "median": 0.5039938333333334,
+        "min": 0.5009988333333333,
+        "max": 0.5069888333333333
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "distance",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 1.0,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1050.5019166666666,
+        "min": 1036.2133333333334,
+        "max": 1064.7905
+      },
+      "release_relative_travel_deg": {
+        "median": 0.23784604279888438,
+        "min": 0.2364448879075835,
+        "max": 0.23924719769018526
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.9997558593750224,
+        "min": 0.999755859374997,
+        "max": 0.9997558593750479
+      },
+      "settling_s": {
+        "median": 1.3324991666666666,
+        "min": 1.2760046666666667,
+        "max": 1.3889936666666667
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "distance",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 1.0,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 926.0877499999999,
+        "min": 917.7386666666666,
+        "max": 934.4368333333333
+      },
+      "release_relative_travel_deg": {
+        "median": 0.1694760529891136,
+        "min": 0.1467072860054107,
+        "max": 0.19224481997281656
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.9008789062500057,
+        "min": 0.9008789062500057,
+        "max": 0.9008789062500057
+      },
+      "settling_s": {
+        "median": 0.7760069166666667,
+        "min": 0.7650031666666667,
+        "max": 0.7870106666666666
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "distance",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 3.0,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 883.1111666666667,
+        "min": 873.418,
+        "max": 892.8043333333334
+      },
+      "release_relative_travel_deg": {
+        "median": 0.3396845278532723,
+        "min": 0.31223462975543487,
+        "max": 0.3671344259511097
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.41198730468748923,
+        "min": 0.41198730468748923,
+        "max": 0.41198730468748923
+      },
+      "settling_s": {
+        "median": 0.40700366666666665,
+        "min": 0.3980013333333333,
+        "max": 0.416006
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "distance",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 3.0,
+      "dwell": 1,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 775.71375,
+        "min": 769.7461666666667,
+        "max": 781.6813333333333
+      },
+      "release_relative_travel_deg": {
+        "median": 0.10202955163046919,
+        "min": 0.0883046025815473,
+        "max": 0.11575450067939107
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.21972656249999767,
+        "min": 0.21972656249999767,
+        "max": 0.21972656249999767
+      },
+      "settling_s": {
+        "median": 0.19000216666666667,
+        "min": 0.18700066666666668,
+        "max": 0.19300366666666666
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "preload",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 0.25,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 687.9490000000001,
+        "min": 687.7505,
+        "max": 688.1475
+      },
+      "release_relative_travel_deg": {
+        "median": 0.32911217730979647,
+        "min": 0.3169476052989258,
+        "max": 0.34127674932066715
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.3790283203124922,
+        "min": 0.3790283203124922,
+        "max": 0.3790283203124922
+      },
+      "settling_s": {
+        "median": 0.47700458333333334,
+        "min": 0.44200666666666666,
+        "max": 0.5120025
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "preload",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 0.25,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 588.0054166666666,
+        "min": 580.9026666666666,
+        "max": 595.1081666666666
+      },
+      "release_relative_travel_deg": {
+        "median": 0.09292204483693713,
+        "min": 0.09002420176628519,
+        "max": 0.09581988790758907
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.20324707031252454,
+        "min": 0.15930175781254538,
+        "max": 0.24719238281250372
+      },
+      "settling_s": {
+        "median": 0.0149975,
+        "min": 0.0,
+        "max": 0.029995
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "preload",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 2,
+      "pwm": 8.0,
+      "side": 1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 1120.7127500000001,
+        "min": 1114.515,
+        "max": 1126.9105
+      },
+      "release_relative_travel_deg": {
+        "median": 0.3283479110054587,
+        "min": 0.30733058763589455,
+        "max": 0.34936523437502276
+      },
+      "peak_after_retreat_deg": {
+        "median": 1.4392089843749922,
+        "min": 1.4392089843749922,
+        "max": 1.4392089843749922
+      },
+      "settling_s": {
+        "median": 1.2855001666666666,
+        "min": 1.2659931666666666,
+        "max": 1.3050071666666667
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    },
+    {
+      "axis": "preload",
+      "speed": 3,
+      "acceleration": 10,
+      "retreat": 2,
+      "dwell": 2,
+      "pwm": 8.0,
+      "side": -1,
+      "n": 2,
+      "complete": 2,
+      "boundaries": [],
+      "release_delay_ms": {
+        "median": 965.1965833333334,
+        "min": 960.9701666666666,
+        "max": 969.423
+      },
+      "release_relative_travel_deg": {
+        "median": 0.16052776834238275,
+        "min": 0.15562372622281695,
+        "max": 0.16543181046194858
+      },
+      "peak_after_retreat_deg": {
+        "median": 0.9503173828125268,
+        "min": 0.9503173828125268,
+        "max": 0.9503173828125268
+      },
+      "settling_s": {
+        "median": 0.7464986666666666,
+        "min": 0.7389995,
+        "max": 0.7539978333333334
+      },
+      "preload_pwm_percent": {
+        "median": 8.0,
+        "min": 8.0,
+        "max": 8.0
+      }
+    }
+  ],
+  "scope": "Two-stop diagnostic only; temporary contact PWM caps. No coefficients changed, no maximum-speed or loaded-hand-disturbance qualification.",
+  "timing": {
+    "total_device_s": 687.1507220000045,
+    "between_arm_s": 121.4011335,
+    "median_arm_gap_s": 1.3162708333333333,
+    "phases_s": {
+      "approach": 107.1239066666664,
+      "locate": 0.5151640000000001,
+      "positioning": 256.42579933333377,
+      "preload": 45.21947166666674,
+      "retreat": 68.20108533333332,
+      "settle": 88.26416150000006
+    }
+  }
+}

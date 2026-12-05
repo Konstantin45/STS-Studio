@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 350" role="img" aria-labelledby="title desc">
+<title id="title">Two stops with a free angular arc</title>
+<desc id="desc">Front view of the servo. A horizontal rod starts between two blocks below its left and right sides. It can rotate a small angle each way before touching a block. Blocks are fixed close to the shaft.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto-start-reverse"><path d="M0 0L6 3L0 6" fill="none" stroke="#16716b" stroke-width="1.5"/></marker></defs>
+<rect width="760" height="350" rx="16" fill="#f3f7f5"/>
+<g font-family="system-ui, sans-serif" fill="#143331">
+<text x="28" y="36" font-size="21" font-weight="600">Approach → preload → retreat</text>
+<text x="28" y="63" font-size="15">Front view · no hanging weight · start between the stops</text>
+<rect x="303" y="105" width="154" height="155" rx="20" fill="#dae7e3" stroke="#7c9d94" stroke-width="2"/>
+<circle cx="380" cy="180" r="30" fill="#fff" stroke="#16716b" stroke-width="3"/>
+<path d="M180 180H580" stroke="#aa7841" stroke-width="12" stroke-linecap="round"/>
+<circle cx="380" cy="180" r="7" fill="#16716b"/>
+<path d="M183 145L577 215M183 215L577 145" stroke="#aa7841" stroke-width="4" stroke-dasharray="8 6" opacity=".5"/>
+<path d="M242 195V264H287V195ZM473 195V264H518V195Z" fill="#91a9b1" stroke="#3e626e" stroke-width="2"/>
+<path d="M206 278H554" stroke="#3e626e" stroke-width="5"/>
+<path d="M553 150Q565 180 553 209" fill="none" stroke="#16716b" stroke-width="3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<text x="593" y="174" font-size="15">Free arc</text><text x="593" y="197" font-size="14">between stops</text>
+<text x="85" y="240" font-size="15">Fixed block</text><path d="M172 235L235 235" stroke="#3e626e"/>
+<text x="405" y="123" font-size="14">Shaft axis</text><path d="M420 130L389 170" stroke="#3e626e"/>
+<text x="380" y="311" text-anchor="middle" font-size="15">Keep contact points close to the axis to reduce rod bending.</text>
+<text x="380" y="333" text-anchor="middle" font-size="14">The rod must not be clamped against both stops at once.</text>
+</g></svg>

@@ -245,7 +245,7 @@ class Tests(unittest.TestCase):
                                      source_transport=dict(application_baud=1000000,fixed_baud=True,loader_baud=500000))}
             source=run('registers')
             self.assertEqual(source['persistence'],'ram_until_explicit_save')
-            self.assertEqual(source['rows'][0]['persistence'],'RAM; explicit image save required')
+            self.assertEqual(source['rows'][0]['persistence'],'RAM; explicit profile save required')
             self.assertEqual(next(row['name'] for row in source['rows'] if row['address']==55),'Settings lock')
             baud=next(row for row in source['rows'] if row['address']==6)
             self.assertEqual(baud['name'],'Baud index (fixed 1 Mbps)');self.assertEqual(baud['bounds'],[])
@@ -415,6 +415,43 @@ class Tests(unittest.TestCase):
             thread.join(timeout=1)
             os.close(slave)
             os.close(master)
+
+    def test_factory_position_preview_is_host_timed_and_does_not_cross_device_or_capture(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, STS_STUDIO_HOME=folder), patch.object(studio.Session,'poll'):
+            session=studio.Session()
+            self.addCleanup(session.close)
+            session.serial=SimpleNamespace(close=lambda:None)
+            session.source='live'
+            factory=dict(id=2,model='9.3',timed=0); paired=dict(id=1,model='9.3',timed=2)
+            session.devices={2:factory,1:paired}
+            session.run('select',{'id':2})
+            session.record_sample(factory,None,{'position_counts':1024},50.0)
+            session.record_sample(factory,None,{'position_counts':1025},50.125)
+            factory_state=session.state({})
+            data=factory_state['output_preview']
+            self.assertEqual((data['time_basis'],data['node'],data['count']),('host_receipt',2,2))
+            self.assertEqual(data['points'],[(None,None,0,90,0),(None,None,.125,1025*360/4096,0)])
+            self.assertFalse(factory_state['trace']['points'])
+            self.assertEqual(len(session.trace.csv().splitlines()),1)
+            for i in range(400): session.record_sample(factory,None,{'position_counts':1025},51+i*.1)
+            visible=session.state({})['output_preview']['points']
+            self.assertLessEqual(len(visible),384)
+            self.assertLessEqual(visible[-1][2]-visible[0][2],30)
+            self.assertEqual(visible[-1][4],1)
+            session.run('select',{'id':1})
+            self.assertIsNone(session.state({})['output_preview'])
+            session.record_sample(paired,(700,698,2,696,4),{},100)
+            paired_state=session.state({})
+            self.assertIsNone(paired_state['output_preview'])
+            self.assertEqual(paired_state['trace']['points'][0][0],-2/6_000_000)
+            session.run('select',{'id':2})
+            self.assertIsNone(session.state({})['output_preview'])
+            session.record_sample(factory,None,{'position_counts':-64},101)
+            new=session.state({})['output_preview']
+            self.assertNotEqual(data['capture_id'],new['capture_id'])
+            self.assertEqual(new['points'],[(None,None,0,-64*360/4096,0)])
+            session.disconnect()
+            self.assertIsNone(session.state({})['output_preview'])
 
     def test_timer_rollover_and_recording(self):
         trace = Trace(5)

@@ -1,15 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 390" role="img" aria-labelledby="title desc">
-<title id="title">Full-turn drum with constant torque in each direction</title><desc id="desc">A mass hangs on a cable tangent to a fixed-radius drum. Place it on the right for clockwise torque and on the left for counterclockwise torque, viewed from the output-shaft end. Support the load before releasing torque.</desc>
-<rect width="760" height="390" fill="white"/><g font-family="sans-serif" fill="#213d45" font-size="17" text-anchor="middle">
-<text x="380" y="27">Viewed from the output-shaft end — housing secured</text>
-<text x="190" y="62">CW torque</text><text x="570" y="62">CCW torque</text>
-<g fill="#e4eceb" stroke="#346475" stroke-width="3"><circle cx="170" cy="145" r="55"/><circle cx="590" cy="145" r="55"/></g>
-<g fill="none" stroke="#af6b12" stroke-width="4"><path d="M170 90 A55 55 0 0 1 225 145 V242"/><path d="M590 90 A55 55 0 0 0 535 145 V242"/></g>
-<g stroke="#346475" stroke-width="2"><path d="M170 145 H225 M535 145 H590"/><circle cx="170" cy="145" r="4"/><circle cx="590" cy="145" r="4"/></g>
-<text x="198" y="138">r</text><text x="563" y="138">r</text>
-<g fill="#dee9f8" stroke="#346475" stroke-width="2"><rect x="201" y="242" width="48" height="40"/><rect x="511" y="242" width="48" height="40"/></g>
-<text x="225" y="268">m</text><text x="535" y="268">m</text>
-<text x="380" y="205" font-size="15">One cable layer; fixed radius r</text><text x="380" y="229" font-size="15">Clear the full cable travel</text>
-<text x="380" y="313" font-weight="bold">Start with 2 side-by-side turns; leave room for a third turn.</text>
-<text x="380" y="339">Secure the cable end. Keep all turns in one layer.</text>
-<text x="380" y="373" font-size="16">Support the mass while torque is off. Change sides only at Ready gates.</text></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 480" role="img" aria-labelledby="title desc">
+<title id="title">Drum setup and rotation directions</title>
+<desc id="desc">Viewed from the drum end. Weight on the right produces clockwise torque; weight on the left produces counterclockwise torque. The angle marks show relative rotation, not the encoder's absolute zero.</desc>
+<view id="cw" viewBox="0 38 380 320"/>
+<view id="ccw" viewBox="380 38 380 320"/>
+<defs><marker id="cw" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="#147f76"/></marker><marker id="ccw" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="#b36a18"/></marker></defs>
+<rect width="760" height="480" rx="12" fill="#f6faf9"/>
+<g font-family="sans-serif" fill="#213d45" text-anchor="middle">
+<text x="380" y="28" font-size="17" font-weight="bold">Look straight at the drum — secure the servo housing</text>
+<text x="185" y="65" font-size="20" font-weight="bold">1 · Clockwise load</text><text x="575" y="65" font-size="20" font-weight="bold">2 · Counterclockwise load</text>
+<g fill="#e3eeeb" stroke="#346475" stroke-width="2"><circle cx="185" cy="178" r="61"/><circle cx="575" cy="178" r="61"/></g>
+<g fill="none" stroke="#346475" stroke-width="1.5"><path d="M185 117 V239 M124 178 H246 M575 117 V239 M514 178 H636" stroke-dasharray="3 5"/></g>
+<g font-size="14"><text x="185" y="106">0° / 360°</text><text x="278" y="183">90°</text><text x="185" y="262">180°</text><text x="91" y="183">270°</text><text x="575" y="106">0° / 360°</text><text x="669" y="183">90°</text><text x="575" y="262">180°</text><text x="481" y="183">270°</text></g>
+<g fill="none" stroke-width="4"><path d="M164 147 A38 38 0 0 1 220 188" stroke="#147f76" marker-end="url(#cw)"/><path d="M596 147 A38 38 0 0 0 540 188" stroke="#b36a18" marker-end="url(#ccw)"/>
+<path d="M185 117 A61 61 0 0 1 246 178 V300 M575 117 A61 61 0 0 0 514 178 V300" stroke="#98621c"/></g>
+<g font-size="21" font-weight="bold"><text x="185" y="190" fill="#147f76">CW</text><text x="575" y="190" fill="#b36a18">CCW</text></g>
+<g fill="#deebf8" stroke="#346475" stroke-width="2"><rect x="219" y="300" width="54" height="46" rx="5"/><rect x="487" y="300" width="54" height="46" rx="5"/></g>
+<g font-size="16"><text x="246" y="329">mass</text><text x="514" y="329">mass</text><text x="380" y="289">Same mass</text><text x="380" y="312">Same drum</text></g>
+<text x="380" y="376" font-size="16" font-weight="bold">Angle marks show relative rotation from your starting position.</text>
+<text x="380" y="401" font-size="15">They do not locate the encoder’s absolute 0°. CW follows 0 → 90 → 180 → 270.</text>
+<text x="380" y="435" font-size="16">Start with 2 side-by-side cable turns; leave room for a third.</text>
+<text x="380" y="460" font-size="15">Keep one cable layer. Support the mass before releasing or rewinding.</text>
+</g></svg>

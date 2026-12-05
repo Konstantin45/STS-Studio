@@ -58,7 +58,7 @@ def open_port(name, baud):
     return connection
 
 
-def read_registers(port, node, address, length, *, allow_alarm_status=False, accept_reply=None):
+def read_registers(port, node, address, length, *, allow_alarm_status=False, accept_reply=None, timeout=0.065):
     if not 0 <= node <= 253 or not 0 <= address <= 255 or not 1 <= length <= 250:
         raise ValueError("Invalid addressed read.")
     body = bytes((node, 4, 2, address, length))
@@ -67,7 +67,7 @@ def read_registers(port, node, address, length, *, allow_alarm_status=False, acc
     if port.write(frame) != len(frame):
         raise OSError(f"Incomplete STS register read request for ID {node}, address 0x{address:02X}, {length} bytes.")
     buffer = bytearray()
-    end = time.monotonic() + 0.065
+    end = time.monotonic() + timeout
     while time.monotonic() < end:
         buffer.extend(port.read(max(1, min(512, port.in_waiting))))
         while len(buffer) >= 4:
@@ -139,6 +139,35 @@ def send_write(port, node, address, payload, *, guard_readback=False):
     _send_write_frame(port, node, address, payload)
     if not guard_readback:
         port.flush()
+
+
+def send_sync_write(port, address, values):
+    """One checksummed native frame; only the listed IDs receive their payload.
+
+    Broadcast SYNC_WRITE has no ACK. Callers must verify addressed readback and
+    must not replay a motion command after an ambiguous transport failure.
+    """
+    if type(address) is not int or not 0 <= address < 88 or not isinstance(values, dict) or not values:
+        raise ValueError('Provide native registers and at least one addressed payload.')
+    rows = list(values.items())
+    if any(not isinstance(data, (bytes, bytearray)) for _, data in rows):
+        raise ValueError('SYNC_WRITE payloads must be bytes.')
+    width = len(rows[0][1])
+    if not 1 <= width <= 88-address or any(type(node) is not int or not 0 <= node <= 253 or
+            not isinstance(data, (bytes, bytearray)) or len(data) != width for node, data in rows):
+        raise ValueError('SYNC_WRITE requires distinct servo IDs and equal native payload lengths.')
+    payload = bytes((address, width)) + b''.join(bytes((node,)) + data for node, data in rows)
+    # The source parser accepts 128-byte frames, including header and checksum.
+    if len(payload)+6 > 128:
+        raise ValueError('Selected servos exceed the 128-byte coherent group frame.')
+    body = bytes((254, len(payload)+2, 0x83)) + payload
+    packet = b'\xff\xff' + body + bytes((~sum(body) & 255,))
+    if port.write(packet) != len(packet):
+        raise OSError('Incomplete STS group command; read state before trying again.')
+    port.flush()
+    # PC flush does not wait for the bridge queue and servo broadcast dispatch.
+    # Without this gap the source UART can discard the following READ as busy.
+    time.sleep(.005)
 
 
 def send_write_ack(port, node, address, payload, *, timeout=0.065, allow_alarm_status=False):

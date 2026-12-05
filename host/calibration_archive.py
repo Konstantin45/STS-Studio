@@ -122,6 +122,16 @@ def _parameter_evidence(directory, metrics):
     return wizard_parameters.hydrate(metrics,load)
 
 
+def _recorded_stages(result):
+    """Stages belonging to this attempt, excluding inherited calibration receipts."""
+    local=result.get('local_stage') or result.get('test_stage') or (result.get('manual_result') or {}).get('id')
+    if local:return [local]
+    if result['stage']!='sequence':return [result['stage']]
+    return list(dict.fromkeys(s['id'] for s in result.get('steps',[]) if s.get('id') and
+        not s.get('reused') and s.get('source_run',result['run_id'])==result['run_id'] and
+        s.get('state') not in (None,'pending','not_run','outside','unavailable','skipped')))
+
+
 def list_runs(root, node=None, uid=None, *, include_stage_results=False):
     records = []
     files=list(root.glob("*/*/*/result.json"))
@@ -140,7 +150,7 @@ def list_runs(root, node=None, uid=None, *, include_stage_results=False):
                 continue
             completed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="milliseconds")
             record = dict(id=bus_id, uid=unit, run_id=run_id, stage=result["stage"],
-                          outcome=result["state"], completed_at=completed)
+                          outcome=result["state"], completed_at=completed,recorded_stages=_recorded_stages(result))
             if result.get("chain_id"):
                 record["chain_id"]=result["chain_id"]
             if include_stage_results:

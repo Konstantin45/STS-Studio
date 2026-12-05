@@ -23,12 +23,14 @@ class Skipped(Exception):
 def fixture(args):
     if args.get('fixture') not in ('drum','external_constant_torque'):
         raise ValueError('Full output mapping needs a drum or external constant-torque fixture through a complete turn; a bare shaft or limited-angle lever is not this experiment.')
-    if args.get('release_supported') is not True:
+    automatic=args.get('fixture')=='drum' and args.get('drum_ready') is True
+    if not automatic and args.get('release_supported') is not True:
         raise ValueError('Confirm that the hanging load is supported during torque-off preparation and direction changes.')
     values={key:args.get(key) for key in ('load_mass_g','pulley_radius_mm')}
     if any(type(v) not in (int,float) or not math.isfinite(v) or v<=0 for v in values.values()):
         raise ValueError('Record positive finite load mass and torque radius before preparing output mapping.')
-    return dict(type=args['fixture'],mass_g=values['load_mass_g'],radius_mm=values['pulley_radius_mm'],release_supported=True)
+    return dict(type=args['fixture'],mass_g=values['load_mass_g'],radius_mm=values['pulley_radius_mm'],
+                release_supported=args.get('release_supported') is True,automatic_full_turn=automatic)
 
 
 class OutputCapture(CaptureRecipe):
@@ -111,6 +113,7 @@ def ready(run,phase,message,capture=None,*,stage='output_map',requires_fixture=F
     rt=run.runtime;rt.released();run.action=None;run.wake.clear()
     deadline=run.deadline;paused=time.monotonic();run.deadline=math.inf
     with run.session.lock:
+        if capture is not None:run.angle_pause=(capture.pauses,len(capture.pauses))
         run.view['waiting_step']=dict(id=run.node,uid=run.uid,run_id=run.id,stage=stage,phase=phase,
             token=secrets.token_hex(16),can_continue=True,can_repeat=False,can_skip=True,can_cancel=True,
             released=True,requires_fixture=requires_fixture,message=message)
@@ -125,6 +128,7 @@ def ready(run,phase,message,capture=None,*,stage='output_map',requires_fixture=F
         if run.action=='skip':raise Skipped('Output map skipped; no candidate applied.')
         if run.action!='continue':raise Stopped('Output map cancelled by operator.')
     finally:
+        run.angle_pause=None
         run.deadline=deadline+time.monotonic()-paused
         run.view.pop('waiting_step',None)
 
@@ -156,11 +160,16 @@ def perform(run):
     capture=OutputCapture(prepared,period=period,reversed_motor=bool(rt.native[18]&128))
     receipts=[];segments=[];failure=None;accepted=False
     try:
-        ready(run,'prepare','Optional full-turn output map: configure a constant-torque fixture and support the load, or Skip. No fixture motion starts before Ready.',requires_fixture=True)
+        ready(run,'prepare','Place the weight near the drum, with one full turn available to lower it clockwise. Ready starts the automatic sweeps; do not turn the drum by hand.',requires_fixture=True)
         evidence['fixture']=fixture(run.args)
         rt.save(profile.encode(prepared),'output-preparation')
         rt.arm(capture,period)
         gates=set()
+        if evidence['fixture']['automatic_full_turn']:
+            servo=rt.source.servo
+            capture.begin_output_range(servo.getPosition(True),
+                run.config['output_direction']*65536*abs(p['output_scaling'])*servo.getScaling())
+            gates.add('cw')
         while not capture.state().get('doneRunning'):
             if any(capture.inversion_checks):raise ValueError('Original output check found inverted encoder feedback.')
             t=capture.state()['t'];phase=None
@@ -168,7 +177,7 @@ def perform(run):
             elif abs(t-capture.state()['runTime']/2)<3 and 'ccw' not in gates:phase='ccw'
             if phase:
                 if receipts:segments.append(cadence(receipts,period,run.config['cadence_tolerance']));receipts=[]
-                ready(run,phase,'Support the released shaft, apply constant '+phase.upper()+' torque, then press Ready. No motion starts before Ready.',capture)
+                ready(run,phase,'Support the weight and rewind the cable onto the other side without turning the drum. Place the weight near the drum so it lowers counterclockwise. Ready starts the second sweeps.',capture)
                 _resume(rt,capture,prepared['initial_gains']);gates.add(phase)
             r=rt.cycle();receipts.append(r)
             run.progress('output_map',capture.state()['t'],fraction=recording_fraction(capture),message=(

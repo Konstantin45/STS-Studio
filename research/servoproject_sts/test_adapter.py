@@ -436,8 +436,10 @@ class AdapterTests(unittest.TestCase):
         bus.requestReadInt(2)
         with patch.object(a.time, 'monotonic', side_effect=[0., .04, .04]):
             with patch.object(a.device, 'send_write_reply', return_value=reply()):
-                with self.assertRaisesRegex(TimeoutError, 'lease'):
+                with self.assertRaisesRegex(a.SourceLeaseExpired, 'lease') as caught:
                     bus.execute()
+                self.assertAlmostEqual(caught.exception.elapsed,.04)
+                self.assertAlmostEqual(caught.exception.lease,.03)
         self.assertEqual(bus.getLastReadInt(2), 0)
         self.assertTrue(bus.failed)
 

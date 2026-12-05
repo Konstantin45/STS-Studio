@@ -5,7 +5,7 @@ const CalibrationGuide = (() => {
   let launchDevice=null, launchIdentity=null, launchUid=null, request=null;
   let tracker=null, inspected=null, railNodes=[], redrawScope=null;
   let persistedProfile=null;
-  let observedRun=null, lastActive=null, selectedArchive=null, latestArchive=null;
+  let observedRun=null, lastActive=null, selectedArchive=null, latestArchive=null, archiveFocus=null;
   let resetView=null,lastRunId=null,resetPending=false,resetAvailable=false,resetRequest=null;
   let chain=null;
   let fullTurnPreference=null;
@@ -32,6 +32,7 @@ const CalibrationGuide = (() => {
   const outcomes=new Set(['completed','verified','retained','warning','inconclusive','failed','rejected','stopped']);
   let waitingOperator=null, confirmingToken=null, waitingStep=null, submittedStep=null;
   let sourceFixtureDraft=null;
+  const manualSetupTitles={fixed_output:'Prepare clamped output',lever_load:'Prepare lever + weight',stop_contact:'Prepare approach to stops'};
   let awaitingArchive=null;
   let catalogue={};
   const statuses={pending:['○','Waiting','gray'],not_run:['–','Not run','gray'],running:['▶','Running','active'],
@@ -50,11 +51,12 @@ const CalibrationGuide = (() => {
     ['output_map','Output map','Calibrate output encoder'],['backlash','Backlash','Compensate output reversal'],
     ['lever_load','Lever + weight','Measure bounded motion with a lever load'],
     ['fixed_output','Fixed output','Measure clamped shaft travel'],
+    ['stop_contact','Approach to stops','Measure contact and release response'],
     ['returns','Returns','Measure bidirectional returns'],['verify','Readback','Verify stored profile and torque']
   ];
   const railStages=stages.filter(([id])=>id!=='compare');
   const sourceSequence=['preflight','encoders','range','drive','controller','rotor','returns','verify'];
-  const sourceManual=new Set(['lever_load','fixed_output']);
+  const sourceManual=new Set(['lever_load','fixed_output','stop_contact']);
   const sourceRail=new Set([...sourceSequence,'output_map',...sourceManual]);
   const sourceOutputAvailable=()=>Boolean(launchDevice?.source_calibration?.output_map_fixture_required && launchDevice.source_paired_snapshot);
   const releasedGate=step=>step?.released===true && (
@@ -101,19 +103,17 @@ const CalibrationGuide = (() => {
     }
   }
   function renderFixtureCalculation() {
-    const drum=el('source-gate-fixture').value==='drum';
-    el('source-gate-diameter-label').hidden=!drum;
-    const mass=Number(el('source-gate-mass').value),radius=Number(el('source-gate-radius').value);
+    const mass=Number(el('source-gate-mass').value),diameter=Number(el('source-gate-diameter').value),radius=diameter/2;
+    el('source-gate-radius').value=diameter>0?String(radius):'';
+    sourceFixtureDraft={fixture:'drum',load_mass_g:el('source-gate-mass').value,pulley_radius_mm:el('source-gate-radius').value};
+    try { sessionStorage.setItem('output-fixture:'+launchUid,JSON.stringify(sourceFixtureDraft)); } catch (_) {}
     const kgcm=mass*radius/10000,nm=kgcm*.0980665,travel=2*Math.PI*radius;
     const valid=[mass,radius,kgcm,nm,travel].every(v=>Number.isFinite(v) && v>0);
     text('source-gate-calculation',valid?
       `Static load moment: ${nm.toFixed(3)} N·m (${kgcm.toFixed(2)} kgf·cm).`+
-      (drum?` One-turn weight travel: ${travel.toFixed(0)} mm; allow about ${Math.ceil((travel+50)/10)*10} mm of clear travel including end clearance.`:' Assumes the entered perpendicular moment arm stays constant.'):
-      'Enter the actual total mass and winding diameter or moment arm to calculate the load.');
-    let suggestion=drum?'First-trial suggestion for this STS3215 bench: diameter 40 mm (radius 20 mm), total mass 200 g. A practical starting diameter range is 30–50 mm. This is not a measured load limit.':'';
-    if (drum && Number.isFinite(radius) && radius>0) suggestion+=(radius>=15 && radius<=25?
-      ` At your diameter, approximately ${Math.round(4000/radius)} g gives the same 0.039 N·m starting load.`:
-      ' This diameter is outside the suggested starting range; no load recommendation has been established for it.');
+      ` One-turn weight travel: ${travel.toFixed(0)} mm; allow about ${Math.ceil((travel+50)/10)*10} mm of clear travel including end clearance.`:
+      'Enter the actual total mass and winding diameter to calculate the load.');
+    const suggestion='';
     text('source-gate-suggestion',suggestion);
     el('source-gate-suggestion').hidden=!suggestion;
   }
@@ -124,37 +124,52 @@ const CalibrationGuide = (() => {
       return;
     }
     const output=step.stage==='output_map', review=step.phase==='review';
-    const fields=output && step.phase==='prepare';
+    const fields=output && step.phase==='prepare', manual=sourceManual.has(step.stage) && step.phase==='prepare';
     if (dialog.dataset.token!==step.token) {
       dialog.dataset.token=step.token;
       text('source-gate-error','');el('source-gate-error').hidden=true;
+      if (manual) {
+        el('source-gate-clamped').checked=el('source-gate-manual-supported').checked=false;
+        el('source-gate-output-guard').value='2';
+        el('source-gate-stops-ready').checked=false;
+      }
       if (fields) {
-        el('source-gate-fixture').value=sourceFixtureDraft?.fixture || el('guided-source-fixture-type').value;
-        el('source-gate-mass').value=sourceFixtureDraft?.load_mass_g ?? el('guided-load-mass').value;
-        el('source-gate-radius').value=sourceFixtureDraft?.pulley_radius_mm ?? el('guided-load-radius').value;
+        if (!sourceFixtureDraft) {
+          try { sourceFixtureDraft=JSON.parse(sessionStorage.getItem('output-fixture:'+launchUid)); } catch (_) {}
+        }
+        el('source-gate-fixture').value='drum';
+        el('source-gate-mass').value=sourceFixtureDraft?.load_mass_g ?? '200';
+        el('source-gate-radius').value=sourceFixtureDraft?.pulley_radius_mm ?? '25';
         const radius=Number(el('source-gate-radius').value);
         el('source-gate-diameter').value=Number.isFinite(radius) && radius>0?String(radius*2):'';
         el('source-gate-supported').checked=false;
       }
     }
-    const title=output?{prepare:'Prepare output-map measurement',cw:'Apply constant clockwise torque',
-      ccw:'Apply constant counterclockwise torque',review:'Review output correction'}[step.phase]:
+    const title=output?{prepare:'Prepare clockwise load',cw:'Prepare clockwise load',
+      ccw:'Rewind for counterclockwise load',review:'Review output correction'}[step.phase]:
       step.stage==='returns'?'Remove the fixture for free-shaft qualification':
-      (review?'Review ':'Prepare ')+(step.stage==='lever_load'?'lever + weight measurement':'clamped-output measurement');
+      (review?'Review ':'Prepare ')+(step.stage==='stop_contact'?'contact and release':step.stage==='lever_load'?'lever + weight measurement':'clamped-output measurement');
     text('source-stage-gate-title',title);text('source-stage-gate-message',step.message || '');
     el('source-gate-fixture-fields').hidden=!fields;
+    el('source-gate-manual-fields').hidden=!manual;
+    el('source-gate-lever-fields').hidden=step.stage!=='lever_load';
+    el('source-gate-stops-fields').hidden=step.stage!=='stop_contact';
+    el('source-gate-clamped-label').hidden=step.stage!=='fixed_output';
+    el('source-gate-output-guard-label').hidden=step.stage!=='fixed_output';
     if (fields) renderFixtureCalculation();
-    const external=output && el('source-gate-fixture').value==='external_constant_torque';
-    const picture=step.stage==='lever_load'?'lever':step.stage==='fixed_output'?'clamped':external?'external':'drum';
-    el('source-gate-picture').src='/assets/fixture-'+picture+'.svg';
+    const picture=step.stage==='stop_contact'?'stops':step.stage==='lever_load'?'lever':step.stage==='fixed_output'?'clamped':'drum';
+    el('source-gate-picture').src='/assets/fixture-'+picture+'.svg'+(output && !review?'#'+(step.phase==='ccw'?'ccw':'cw'):'');
     el('source-gate-picture').alt=picture==='external'?'A lever and fixed guide pulley at two angles: the perpendicular moment arm changes despite the same hanging mass':
-      picture==='drum'?'Constant-radius drum with CW and CCW hanging-load arrangements':
+      picture==='drum'?(step.phase==='ccw'?'Counterclockwise load: bottle on the left of the drum.':'Clockwise load: bottle on the right of the drum.'):
+      picture==='stops'?'Rod starting between two fixed stops, with a free angular arc and short contact distances from the shaft':
       picture==='lever'?'Lever load showing shaft-to-load distance':'Output lever restrained by rigid stops in both directions';
     el('source-gate-picture').hidden=review || step.stage==='returns';
-    text('source-gate-picture-note',output && !review?(external?
-      'Other fixtures must maintain approximately the same torque through the complete turn. A fixed guide pulley with a cable tied to a lever does not: the perpendicular moment arm changes. Enter that constant moment arm, not the cable length or distance to the guide pulley.':
-      'For this one-turn sweep, start with 2 side-by-side cable turns and leave room for a third turn when winding. Secure the cable end; keep all turns in one layer. Enter the radius from the shaft centre to the cable centre, not the diameter. Allow at least one drum circumference of clear weight travel (2 × pi × radius), with extra clearance at both ends. An overhead guide pulley may redirect the cable. Rewind in the opposite direction only when the wizard asks, with the weight supported.'):
+    text('source-gate-picture-note',output && !review?
+      'Viewed from the drum end. Keep the cable in one layer. The picture shows the load direction; the motor sweeps both ways.':
+      step.stage==='stop_contact'?'Start between the stops. Studio approaches, holds and retreats automatically. Do not hang a weight for this test.':
       step.stage==='lever_load'?'This is a bounded-load diagnostic, not a full-turn encoder map.':'');
+    if (manual && step.stage==='lever_load') renderHoldingSetup();
+    else text('source-gate-manual-supported-text','The fixture and load are supported while torque is off.');
     const plots=review?stagePlots([],true):[];
     el('source-gate-plots').hidden=!review || !plots.length;
     const measured=tracker.item.steps.find(s=>s.id===step.stage),report=measured?.trial_report;
@@ -180,7 +195,7 @@ const CalibrationGuide = (() => {
       el(id).disabled=!step['can_'+action] || submittedStep===step.token || action==='continue' && awaitingPlot;
       el(id).hidden=!step['can_'+action];
     }
-    text('source-gate-ready',review?output?'Apply map':'Finish':'Ready');
+    text('source-gate-ready',submittedStep===step.token?'Starting…':review?output?'Apply map':'Finish':'Ready');
     text('source-gate-skip',output?'Skip output map':'Skip measurement');
     if (!dialog.open) {CalibrationSettings.close();dialog.showModal();}
     if (plots.length && typeof renderPlots==='function') renderPlots(el('source-gate-plots'),plots,step.token+':'+plots.length);
@@ -196,7 +211,7 @@ const CalibrationGuide = (() => {
     if (step.internalCheck) return ['?',step.internalCheck==='verify'?'Verifying':'Preparing','active'];
     if (step.state==='preparation') return ['○','Preparation required','gray'];
     if (step.manualMeasurement && (step.state==='recorded' || completedStates.has(step.state)))
-      return step.manualBinding==='current'?['✓','Recorded fixture','gray']:step.manualBinding==='different'?['–','Historical record','gray']:['?','Unverified record','gray'];
+      return ['✓','Recorded','gray'];
     if (step.chainScoped) {
       if (completedStates.has(step.state)) return ['✓','Complete','green'];
       if (['failed','rejected','stopped','inconclusive','partial'].includes(step.state)) return ['×','Rejected','red'];
@@ -329,6 +344,8 @@ const CalibrationGuide = (() => {
     compare:'The servo approaches the same targets from both directions with each profile. Studio compares position error and motor effort to decide which profile to keep.',
     output_map:'The servo turns through a full revolution in both directions. Studio compares the output angle with the geared motor angle, then checks the correction on fresh passes and at several stopping positions.',
     fixed_output:'With the output clamped, short motor pulses take up play in the gears and flex in the mechanism. The motor encoder measures their combined effect while the output encoder checks that the clamp holds.',
+    lever_load:'With a known mass on the lever, Studio approaches the same angles from both directions and measures loaded holding error and oscillation at the saved controller settings.',
+    stop_contact:'Studio slowly locates both stops and finds which PWM ceilings allow repeatable contact and release. It then varies speed, acceleration, retreat distance and preload duration one at a time. Repeated passes measure release delay, relative motor/output travel and settling at the saved gains; no coefficients are changed.',
     returns:'The servo approaches the same target from opposite directions three times. Studio compares each pair of settled output angles to show how much the stopping position depends on the direction of approach.',
     verify:'Studio reads the stored profile from the servo and checks that torque is off, settings are locked and no alarm is active.'
   };
@@ -340,6 +357,7 @@ const CalibrationGuide = (() => {
       if (s.id==='verify') setup='Leave the servo connected until readback finishes.';
       else if (s.id==='preflight') setup='Keep the shaft clear while Studio checks the servo.';
       else if (s.id==='fixed_output') setup='Keep the output clamped and your hands clear until the pulses finish.';
+      else if (s.id==='stop_contact') setup='Keep both stops secured and hands clear. The rod approaches and retreats automatically.';
       else if (mounted || loaded) setup='Keep the load supported even when torque is released.';
       else setup='Leave the shaft free and keep your hands clear until motion stops.';
     } else if (!tracker.active) {
@@ -349,10 +367,11 @@ const CalibrationGuide = (() => {
       else if (s.id==='verify') setup='Leave the servo connected with torque released until readback finishes.';
       else if (s.id==='fixed_output') setup='Clamp the output in both directions and keep your hands clear of the shaft.';
       else if (s.id==='lever_load') setup='Secure the housing and lever, measure the shaft-to-load distance, and support the hanging mass whenever torque is off. Only the configured small arc will be measured.';
+      else if (s.id==='stop_contact') setup='Secure two stops close to the shaft, leaving a free angular arc. Start with the rod between them and no hanging weight. Run opens this test’s settings and Ready confirmation.';
+      else if (s.id==='output_map' && tracker.item.method==='servoproject_7a80c914_sts_banks_v1') setup='Prepare a single-layer clockwise winding with the bottle at the top and clear travel for one full turn. Run opens the mass, drum diameter and Ready controls.';
       else if (mounted) setup='Support the joint even when torque is released and keep the allowed arc clear.';
       else if (loaded && s.id==='backlash') setup='Start with the pulley unloaded and support it during torque release. Apply, reverse and remove the selected mass when Studio prompts.';
       else if (loaded) setup='Secure the pulley, clear a full turn and support the load whenever torque is released. Start unloaded and change the load only when prompted.';
-      else if (s.id==='output_map' && tracker.item.method==='servoproject_7a80c914_sts_banks_v1') setup='A constant torque is required first in one direction and then the other. A free shaft cannot provide this measurement.';
       else if (s.id==='backlash') setup='Record Output map with the constant-torque pulley at two different masses, then select the pulley here to compare reversals.';
       else setup=bareSetup;
       if (resume && el('guided-resume-drive').checked)
@@ -776,7 +795,10 @@ const CalibrationGuide = (() => {
     const sourceMethod=raw.method==='servoproject_7a80c914_sts_banks_v1';
     const uid=raw.archive?.uid || raw.uid || launchDevice?.uid;
     const same=tracker?.key===key && tracker.uid===uid;
-    if (!same) { inspected=null; lastActive=null; }
+    if (!same) {
+      inspected=archiveFocus && archiveFocus.uid===uid && selectedArchive===key ? archiveFocus.stage : null;
+      lastActive=null;
+    }
     if (active) selectedArchive=null;
     const archived=Boolean(raw.archive);
     const reviewing=archived && (selectedArchive===key ||
@@ -784,7 +806,26 @@ const CalibrationGuide = (() => {
     const inSession=!preview && !reviewing && uid && uid===launchDevice?.uid;
     const localStage=sourceMethod?null:raw.local_stage || raw.test_stage || (raw.stage==='output_map' && !raw.start_stage?'output_map':null);
     const recorded=new Map((raw.steps || []).filter(s=>s.id && (!localStage || s.id===localStage)).map(s=>[s.id,sourceMethod?s:evidencedStep(s)]));
-    if (sourceMethod && sourceManual.has(raw.manual_result?.id)) recorded.set(raw.manual_result.id,raw.manual_result);
+    if (sourceMethod && active) {
+      const step=recorded.get(raw.current_stage);
+      const origin=step?.source_run || step?.plot_artifact?.run_id;
+      if (origin && origin!==raw.run_id) {
+        const current={...step};
+        for (const field of ['trial_report','plot_artifact','parameter_table','plots','warnings','completed_moves']) delete current[field];
+        recorded.set(current.id,current);
+      }
+    }
+    const independent=sourceMethod && persistedProfile && persistedProfile.uid===uid ? persistedProfile.manual_results : null;
+    if (sourceMethod) {
+      for (const [id,report] of Object.entries({...raw.manual_results,...independent})) {
+        if (sourceManual.has(id) && report.id===id && report.uid===uid && !(active && raw.current_stage===id))
+          recorded.set(id,report);
+      }
+      const report=raw.manual_result;
+      // Preparing or cancelling an empty attempt must not erase an existing measurement.
+      if (sourceManual.has(report?.id) && report.uid===uid && (report.trial_report?.rows?.length || report.plot_artifact?.plot_count))
+        recorded.set(report.id,report);
+    }
     const oldCompare=recorded.get('compare');
     const selectedStage=raw.start_stage || localStage;
     const continuing=selectedStage && selectedStage!=='preflight';
@@ -882,9 +923,9 @@ const CalibrationGuide = (() => {
     const order=new Map((sequence || []).map((id,i)=>[id,i]));
     const sourceView=sourceMethod || (!raw.method && !raw.archive && Boolean(launchDevice?.source_calibration));
     const viewGroups=sourceView?[...groups.map(([title,ids])=>[title,ids.filter(id=>id!=='fixed_output')]),
-      ['Manual checks',['lever_load','fixed_output']]]:groups;
+      ['Manual checks',['fixed_output','stop_contact','lever_load']]]:groups;
     const ordered=viewGroups.flatMap(([,ids])=>railStages.filter(([id])=>ids.includes(id) && (!sourceView || sourceRail.has(id))).sort((a,b)=>
-      (order.get(a[0])??99)-(order.get(b[0])??99)));
+      (order.get(a[0])??99)-(order.get(b[0])??99) || ids.indexOf(a[0])-ids.indexOf(b[0])));
     const steps=ordered.map(([id,short,label])=>{
       const data=recorded.get(id);
       const row={...catalogue[id],label,state:preview?'pending':'outside',...data,id,short};
@@ -895,13 +936,10 @@ const CalibrationGuide = (() => {
         else row.detail='Outside the selected sequence.';
       }
       if (sourceView && id==='output_map' && ['unavailable','not_run','pending','outside'].includes(row.state))
-        Object.assign(row,{state:'preparation',criterion:'Record motion across the full measurement range under constant clockwise torque, pause six seconds to reverse the load, then record motion under constant counterclockwise torque.',
+        Object.assign(row,{state:'preparation',criterion:'Studio moves the drum through a full turn under clockwise load, then stops and waits while you rewind the cord for counterclockwise load. Press Ready to start the second set of automatic passes.',
           detail:sourceOutputAvailable()?'Prepare the constant-torque fixture or Skip this optional map.':'Released paired acquisition is required for this output-map workflow.'});
       if (sourceView && sourceManual.has(id)) {
         row.manualMeasurement=true;
-        const saved=launchDevice?.source_profile;
-        if (row.uid && Number.isInteger(row.profile_generation) && Number.isInteger(row.profile_body_crc32) && row.fixture && saved?.valid)
-          row.manualBinding=row.uid===launchDevice.uid && row.profile_generation===saved.generation && row.profile_body_crc32===saved.body_crc32?'current':'different';
         if (id==='fixed_output') row.short='Clamped output';
         if (['unavailable','not_run','pending','outside'].includes(row.state)) Object.assign(row,{state:'preparation',
           detail:canTest(id)?'A separate manual measurement. Prepare the fixture and review its result; no profile map or calibration bit is written.':'This manual diagnostic is unavailable on the selected connection.'});
@@ -931,7 +969,7 @@ const CalibrationGuide = (() => {
         const icon=document.createElement('span'),label=document.createElement('small'),status=document.createElement('small'),prior=document.createElement('small');
         button.type='button'; icon.className='wizard-dot'; icon.setAttribute('aria-hidden','true');
         label.textContent=short;status.className='wizard-state-label';prior.className='wizard-prior-label';button.append(icon,label,status,prior); li.append(button);
-        button.onclick=()=>{ plotErrors.clear(); inspected=id; repaint(); };
+        button.onclick=()=>{ plotErrors.clear(); inspected=id;if (archiveFocus?.uid===tracker?.uid)archiveFocus.stage=id;repaint(); };
         return {id,li,button,icon,label,status,prior};
       });
     }
@@ -971,10 +1009,12 @@ const CalibrationGuide = (() => {
     steps.forEach((s,i)=>{
       const {button,icon,label,status:caption,prior}=railNodes.find(r=>r.id===s.id);
       textNode(label,s.short);
-      const [mark,status,tone]=visualStatus(s);
+      const latest=archived && !active && sourceManual.has(s.id) ? independent?.[s.id] : null;
+      const [mark,status,tone]=visualStatus(latest && latest.uid===uid?{...s,state:latest.state}:s);
       const measured=sourceMethod && s.id===raw.current_stage && Number.isFinite(raw.progress)?raw.progress:s.fraction;
       const progress=active && i===current && s.state==='running' && !s.internalCheck ? fraction(measured) : null;
-      const captionText=progress===null ? status : status+' '+Math.round(progress*100)+'%';
+      const captionText=active && i===current && s.state==='running' && Number.isInteger(s.completed_moves)
+        ? status+' · '+s.completed_moves+(s.completed_moves===1?' move':' moves') : progress===null ? status : status+' '+Math.round(progress*100)+'%';
       textNode(icon,mark);
       textNode(caption,captionText);
       textNode(prior,s.historyBadge?.label || '');prior.hidden=!s.historyBadge;
@@ -1153,6 +1193,7 @@ const CalibrationGuide = (() => {
       output_filter:/AS5600 register/i,rotor:/rotor fit|rotor compensation|periodic rotor correction|rotor phase coverage|directional friction|cogging/i,
       output_map:/independent passes|full-turn encoder|stored output encoder|local returns|loaded output|preload/i,
       fixed_output:/fixed output|clamped|backlash|motor travel referred/i,
+      stop_contact:/contact|relative motor\/output/i,
       returns:/return angle|settled output|bidirectional return gap/i};
     const owner=tracker.item.comparisonOwner || comparisonOwner(tracker.item);
     const matches=plots.filter(p=>{
@@ -1452,10 +1493,11 @@ const CalibrationGuide = (() => {
     const restoring=!active && session.analysis?.archive && (!persistedProfile || selectedArchive===session.analysis.archive.run_id) &&
       (!device || session.analysis.archive.uid===device.uid) &&
       (session.analysis.state==='running' || session.analysis.restoring && session.analysis.state==='failed') && !resetView;
-    el('wizard-report-status').hidden=!restoring;
-    el('wizard-rail').hidden=Boolean(restoring);
-    if (restoring) {
-      text('wizard-report-status',session.analysis.error || 'Restoring selected report...');
+    const loadingDevice=session.source==='live' && session.port && !device;
+    el('wizard-report-status').hidden=!restoring && !loadingDevice;
+    el('wizard-rail').hidden=Boolean(restoring || loadingDevice);
+    if (restoring || loadingDevice) {
+      text('wizard-report-status',loadingDevice?'Reading saved calibration from the servo...':session.analysis.error || 'Restoring selected report...');
       for (const id of ['wizard-detail','wizard-interruption','guided-result','guided-live','wizard-start-note','guided-sequence-options']) el(id).hidden=true;
       el('guided-open').disabled=el('wizard-rerun').disabled=true;
       el('wizard-reset').disabled=!resetAvailable || resetPending;
@@ -1486,7 +1528,8 @@ const CalibrationGuide = (() => {
     const showArchive=!active && archiveReady && archive && (!device?.uid || archive.uid===device.uid) &&
       (!awaitingArchive || cal.run_id!==awaitingArchive || cal.run_id===archive.run_id);
     if (!active && persistedProfile && (!showArchive || selectedArchive!==archive.run_id)) {
-      paintTracker({...persistedProfile,...(cal.uid===device.uid?{manual_result:cal.manual_result,final_control:cal.final_control}: {})},'profile:'+persistedProfile.profile_generation+':'+persistedProfile.profile_body_crc32);
+      const manual=(cal.uid===device.uid && cal.manual_result) || (showArchive && session.analysis.manual_result);
+      paintTracker({...persistedProfile,manual_result:manual,...(cal.uid===device.uid?{final_control:cal.final_control}: {})},'profile:'+persistedProfile.profile_generation+':'+persistedProfile.profile_body_crc32);
     } else if (resetView && !active) {
       paintTracker({},current || 'offline',false,true);
     } else if (active || (cal.run_id && (!device?.uid || cal.uid===device.uid) && !showArchive)) {
@@ -1628,6 +1671,7 @@ const CalibrationGuide = (() => {
         !['guided-load-mass','guided-load-radius'].every(id=>Number.isFinite(Number(el(id).value)) && Number(el(id).value)>0))
       unavailable='Enter the hanging mass in grams and the pulley radius in millimetres in Setup.';
     if (s) describeStage(s,eligible,mounted,loaded,unavailable,resume);
+    el('wizard-manual-method').hidden=!sourceManualStage;
     const sameUnit=launchIdentity && (!tracker?.item.archive?.uid || tracker.item.archive.uid===device.uid);
     const incompatibleFixture=el('guided-fixture').value==='mounted' || el('guided-use-load').checked;
     const currentChain=Boolean(chain && tracker?.chainId===chain.id && !resetView);
@@ -1650,12 +1694,13 @@ const CalibrationGuide = (() => {
     el('guided-source-control').hidden=!device?.source_calibration;
     el('guided-filter-label').hidden=!device?.as5600_diagnostics;
     el('guided-full-turn-label').hidden=Boolean(device?.source_calibration) || !outputMap || afterOutput;
-    el('wizard-setup').hidden=!(sourceOutput || sourceManualStage || loadStage && device?.loaded_output_sweep) || Boolean(tracker?.active);
-    el('guided-source-fixture').hidden=!(sourceOutput || sourceManualStage);
+    el('wizard-setup').hidden=sourceOutput || sourceManualStage || !(loadStage && device?.loaded_output_sweep) || Boolean(tracker?.active);
+    el('guided-options').hidden=!eligible || sourceManualStage;
+    el('guided-source-fixture').hidden=true;
     el('guided-source-fixture-label').hidden=!sourceOutput;
     el('guided-source-amplitude-label').hidden=!(sourceManualStage && stage==='lever_load');
     el('guided-source-clamped-label').hidden=!(sourceManualStage && stage==='fixed_output');
-    const fixturePicture=sourceManualStage?stage==='lever_load'?'lever':'clamped':'drum';
+    const fixturePicture=sourceManualStage?stage==='stop_contact'?'stops':stage==='lever_load'?'lever':'clamped':'drum';
     el('guided-source-fixture-picture').src='/assets/fixture-'+fixturePicture+'.svg';
     el('guided-source-fixture-picture').alt=fixturePicture==='drum'?'Full-turn constant-radius drum fixture':fixturePicture==='lever'?'Lever with measured shaft-to-load distance':'Output lever clamped in both directions';
     text('guided-source-fixture-note',sourceOutput?'A rigid lever is not a full-turn constant-torque fixture. Use Lever + weight for a limited-arc diagnostic.':
@@ -1677,7 +1722,7 @@ const CalibrationGuide = (() => {
     if (!eligible) return;
     const returns=stage==='returns';
     el('guided-load-label').hidden=Boolean(device.source_calibration) || !loadStage || !device.loaded_output_sweep;
-    el('guided-load-fields').hidden=!loaded;
+    el('guided-load-fields').hidden=sourceOutput || !loaded;
     text('guided-load-legend',sourceManualStage?'Lever load metadata':sourceOutput?'Constant-torque fixture':'Constant tangential load');
     el('guided-load-note').hidden=Boolean(device.source_calibration) || !loadStage;
     text('guided-load-radius-caption',sourceManualStage?'Lever distance (mm)':sourceOutput?'Drum radius / effective moment arm (mm)':'Pulley radius (mm)');
@@ -1705,27 +1750,12 @@ const CalibrationGuide = (() => {
     else if (stage!=='preflight') args.start_stage=stage;
     if (!single && !el('guided-full-turn-label').hidden && el('guided-full-turn').checked)
       args.full_turn_output=true;
-    const invalid=message=>{ CalibrationSettings.open({trigger:button,error:message}); showError(message); };
+    const invalid=message=>{ CalibrationSettings.open({trigger:button,error:message,
+      onConfirm:()=>launch(single),confirmLabel:single?'Continue to test':button.textContent,
+      testTitle:manual?manualSetupTitles[stage]:''}); showError(message); };
     if (!source && !single && stage==='output_map' && !args.full_turn_output)
       return invalid('Confirm full-turn clearance to continue from Output map.');
-    if (manual) {
-      if (!el('guided-source-supported').checked) return invalid('Confirm that the load and fixture are supported while torque is off.');
-      args.fixture=stage==='lever_load'?'lever':'clamped_output';
-      args.release_supported=true;
-      if (stage==='fixed_output') {
-        if (!el('guided-source-clamped').checked) return invalid('Confirm that the output is securely clamped in both directions.');
-        args.clamped=true;
-      } else {
-        const mass=Number(el('guided-load-mass').value),distance=Number(el('guided-load-radius').value);
-        if (!(Number.isFinite(mass) && mass>0 && Number.isFinite(distance) && distance>0))
-          return invalid('Enter positive load mass and shaft-to-load distance or drum radius.');
-        args.load_mass_g=mass;
-        args.lever_distance_mm=distance;
-        const amplitude=Number(el('guided-source-amplitude').value);
-        if (!Number.isFinite(amplitude) || amplitude<=0 || amplitude>10) return invalid('Choose lever travel above zero and at most 10 degrees each side.');
-        args.amplitude_deg=amplitude;
-      }
-    } else if (loaded && !sourceOutput) {
+    if (!manual && loaded && !sourceOutput) {
       const mass=Number(el('guided-load-mass').value), radius=Number(el('guided-load-radius').value);
       if (!Number.isFinite(mass) || !Number.isFinite(radius) || mass<=0 || radius<=0)
         return invalid('Enter the hanging mass in grams and the pulley radius in millimetres.');
@@ -1741,8 +1771,7 @@ const CalibrationGuide = (() => {
       args.control_qualification={inertia_margin:inertia,outer_speed:outer,automatic:el('guided-control-auto').checked,
         speed_mode:'measured',position_span_deg:30,max_position_span_deg:120,maximum_pwm:maximum};
     }
-    if (sourceOutput) sourceFixtureDraft=null;
-    else if (source && !single && stage==='preflight') sourceFixtureDraft=null;
+    if (source && !single && stage==='preflight') sourceFixtureDraft=null;
     if (single && stage==='returns' && !device.source_calibration) {
       const degrees=Number(el('guided-arc').value), counts=Math.round(degrees*4096/360);
       if (!Number.isFinite(degrees) || counts<12 || counts>100 || !el('guided-arc').reportValidity())
@@ -1780,6 +1809,7 @@ const CalibrationGuide = (() => {
     showError('');
     try {
       await api('calibrate',args);
+      CalibrationSettings.close();
       inspected=null;
       notice('');
       await refresh();
@@ -1801,22 +1831,90 @@ const CalibrationGuide = (() => {
     }
   }
 
+  function renderHoldingSetup() {
+    const bare=el('source-gate-holding-fixture').value==='bare',mode=el('source-gate-holding-mode');
+    for (const option of mode.options) option.hidden=bare?['standard','compare'].includes(option.value):['baseline','velocity','inertia'].includes(option.value);
+    if (bare && !['baseline','velocity','inertia'].includes(mode.value)) mode.value='baseline';
+    if (!bare && !['standard','compare'].includes(mode.value)) mode.value='standard';
+    const compare=mode.value==='compare';
+    el('source-gate-lever-mass-label').hidden=el('source-gate-lever-distance-label').hidden=bare;
+    el('source-gate-return-label').hidden=!compare;
+    el('source-gate-picture').hidden=bare;
+    text('source-stage-gate-title',bare?'Prepare free-shaft holding':'Prepare lever + weight');
+    text('source-gate-manual-supported-text',bare?'The lever and load are removed, the shaft is free, and hands are clear.':
+      compare?'The return arc is clear. The load can descend safely when torque is released for each profile change.':'The fixture and load are supported while torque is off.');
+    text('source-gate-holding-note',compare?'Same angles: saved gains → velocity response +20% → inertia margin +0.5 → saved gains. Four 8 s holds per condition. Original profile restored at the end.':
+      bare?'Four 30 s holds after approaches from both sides. Candidate gains are temporary; the original profile is restored.':'Small movements and holding with the saved gains. No profile changes.');
+    if (bare) text('source-gate-picture-note','No mass or lever distance is used for a bare shaft.');
+  }
+
   function init() {
     paintTracker({},'offline',false,true);
+    el('wizard-rail').hidden=el('wizard-detail').hidden=true;
+    el('wizard-report-status').hidden=false;
+    text('wizard-report-status','Loading calibration state...');
     async function advance(action) {
       const step=waitingStep;
       if (!step || !releasedGate(step) && tracker?.stage!==step.stage || !step['can_'+action] || submittedStep===step.token) return;
       const fields={};
+      if (releasedGate(step) && sourceManual.has(step.stage) && step.phase==='prepare' && action==='continue') {
+        fields.fixture=step.stage==='stop_contact'?'two_stops':step.stage==='lever_load'?'lever':'clamped_output';
+        fields.release_supported=el('source-gate-manual-supported').checked;
+        let error=!fields.release_supported?'Confirm that the fixture and load are supported while torque is off.':'';
+        if (step.stage==='stop_contact') {
+          fields.stops_ready=el('source-gate-stops-ready').checked;
+          for (const [key,id,low,high] of [
+            ['retreat_deg','retreat',1,10],
+            ['contact_hold_s','hold',.5,2],['phase_timeout_s','timeout',5,180],['stop_repeats','repeats',2,5]]) {
+            fields[key]=Number(el('source-gate-stops-'+id).value);
+            if (!Number.isFinite(fields[key]) || fields[key]<low || fields[key]>high)
+              error=`${key}: enter a value from ${low} to ${high}.`;
+          }
+          for (const [key,id,low,high] of [
+            ['speed_levels_deg_s','speed',.5,12],['acceleration_levels_deg_s2','acceleration',2,120],['pwm_limits_percent','pwm',1,8]]) {
+            const values=el('source-gate-stops-'+id).value.trim().split(/[,;\s]+/).map(Number);
+            fields[key]=values;
+            if (values.length<2 || values.length>5 || values.some((v,i)=>!Number.isFinite(v) || v<low || v>high || i>0 && v<=values[i-1]))
+              error=`${key}: enter 2–5 increasing values from ${low} to ${high}, separated by commas.`;
+          }
+          if (!Number.isInteger(fields.stop_repeats)) error='Choose a whole number of repeats.';
+          if (!fields.stops_ready) error='Confirm the stops are secured and the rod can move between them.';
+        } else if (step.stage==='fixed_output') {
+          fields.clamped=el('source-gate-clamped').checked;
+          fields.output_guard_counts=Number(el('source-gate-output-guard').value);
+          if (!fields.clamped) error='Confirm that the output is securely clamped in both directions.';
+          else if (![2,3].includes(fields.output_guard_counts)) error='Choose an output movement limit of 2 or 3 counts.';
+        } else {
+          const bare=el('source-gate-holding-fixture').value==='bare',mode=el('source-gate-holding-mode').value || 'standard';
+          fields.fixture=bare?'bare':'lever';
+          fields.load_mass_g=bare?0:Number(el('source-gate-lever-mass').value);
+          fields.lever_distance_mm=bare?0:Number(el('source-gate-lever-distance').value);
+          fields.amplitude_deg=Number(el('source-gate-lever-amplitude').value);
+          if (bare) Object.assign(fields,{gain_study:true,gain_confirmation:true,gain_confirmation_condition:mode,unloaded_confirmed:fields.release_supported});
+          else if (mode==='compare') {
+            fields.gain_study=true;fields.recenter_max_deg=Number(el('source-gate-return-arc').value);
+            if (!Number.isFinite(fields.recenter_max_deg) || fields.recenter_max_deg<2 || fields.recenter_max_deg>180) error='Enter the clear return arc from 2 to 180 degrees.';
+          }
+          if (!bare && ![fields.load_mass_g,fields.lever_distance_mm].every(v=>Number.isFinite(v) && v>0))
+            error='Enter positive load mass and shaft-to-load distance.';
+          else if (!Number.isFinite(fields.amplitude_deg) || fields.amplitude_deg<=0 || fields.amplitude_deg>10)
+            error='Choose travel above zero and at most 10 degrees each side.';
+        }
+        if (error) {text('source-gate-error',error);el('source-gate-error').hidden=false;el('source-gate-error').focus();return;}
+      }
       if (releasedGate(step) && step.stage==='output_map' && step.phase==='prepare' && action==='continue') {
-        fields.fixture=el('source-gate-fixture').value;
-        fields.load_mass_g=Number(el('source-gate-mass').value);fields.pulley_radius_mm=Number(el('source-gate-radius').value);
-        fields.release_supported=el('source-gate-supported').checked;
-        if (!['drum','external_constant_torque'].includes(fields.fixture) || !fields.release_supported ||
-            !Number.isFinite(fields.load_mass_g) || fields.load_mass_g<=0 || !Number.isFinite(fields.pulley_radius_mm) || fields.pulley_radius_mm<=0) {
-          text('source-gate-error','Choose a constant-torque fixture, enter positive mass and radius, and confirm support during torque-off phases.');
-          el('source-gate-error').hidden=false;return;
+        renderFixtureCalculation();
+        fields.fixture='drum';
+        fields.load_mass_g=Number(el('source-gate-mass').value);fields.pulley_radius_mm=Number(el('source-gate-diameter').value)/2;
+        fields.drum_ready=el('source-gate-supported').checked;
+        const error=!Number.isFinite(fields.load_mass_g) || fields.load_mass_g<=0?'Enter the total hanging mass in grams.':
+          !Number.isFinite(fields.pulley_radius_mm) || fields.pulley_radius_mm<=0?'Enter the drum winding diameter in millimetres.':
+          !fields.drum_ready?'Confirm the checkbox: bottle at the top, clockwise winding, and clear travel.':'';
+        if (error) {
+          text('source-gate-error',error);el('source-gate-error').hidden=false;el('source-gate-error').focus();return;
         }
       }
+      text('source-gate-error','');el('source-gate-error').hidden=true;
       submittedStep=step.token;
       el('wizard-continue').disabled=el('wizard-rerun').disabled=true;
       renderReleasedGate();
@@ -1824,24 +1922,21 @@ const CalibrationGuide = (() => {
         await api('calibrate_step',{id:step.id,uid:step.uid,stage:step.stage,run_id:step.run_id,token:step.token,action,...fields});
         await refresh();
       } catch (error) {
-        notice(error.message);
-        try { await refresh(); } catch (_) { return; }
-        if (waitingStep?.token===step.token) { submittedStep=null; repaint(); }
+        submittedStep=null;
+        if (releasedGate(step)) {
+          text('source-gate-error',error.message);el('source-gate-error').hidden=false;el('source-gate-error').focus();
+        } else notice(error.message);
+        try { await refresh(); } catch (_) {}
+        repaint();
       }
     }
     el('wizard-continue').onclick=()=>advance('continue');
     el('source-gate-ready').onclick=()=>{if (!el('source-gate-ready').disabled) advance('continue');};
     el('source-gate-fixture').onchange=renderReleasedGate;
     el('source-gate-mass').oninput=renderFixtureCalculation;
-    el('source-gate-radius').oninput=()=>{
-      const radius=Number(el('source-gate-radius').value);
-      el('source-gate-diameter').value=Number.isFinite(radius) && radius>0?String(radius*2):'';
-      renderFixtureCalculation();
-    };
-    el('source-gate-diameter').oninput=()=>{
-      const diameter=Number(el('source-gate-diameter').value);
-      el('source-gate-radius').value=Number.isFinite(diameter) && diameter>0?String(diameter/2):'';
-      renderFixtureCalculation();
+    el('source-gate-diameter').oninput=renderFixtureCalculation;
+    for (const id of ['source-gate-holding-fixture','source-gate-holding-mode']) el(id).onchange=()=>{
+      el('source-gate-manual-supported').checked=false;renderHoldingSetup();
     };
     el('source-gate-skip').onclick=()=>{if (!el('source-gate-skip').disabled) advance('skip');};
     el('source-gate-cancel').onclick=()=>{if (!el('source-gate-cancel').disabled) advance('cancel');};
@@ -1861,7 +1956,8 @@ const CalibrationGuide = (() => {
     el('wizard-setup').onclick=()=>{
       if (tracker?.active) return;
       CalibrationSettings.open({trigger:el('wizard-setup'),focusId:launchDevice?.source_calibration?
-        tracker.stage==='output_map'?'guided-source-fixture-type':tracker.stage==='lever_load'?'guided-load-mass':'guided-source-clamped':'guided-use-load'});
+        tracker.stage==='output_map'?'guided-source-fixture-type':tracker.stage==='lever_load'?'guided-load-mass':'guided-source-clamped':'guided-use-load',
+        onConfirm:()=>launch(true),testTitle:launchDevice?.source_calibration?manualSetupTitles[tracker.stage]:''});
       el('wizard-stage-details').open=true;
       el('guided-options').scrollIntoView?.({block:'nearest'});
     };
@@ -1875,8 +1971,12 @@ const CalibrationGuide = (() => {
   document.addEventListener('DOMContentLoaded', init);
   return {render, renderResult, registerPlot,stagePlots,loadHistory,
     isReset:()=>Boolean(resetView),
-    inspectArchive:run=>{if (resetView) setResetView(null); selectedArchive=run;},
+    inspectArchive:run=>{if (resetView) setResetView(null); archiveFocus=run?{uid:tracker?.uid,stage:tracker?.stage}:null;inspected=tracker?.stage || null;selectedArchive=run;},
     inspectedStage:()=>tracker && !tracker.preview ? tracker.stage : null,
+    inspectedRun:()=>{
+      const row=tracker?.item.steps.find(s=>s.id===tracker.stage);
+      return row?.source_run || row?.plot_artifact?.run_id || (tracker?.raw.manual_result?.id===tracker?.stage ? tracker.raw.archive?.run_id || tracker.raw.run_id : null);
+    },
     activeStage:()=>tracker?.current,
     onStageChange:fn=>{redrawScope=fn;}};
 })();

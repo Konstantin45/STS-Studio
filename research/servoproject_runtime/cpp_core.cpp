@@ -35,14 +35,13 @@ static void trip()
 }
 static bool frame_ok(const sp_cpp_frame *f)
 {
-    return std::isfinite(f->main_position)&&std::isfinite(f->output_position)&&
-        std::abs(f->main_position)<4194303.0f&&std::abs(f->output_position)<4194303.0f&&f->motor_phase4096<4096;
+    return std::abs(f->main_position)<4194303.0f&&std::abs(f->output_position)<4194303.0f&&f->motor_phase4096<4096;
 }
 static bool filter_frame_ok(const sp_cpp_frame *frame)
 {
     const auto& f=servo->outputEncoderFilter;
     float low=(frame->output_position-f.outWrapAround)*f.fixedPoint;
-    if(!std::isfinite(low)||low<-2147483648.0f||low>=2147483648.0f)return false;
+    if(!(low>=-2147483648.0f&&low<2147483648.0f))return false;
     int32_t high=frame->main_position*f.fixedPoint;
     int64_t difference=static_cast<int64_t>(high)-f.lastHighFrqInFixed;
     if(difference<INT32_MIN||difference>INT32_MAX)return false;
@@ -62,7 +61,7 @@ public:
     void applyChanges() override {
         // maxVel limits the source command, not measured velocity or overshoot.
         float emf_float=(backEmfCurrentFF*vel)/fixedPoint;
-        if(!std::isfinite(emf_float)||std::abs(emf_float)>=2147483648.0f)trip();
+        if(!(std::abs(emf_float)<2147483648.0f))trip();
         int32_t emf=healthy?static_cast<int32_t>(emf_float):0;
         uint32_t emf_magnitude=emf<0?0u-static_cast<uint32_t>(emf):static_cast<uint32_t>(emf);
         // Source back-calculation adds two signed products at physical duty <=1023.
@@ -85,8 +84,8 @@ public:
     using KalmanFilter::KalmanFilter;
     Eigen::Vector3f update(float y) override {
         auto result=KalmanFilter::update(y);
-        if(!result.allFinite()||!std::isfinite(servo->Ivel)||std::abs(result[0])>=4194303.0f||
-            std::abs(result[2])>2000000000.0f){
+        if(!(std::abs(result[0])<4194303.0f)||!std::isfinite(result[1])||
+            !(std::abs(result[2])<=2000000000.0f)||!std::isfinite(servo->Ivel)){
             trip();result<<y,0,0;reset(result);
         }
         return result;
@@ -218,8 +217,7 @@ extern "C" void sp_cpp_unbind(void){healthy=false;reference_version=0;servo=null
 extern "C" void sp_cpp_native_reference(float position,float velocity,int effort,unsigned mode,bool enabled)
 {
     if(!healthy)return;
-    if(!std::isfinite(position)||std::abs(position)>=4194303.0f||!std::isfinite(velocity)||
-       std::abs(velocity)>velocity_bound||effort<-32768||effort>32767||mode>3){trip();return;}
+    if(!(std::abs(position)<4194303.0f)||!(std::abs(velocity)<=velocity_bound)||effort<-32768||effort>32767||mode>3){trip();return;}
     if(enabled&&!servo->isEnabled()&&!qualify(servo->controlSpeed,servo->velControlSpeed,servo->filterSpeed,
        servo->inertiaMarg,servo->backlashControlSpeed,servo->backlashControlSpeedVelGain,servo->backlashSize)){trip();return;}
     servo->onlyUseMainEncoder(false);servo->enable(enabled);

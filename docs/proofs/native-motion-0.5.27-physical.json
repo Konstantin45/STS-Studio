@@ -1,0 +1,91 @@
+{
+  "format": "native-motion-0.5.27-physical-v1",
+  "uid": "564a574c30343107484b3735",
+  "version": "0.5.27",
+  "build_id": "57e2d15eac9298a2cd62ad129b44a3cb",
+  "flash_bytes": 25544,
+  "flash_free": 56,
+  "profile_generation": 94,
+  "profile_sha256": "5bfae141b91c4982afeee25956ae586596fc4ec15044e8185ddc8342114d404e",
+  "profile_and_loader_unchanged": true,
+  "passed": true,
+  "acceleration": 0,
+  "default_acceleration": 50,
+  "pwm_limit": 1000,
+  "current_limit": 310,
+  "requested_speed_counts_s": 3250,
+  "requested_speed_deg_s": 285.64453125,
+  "legs": [
+    {
+      "goal_counts": 2923,
+      "retarget": false,
+      "retarget_speed_counts_s": null,
+      "final_error_counts": 0,
+      "hold_span_counts": 1,
+      "sampled_peak_current": 6,
+      "sampled_peak_speed_deg_s": 39.55078125,
+      "sampled_peak_pwm": 231,
+      "sample_count": 50,
+      "stop_faults": [
+        0
+      ]
+    },
+    {
+      "goal_counts": 2872,
+      "retarget": false,
+      "retarget_speed_counts_s": null,
+      "final_error_counts": 0,
+      "hold_span_counts": 0,
+      "sampled_peak_current": 3,
+      "sampled_peak_speed_deg_s": 35.15625,
+      "sampled_peak_pwm": 187,
+      "sample_count": 43,
+      "stop_faults": [
+        0
+      ]
+    },
+    {
+      "goal_counts": 2809,
+      "retarget": false,
+      "retarget_speed_counts_s": null,
+      "final_error_counts": 0,
+      "hold_span_counts": 1,
+      "sampled_peak_current": 5,
+      "sampled_peak_speed_deg_s": 43.9453125,
+      "sampled_peak_pwm": 173,
+      "sample_count": 44,
+      "stop_faults": [
+        0
+      ]
+    },
+    {
+      "goal_counts": 370,
+      "retarget": false,
+      "retarget_speed_counts_s": null,
+      "final_error_counts": -1,
+      "hold_span_counts": 1,
+      "sampled_peak_current": 48,
+      "sampled_peak_speed_deg_s": 246.09375,
+      "sampled_peak_pwm": 970,
+      "sample_count": 66,
+      "stop_faults": [
+        0
+      ]
+    },
+    {
+      "goal_counts": 2866,
+      "retarget": true,
+      "retarget_speed_counts_s": 1000,
+      "final_error_counts": 0,
+      "hold_span_counts": 1,
+      "sampled_peak_current": 41,
+      "sampled_peak_speed_deg_s": 259.27734375,
+      "sampled_peak_pwm": 970,
+      "sample_count": 105,
+      "stop_faults": [
+        0
+      ]
+    }
+  ],
+  "released": true
+}

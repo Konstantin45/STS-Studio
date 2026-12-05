@@ -3,6 +3,32 @@ import json
 import re
 
 
+def manual_evidence(result):
+    report=result.get('manual_result')
+    return (isinstance(report,dict) and report.get('id') in ('fixed_output','lever_load','stop_contact') and
+            bool((report.get('trial_report') or {}).get('rows') or (report.get('plot_artifact') or {}).get('plot_count')))
+
+
+def remember_manual(reports,result):
+    if not manual_evidence(result):return
+    report=result['manual_result'];uid=result.get('uid');run=result.get('run_id')
+    if report.get('uid')!=uid or not re.fullmatch('[a-f0-9]{24}',uid or '') or not re.fullmatch('[a-f0-9]{32}',run or ''):return
+    reports.setdefault(uid,{})[report['id']]=dict(report,source_run=run)
+
+
+def manual_reports(root):
+    """Rebuild independent last measured results once at host startup, offline."""
+    reports={}
+    paths=sorted(root.glob('*/id-*/*/result.json'),key=lambda path:path.stat().st_mtime_ns)
+    for path in paths:
+        try:
+            result=json.loads(path.read_bytes())
+            if result.get('uid')!=path.parents[2].name or result.get('run_id')!=path.parent.name:continue
+            remember_manual(reports,result)
+        except (OSError,ValueError,TypeError,AttributeError):continue
+    return reports
+
+
 def load(path):
     try:
         value = json.loads(path.read_text(encoding="utf8"))

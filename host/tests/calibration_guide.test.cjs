@@ -429,6 +429,11 @@ function fixture(storage=new Map(), delayReset=false, fetchPlots=undefined) {
       const node = element();
       const tag = page.match(new RegExp('<[^>]*\\bid="' + id + '"[^>]*>'))[0];
       node.value = tag.match(/\bvalue="([^"]*)"/)?.[1] || '';
+      if (id==='source-gate-holding-mode' || id==='source-gate-holding-fixture') {
+        const select=page.slice(page.indexOf(tag),page.indexOf('</select>',page.indexOf(tag)));
+        node.options=Array.from(select.matchAll(/<option value="([^"]*)"/g),m=>({value:m[1],hidden:false}));
+        node.value=node.options[0].value;
+      }
       for (const prop of ['checked','hidden','disabled']) node[prop] = new RegExp('\\s' + prop + '(?:\\s|/?>)').test(tag);
       nodes.set(id, node);
     }
@@ -500,16 +505,16 @@ test('source rail shows working stages and honest output-map preparation, with f
   f.device.source_calibration={sequence:order};
   const cal={persisted_profile:saved};f.render(cal);
   const labels=()=>f.el('wizard-rail').children.flatMap(g=>g.children[1].children.map(li=>li.children[0].children[1].textContent));
-  assert.deepEqual(labels(),['Preflight','Encoders','PWM range','Motor model','Gains','Rotor map','Output map','Returns','Readback','Lever + weight','Clamped output']);
+  assert.deepEqual(labels(),['Preflight','Encoders','PWM range','Motor model','Gains','Rotor map','Output map','Returns','Readback','Clamped output','Approach to stops','Lever + weight']);
   assert.equal(f.stageButton('Output map').children[2].textContent,'Preparation required');
   assert.notEqual(f.stageButton('Output map').dataset.tone,'green');
   assert.match(f.el('wizard-start-note').textContent,/Free-shaft calibration complete/);
   assert.match(f.el('wizard-start-note').textContent,/Output map has not been measured in this profile/);
   f.selectStage('Output map');
   assert.equal(f.el('wizard-rerun').disabled,true);
-  assert.match(f.el('wizard-explanation').textContent,/constant clockwise torque/);
-  assert.match(f.el('wizard-explanation').textContent,/six seconds/);
-  assert.doesNotMatch(f.el('wizard-explanation').textContent,/remove the lever and load/);
+  assert.match(f.el('wizard-explanation').textContent,/full turn under clockwise load/);
+  assert.match(f.el('wizard-explanation').textContent,/stops and waits.*Press Ready/);
+  assert.doesNotMatch(f.el('wizard-explanation').textContent,/remove the lever and load|Start unloaded|six seconds/);
   f.selectStage('Motor model');
   let facts=f.el('wizard-facts').children.map(x=>x.textContent).join(' ');
   assert.match(facts,/Observer.*Included in the source controller/);
@@ -541,7 +546,7 @@ function sourceFixture() {
   const f=fixture(),order=['preflight','encoders','range','drive','controller','rotor','output_map','returns','verify'];
   const finish=f.complete;f.complete=async value=>{finish(value);await new Promise(setImmediate);};
   f.device.source_paired_snapshot=true;
-  f.device.source_calibration={sequence:order,output_map_fixture_required:true,manual_tests:['lever_load','fixed_output']};
+  f.device.source_calibration={sequence:order,output_map_fixture_required:true,manual_tests:['lever_load','fixed_output','stop_contact']};
   f.device.source_profile={valid:true,generation:28,body_crc32:123};
   f.record={method:'servoproject_7a80c914_sts_banks_v1',uid:f.device.uid,id:1,guided:true,run_id:'source-run',chain_id:'d'.repeat(32),
     state:'completed',sequence:order,steps:order.map(id=>({id,state:id==='output_map'?'pending':'completed'}))};
@@ -573,49 +578,55 @@ test('source released output gates never auto-advance and bind Ready Skip Cancel
   let prevented=false;f.el('source-stage-gate').oncancel({preventDefault(){prevented=true;}});
   assert.equal(prevented,true);assert.equal(f.calls.length,0);
   f.el('source-gate-ready').onclick();assert.equal(f.calls.length,0);
-  f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-mass').value='200';f.el('source-gate-radius').value='40';
-  f.el('source-gate-fixture').onchange();
-  assert.equal(f.el('source-gate-picture').src,'/assets/fixture-external.svg');
-  assert.match(f.el('source-gate-picture-note').textContent,/perpendicular moment arm changes/);
-  assert.equal(f.el('source-gate-mass').value,'200');assert.equal(f.calls.length,0);
-  f.el('source-gate-fixture').value='drum';f.el('source-gate-fixture').onchange();
-  assert.equal(f.el('source-gate-picture').src,'/assets/fixture-drum.svg');
-  assert.match(f.el('source-gate-picture-note').textContent,/2 side-by-side cable turns/);
-  assert.match(f.el('source-gate-picture-note').textContent,/room for a third turn/);
-  f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-fixture').onchange();
+  assert.match(f.el('source-gate-error').textContent,/Confirm the checkbox/);
+  f.el('source-gate-mass').value='200';f.el('source-gate-diameter').value='50';
+  f.el('source-gate-diameter').oninput();
+  assert.equal(f.el('source-gate-radius').value,'25');
+  assert.equal(f.el('source-gate-picture').src,'/assets/fixture-drum.svg#cw');
+  assert.match(f.el('source-gate-picture-note').textContent,/motor sweeps both ways/);
   f.el('source-gate-supported').checked=true;f.el('source-gate-ready').onclick();f.el('source-gate-ready').onclick();
   assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0],{name:'calibrate_step',args:{id:1,uid:f.device.uid,
-    run_id:f.record.run_id,stage:'output_map',token:'output_map-prepare',action:'continue',fixture:'external_constant_torque',
-    load_mass_g:200,pulley_radius_mm:40,release_supported:true}});
+    run_id:f.record.run_id,stage:'output_map',token:'output_map-prepare',action:'continue',fixture:'drum',
+    load_mass_g:200,pulley_radius_mm:25,drum_ready:true}});
   await f.complete();
   f.gate('output_map','cw');f.el('source-gate-skip').onclick();assert.equal(f.calls.at(-1).args.action,'skip');
   assert.equal(f.calls.at(-1).args.fixture,undefined);await f.complete();
-  f.gate('output_map','ccw');f.el('source-gate-cancel').onclick();assert.equal(f.calls.at(-1).args.action,'cancel');await f.complete();
+  f.gate('output_map','ccw');assert.equal(f.el('source-gate-picture').src,'/assets/fixture-drum.svg#ccw');
+  f.el('source-gate-cancel').onclick();assert.equal(f.calls.at(-1).args.action,'cancel');await f.complete();
   const before=f.calls.length;f.gate('output_map','cw','foreign',{uid:'different-unit'});
   assert.equal(f.el('source-stage-gate').open,false);f.el('source-gate-ready').onclick();assert.equal(f.calls.length,before);
   f.gate('output_map','cw','wrong-id',{id:2});assert.equal(f.el('source-stage-gate').open,false);
 });
 
-test('output fixture calculator distinguishes diameter, radius, torque and a provisional starting load',()=>{
-  const f=sourceFixture();f.gate('output_map','prepare');
-  f.el('source-gate-fixture').value='drum';f.el('source-gate-fixture').onchange();
-  f.el('source-gate-mass').value='200';f.el('source-gate-diameter').value='40';f.el('source-gate-diameter').oninput();
-  assert.equal(f.el('source-gate-radius').value,'20');
-  assert.match(f.el('source-gate-calculation').textContent,/0.039 N·m \(0.40 kgf·cm\)/);
-  assert.match(f.el('source-gate-calculation').textContent,/126 mm.*180 mm/);
-  assert.match(f.el('source-gate-suggestion').textContent,/not a measured load limit/);
-  assert.match(f.el('source-gate-suggestion').textContent,/approximately 200 g/);
-  f.el('source-gate-radius').value='15';f.el('source-gate-radius').oninput();
-  assert.equal(f.el('source-gate-diameter').value,'30');
-  assert.match(f.el('source-gate-suggestion').textContent,/approximately 267 g/);
-  f.el('source-gate-radius').value='100';f.el('source-gate-radius').oninput();
-  assert.match(f.el('source-gate-suggestion').textContent,/no load recommendation/);
-  f.el('source-gate-fixture').value='external_constant_torque';f.el('source-gate-fixture').onchange();
-  assert.equal(f.el('source-gate-diameter-label').hidden,true);
-  assert.doesNotMatch(f.el('source-gate-calculation').textContent,/weight travel/);
-  f.el('source-gate-mass').value='';f.el('source-gate-mass').oninput();
-  assert.match(f.el('source-gate-calculation').textContent,/Enter the actual/);
-  assert.equal(f.calls.length,0);assert.equal(f.el('source-gate-supported').checked,false);
+test('drum defaults, diameter conversion and draft survive reload without carrying readiness',()=>{
+  const storage=new Map();
+  const f=fixture(storage);
+  f.device.source_calibration={sequence:['output_map'],output_map_fixture_required:true};f.device.source_paired_snapshot=true;
+  const record={uid:f.device.uid,id:1,guided:true,run_id:'run',state:'running',current_stage:'output_map',
+    method:'servoproject_7a80c914_sts_banks_v1',steps:[{id:'output_map',state:'running'}],
+    waiting_step:{id:1,uid:f.device.uid,run_id:'run',stage:'output_map',phase:'prepare',token:'setup',released:true,can_continue:true}};
+  f.render(record,true);
+  assert.equal(f.el('source-gate-mass').value,'200');assert.equal(f.el('source-gate-diameter').value,'50');
+  assert.match(f.el('source-gate-calculation').textContent,/0\.049 N\u00b7m \(0\.50 kgf\u00b7cm\)/);
+  assert.match(f.el('source-gate-calculation').textContent,/157 mm.*210 mm/);
+  f.el('source-gate-diameter').value='60';f.el('source-gate-diameter').oninput();
+  f.el('source-gate-mass').value='250';f.el('source-gate-mass').oninput();
+  f.el('source-gate-supported').checked=true;
+  const fresh=fixture(storage);Object.assign(fresh.device,f.device);fresh.render(record,true);
+  assert.equal(fresh.el('source-gate-diameter').value,'60');assert.equal(fresh.el('source-gate-radius').value,'30');
+  assert.equal(fresh.el('source-gate-mass').value,'250');assert.equal(fresh.el('source-gate-supported').checked,false);
+  assert.equal(fresh.calls.length,0);
+});
+
+test('Ready keeps request errors inside the dialog and unlocks retry',async()=>{
+  const f=sourceFixture();const record=f.gate('output_map','prepare');
+  f.el('source-gate-supported').checked=true;f.el('source-gate-ready').onclick();
+  f.fail('Servo is unavailable');await new Promise(setImmediate);
+  assert.equal(f.el('source-gate-error').hidden,false);
+  assert.match(f.el('source-gate-error').textContent,/Servo is unavailable/);
+  assert.equal(f.el('source-gate-ready').disabled,false);
+  assert.equal(f.el('source-stage-gate').open,true);
+  f.render(record,true);assert.match(f.el('source-gate-error').textContent,/Servo is unavailable/);
 });
 
 test('source output Apply waits for its recorded plot and bare gate requires only explicit Ready',async()=>{
@@ -636,24 +647,220 @@ test('source manual checks send declared geometry and remain recorded evidence r
   const f=sourceFixture();f.selectStage('Lever + weight');
   f.el('guided-load-mass').value='200';f.el('guided-load-radius').value='111';f.el('guided-source-supported').checked=true;
   f.runTest();const args=f.calls.at(-1).args;
-  assert.equal(args.test_stage,'lever_load');assert.equal(args.fixture,'lever');assert.equal(args.lever_distance_mm,111);
-  assert.equal(args.load_mass_g,200);assert.equal(args.amplitude_deg,3);assert.equal(args.center_bare_shaft,undefined);
+  assert.equal(args.test_stage,'lever_load');assert.equal(args.fixture,undefined);assert.equal(args.center_bare_shaft,undefined);
   await f.complete();
   const manual={id:'lever_load',uid:f.device.uid,state:'recorded',profile_generation:28,profile_body_crc32:123,
     fixture:{type:'lever',load_mass_g:200,lever_distance_mm:111},facts:[['Hanging mass','200 g']],
     trial_report:{title:'Loaded measured holds',columns:['Target','Error'],rows:[[['3°',''],['0.1°','Measured']]],note:'No retuning.'}};
   f.render({...f.record,manual_result:manual});f.selectStage('Lever + weight');
-  assert.equal(f.stageButton('Lever + weight').children[2].textContent,'Recorded fixture');assert.notEqual(f.stageButton('Lever + weight').dataset.tone,'green');
+  assert.equal(f.stageButton('Lever + weight').children[2].textContent,'Recorded');assert.notEqual(f.stageButton('Lever + weight').dataset.tone,'green');
   assert.match(f.el('wizard-record-context').textContent,/Edited setup values have not been verified/);
   assert.equal(f.el('wizard-trials').hidden,false);
   f.device.source_profile.generation=29;f.render({...f.record,manual_result:manual});
-  assert.equal(f.stageButton('Lever + weight').children[2].textContent,'Historical record');
-  f.selectStage('Clamped output');f.runTest();const count=f.calls.length;
-  f.el('guided-source-supported').checked=true;f.runTest();assert.equal(f.calls.length,count);
-  f.el('guided-source-clamped').checked=true;f.runTest();
-  assert.equal(f.calls.length,count+1,JSON.stringify({disabled:f.el('wizard-rerun').disabled,hidden:f.el('wizard-rerun').hidden,error:f.el('guided-error').textContent,reason:f.el('wizard-run-reason').textContent}));
-  assert.equal(f.calls.at(-1).args.fixture,'clamped_output');assert.equal(f.calls.at(-1).args.clamped,true);
+  assert.equal(f.stageButton('Lever + weight').children[0].textContent,'✓');
+  assert.equal(f.stageButton('Lever + weight').children[2].textContent,'Recorded');
+  f.selectStage('Clamped output');f.runTest();
+  assert.equal(f.calls.at(-1).args.test_stage,'fixed_output');assert.equal(f.calls.at(-1).args.clamped,undefined);
   assert.equal(f.calls.at(-1).args.load_mass_g,undefined);await f.complete();
+});
+
+test('connecting to the servo shows loading instead of a blank not-run map',()=>{
+  const f=sourceFixture();
+  f.guide.render(f.state,undefined,{state:'idle'},false,false);
+  assert.equal(f.el('wizard-rail').hidden,true);
+  assert.equal(f.el('wizard-detail').hidden,true);
+  assert.match(f.el('wizard-report-status').textContent,/Reading saved calibration/);
+  assert.equal(f.el('guided-open').disabled,true);
+  f.render(f.record);
+  assert.equal(f.el('wizard-rail').hidden,false);
+  assert.equal(f.el('wizard-report-status').hidden,true);
+});
+
+test('reloaded manual report keeps its table and plots alongside device-authoritative calibration stages',()=>{
+  const f=sourceFixture();
+  const manual={id:'fixed_output',uid:f.device.uid,state:'recorded',profile_generation:28,profile_body_crc32:123,
+    fixture:{type:'clamped_output'},plots:[{title:'Motor shaft displacement',series:[{x:[0,1],y:[0,.5]}]}],
+    trial_report:{title:'Manual measurement',columns:['Travel'],rows:[[['0.47','']]],note:'Measured'}};
+  f.state.analysis={...f.record,state:'completed',manual_result:manual,archive:{run_id:'manual-run',uid:f.device.uid,outcome:'recorded'}};
+  const cal={state:'idle',persisted_profile:{...f.record,profile_generation:28,profile_body_crc32:123}};
+  f.render(cal);f.selectStage('Clamped output');
+  assert.equal(f.el('wizard-trials').hidden,false);
+  assert.equal(f.guide.stagePlots([]).length,1);
+  assert.equal(f.stageButton('Preflight').dataset.tone,'green');
+  f.state.analysis.archive.uid='another-physical-device';f.render(cal);
+  assert.equal(f.el('wizard-trials').hidden,true);
+});
+
+test('manual measurements keep checkmarks across restored generations, changed settings and reload',()=>{
+  for(const crc of [123,456]){
+    const f=sourceFixture();
+    f.device.source_profile={valid:true,generation:99,body_crc32:crc};
+    const reports=Object.fromEntries([['fixed_output','Clamped output'],['stop_contact','Approach to stops']].map(([id])=>[id,{
+      id,uid:f.device.uid,state:'recorded',profile_generation:96,profile_body_crc32:123,
+      fixture:{type:id},trial_report:{title:'Measured',columns:['Travel'],rows:[[['0.47','']]]},
+      plots:[{title:id,series:[{x:[0,1],y:[0,.47]}]}]}]));
+    const cal={state:'idle',persisted_profile:{...f.record,profile_generation:99,profile_body_crc32:crc,manual_results:reports}};
+    for(let poll=0;poll<2;poll++){
+      f.render(cal);
+      for(const name of ['Clamped output','Approach to stops']){
+        f.selectStage(name);
+        assert.equal(f.stageButton(name).children[0].textContent,'✓');
+        assert.equal(f.stageButton(name).children[2].textContent,'Recorded');
+        assert.equal(f.el('wizard-trials').hidden,false);
+        assert.equal(f.guide.stagePlots([]).length,1);
+      }
+    }
+    reports.stop_contact.state='failed';f.render(cal);
+    assert.equal(f.stageButton('Approach to stops').children[0].textContent,'×');
+    f.selectStage('Approach to stops');assert.equal(f.el('wizard-trials').hidden,false);
+  }
+});
+
+test('cancelling an unstarted manual test preserves independent measured reports after reload',()=>{
+  const f=sourceFixture();
+  const manual={id:'fixed_output',uid:f.device.uid,state:'recorded',profile_generation:28,profile_body_crc32:123,
+    fixture:{type:'clamped_output'},plots:[{title:'Saved motor travel',series:[{x:[0,1],y:[0,.47]}]}],
+    trial_report:{title:'Manual measurement',columns:['Travel'],rows:[[['0.47','']]],note:'Measured'}};
+  const profile={...f.record,profile_generation:28,profile_body_crc32:123,manual_results:{fixed_output:manual}};
+  f.render({state:'idle',persisted_profile:profile});f.selectStage('Clamped output');
+  assert.equal(f.el('wizard-trials').hidden,false);assert.equal(f.guide.stagePlots([]).length,1);
+  f.render({...f.record,state:'stopped',current_stage:'lever_load',final_phase:'lever_load',manual_result:null,
+    persisted_profile:profile,manual_results:profile.manual_results});
+  f.selectStage('Clamped output');
+  assert.equal(f.el('wizard-trials').hidden,false);assert.equal(f.guide.stagePlots([]).length,1);
+  assert.equal(f.stageButton('Preflight').dataset.tone,'green');
+  f.render({state:'idle',persisted_profile:profile});f.selectStage('Clamped output');
+  assert.equal(f.el('wizard-trials').hidden,false);assert.equal(f.guide.stagePlots([]).length,1);
+});
+
+test('Recorded run switches both ways without losing other manual results or selected-stage focus',()=>{
+  const f=sourceFixture(),uid=f.device.uid;
+  const report=(id,value,run)=>({id,uid,state:'recorded',source_run:run,fixture:{type:id},
+    trial_report:{title:id,columns:['Travel'],rows:[[[value,'']]]},
+    plots:[{title:id+value,series:[{x:[0,1],y:[0,Number(value)]}]}]});
+  const reports={fixed_output:report('fixed_output','0.47','clamp-latest'),
+    stop_contact:report('stop_contact','0.25','stops-latest'),lever_load:report('lever_load','0.10','lever-latest')};
+  const cal={state:'idle',persisted_profile:{...f.record,profile_generation:108,manual_results:reports}};
+  f.render(cal);f.selectStage('Clamped output');
+  const archives=[['clamp-old',report('fixed_output','0.32','clamp-old')],['clamp-latest',reports.fixed_output]];
+  for(const [run,manual] of [...archives,...archives]){
+    const a={...f.record,manual_result:manual,archive:{run_id:run,uid,outcome:'recorded'}};
+    f.guide.inspectArchive(run);
+    // Polls can still contain the preceding archive while the new one loads.
+    f.render(cal);
+    f.state.analysis={...a,state:'running'};f.render(cal);
+    f.state.analysis=a;f.render(cal);f.guide.renderResult(a,cal,uid);
+    assert.equal(f.guide.inspectedStage(),'fixed_output');
+    assert.equal(f.guide.inspectedRun(),run);
+    assert.equal(f.guide.stagePlots([])[0].title,manual.plots[0].title);
+    for(const [id,label] of [['stop_contact','Approach to stops'],['lever_load','Lever + weight']]){
+      assert.equal(f.stageButton(label).children[0].textContent,'✓');
+      f.selectStage(label);assert.equal(f.el('wizard-trials').hidden,false);
+      assert.equal(f.guide.stagePlots([])[0].title,reports[id].plots[0].title);
+    }
+    f.selectStage('Clamped output');
+  }
+  f.state.analysis={};f.guide.inspectArchive(null);f.render(cal);f.selectStage('Clamped output');
+  assert.equal(f.guide.stagePlots([])[0].title,reports.fixed_output.plots[0].title);
+  assert.equal(f.calls.length,0);
+});
+
+test('viewing an old failed manual attempt preserves its evidence and the latest recorded checkmark',()=>{
+  const f=sourceFixture(),uid=f.device.uid;
+  const latest={id:'fixed_output',uid,state:'recorded',trial_report:{title:'Latest',columns:['Travel'],rows:[[['0.47','']]]}};
+  const cal={state:'idle',persisted_profile:{...f.record,manual_results:{fixed_output:latest}}};
+  f.render(cal);f.selectStage('Clamped output');
+  const old={...f.record,state:'failed',message:'Old attempt failed',manual_result:{...latest,state:'failed',trial_report:{...latest.trial_report,title:'Old partial measurement'}},
+    archive:{run_id:'old-failed',uid,outcome:'failed'}};
+  f.state.analysis=old;f.guide.inspectArchive('old-failed');f.render(cal);f.guide.renderResult(old,cal,uid);
+  assert.equal(f.stageButton('Clamped output').children[0].textContent,'✓');
+  assert.equal(f.el('wizard-trial-title').textContent,'Old partial measurement');
+  assert.equal(f.el('wizard-interruption').hidden,false);
+  assert.equal(f.calls.length,0);
+});
+
+test('an archive for another physical servo cannot inherit independent manual reports',()=>{
+  const f=sourceFixture(),uid=f.device.uid;
+  f.render({state:'idle',persisted_profile:{...f.record,manual_results:{fixed_output:{
+    id:'fixed_output',uid,state:'recorded',trial_report:{rows:[[['0.47','']]]}}}}});
+  const a={...f.record,uid:'another-servo',manual_result:{id:'fixed_output',uid,state:'recorded',trial_report:{rows:[[['0.47','']]]}},
+    archive:{run_id:'foreign',uid:'another-servo',outcome:'recorded'}};
+  f.guide.inspectArchive('foreign');f.guide.renderResult(a,{},null);
+  assert.notEqual(f.stageButton('Clamped output').children[0].textContent,'✓');
+  assert.equal(f.calls.length,0);
+});
+
+test('manual failure keeps its measured table and plots beside the separate failure message',()=>{
+  const f=sourceFixture();
+  const manual={id:'fixed_output',uid:f.device.uid,state:'failed',profile_generation:28,profile_body_crc32:123,
+    fixture:{type:'clamped_output',output_guard_counts:2},facts:[['Output movement limit','2 counts']],
+    plots:[{title:'Motor shaft displacement',series:[{x:[0,1],y:[0,.5]}]}],
+    trial_report:{title:'Manual measurement',columns:['Travel'],rows:[[['0.59°','Settled']]],note:'Output moved 3 counts.'}};
+  f.render({...f.record,state:'failed',final_phase:'fixed_output',message:'Output moved 3 counts.',manual_result:manual});
+  f.selectStage('Clamped output');
+  assert.equal(f.el('wizard-interruption').hidden,false);
+  assert.equal(f.el('wizard-trials').hidden,false);
+  assert.equal(f.guide.stagePlots([]).length,1);
+});
+
+test('both manual tests use one released Ready dialog containing only their fixture fields',async()=>{
+  for (const [label,stage] of [['Clamped output','fixed_output'],['Lever + weight','lever_load']]) {
+    const f=sourceFixture();f.selectStage(label);
+    const pending=f.runTest();
+    assert.equal(f.calls.length,1);assert.equal(f.calls[0].args.test_stage,stage);
+    assert.equal(f.calls[0].args.release_supported,undefined);
+    assert.equal(f.el('wizard-setup').hidden,true);assert.ok(!f.el('cal-setup-view').open);
+    await f.complete();await pending;
+    f.gate(stage,'prepare');assert.equal(f.el('source-stage-gate').open,true);
+    assert.equal(f.el('source-gate-manual-fields').hidden,false);
+    assert.equal(f.el('source-gate-fixture-fields').hidden,true);
+    f.el('source-gate-ready').onclick();assert.equal(f.calls.length,1);
+    f.el('source-gate-manual-supported').checked=true;
+    f.el('source-gate-ready').onclick();assert.equal(f.calls.length,1);
+    if(stage==='fixed_output') {
+      assert.equal(f.el('source-gate-output-guard').value,'2');
+      f.el('source-gate-output-guard').value='3';f.el('source-gate-clamped').checked=true;
+    }
+    else {f.el('source-gate-lever-mass').value='200';f.el('source-gate-lever-distance').value='111';}
+    f.el('source-gate-ready').onclick();f.el('source-gate-ready').onclick();
+    assert.equal(f.calls.length,2);assert.equal(f.calls[1].name,'calibrate_step');
+    assert.equal(f.calls[1].args.release_supported,true);
+    assert.equal(f.calls[1].args.fixture,stage==='fixed_output'?'clamped_output':'lever');
+    assert.equal(f.calls[1].args.output_guard_counts,stage==='fixed_output'?3:undefined);
+    await f.complete();
+  }
+});
+
+test('holding confirmation selects a real bare fixture without invented mass and clears readiness on mode changes',async()=>{
+  const f=sourceFixture();f.gate('lever_load','prepare');
+  f.el('source-gate-manual-supported').checked=true;
+  f.el('source-gate-holding-fixture').value='bare';f.el('source-gate-holding-fixture').onchange();
+  assert.equal(f.el('source-gate-manual-supported').checked,false);
+  assert.equal(f.el('source-gate-holding-mode').value,'baseline');
+  assert.equal(f.el('source-gate-picture').hidden,true);
+  assert.equal(f.el('source-gate-lever-mass-label').hidden,true);
+  f.el('source-gate-holding-mode').value='velocity';f.el('source-gate-holding-mode').onchange();
+  f.el('source-gate-ready').onclick();assert.equal(f.calls.length,0);
+  f.el('source-gate-manual-supported').checked=true;f.el('source-gate-ready').onclick();
+  const a=f.calls.at(-1).args;
+  assert.equal(a.fixture,'bare');assert.equal(a.load_mass_g,0);assert.equal(a.lever_distance_mm,0);
+  assert.equal(a.gain_confirmation_condition,'velocity');assert.equal(a.gain_confirmation,true);
+  assert.equal(a.unloaded_confirmed,true);assert.equal(a.gain_study,true);
+  await f.complete();
+});
+
+test('loaded gain comparison records the explicitly confirmed return arc',async()=>{
+  const f=sourceFixture();f.gate('lever_load','prepare');
+  f.el('source-gate-holding-mode').value='compare';f.el('source-gate-holding-mode').onchange();
+  assert.equal(f.el('source-gate-return-label').hidden,false);
+  f.el('source-gate-lever-mass').value='200';f.el('source-gate-lever-distance').value='150';
+  f.el('source-gate-manual-supported').checked=true;
+  f.el('source-gate-return-arc').value='190';f.el('source-gate-ready').onclick();assert.equal(f.calls.length,0);
+  f.el('source-gate-return-arc').value='100';f.el('source-gate-ready').onclick();
+  const a=f.calls.at(-1).args;
+  assert.equal(a.fixture,'lever');assert.equal(a.gain_study,true);assert.equal(a.recenter_max_deg,100);
+  assert.equal(a.load_mass_g,200);assert.equal(a.lever_distance_mm,150);
+  await f.complete();
 });
 
 test('source control choices are explicit and final readback reports scope without claiming a loaded result',async()=>{
@@ -843,6 +1050,36 @@ test('late or foreign plot replies cannot repaint another selected test or run',
   assert.equal(guide.stagePlots([],true).length,0);
   assert.match(el('wizard-plot-status').textContent,/do not match/);
   render(snapshot);assert.equal(pending.length,2);assert.equal(calls.length,0);
+});
+
+test('restarting a source stage hides its old table and plots while keeping preceding results',async()=>{
+  const pending=[],f=fixture(new Map(),false,()=>new Promise(resolve=>pending.push(resolve)));
+  f.device.uid='a'.repeat(24);
+  const oldRun='b'.repeat(32),newRun='d'.repeat(32),report={title:'Measured returns',columns:['Result'],rows:[[['Old result','']]]};
+  const ref={kind:'source_plot_artifact',schema:1,id:'c'.repeat(64),uid:f.device.uid,run_id:oldRun,stage:'returns',plot_count:1};
+  const record={method:'servoproject_7a80c914_sts_banks_v1',uid:f.device.uid,run_id:oldRun,guided:true,
+    state:'completed',current_stage:'returns',steps:[
+      {id:'drive',state:'completed',source_run:oldRun,trial_report:report},
+      {id:'returns',state:'completed',trial_report:report,plot_artifact:ref}]};
+  f.render(record);f.selectStage('Returns');
+  pending[0]({ok:true,json:async()=>({schema:1,uid:ref.uid,run_id:oldRun,stage:'returns',plots:[{title:'Old graph',series:[]}]})});
+  await new Promise(setImmediate);
+  assert.equal(f.el('wizard-trials').hidden,false);assert.equal(f.guide.stagePlots([],true).length,1);
+  const running={...record,run_id:newRun,state:'running',progress:null,
+    steps:record.steps.map(s=>s.id==='returns'?{...s,state:'running'}:s)};
+  f.render(running,true);f.selectStage('Returns');
+  assert.equal(f.el('wizard-trials').hidden,true);assert.equal(f.guide.stagePlots([],true).length,0);
+  assert.equal(pending.length,1);assert.equal(f.stageButton('Motor model').dataset.tone,'green');
+  f.selectStage('Motor model');assert.equal(f.el('wizard-trials').hidden,false);
+  const fresh={...running,steps:running.steps.map(s=>s.id==='returns'?{
+    id:s.id,state:'running',source_run:newRun,completed_moves:1,trial_report:{...report,rows:[[['New result','']]]}}:s)};
+  f.render(fresh,true);f.selectStage('Returns');
+  assert.equal(f.el('wizard-trials').hidden,false);
+  const text=node=>[node.textContent || '',...(node.children || []).map(text)].join(' ');
+  assert.match(text(f.el('wizard-trial-body')),/New result/);
+  assert.doesNotMatch(text(f.el('wizard-trial-body')),/Old result/);
+  assert.match(text(f.stageButton('Returns')),/Running · 1 move/);
+  assert.equal(f.guide.stagePlots([],true).length,0);
 });
 
 test('whole stage starts collapsed and remembers each stage choice across polling and navigation',()=>{

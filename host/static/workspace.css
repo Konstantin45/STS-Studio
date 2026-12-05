@@ -11,10 +11,12 @@ main { margin: 0 auto; align-self: start; min-width: 0; }
 }
 .subpanel-off { display: none !important; }
 header { height: 52px; padding-inline: 18px; gap: 20px; }
-.brand { font-size: 21px; }
+.brand { font-size: 21px; flex:none; white-space:nowrap; }
 .studio-version { margin-inline-start: 3px; font: 500 12px/1.3 ui-monospace, monospace; letter-spacing: normal; white-space: nowrap; color: #d7e9df; }
 .bus-connection { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
-#bus-ids { position: relative; margin: 0; }
+.bus-connection .source { display:block; min-width:0; margin:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.bus-connection .source::before { display:inline-block; margin-right:6px; }
+#bus-ids { position: relative; margin: 0; flex:none; white-space:nowrap; }
 #bus-ids summary { cursor: pointer; }
 #bus-list { position: absolute; right: 0; top: 100%; z-index: 4; width: max-content; max-width: min(40ch,80vw); padding: 8px 12px; background: #193934; border-radius: 5px; }
 .shell { min-height: calc(100dvh - 52px); grid-template-columns: 156px minmax(0,1fr); }
@@ -74,6 +76,13 @@ body:has(#cal-setup-view[open]) { overflow:hidden; }
 .settings-heading h2 { margin:0; font-size:18px; font-weight:650; letter-spacing:-.3px; }
 #calibration-settings-close { width:34px; padding:0; font-size:23px; line-height:1; }
 .settings-body { padding:16px 20px 24px; overflow-y:auto; overscroll-behavior:contain; min-height:0; }
+.settings-heading, .settings-actions { flex-shrink:0; }
+.settings-body { flex:1; }
+.settings-actions { display:flex; justify-content:flex-end; padding:12px 20px; border-top:1px solid var(--line); background:var(--surface); }
+.settings-actions[hidden] { display:none; }
+#cal-setup-view[data-test-only=true] :is(#guided-sequence-options,#calibration-general-options,#guided-options > h3) { display:none; }
+#cal-setup-view[data-test-only=true] #guided-options { margin:0; padding:0; border:0; }
+#guided-source-fixture { grid-column:1 / -1; }
 #calibration-settings-error { margin:0 0 12px; padding:9px 12px; border-inline-start:3px solid #a64834; background:#fff1eb; color:#922e1f; font-size:13px; }
 #cal-setup-view :is(#guided-sequence-options,#guided-options) { margin:0 0 16px; padding-bottom:16px; border-bottom:1px solid var(--line); }
 #cal-setup-view .guided-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:8px 0 0; }
@@ -216,6 +225,9 @@ body:has(#cal-setup-view[open]) { overflow:hidden; }
 #run-controls #run-state { margin-bottom: 0; overflow-wrap: anywhere; }
 #run-controls progress { margin-top: 4px; }
 #run-live > h4 { margin: 4px 0; font-size: 12px; color: var(--muted); font-weight: 500; }
+#cal-shaft-live { margin-top: 10px; }
+#cal-shaft-live h3 { font-size: 15px; margin: 0 0 5px; }
+#cal-shaft-chart { height: clamp(115px, 18vh, 180px); }
 #cal-run-view:not(:has(#run-live[hidden])) { display: flow-root; }
 #live-empty { margin: 0; }
 .plot-tools, .archive-tools, .panel-picker { display: flex; gap: 8px 12px; align-items: end; }
@@ -281,7 +293,7 @@ body:has(#cal-setup-view[open]) { overflow:hidden; }
 .chart-actions, .shaft-legend { display: flex; align-items: center; gap: 6px; }
 .shaft-legend { justify-content: space-between; font-size: 12px; margin-bottom: 5px; }
 .shaft-legend strong { margin-left: 6px; font-size: 17px; font-variant-numeric: tabular-nums; }
-.shaft-legend > :last-child { text-align:right; }
+.shaft-legend > :last-child { margin-left:auto; text-align:right; }
 #monitor .card-head:has(.chart-actions), .chart-actions { flex-wrap:wrap; }
 .chart-actions button { white-space:nowrap; }
 @media (max-width: 490px) {
@@ -324,6 +336,12 @@ body:has(#cal-setup-view[open]) { overflow:hidden; }
   #archive-run,#analysis-plot-choice,#archive-segment {max-width:100%;width:100%;}
   .panel-picker { max-width:100%; }
   #register-table th, #register-table td { padding-inline: 4px; }
+}
+@media (max-width:580px) {
+  header { display:grid; grid-template-columns:minmax(0,1fr) auto; height:auto; padding:8px 12px; gap:6px 12px; }
+  header .brand { grid-area:1 / 1; }
+  header #ov-stop { grid-area:1 / 2; }
+  header .bus-connection { grid-area:2 / 1 / 3 / -1; margin:0; }
 }
 #guided-live-models, #guided-result-models {
   white-space: pre-line;

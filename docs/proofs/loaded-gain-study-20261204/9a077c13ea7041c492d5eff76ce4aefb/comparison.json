@@ -1,0 +1,97 @@
+{
+  "run_id": "9a077c13ea7041c492d5eff76ce4aefb",
+  "complete": true,
+  "profile_restored": true,
+  "fixture": {
+    "amplitude_deg": 3,
+    "comparison_center_deg": 269.81048583984375,
+    "gain_confirmation": true,
+    "gain_study": true,
+    "lever_distance_mm": 150,
+    "load_mass_g": 200,
+    "maximum_gravity_torque_nm": 0.2941995,
+    "recenter_max_deg": 100,
+    "release_supported": true,
+    "type": "lever"
+  },
+  "trials": [
+    {
+      "condition": "Velocity response +20% \u00b7 30 s holds",
+      "gains": {
+        "backlash_size": 0,
+        "filter_speed": 640,
+        "inertia": 2.0,
+        "outer_speed": 2,
+        "outer_velocity_gain": 1,
+        "position_speed": 20,
+        "velocity_speed": 96
+      },
+      "profile_generation": 105,
+      "center_rad": 4.709081334310811,
+      "holds": [
+        {
+          "at_center": false,
+          "approach": 1,
+          "samples": 1485,
+          "duration_s": 30.006493666666668,
+          "target_deg": 272.80975341796875,
+          "raw_output_span_counts": 0,
+          "motor_equivalent_span_deg": 0.0013374660326086957,
+          "motor_equivalent_std_deg": 0.0001405085515059787,
+          "pwm_span_percent": 3.2,
+          "pwm_std_percent": 0.8637855621612488,
+          "pwm_median_percent": -5.1,
+          "fused_error_median_deg": 0.002746582031245518,
+          "fused_error_abs_peak_deg": 0.005493164062491036
+        },
+        {
+          "at_center": true,
+          "approach": 1,
+          "samples": 1483,
+          "duration_s": 30.010488,
+          "target_deg": 269.81048583984375,
+          "raw_output_span_counts": 0,
+          "motor_equivalent_span_deg": 0.0015285326086956522,
+          "motor_equivalent_std_deg": 0.00035119651122277106,
+          "pwm_span_percent": 5.1,
+          "pwm_std_percent": 0.7354269527853283,
+          "pwm_median_percent": -5.0,
+          "fused_error_median_deg": -0.008239746093736554,
+          "fused_error_abs_peak_deg": 0.010986328124982072
+        },
+        {
+          "at_center": false,
+          "approach": -1,
+          "samples": 1488,
+          "duration_s": 30.0074845,
+          "target_deg": 266.81121826171875,
+          "raw_output_span_counts": 0,
+          "motor_equivalent_span_deg": 0.0017195991847826087,
+          "motor_equivalent_std_deg": 0.0004023111048024873,
+          "pwm_span_percent": 5.1,
+          "pwm_std_percent": 0.846465029326289,
+          "pwm_median_percent": -2.5,
+          "fused_error_median_deg": 0.002746582031245518,
+          "fused_error_abs_peak_deg": 0.002746582031245518
+        },
+        {
+          "at_center": true,
+          "approach": -1,
+          "samples": 1486,
+          "duration_s": 30.00799616666667,
+          "target_deg": 269.81048583984375,
+          "raw_output_span_counts": 0,
+          "motor_equivalent_span_deg": 0.001082710597826087,
+          "motor_equivalent_std_deg": 0.0002156845223510298,
+          "pwm_span_percent": 2.5,
+          "pwm_std_percent": 0.39398869892098104,
+          "pwm_median_percent": -6.5,
+          "fused_error_median_deg": -0.010986328124982072,
+          "fused_error_abs_peak_deg": 0.010986328124982072
+        }
+      ],
+      "peak_physical_pwm_percent": 18.2
+    }
+  ],
+  "scope": "Constant known lever load and +/-3 degree commanded motion. Not a repeatable external load-step experiment. Motor/345 includes gearbox motion. Fused error is not independent mechanical accuracy."
+}

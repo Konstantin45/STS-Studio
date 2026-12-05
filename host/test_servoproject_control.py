@@ -175,7 +175,7 @@ class ControlTests(unittest.TestCase):
             rt.settled_window(None,[],[],target=0)
 
     def runtime(self):
-        run=SimpleNamespace(args={},stop=threading.Event(),metrics={},steps={'returns':{}})
+        run=SimpleNamespace(args={},stop=threading.Event(),metrics={},steps={'returns':{}},begin_stage=Mock())
         rt=Mock();native=bytearray(49);native[16:18]=(300).to_bytes(2,'little');native[28:30]=(310).to_bytes(2,'little')
         rt.native=bytes(native);rt.current={'body':body(),'native49':rt.native};rt.install_pending=False;rt.setup=setup;run.runtime=rt
         rt.config=dict(sha256='ab'*32,arm=dict(pwm_max=300));run.config=rt.config;run.plots=Mock()
@@ -283,6 +283,28 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(trial['result'],'write_pending');self.assertNotIn('effective_pwm_max',trial)
         self.assertIn('restoration_required',run.metrics)
 
+    def test_expired_valid_reply_restarts_one_fresh_capture_after_verified_release(self):
+        run,rt=self.runtime();passed=dict(passed=True,assessment='qualified',legs=[])
+        with patch.object(control,'measure',side_effect=[control.SourceLeaseExpired(.4,.25),passed]) as measure:
+            self.assertIs(control.qualify(run),passed)
+        self.assertEqual([v.args[2] for v in measure.call_args_list],
+                         ['final-control-1-pwm-300','final-control-1-pwm-300-attempt-2'])
+        self.assertEqual(rt.save.call_count,1)
+        self.assertEqual(rt.released.call_count,2)
+        attempts=run.metrics['source_control_qualification']['candidates'][0]['cap_trials'][0]['interrupted_attempts']
+        self.assertEqual(len(attempts),1);self.assertEqual(attempts[0]['elapsed_s'],.4)
+
+    def test_lease_retry_is_bounded_and_failed_cleanup_or_cancel_blocks_it(self):
+        for reason in ('twice','cleanup','cancel'):
+            run,rt=self.runtime()
+            def fail(*args,**kwargs):
+                if reason=='cleanup':run.metrics.setdefault('cleanup_errors',[]).append({'operation':'release'})
+                if reason=='cancel':run.stop.set()
+                raise control.SourceLeaseExpired(.4,.25)
+            with patch.object(control,'measure',side_effect=fail) as measure:
+                with self.assertRaises(control.SourceLeaseExpired):control.qualify(run)
+            self.assertEqual(measure.call_count,2 if reason=='twice' else 1)
+
     def test_next_gain_candidate_restores_entry_environment_after_higher_cap_hold_rejection(self):
         run,rt=self.runtime()
         with patch.object(control,'measure',side_effect=[self.saturated(),
@@ -374,6 +396,9 @@ class ControlTests(unittest.TestCase):
                 for _,save in artifacts:save()
             rt._cleanup=cleanup
             result=control.measure(rt,selected,'matrix')
+            reports=[c.kwargs['trial_report'] for c in rt.run.progress.call_args_list if 'trial_report' in c.kwargs]
+            self.assertEqual([r['completed_moves'] for r in reports],list(range(1,len(result['legs'])+1)))
+            self.assertEqual(reports[-1]['rows'][:len(result['legs'])],control.report(dict(gains=p['initial_gains'],measurements=result))['rows'][:len(result['legs'])])
             saved=json.loads((Path(folder)/'matrix-capture.json').read_bytes())
             self.assertEqual(saved['result'],result)
             times=[s['time_s'] for s in saved['samples']]

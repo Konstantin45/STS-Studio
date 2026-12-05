@@ -1,0 +1,179 @@
+{
+  "firmware": {
+    "uid": "564a574c30343107484b3735",
+    "build_id": "34bdf0268fc45b7ce0a0afab74f1bb77",
+    "version": "0.5.25"
+  },
+  "studio": "0.1.53",
+  "run_id": "a86b8847ba55412e8a1bdc7d98e8ea01",
+  "chain_id": "f161da72127249279235d4ba2db65b86",
+  "result_sha256": "1ea510451c5ce393b59d166e16fc13acfa44c7bfd0819b12a7edf9250044b8ef",
+  "state": "completed",
+  "release_verified": true,
+  "installation": {
+    "before_identity": {
+      "build_id": "47fad58054af79341779ae6896179012",
+      "uid": "564a574c30343107484b3735",
+      "version": "0.5.24"
+    },
+    "blocks": 400,
+    "build_id": "34bdf0268fc45b7ce0a0afab74f1bb77",
+    "generation": 90,
+    "identity": {
+      "build_id": "34bdf0268fc45b7ce0a0afab74f1bb77",
+      "uid": "564a574c30343107484b3735",
+      "version": "0.5.25"
+    },
+    "phase": "verified",
+    "profile_and_loader_unchanged": true,
+    "profile_sha256": "70b91a5af185230f23951776015ed9572a08c00497c82c7a40c28641dfb2d9cf",
+    "version": "0.5.25"
+  },
+  "captures": [
+    {
+      "file": "final-control-1-pwm-1000-capture.json",
+      "sha256": "f202419ccd40d5c498ede8d028020ea0b699017bad9f43f4fd24c82d64d2f5f1",
+      "passed": true,
+      "assessment": "qualified_limited",
+      "moves": 26,
+      "all_holds_passed": true,
+      "maximum_hold_span_deg": 0.05493164062498669,
+      "maximum_absolute_median_error_deg": 0.008239746093749277,
+      "maximum_raw_output_span_counts": 1,
+      "maximum_physical_pwm": 970,
+      "attained_requested_speeds_deg_s": [
+        1,
+        50,
+        150,
+        220,
+        280
+      ],
+      "measured_speed_range_deg_s": [
+        0.8597549971790414,
+        249.28017414863052
+      ],
+      "source_request_ceiling_deg_s": 285.64453125,
+      "boundaries": [
+        {
+          "kind": "source_limit",
+          "reason": "Original model, wire velocity or acquisition-window request ceiling.",
+          "requested_speed_deg_s": 340
+        }
+      ]
+    },
+    {
+      "file": "final-control-1-pwm-500-capture.json",
+      "sha256": "fde32722303c5f0c6988972e5d190f64d5b18ed2105631ecdd9afae2d37274c1",
+      "passed": true,
+      "assessment": "qualified_limited",
+      "moves": 26,
+      "all_holds_passed": true,
+      "maximum_hold_span_deg": 0.1510620117187325,
+      "maximum_absolute_median_error_deg": 0.008239746093761999,
+      "maximum_raw_output_span_counts": 2,
+      "maximum_physical_pwm": 500,
+      "attained_requested_speeds_deg_s": [
+        1,
+        50
+      ],
+      "measured_speed_range_deg_s": [
+        0.8616779562633923,
+        43.7090522793853
+      ],
+      "source_request_ceiling_deg_s": 285.64453125,
+      "boundaries": [
+        {
+          "kind": "tracking",
+          "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+          "requested_speed_deg_s": 150
+        },
+        {
+          "kind": "tracking",
+          "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+          "requested_speed_deg_s": 220
+        },
+        {
+          "kind": "tracking",
+          "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+          "requested_speed_deg_s": 280
+        },
+        {
+          "kind": "source_limit",
+          "reason": "Original model, wire velocity or acquisition-window request ceiling.",
+          "requested_speed_deg_s": 340
+        }
+      ]
+    },
+    {
+      "file": "final-control-1-pwm-700-capture.json",
+      "sha256": "3cc4addd33f9fa3b4465433618d14513eb86ca0be7aad0392b772e50045c85cc",
+      "passed": true,
+      "assessment": "qualified_limited",
+      "moves": 26,
+      "all_holds_passed": true,
+      "maximum_hold_span_deg": 0.170288085937502,
+      "maximum_absolute_median_error_deg": 0.010986328124994794,
+      "maximum_raw_output_span_counts": 2,
+      "maximum_physical_pwm": 700,
+      "attained_requested_speeds_deg_s": [
+        1,
+        50,
+        150,
+        220
+      ],
+      "measured_speed_range_deg_s": [
+        0.8656630941289292,
+        186.99750577308478
+      ],
+      "source_request_ceiling_deg_s": 285.64453125,
+      "boundaries": [
+        {
+          "kind": "tracking",
+          "reason": "Signed raw speed outside the visible 88..112% Studio reference or requested peak not reached.",
+          "requested_speed_deg_s": 280
+        },
+        {
+          "kind": "source_limit",
+          "reason": "Original model, wire velocity or acquisition-window request ceiling.",
+          "requested_speed_deg_s": 340
+        }
+      ]
+    }
+  ],
+  "profile": {
+    "generation": 94,
+    "body_crc32": 4151346222,
+    "completed_stage_mask": 511,
+    "output_map_present": true,
+    "internal_feedforward": true
+  },
+  "gains": {
+    "backlash_size": 0,
+    "filter_speed": 640,
+    "inertia": 2.0,
+    "outer_speed": 2,
+    "outer_velocity_gain": 1,
+    "position_speed": 20,
+    "velocity_speed": 80
+  },
+  "live": {
+    "torque": 0,
+    "alarm": 0,
+    "limit": 1000,
+    "current_limit": 310,
+    "current": 0,
+    "temperature": 33,
+    "position": 1412
+  },
+  "trace": {
+    "frame": "servo",
+    "actual_deg": 124.1015625,
+    "last_output_deg": 124.200439453125
+  },
+  "limitations": [
+    "Discrete bare-shaft tests; loaded stability not tested.",
+    "Nominal STS current scale has no independent ampere calibration on this board.",
+    "0.5.24 archived current_native is raw ADC12; 0.5.25 is shifted baseline-relative.",
+    "Current protection remains instant; the factory overcurrent dwell was not introduced."
+  ]
+}

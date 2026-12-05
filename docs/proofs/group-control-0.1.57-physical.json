@@ -1,0 +1,548 @@
+{
+  "moves": [
+    {
+      "target_degrees": 92,
+      "speed_deg_s": 60,
+      "reply": {
+        "ids": [
+          1,
+          2
+        ],
+        "torque": 1,
+        "members": [
+          {
+            "id": 1,
+            "target": 1047,
+            "speed": 683,
+            "degrees": 92.021484375,
+            "speed_deg_s": 60.029296875
+          },
+          {
+            "id": 2,
+            "target": 1047,
+            "speed": 683,
+            "degrees": 92.021484375,
+            "speed_deg_s": 60.029296875
+          }
+        ],
+        "dispatch": "sync_write"
+      },
+      "samples": [
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1045,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": 0,
+            "updated": 1796337528.785845
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1044,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": null,
+            "updated": 1796337528.6761656
+          }
+        ]
+      ],
+      "final_errors_counts": {
+        "1": -2,
+        "2": -3
+      }
+    },
+    {
+      "target_degrees": 98,
+      "speed_deg_s": 120,
+      "reply": {
+        "ids": [
+          1,
+          2
+        ],
+        "torque": 1,
+        "members": [
+          {
+            "id": 1,
+            "target": 1115,
+            "speed": 1365,
+            "degrees": 97.998046875,
+            "speed_deg_s": 119.970703125
+          },
+          {
+            "id": 2,
+            "target": 1115,
+            "speed": 1365,
+            "degrees": 97.998046875,
+            "speed_deg_s": 119.970703125
+          }
+        ],
+        "dispatch": "sync_write"
+      },
+      "samples": [
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1093,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337529.0067658
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1046,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": null,
+            "updated": 1796337528.8946645
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1093,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337529.0067658
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1046,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": null,
+            "updated": 1796337528.8946645
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1093,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337529.0067658
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1046,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": null,
+            "updated": 1796337528.8946645
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1093,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337529.0067658
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1112,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": null,
+            "updated": 1796337529.553864
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1114,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": 0,
+            "updated": 1796337529.6624718
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1112,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": null,
+            "updated": 1796337529.553864
+          }
+        ]
+      ],
+      "final_errors_counts": {
+        "1": -1,
+        "2": -3
+      }
+    },
+    {
+      "target_degrees": 92,
+      "speed_deg_s": 60,
+      "reply": {
+        "ids": [
+          1,
+          2
+        ],
+        "torque": 1,
+        "members": [
+          {
+            "id": 1,
+            "target": 1047,
+            "speed": 683,
+            "degrees": 92.021484375,
+            "speed_deg_s": 60.029296875
+          },
+          {
+            "id": 2,
+            "target": 1047,
+            "speed": 683,
+            "degrees": 92.021484375,
+            "speed_deg_s": 60.029296875
+          }
+        ],
+        "dispatch": "sync_write"
+      },
+      "samples": [
+        [
+          {
+            "id": 1,
+            "fresh": false,
+            "error": "",
+            "position": 1114,
+            "goal_position": 1115,
+            "goal_speed": 1365,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": 0,
+            "updated": 1796337529.6624718
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1102,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": null,
+            "updated": 1796337529.9900014
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1050,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337530.0995564
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1102,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": null,
+            "updated": 1796337529.9900014
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1050,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337530.0995564
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1102,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": null,
+            "updated": 1796337529.9900014
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1050,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": true,
+            "stop_faults": 0,
+            "updated": 1796337530.0995564
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1049,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": null,
+            "updated": 1796337530.6443133
+          }
+        ],
+        [
+          {
+            "id": 1,
+            "fresh": true,
+            "error": "",
+            "position": 1047,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": 0,
+            "updated": 1796337530.753612
+          },
+          {
+            "id": 2,
+            "fresh": true,
+            "error": "",
+            "position": 1049,
+            "goal_position": 1047,
+            "goal_speed": 683,
+            "torque": 1,
+            "alarm": 0,
+            "moving": false,
+            "stop_faults": null,
+            "updated": 1796337530.6443133
+          }
+        ]
+      ],
+      "final_errors_counts": {
+        "1": 0,
+        "2": 2
+      }
+    }
+  ],
+  "studio_version": "0.1.57",
+  "before": [
+    {
+      "id": 1,
+      "overview": {
+        "id": 1,
+        "uid": "564a574c30343107484b3735",
+        "updated": 1796337528.313881,
+        "mode": 0,
+        "mode_options": [],
+        "torque": 0,
+        "lock": 1,
+        "alarm": 0,
+        "pending": 0,
+        "moving": true,
+        "config": 12,
+        "position": 1047,
+        "goal_position": 1047,
+        "min_position": 0,
+        "relative_base": 1047,
+        "resolution": 1,
+        "effort_raw": 0,
+        "max_position": 4095,
+        "speed": 50,
+        "goal_speed": 1365,
+        "limit": 1000,
+        "current_limit": 310,
+        "acceleration": 0,
+        "effort_goal": 0,
+        "current": 0,
+        "current_peak": null,
+        "load": 0,
+        "voltage": 12.1,
+        "temperature": 30,
+        "loop": null,
+        "speed_divisor": 50,
+        "max_profile_speed": 3250,
+        "max_acceleration": 50,
+        "default_acceleration": 50,
+        "output_zero": 85,
+        "raw_current": 2,
+        "stop_faults": 0,
+        "stop_reason": ""
+      },
+      "trace_count": 325,
+      "preview_count": 0
+    },
+    {
+      "id": 2,
+      "overview": {
+        "id": 2,
+        "uid": null,
+        "updated": 1796337528.2038517,
+        "mode": 0,
+        "mode_options": [],
+        "torque": 0,
+        "lock": 1,
+        "alarm": 0,
+        "pending": 0,
+        "moving": false,
+        "config": 12,
+        "position": 1044,
+        "goal_position": 1047,
+        "min_position": 0,
+        "relative_base": 1044,
+        "resolution": 1,
+        "effort_raw": 0,
+        "max_position": 4095,
+        "speed": 0,
+        "goal_speed": 1365,
+        "limit": 1000,
+        "current_limit": 310,
+        "acceleration": 0,
+        "effort_goal": 0,
+        "current": 0,
+        "current_peak": null,
+        "load": 0,
+        "voltage": 11.9,
+        "temperature": 29,
+        "loop": null,
+        "output_zero": null
+      },
+      "trace_count": 0,
+      "preview_count": 325
+    }
+  ],
+  "enable": {
+    "ids": [
+      1,
+      2
+    ],
+    "torque": 1,
+    "members": [
+      {
+        "id": 1,
+        "target": 1047,
+        "speed": 683,
+        "degrees": 92.021484375,
+        "speed_deg_s": 60.029296875
+      },
+      {
+        "id": 2,
+        "target": 1044,
+        "speed": 683,
+        "degrees": 91.7578125,
+        "speed_deg_s": 60.029296875
+      }
+    ],
+    "dispatch": "sync_write"
+  },
+  "after": [
+    {
+      "id": 1,
+      "fresh": true,
+      "trace_count": 336,
+      "preview_count": 0,
+      "error": ""
+    },
+    {
+      "id": 2,
+      "fresh": true,
+      "trace_count": 0,
+      "preview_count": 336,
+      "error": ""
+    }
+  ],
+  "passed": true,
+  "stop": {
+    "ids": [
+      1,
+      2
+    ],
+    "torque": 0
+  }
+}

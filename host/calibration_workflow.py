@@ -73,6 +73,11 @@ def status(session):
             result["live_plot"]=dict(run_id=run.id,stage=run.view["phase"],label=run.plot_label,
                 clock_hz=device.TICK_HZ,origin_count=run.center,revision=run.plot_revision,
                 points=list(run.plot_points))
+            start,rotor=run.plot_origin
+            elapsed,native,_,motor,_,mt,ot=run.plot_points[-1]
+            stamp=lambda ms:(start+round(ms*6000)) & device.MASK
+            result['live_shafts']=dict(epoch=[run.plot_label,start],output_frame='servo',point=[
+                stamp(elapsed),stamp(mt),rotor+round(motor*4*345),stamp(ot),native%4096])
     result.update(test_plans=test_plans, prerequisite_source=calibration_history.reuse_record(metrics),
                   prerequisite_steps=calibration_history.reused_steps(metrics),
                   history_context=calibration_history.context(metrics, result.get("uid"), active))

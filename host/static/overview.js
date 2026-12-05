@@ -5,6 +5,8 @@ const Overview = (() => {
   let sending='', queuedRelease=null, moveFeedbackUntil=0, feedbackPort='';
   let calibrationRunning=false, calibrationStopRequested=false;
   let feedbackFresh=false;
+  let group=null, pickPort='', pickInventory='', lastSelected=null, customPicks=false;
+  const picked=new Set(), pickInputs=new Map();
   const queuedMoves=[];
   let routePreference=null, activeRoute=null;
   const text=(id,value)=>{el(id).textContent=value;};
@@ -12,10 +14,28 @@ const Overview = (() => {
   const modeNumber=()=>current?.mode ?? 0;
   const settingAddress=()=>number('ov-setting');
   const degreesPerCount=360/4096;
+  const display=value=>AngleUnits.toDisplay(value);
+  const degrees=value=>AngleUnits.toDegrees(value);
+  const angleText=value=>AngleUnits.format(display(value))+(AngleUnits.counts?' ':'')+AngleUnits.suffix();
+  const reference=id=>state?.angle_references?.[id];
+  const measuredPosition=feedback=>feedback.output_position ?? feedback.position;
+  function angle(counts,id=device?.id,feedback=current) {
+    const zero=reference(id);
+    if (!zero) return counts*degreesPerCount;
+    const relative=(counts-zero.counts)*degreesPerCount+(zero.angle_degrees || 0);
+    return feedback?.min_position===0 && feedback?.max_position===4095 ?
+      ((relative%360)+360)%360 : relative;
+  }
+  function positionBounds(feedback,id) {
+    const ref=reference(id);
+    const shift=ref && !(feedback.min_position===0 && feedback.max_position===4095)?
+      ref.counts*degreesPerCount-(ref.angle_degrees || 0):0;
+    return [feedback.min_position*degreesPerCount-shift,feedback.max_position*degreesPerCount-shift];
+  }
   const accelerationUnit=100*degreesPerCount;
   let originalSpeed=null;
   const speedDivisor=()=>current?.speed_divisor ?? 50;
-  const rawVelocityFactor=()=>current?.config&4 ? 1 : speedDivisor();
+  const rawVelocityFactor=()=>device?.source_firmware || (current?.config&4) ? 1 : speedDivisor();
   function speedScale() {
     const factor=rawVelocityFactor();
     const dual=modeNumber()===0 && current?.loop===1;
@@ -27,7 +47,7 @@ const Overview = (() => {
     const top=profile==null ? limit : Math.min(limit,Math.floor(profile/rawVelocityFactor()));
     return modeNumber()===0 && current?.loop===1 ? Math.min(top,Math.ceil(4095/(current.config&4?1:50))) : top;
   }
-  const rawSpeed=()=>originalSpeed ?? Math.max(1, Math.min(maxRawSpeed(),Math.round(number('ov-speed')/speedScale())));
+  const rawSpeed=()=>originalSpeed ?? Math.max(1, Math.min(maxRawSpeed(),Math.round(degrees(number('ov-speed'))/speedScale())));
   function speedTargetUnit() {
     // Native speed PID compares integer output counts per encoder window.
     const windowTicks=Math.floor(1000/speedDivisor());
@@ -37,6 +57,7 @@ const Overview = (() => {
   const currentRange=()=>Math.min(1023,current?.current_limit || 0);
   const signedRound=(n)=>Math.sign(n)*Math.round(Math.abs(n));
   function nativeSetpoint(value) {
+    if (modeNumber()===3 || modeNumber()===1 && speedTargetUnit()!=null) value=degrees(value);
     switch (modeNumber()) {
       case 1: {
         const unit=speedTargetUnit();
@@ -49,6 +70,8 @@ const Overview = (() => {
   }
   const dial=el('ov-angle'), fader=el('ov-fader'), target=el('ov-target'), turns=el('ov-turns'), speed=el('ov-speed');
   const settingInput=el('ov-setting-value');
+  const referenceInput=el('ov-reference-value');
+  referenceInput.value=AngleUnits.input(display(90));
   const extraTurns=()=>turns.disabled ? 0 : Number(turns.value);
   let dragging=null, gestureScope=null;
   function clearGesture() {
@@ -61,6 +84,8 @@ const Overview = (() => {
     moveFeedbackUntil=0;
   }
   function canMove() {
+    if (group) return group.length>0 && group.every(freshNode) && !queuedRelease &&
+      state?.view==='monitor' && !el('ov-go').disabled && (!sending || sending==='move');
     return current && Date.now()/1000-current.updated<4 && modeNumber()===0 && !queuedRelease &&
       state?.view==='monitor' && !el('ov-go').disabled && (!sending || sending==='move');
   }
@@ -70,30 +95,32 @@ const Overview = (() => {
     if (submit && !extraTurns()) el('ov-motion').requestSubmit();
   }
   function paintDraft() {
-    const valid=target.value!=='' && target.validity.valid && !!current && modeNumber()===0;
-    const degrees=valid?Number(target.value):0;
+    const valid=target.value!=='' && target.validity.valid && (group?group.length>0:!!current && modeNumber()===0);
+    const value=valid?Number(target.value):0, draftDegrees=degrees(value);
     const live=feedbackFresh && current && modeNumber()===0 && Date.now()/1000-current.updated<4;
-    const actual=live?(current.position*360/4096).toFixed(2)+'°':'—';
-    const draft=valid?degrees+'°':'—';
-    dial.style.setProperty('--draft-angle',degrees+'deg');
-    dial.setAttribute('aria-valuenow',String(degrees));
-    dial.setAttribute('aria-valuetext',valid?degrees+' degrees':'No target');
+    const actual=live?angleText(angle(measuredPosition(current))):'—';
+    const draft=valid?AngleUnits.format(value)+(AngleUnits.counts?'':'°'):'—';
+    dial.style.setProperty('--draft-angle',draftDegrees+'deg');
+    dial.setAttribute('aria-valuenow',String(value));
+    dial.setAttribute('aria-valuetext',valid?value+(AngleUnits.counts?' counts':' degrees'):'No target');
     text('ov-angle-value',draft);
-    text('ov-angle-actual','Actual '+actual);
+    const member=group?.length===1 && freshNode(group[0])?group[0].overview:null;
+    text('ov-angle-actual',group ? group.length===1?'Actual '+(member?angleText(angle(measuredPosition(member),member.id,member)):'—'):
+      group.length+' selected' : 'Actual '+actual);
     fader.min=speed.min;
     fader.max=speed.max;
     if (speed.value && speed.validity.valid) fader.value=speed.value;
-    fader.setAttribute('aria-valuetext',fader.value+' degrees per second');
+    fader.setAttribute('aria-valuetext',fader.value+' '+AngleUnits.suffix(1));
   }
   function draftAngle(value) {
-    target.value=String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(value))));
+    target.value=AngleUnits.input(Math.max(Number(target.min),Math.min(Number(target.max),value)));
     paintDraft();
   }
   function pointerAngle(event) {
     const b=dial.getBoundingClientRect();
     const x=event.clientX-b.left-b.width/2, y=event.clientY-b.top-b.height/2;
     if (Math.hypot(x,y)<b.width*.24) return false;
-    draftAngle((Math.atan2(x,-y)*180/Math.PI+360)%360);
+    draftAngle(display((Math.atan2(x,-y)*180/Math.PI+360)%360));
     return true;
   }
   dial.onpointerdown=event=>{
@@ -121,7 +148,8 @@ const Overview = (() => {
       const dir=angleKeys[event.key];
       if (!dir) return;
       angle+=dir*(event.shiftKey?10:1);
-      if (current.min_position===0 && current.max_position===4095) angle=(angle+360)%360;
+      if (group?group.every(n=>n.overview.min_position===0 && n.overview.max_position===4095):current.min_position===0 && current.max_position===4095)
+        angle=(angle+display(360))%display(360);
     }
     if (!event.repeat) gestureScope=el('ov-go').disabled?null:scope;
     event.preventDefault();draftAngle(angle);
@@ -130,20 +158,149 @@ const Overview = (() => {
     if (dragging===null && (event.key in angleKeys || event.key==='Home' || event.key==='End')) commitDial();
   };
   function displaySpeed(value) {
-    return String(Math.max(Number(speed.min),Math.min(Number(speed.max),Math.round(value))));
+    return AngleUnits.input(Math.max(Number(speed.min),Math.min(Number(speed.max),Math.round(value))));
   }
   fader.oninput=()=>{if(!fader.disabled){originalSpeed=null;speed.value=fader.value;paintDraft();}};
   speed.oninput=()=>{originalSpeed=null;paintDraft();};
   target.oninput=paintDraft;
+  target.onblur=()=>{
+    if (target.value!=='' && target.validity.valid && (!!group || [0,3].includes(modeNumber()) ||
+        modeNumber()===1 && speedTargetUnit()!=null)) target.value=AngleUnits.input(Number(target.value));
+    paintDraft();
+  };
   turns.oninput=()=>{ if (state) window.render(); };
   for (const input of [target, turns, speed]) {
     input.addEventListener('keydown', event=>{
       if (event.key==='Enter' && extraTurns() && (event.repeat || input===speed)) event.preventDefault();
     });
   }
+  function freshNode(node) {
+    return node.telemetry_fresh && !node.error && node.overview?.id===node.id && !node.overview.error &&
+      Date.now()/1000-node.overview.updated<4;
+  }
+  function chooseNodes(s,selected) {
+    const enabled=s.source==='live' && Array.isArray(s.monitor_nodes);
+    const devices=enabled?[...s.devices].sort((a,b)=>a.id-b.id):[];
+    const byId=new Map((s.monitor_nodes || []).map(node=>[node.id,node]));
+    if (!enabled || s.port!==pickPort) {
+      picked.clear();customPicks=false;lastSelected=null;pickInventory='';pickPort=enabled?s.port:'';
+    }
+    if (!customPicks && lastSelected!==selected?.id) {
+      picked.clear();
+      if (selected) picked.add(selected.id);
+    }
+    lastSelected=selected?.id;
+    const ids=new Set(devices.map(d=>d.id));
+    for (const id of picked) if (!ids.has(id)) picked.delete(id);
+    const key=devices.map(d=>d.id+'/'+(d.uid??'')).join(',');
+    if (key!==pickInventory || (!enabled && pickInputs.size)) {
+      pickInventory=key;pickInputs.clear();
+      const options=el('ov-device-options');
+      options.replaceChildren();
+      for (const d of devices) {
+        const label=document.createElement('label'), input=document.createElement('input'), mark=document.createElement('span');
+        input.type='checkbox';input.setAttribute('aria-label','Control ID '+d.id);
+        input.onchange=()=>{
+          if (sending || queuedRelease) {input.checked=picked.has(d.id);return;}
+          customPicks=true;
+          if (input.checked) picked.add(d.id);else picked.delete(d.id);
+          cancelDialCommands();
+          window.render();
+        };
+        label.append(input,mark);options.append(label);pickInputs.set(d.id,{input,mark,label});
+      }
+    }
+    for (const [id,{input,mark,label}] of pickInputs) {
+      const node=byId.get(id) || {id};
+      const f=freshNode(node)?node.overview:null;
+      input.checked=picked.has(id);input.disabled=!!sending || !!queuedRelease || calibrationRunning || !!s.scanning;
+      mark.textContent='ID '+id;
+      label.title='ID '+id+(f?' · '+angleText(angle(measuredPosition(f),id,f))+' · Torque '+(f.torque?'enabled':'released'):' · Waiting for feedback');
+    }
+    el('ov-device-picks').hidden=!devices.length;
+    if (!enabled || s.view!=='monitor' || !devices.length || (picked.size===1 && picked.has(selected?.id))) return null;
+    return devices.filter(d=>picked.has(d.id)).map(d=>byId.get(d.id) || {id:d.id});
+  }
+  function renderGroup(s,calActive,maintaining) {
+    current=null;feedbackFresh=false;device=null;
+    const present=group.length>0, fresh=present && group.every(freshNode);
+    const safe=fresh && group.every(({control,overview:f})=>control?.mode_options?.includes(0) && f.mode===0 &&
+      f.lock===1 && f.limit>0 && !f.alarm && !f.pending && !f.loop_fault && [0,1].includes(f.torque) &&
+      f.position>=f.min_position && f.position<=f.max_position);
+    const held=fresh && group.every(n=>n.overview.torque===1);
+    const released=fresh && group.every(n=>n.overview.torque===0);
+    const bounds=group.map(n=>n.control || {});
+    const precision=AngleUnits.counts?1:100;
+    const low=Math.ceil(display(Math.max(...bounds.map(c=>c.position_min_deg)))*precision-1e-8)/precision;
+    const high=Math.floor(display(Math.min(...bounds.map(c=>c.position_max_deg)))*precision+1e-8)/precision;
+    const slow=display(Math.max(...bounds.map(c=>c.speed_min_deg_s))), fast=display(Math.min(...bounds.map(c=>c.speed_max_deg_s)));
+    const allowed=safe && group.length<=17 && low<=high && Math.ceil(slow)<=Math.floor(fast);
+    const busy=calActive || maintaining || s.scanning || queuedRelease;
+    const editable=Boolean(allowed && !busy && (!sending || sending==='move'));
+    const stamp=['group',s.port,AngleUnits.counts,...group.map(n=>[n.id,n.trace?.capture_id,reference(n.id)?.token].join(':')),low,high,slow,fast].join('/');
+    const changed=scope!==stamp;
+    if (changed || !held) cancelDialCommands();
+    scope=stamp;
+    if (allowed) {
+      target.min=low;target.max=high;target.step=AngleUnits.counts?1:.01;
+      speed.min=Math.ceil(slow);speed.max=Math.floor(fast);speed.step=AngleUnits.counts?1:.01;
+      if (changed) {
+        draftAngle(target.value===''?Number(target.min):Number(target.value));
+        speed.value=displaySpeed(Number(speed.value)||Number(speed.min));
+      }
+    }
+    fader.title=speed.title=safe?'Shared speed range '+AngleUnits.format(slow)+'–'+AngleUnits.format(fast)+
+      ' '+AngleUnits.suffix(1)+'. Each servo rounds to its native speed step.':'Speed for checked servos';
+    turns.disabled=true;turns.value='0';activeRoute=null;
+    dial.hidden=fader.parentElement.hidden=el('ov-speed-field').hidden=false;
+    el('ov-dials').classList.toggle('numeric-only',false);
+    dial.style.setProperty('--actual-angle',group.length===1 && fresh?angle(measuredPosition(group[0].overview),group[0].id,group[0].overview)+'deg':'0deg');
+    dial.classList.toggle('no-actual',group.length!==1 || !fresh);
+    dial.tabIndex=editable?0:-1;
+    dial.setAttribute('aria-disabled',String(!editable));
+    dial.setAttribute('aria-valuemin',target.min);dial.setAttribute('aria-valuemax',target.max);
+    target.disabled=speed.disabled=fader.disabled=!editable;
+    el('ov-go').disabled=!editable || !held;el('ov-go').hidden=true;
+    text('ov-target-label','Draft target ('+AngleUnits.suffix()+')');
+    text('ov-speed-label','Speed ('+AngleUnits.suffix(1)+')');
+    target.title='Output shaft target for checked IDs';
+    for (const id of ['ov-route','ov-mode','ov-setting','ov-setting-value','ov-loop']) el(id).disabled=true;
+    const enable=el('ov-enable'), stop=el('ov-stop');
+    enable.disabled=!editable || held || !!sending;
+    enable.dataset.held=String(held);
+    enable.textContent=sending==='hold'?'Enabling…':held?'Enabled':fresh && !released?'Enable remaining':'Enable';
+    enable.title='Hold the current position of each released servo';
+    const stopping=sending==='release' || !!queuedRelease || calibrationStopRequested;
+    stop.disabled=maintaining || !!s.scanning || stopping || (!calActive && (!present || (released && !sending)));
+    stop.textContent=stopping?'Stopping…':'Stop';stop.title=calActive?'Stop calibration':'Release checked servos';
+    const message=calActive?'Calibration in progress':maintaining?'Firmware update in progress':!present?'Select a servo to control':
+      group.length>17?'Select up to 17 servos per move':!fresh?'Waiting for feedback from checked servos':
+      !allowed?'Checked servos need compatible position mode and limits':!released && !held?'Mixed torque · Enable remaining to move together':'';
+    text('ov-status',message);el('ov-status').hidden=!message;
+    paintDraft();
+  }
   function render(s, selected, calActive, maintaining) {
+    el('ov-units').textContent=AngleUnits.counts?'Counts':'Degrees';
+    el('ov-units').setAttribute('aria-pressed',String(AngleUnits.counts));
+    el('ov-units').disabled=!!sending || !!queuedRelease;
+    text('ov-acceleration-label','Acceleration ('+AngleUnits.suffix(2)+')');
     calibrationRunning=calActive;
     if (!calActive) calibrationStopRequested=false;
+    group=chooseNodes(s,selected);
+    const referenceNodes=(s.monitor_nodes || []).filter(n=>picked.has(n.id));
+    el('ov-reference').disabled=referenceInput.disabled=s.source!=='live' || s.view!=='monitor' || !referenceNodes.length ||
+      referenceNodes.length!==picked.size || referenceNodes.some(n=>!freshNode(n) || n.overview.mode!==0 ||
+        n.overview.resolution!==1 || n.overview.config&16) || !!sending || !!queuedRelease ||
+      !!s.scanning || calActive || maintaining;
+    el('ov-reference').textContent=sending==='set_reference'?'Setting reference…':'Set reference';
+    referenceInput.min=0;referenceInput.max=AngleUnits.counts?4095:359.99;referenceInput.step=AngleUnits.counts?1:.01;
+    text('ov-reference-label','Current output angle ('+AngleUnits.suffix()+')');
+    text('ov-reference-unit',AngleUnits.suffix());
+    if (calActive) group=null;
+    el('overview-console').classList.toggle('group-control',!!group);
+    if (group) {renderGroup(s,calActive,maintaining);return;}
+    dial.classList.toggle('no-actual',false);
+    fader.title=speed.title='Speed for the next move';
     const online=s.source==='live' && Boolean(s.port) && selected?.model==='9.3';
     const sameDevice=online && s.port===feedbackPort && selected.id===device?.id && selected.uid===device?.uid;
     if (!sameDevice) {
@@ -169,11 +326,11 @@ const Overview = (() => {
       gestureScope=null;
       queuedMoves.length=0;
     }
-    const stamp=[s.port,selected?.uid,selected?.id,mode].join('/');
+    const stamp=[s.port,selected?.uid,selected?.id,mode,reference(selected?.id)?.token,AngleUnits.counts].join('/');
     const diagnostic=s.overview?.error || s.error;
     const status=calActive?'Calibration in progress':maintaining?'Firmware update in progress':
       online && !fresh ? diagnostic || 'Waiting for fresh servo feedback' : fresh ?
-      [current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · ') : 'Disconnected; live servo state is unavailable.';
+      [current.stop_reason?'Stopped: '+current.stop_reason:null,current.alarm?'Alarm 0x'+current.alarm.toString(16):null,current.loop_fault?'Loop fault '+current.loop_fault:null].filter(Boolean).join(' · ') : 'Disconnected; live servo state is unavailable.';
     text('ov-status',status);
     el('ov-status').hidden=!status;
     const milliamps=fresh && Number.isFinite(current.current) ? current.current*6.5 : null;
@@ -191,9 +348,9 @@ const Overview = (() => {
     const registerSpeedUnit=nominal?speedTargetUnit():50*degreesPerCount;
     const outputRate=selected?.kinematics?s.details?.kinematics?.output?.speed_deg_s:
       registerSpeedUnit!=null && Number.isFinite(current?.speed)?current.speed*registerSpeedUnit/(current.config&4?50:1):null;
-    text('ov-speed-feedback',fresh && Number.isFinite(outputRate)?fmt(outputRate,1)+' °/s':'—');
+    text('ov-speed-feedback',fresh && Number.isFinite(outputRate)?AngleUnits.format(display(outputRate),1)+' '+AngleUnits.suffix(1):'—');
     text('ov-limit-value',fresh?(current.limit/10).toFixed(1)+'%':'—');
-    text('ov-goal-feedback',fresh && position && Number.isFinite(current.goal_position)?fmt(current.goal_position*degreesPerCount,2)+'°':'—');
+    text('ov-goal-feedback',fresh && position && Number.isFinite(current.goal_position)?angleText(angle(current.goal_position)):'—');
     const singleTurn=position && (!supported || current.resolution===1 && !(current.config&16));
     const usableSpeed=maxRawSpeed()>0;
     const safeMode=singleTurn && usableSpeed || supported && mode>=1 && mode<=4 &&
@@ -219,7 +376,9 @@ const Overview = (() => {
     el('ov-turns-field').hidden=!position;
     if (!sameDevice || !position || (fresh && !supportsTurns)) turns.value='0';
     turns.disabled=!allow || !supportsTurns;
-    const measured=fresh ? s.actual_output_turns : null;
+    const origin=reference(selected?.id);
+    const measured=fresh && Number.isFinite(s.actual_output_turns)?
+      s.actual_output_turns-(origin?.output_turns ?? (origin?.counts || 0)/4096)+(origin?.angle_degrees || 0)/360:null;
     text('ov-actual-turns', Number.isFinite(measured) ? measured.toLocaleString('en-US',
       {minimumFractionDigits:1, maximumFractionDigits:1, signDisplay:'exceptZero'}) : '—');
     const directional=extraTurns()!==0;
@@ -238,36 +397,38 @@ const Overview = (() => {
     el('ov-go').hidden=position;
     if (!position) text('ov-go',step?'Move by step':'Set drive');
     const velocityUnit=speedTargetUnit();
-    const unit= ['Draft target (°)',velocityUnit==null?'Speed (register units)':'Speed (°/s)',
-      'Drive command (%)','Relative angle (°)','Current command (%)'][mode] || 'Setpoint';
+    const unit= ['Draft target ('+AngleUnits.suffix()+')',velocityUnit==null?'Speed (register units)':'Speed ('+AngleUnits.suffix(1)+')',
+      'Drive command (%)','Relative angle ('+AngleUnits.suffix()+')','Current command (%)'][mode] || 'Setpoint';
     text('ov-target-label',unit);
     target.title=['Output shaft angle','Signed output-shaft speed, rounded to the nearest encoder-window increment.',
       'Signed PWM command. 100% is a request of 1000 controller units.',
       'Signed output angle relative to the previous settled target.',
       'Signed percentage of the permitted peak sensor command. 100% requests '+currentRange()+' ADC counts.'][mode] || '';
-    if (mode===1 && velocityUnit!=null) target.title='Signed output speed in steps of '+velocityUnit.toFixed(2)+' °/s.';
+    if (mode===1 && velocityUnit!=null) target.title='Signed output speed in steps of '+AngleUnits.format(display(velocityUnit))+' '+AngleUnits.suffix(1)+'.';
     el('ov-speed-field').hidden=!(position || step);
     const scale=speedScale();
-    text('ov-speed-label','Speed (°/s)');
+    text('ov-speed-label','Speed ('+AngleUnits.suffix(1)+')');
     target.disabled=!allow || !safeMode; speed.disabled=!allow || !safeMode || !(position||step);
     if (fresh) {
       const stepDegrees=current.resolution*degreesPerCount;
       const velocityBound=velocityUnit==null ? maxRawSpeed() : Math.floor(maxRawSpeed()/speedStride())*velocityUnit;
-      const bound=[0,Math.floor(velocityBound),Math.min(1000,current.limit)/10,
-        Math.floor(32766*stepDegrees*100)/100,currentRange()?100:0][mode] || 0;
-      target.step=[1,1,.1,.01,.01][mode] ?? 1;
-      target.min=position?Math.ceil(current.min_position*degreesPerCount):-bound;
-      target.max=position?Math.floor(current.max_position*degreesPerCount):bound;
-      speed.min=Math.max(1,Math.round(scale));
-      speed.max=Math.round(maxRawSpeed()*scale);
-      if (position && current.loop===1) speed.max=Math.min(Number(speed.max),Math.round(4095*degreesPerCount));
+      const bound=[0,Math.floor(velocityUnit==null?velocityBound:display(velocityBound)),Math.min(1000,current.limit)/10,
+        AngleUnits.counts?Math.floor(display(32766*stepDegrees)):Math.floor(display(32766*stepDegrees)*100)/100,currentRange()?100:0][mode] || 0;
+      target.step=[AngleUnits.counts?1:.01,velocityUnit==null?1:AngleUnits.counts?1:.01,.1,AngleUnits.counts?1:.01,.01][mode] ?? 1;
+      const limits=positionBounds(current,selected?.id);
+      const precision=AngleUnits.counts?1:100;
+      target.min=position?Math.ceil(display(limits[0])*precision-1e-8)/precision:-bound;
+      target.max=position?Math.floor(display(limits[1])*precision+1e-8)/precision:bound;
+      speed.min=Math.max(1,Math.round(display(scale)));speed.step=AngleUnits.counts?1:.01;
+      speed.max=Math.round(display(maxRawSpeed()*scale));
+      if (position && current.loop===1) speed.max=Math.min(Number(speed.max),Math.round(display(4095*degreesPerCount)));
       const nextScope=[stamp,scale,maxRawSpeed(),stepDegrees,current.current_limit].join('/');
       if (scope!==nextScope) {
         clearGesture();
         scope=nextScope;
-        target.value=position?String(Math.max(Number(target.min),Math.min(Number(target.max),Math.round(current.position*degreesPerCount)))):'0';
+        target.value=position?AngleUnits.input(Math.max(Number(target.min),Math.min(Number(target.max),display(angle(measuredPosition(current)))))):'0';
         originalSpeed=Math.max(1,Math.min(maxRawSpeed(),Math.abs(current.goal_speed)||64));
-        speed.value=displaySpeed(scale*originalSpeed);
+        speed.value=displaySpeed(display(scale*originalSpeed));
       }
     }
     if (!online) scope='';
@@ -283,7 +444,7 @@ const Overview = (() => {
     dial.tabIndex=dialEnabled?0:-1;
     dial.setAttribute('aria-valuemin',target.min||'0');
     dial.setAttribute('aria-valuemax',target.max||'359');
-    dial.style.setProperty('--actual-angle',fresh&&position?current.position*360/4096+'deg':'0deg');
+    dial.style.setProperty('--actual-angle',fresh&&position?angle(measuredPosition(current))+'deg':'0deg');
     fader.disabled=!allow || !singleTurn || !usableSpeed;
     paintDraft();
     if (sending!=='operating_mode_set') el('ov-mode').value=current?.mode ?? '';
@@ -296,29 +457,33 @@ const Overview = (() => {
     if (settingScope!==nextScope || !sameDevice) {
       settingScope=nextScope;
       settingEdited=false;
-      settingInput.max=address===48?100:Number((accelerationMax*accelerationUnit).toFixed(1));
-      settingInput.step=.1;
+      settingInput.max=address===48?100:Number(AngleUnits.input(display(accelerationMax*accelerationUnit),1));
+      settingInput.step='any';
     }
     if (!settingEdited && sending!=='register_set') {
       settingExpected=fresh?(address===48?current.limit:current.acceleration):null;
-      settingInput.value=settingExpected==null?'':address===48?settingExpected/10:Number((settingExpected*accelerationUnit).toFixed(1));
+      settingInput.value=settingExpected==null?'':address===48?settingExpected/10:Number(AngleUnits.input(display(settingExpected*accelerationUnit),1));
     }
     settingInput.title=address===48?'Maximum drive command as a percentage of full scale.':
-      'Nominal position and speed ramp, rounded to 8.79 °/s² steps. Zero uses the servo default'+
+      'Nominal position and speed ramp, rounded to '+AngleUnits.format(display(accelerationUnit))+' '+AngleUnits.suffix(2)+' steps. Zero uses the servo default'+
       (current?.default_acceleration==null?'.':current.default_acceleration?' ('+
-        (current.default_acceleration*accelerationUnit).toFixed(1)+' °/s²).':' (no ramp).');
+        AngleUnits.format(display(current.default_acceleration*accelerationUnit),1)+' '+AngleUnits.suffix(2)+').':' (no ramp).');
     el('ov-setting').disabled=settingInput.disabled=!released;
     text('ov-hint',!fresh || position?'':
-      step?'Remaining '+(current.position*current.resolution*degreesPerCount).toFixed(2)+'°':'Setpoint persists until Stop.');
+      step?'Remaining '+angleText(current.position*current.resolution*degreesPerCount):'Setpoint persists until Stop.');
     el('ov-hint').hidden=!fresh || position;
   }
   async function command(name,args) {
-    if (!device) return;
-    const addressed={id:device.id,uid:device.uid};
+    if (!device && !group) return;
+    const groupName=group && ({move:'group_move',hold:'group_enable',release:'group_stop',set_reference:'set_reference'})[name];
+    if (group && !groupName) return;
+    const addressed=groupName?{ids:group.filter(n=>name!=='hold' || n.overview?.torque===0).map(n=>n.id)}:
+      name==='set_reference'?{ids:[device.id]}:{id:device.id,uid:device.uid};
+    if (groupName && !addressed.ids.length) return;
     const initialScope=scope;
     if (name==='release') {
       cancelDialCommands();
-      if (sending) { queuedRelease=addressed; return; }
+      if (sending) { queuedRelease={name:groupName || 'release',args:groupName?addressed:{...addressed,keep_view:true}}; return; }
     }
     if (name==='move' && !canMove()) return;
     if (sending) {
@@ -332,7 +497,8 @@ const Overview = (() => {
     sending=name;
     try {
       while (true) {
-        await api(name==='move' && args.route?'move_routed':name,{...addressed,...args});
+        await api(groupName || (name==='move' && args.route?'move_routed':name),{...addressed,...args});
+        if (name==='set_reference') {cancelDialCommands();target.value=AngleUnits.input(display(args.degrees));turns.value='0';}
         if (name!=='move') break;
         if (scope===initialScope) moveFeedbackUntil=performance.now()+1500;
         const next=queuedMoves.shift();
@@ -355,7 +521,7 @@ const Overview = (() => {
         queuedRelease=null;
         sending='release';
         moveFeedbackUntil=0;
-        try { await api('release',{...release,keep_view:true}); } catch (error) { notice(error.message); }
+        try { await api(release.name,release.args); } catch (error) { notice(error.message); }
       }
       const refreshNow=sending!=='move' || !moveFeedbackUntil;
       queuedRelease=null;
@@ -376,7 +542,7 @@ const Overview = (() => {
   function commitSetting() {
     if (!settingEdited || settingInput.disabled || sending || settingExpected==null || !settingInput.reportValidity()) return;
     const address=settingAddress();
-    const value=Math.round(address===48?settingInput.valueAsNumber*10:settingInput.valueAsNumber/accelerationUnit);
+    const value=Math.round(address===48?settingInput.valueAsNumber*10:degrees(settingInput.valueAsNumber)/accelerationUnit);
     settingEdited=false;
     if (value!==settingExpected) command('register_set',{address,expected:settingExpected,value,keep_view:true});
     if (state) window.render();
@@ -385,16 +551,50 @@ const Overview = (() => {
   el('ov-setting-form').onsubmit=e=>{e.preventDefault();commitSetting();};
   el('ov-enable').onclick=()=>{
     if (el('ov-enable').disabled || sending) return;
-    if (modeNumber()!==0) command('drive_arm',{mode:modeNumber()});
+    if (group) {if (group.every(freshNode) && speed.reportValidity()) command('hold',{speed_deg_s:degrees(number('ov-speed'))});}
+    else if (modeNumber()!==0) command('drive_arm',{mode:modeNumber()});
     else if (speed.reportValidity()) command('hold',{speed:rawSpeed(),keep_view:true});
     if (state) window.render();
+  };
+  el('ov-reference').onclick=()=>{
+    if (el('ov-reference').disabled || sending || !referenceInput.reportValidity()) return;
+    referenceInput.value=AngleUnits.input(Number(referenceInput.value));
+    cancelDialCommands();
+    command('set_reference',{degrees:degrees(Number(referenceInput.value))});
+    if (state) window.render();
+  };
+  referenceInput.onkeydown=event=>{
+    if (event.key==='Enter') {event.preventDefault();if(!event.repeat) el('ov-reference').onclick();}
+  };
+  referenceInput.onblur=()=>{
+    if (referenceInput.value!=='' && referenceInput.validity.valid) referenceInput.value=AngleUnits.input(Number(referenceInput.value));
+  };
+  el('ov-units').onclick=()=>{
+    if (sending || queuedRelease) return;
+    const angular=!!group || [0,3].includes(modeNumber()) || modeNumber()===1 && speedTargetUnit()!=null;
+    const targetDraft=angular?degrees(Number(target.value)):Number(target.value);
+    const speedDraft=degrees(Number(speed.value)), raw=originalSpeed;
+    const settingDraft=settingAddress()===41?degrees(Number(settingInput.value)):Number(settingInput.value);
+    const referenceDraft=referenceInput.value===''?null:degrees(Number(referenceInput.value));
+    const edited=settingEdited;
+    cancelDialCommands();
+    AngleUnits.toggle();
+    if (state) window.render();
+    target.value=angular?AngleUnits.input(display(targetDraft)):String(targetDraft);
+    speed.value=AngleUnits.input(display(speedDraft));originalSpeed=raw;
+    referenceInput.value=referenceDraft==null?'':AngleUnits.input(display(referenceDraft));
+    if (edited) {
+      settingInput.value=settingAddress()===41?AngleUnits.input(display(settingDraft)):String(settingDraft);
+      settingEdited=true;
+    }
+    paintDraft();
   };
   el('ov-stop').onclick=()=>{
     if (el('ov-stop').disabled) return;
     if (calibrationRunning) {
       calibrationStopRequested=true;
       command('calibration_stop',{});
-    } else command('release',{keep_view:true});
+    } else command('release',group?{}:{keep_view:true});
     if (state) window.render();
   };
   el('ov-route').onclick=()=>{
@@ -405,8 +605,13 @@ const Overview = (() => {
   el('ov-motion').onsubmit=e=>{
     e.preventDefault();
     if (el('ov-go').disabled || !el('ov-motion').reportValidity()) return;
-    if (modeNumber()===0) {
-      const args={position:Math.round(number('ov-target')*4096/360),speed:rawSpeed(),keep_view:true};
+    if (group) {
+      if (canMove()) command('move',{degrees:degrees(number('ov-target')),speed_deg_s:degrees(number('ov-speed')),
+        ...(group.some(n=>reference(n.id))?{relative_to_zero:true}:{})});
+    } else if (modeNumber()===0) {
+      const counts=degrees(number('ov-target'))*4096/360;
+      const args={position:reference(device.id)?counts:Math.round(counts),speed:rawSpeed(),keep_view:true};
+      if (reference(device.id)) args.relative_to_zero=true;
       if (extraTurns()) {
         args.route='turns';
         args.turns=extraTurns();

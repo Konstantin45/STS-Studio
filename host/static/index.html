@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/overview.css" />
     <script src="/workspace.js" defer></script>
     <script src="/calibration-guide.js" defer></script>
+    <script src="/angle-units.js" defer></script>
     <script src="/shaft-chart.js" defer></script>
     <script src="/controller-settings.js" defer></script>
     <script src="/overview.js" defer></script>
@@ -47,6 +48,17 @@
             </div>
           </div>
           <div id="overview-console" class="card">
+            <div id="ov-device-picks" role="group" aria-label="Servos to control" hidden>
+              <div id="ov-control-ids"><b>Control</b><div id="ov-device-options"></div></div>
+              <div id="ov-reference-controls">
+                <label for="ov-reference-value"><span id="ov-reference-label" class="sr-only">Current output angle (°)</span>
+                  <input id="ov-reference-value" type="number" min="0" max="359.99" step=".01" value="90.00" required disabled />
+                  <span id="ov-reference-unit">°</span>
+                </label>
+                <button type="button" id="ov-reference" class="outline" disabled title="Assign this angle to the current output-shaft position of every checked servo. Updates output angles, targets and output graphs without moving the servos or changing motor angles.">Set reference</button>
+                <button type="button" id="ov-units" class="outline" aria-pressed="false" title="Switch Overview angles between degrees and encoder counts">Degrees</button>
+              </div>
+            </div>
             <p id="ov-status" role="status" hidden></p>
             <div class="ov-position-work">
               <div id="ov-dials" role="group" aria-label="Motion controls">
@@ -73,7 +85,7 @@
                 <form id="ov-motion" class="overview-commands"><button id="ov-go" class="primary" hidden>Set drive</button></form>
                 <div class="overview-settings" role="group" aria-label="Controller settings">
                   <label>Position loop (RAM)<select id="ov-loop" disabled><option value="0">Native PID</option><option value="1">Dual feedback</option></select></label>
-                  <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option value="41">Acceleration (°/s²)</option></select></label>
+                  <form id="ov-setting-form"><label>Drive setting<select id="ov-setting" disabled><option value="48">Drive limit (%)</option><option id="ov-acceleration-label" value="41">Acceleration (°/s²)</option></select></label>
                     <label><span class="sr-only">Setting value</span><input id="ov-setting-value" type="number" min="0" max="100" step=".1" required disabled /></label></form>
                   <span id="ov-hint"></span>
                 </div>
@@ -89,33 +101,41 @@
               <div>Drive limit <strong id="ov-limit-value">—</strong></div>
             </div>
           </div>
-          <div class="card">
+          <div id="chart-recording-bar" role="group" aria-label="Record chart data">
+            <button type="button" id="record-charts" class="outline" disabled title="Record incoming chart data from all displayed servos. No additional device requests.">Record data</button>
+            <span id="record-charts-status" role="status"></span>
+            <button type="button" id="download-chart-recording" class="outline" hidden>Download data</button>
+          </div>
+          <div id="monitor-charts"></div>
+          <template id="monitor-chart-template">
+          <article class="card servo-chart">
             <div class="card-head">
               <div>
-                <h3>Shaft angles</h3>
-                <p id="trace-name">No recording loaded</p>
+                <div class="monitor-chart-heading"><h3 data-chart="title">Shaft angles</h3><span data-chart="torque" hidden></span></div>
+                <p data-chart="status"></p>
               </div>
               <div class="chart-actions">
-                <button id="pause" class="outline" disabled>Pause view</button>
-                <details id="trace-files"><summary aria-label="Trace files" title="Trace files">⋯</summary>
-                  <div>
-                    <button class="side-action" id="demo">Open demo</button>
-                    <label class="side-action file">Import CSV<input id="file" type="file" aria-label="Import CSV" accept=".csv,text/csv" /></label>
-                    <button class="side-action" id="export">Export trace</button>
-                  </div>
-                </details>
+                <button data-chart="pause" class="outline" disabled>Pause view</button>
               </div>
             </div>
             <div class="graphs">
               <div class="shaft-legend">
-                <div class="trace-0"><span><b>Motor</b><strong id="motor" title="Current single-turn angle">—</strong></span></div>
-                <div class="trace-1"><span><b id="output-axis">Output</b><strong id="output" title="Current single-turn angle">—</strong></span></div>
+                <div data-chart="motorLegend" class="trace-0"><span><b>Motor</b><strong data-chart="motor" title="Current single-turn angle">—</strong></span></div>
+                <div class="trace-1"><span><b data-chart="outputLabel">Output</b><strong data-chart="output" title="Current single-turn angle">—</strong></span></div>
               </div>
-              <canvas id="shaft-chart" role="img" tabindex="0" aria-describedby="cursor"
+              <canvas data-chart="canvas" role="img" tabindex="0"
                 aria-label="Motor and output angles in degrees, with separate vertical scales. Use arrow keys to inspect samples."></canvas>
-              <output id="cursor" class="plot-cursor" hidden></output>
+              <output data-chart="cursor" class="plot-cursor" hidden></output>
             </div>
-          </div>
+          </article>
+          </template>
+          <details id="trace-files"><summary aria-label="Trace files" title="Trace files">⋯</summary>
+            <div>
+              <button class="side-action" id="demo">Open demo</button>
+              <label class="side-action file">Import CSV<input id="file" type="file" aria-label="Import CSV" accept=".csv,text/csv" /></label>
+              <button class="side-action" id="export">Export trace</button>
+            </div>
+          </details>
         </section>
         <section id="devices" class="pane" hidden>
           <div class="section-head">
@@ -209,7 +229,7 @@
               <label id="guided-filter-label" hidden><span><input id="guided-keep-filter" type="checkbox" /> Keep current output sensor filter</span></label>
               <label id="guided-full-turn-label" hidden><span><input id="guided-full-turn" type="checkbox" /> Allow full-turn travel and measure the output map</span></label>
               <label>Maximum encoder return gap (°)<input id="guided-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
-              <label>Stop calibration after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
+              <label>Stop calibration after (minutes)<input id="guided-limit" type="number" min="1" max="60" step="1" value="30" /></label>
             </div>
             <fieldset id="guided-source-control" hidden><legend>Source control qualification</legend>
               <div class="guided-fields">
@@ -237,7 +257,7 @@
               <div id="guided-source-fixture" hidden>
                 <label id="guided-source-fixture-label">Output-map fixture<select id="guided-source-fixture-type">
                   <option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option>
-                  <option value="external_constant_torque">Other constant-torque fixture</option><option value="lever">Rigid lever — limited-arc diagnostic only</option>
+                  <option value="lever">Rigid lever — limited-arc diagnostic only</option>
                 </select></label>
                 <label id="guided-source-amplitude-label" hidden>Lever travel each side (°)<input id="guided-source-amplitude" type="number" min="0.01" max="10" step="any" value="3"></label>
                 <label id="guided-source-clamped-label" class="check" hidden><input id="guided-source-clamped" type="checkbox">The output is securely clamped in both directions.</label>
@@ -247,9 +267,10 @@
               </div>
               <label id="guided-resume-label" hidden><span><input id="guided-resume-drive" type="checkbox" /> Use the motor recording from the selected interrupted run</span></label>
                 <label id="guided-test-gap-label" hidden>Maximum encoder return gap (°)<input id="guided-test-gap" type="number" min="0" max="180" step="any" placeholder="Report only" /></label>
-                <label>Stop test after (minutes)<input id="guided-test-limit" type="number" min="1" max="60" step="1" placeholder="No limit" /></label>
+                <label>Stop test after (minutes)<input id="guided-test-limit" type="number" min="1" max="60" step="1" value="30" /></label>
               </div>
               </section>
+            <div id="calibration-general-options">
             <label class="panel-picker">Settings<select id="setup-section">
               <option value="hardware-setup">Hardware and control loops</option>
               <option value="joint-setup">Installed joint</option>
@@ -433,6 +454,10 @@
             </form>
           </div>
             </div>
+            </div>
+            <div id="calibration-settings-actions" class="settings-actions" hidden>
+              <button type="button" id="calibration-settings-confirm" class="primary">Continue to test</button>
+            </div>
           </dialog>
           <section id="wizard-interruption" aria-labelledby="wizard-stop-title" hidden>
             <strong id="wizard-stop-title"></strong>
@@ -447,6 +472,12 @@
                 <div id="wizard-stage-evidence">
                   <p id="wizard-record-context" hidden></p>
                   <p id="wizard-explanation"></p>
+                  <details id="wizard-manual-method" hidden>
+                    <summary>How these measurements guide tuning</summary>
+                    <p>Clamped output measures combined lost motion and compliance. Approach to stops measures release delay, preload dependence and settling. Lever + weight checks whether the same controller remains accurate and stable under a known load.</p>
+                    <p>Compare recordings from the same servo, profile, supply and fixture. First reduce mechanical movement; then compare one controller change at a time. Outer-loop response affects output correction, while inertia margin and inner-loop settings affect loaded dynamics. A measured travel value is not automatically a backlash coefficient.</p>
+                    <p>Keep a candidate only after repeated loaded trials improve peak error and recovery without adding idle oscillation. These diagnostics record evidence; they do not automatically write new gains. <a href="/assets/manual-dynamics-method.html" target="_blank" rel="noopener">Read the measurement and tuning method</a>.</p>
+                  </details>
                   <div id="wizard-theory" hidden>
                     <div id="wizard-theory-text"></div>
                     <figure id="wizard-theory-figure" hidden>
@@ -499,22 +530,56 @@
               <h2 id="source-stage-gate-title"></h2>
               <p id="source-stage-gate-message"></p>
               <p>Torque is released. This step waits for your action; it does not continue on a timer.</p>
-              <fieldset id="source-gate-fixture-fields" hidden><legend>Full-turn constant-torque fixture</legend>
-                <label>Fixture<select id="source-gate-fixture"><option value="">Choose a fixture</option><option value="drum">Constant-radius drum</option><option value="external_constant_torque">Other constant-torque fixture</option></select></label>
+              <fieldset id="source-gate-fixture-fields" hidden><legend>Drum and hanging weight</legend>
+                <input id="source-gate-fixture" type="hidden" value="drum">
                 <div class="source-gate-values">
-                  <label>Mass including container and hook (g)<input id="source-gate-mass" type="number" min="0" step="any"></label>
-                  <label id="source-gate-diameter-label">Cable winding diameter (mm)<input id="source-gate-diameter" type="number" min="0" step="any"></label>
-                  <label>Radius / perpendicular moment arm (mm)<input id="source-gate-radius" type="number" min="0" step="any"></label>
+                  <label>Mass including container and hook (g)<input id="source-gate-mass" type="number" min="0" step="any" value="200"></label>
+                  <label id="source-gate-diameter-label">Cable winding diameter (mm)<input id="source-gate-diameter" type="number" min="0" step="any" value="50"></label>
                 </div>
+                <input id="source-gate-radius" type="hidden" value="25">
                 <p id="source-gate-calculation" class="source-load-calculation" role="status" aria-live="polite"></p>
                 <p id="source-gate-suggestion"></p>
-                <label class="check"><input id="source-gate-supported" type="checkbox">I have supported the weight so it cannot pull the released shaft during preparation. I will support it again before changing the load direction.</label>
+                <p>Place the bottle near the drum, ready to lower clockwise through one full turn. The servo moves automatically in both directions. Rewind the cable onto the other side only when Studio asks.</p>
+                <label class="check"><input id="source-gate-supported" type="checkbox">The bottle is at the top, the cable is wound for clockwise load, and its full travel is clear.</label>
+              </fieldset>
+              <fieldset id="source-gate-manual-fields" hidden>
+                <legend>Test setup</legend>
+                <div id="source-gate-lever-fields" class="guided-fields">
+                  <label>Fixture<select id="source-gate-holding-fixture"><option value="lever">Lever + weight</option><option value="bare">Bare shaft</option></select></label>
+                  <label>Measurement<select id="source-gate-holding-mode"><option value="standard">Saved gains · 6 s holds</option><option value="compare">Compare gains · 8 s holds</option><option value="baseline">Saved gains · 30 s holds</option><option value="velocity">Velocity response +20% · 30 s holds</option><option value="inertia">Inertia margin +0.5 · 30 s holds</option></select></label>
+                  <label id="source-gate-lever-mass-label">Hanging mass (g)<input id="source-gate-lever-mass" type="number" min="0" step="any"></label>
+                  <label id="source-gate-lever-distance-label">Lever distance (mm)<input id="source-gate-lever-distance" type="number" min="0" step="any"></label>
+                  <label>Travel each side (°)<input id="source-gate-lever-amplitude" type="number" min="0.01" max="10" step="any" value="3"></label>
+                  <label id="source-gate-return-label" hidden>Clear return arc (°)<input id="source-gate-return-arc" type="number" min="2" max="180" value="100"><small>Profile changes release the motor. Confirm clearance from the lowered lever back to its starting angle.</small></label>
+                  <p id="source-gate-holding-note"></p>
+                </div>
+                <div id="source-gate-stops-fields" hidden>
+                  <p>Fix both blocks close to the shaft and leave room for the rod to rotate between them. Place the rod inside this free arc. Ready starts automatic approaches and retreats. No hanging mass is needed.</p>
+                  <div class="source-gate-values">
+                    <label>Speed levels (°/s)<input id="source-gate-stops-speed" type="text" value="1, 3, 6"><small>2–5 values, comma separated; 0.5–12°/s.</small></label>
+                    <label>Acceleration levels (°/s²)<input id="source-gate-stops-acceleration" type="text" value="10, 30, 60"><small>2–5 values, comma separated; 2–120°/s².</small></label>
+                    <label>Reference retreat (°)<input id="source-gate-stops-retreat" type="number" min="1" max="10" step="0.5" value="2"><small>Compared with half and 1.5 times this distance.</small></label>
+                    <label>Contact PWM ceilings (%)<input id="source-gate-stops-pwm" type="text" value="3, 5, 8"><small>2–5 values, comma separated; 1–8%. Measured PWM is recorded separately.</small></label>
+                  </div>
+                  <details><summary>Timing and repetitions</summary>
+                    <div class="source-gate-values">
+                      <label>Reference preload (s)<input id="source-gate-stops-hold" type="number" min="0.5" max="2" step="0.25" value="1"><small>Compared with 0.25 s and twice this duration (up to 3 s).</small></label>
+                      <label>Phase time limit (s)<input id="source-gate-stops-timeout" type="number" min="5" max="180" step="1" value="90"></label>
+                      <label>Repeats per condition<input id="source-gate-stops-repeats" type="number" min="2" max="5" step="1" value="2"><small>Each condition is repeated at both stops; 48 trials with the defaults.</small></label>
+                    </div>
+                  </details>
+                  <p>Search continues until a stop is detected; there is no preset angular search endpoint. PWM and phase time remain limited, and native servo protections stay active. The rod may start against one stop; Studio waits for release and confirms the opposite stop. The free arc must exceed three times the reference retreat plus 1°. Lower PWM ceilings are then compared; speed, acceleration, distance and dwell are varied separately at the largest qualified ceiling.</p>
+                  <label class="check"><input id="source-gate-stops-ready" type="checkbox">The stops and housing are secure, the rod starts between the stops, and hands are clear.</label>
+                </div>
+                <label id="source-gate-output-guard-label">Allowed output movement (counts)<select id="source-gate-output-guard"><option value="2" selected>2</option><option value="3">3</option></select></label>
+                <label id="source-gate-clamped-label" class="check"><input id="source-gate-clamped" type="checkbox">The output is securely clamped in both directions.</label>
+                <label class="check"><input id="source-gate-manual-supported" type="checkbox"><span id="source-gate-manual-supported-text">The fixture and load are supported while torque is off.</span></label>
               </fieldset>
               <img id="source-gate-picture" class="source-fixture-picture" alt="" />
               <p id="source-gate-picture-note"></p>
               <div id="source-gate-plots" class="result-plots" hidden></div>
               <div id="source-gate-report" class="table-scroll" hidden></div>
-              <p id="source-gate-error" role="alert" hidden></p>
+              <p id="source-gate-error" role="alert" tabindex="-1" hidden></p>
               <div class="source-gate-actions"><button id="source-gate-ready" type="button" class="primary">Ready</button><button id="source-gate-skip" type="button" class="outline">Skip</button><button id="source-gate-cancel" type="button" class="outline">Cancel calibration</button></div>
             </dialog>
           </section>
@@ -548,7 +613,7 @@
               </section>
               <div class="archive-tools">
                 <form id="archive-form">
-              <label>Recorded run<select id="archive-run"><option value="">Loading history…</option></select></label>
+              <label><span id="archive-run-label">Recorded run</span><select id="archive-run"><option value="">Loading history…</option></select></label>
               <label id="archive-duty-label" hidden>Drive response PWM<select id="archive-duty"></select></label>
               <label id="archive-segment-label" hidden>Recorded segment<select id="archive-segment"></select></label>
               <button id="archive-show" type="submit" hidden>Open recording</button>
@@ -569,6 +634,14 @@
             </div>
           </div>
 
+          <section id="cal-shaft-live" class="card graphs" aria-labelledby="cal-shaft-title" hidden>
+            <h3 id="cal-shaft-title">Live shaft angles</h3>
+            <div class="shaft-legend">
+              <span class="trace-0">Motor<strong id="cal-motor-angle">—</strong></span>
+              <span class="trace-1"><b id="cal-output-axis">Output sensor</b><strong id="cal-output-angle">—</strong></span>
+            </div>
+            <canvas id="cal-shaft-chart" role="img" aria-label="Live encoder angles over the last 30 seconds, motor on the left scale and output on the right."></canvas>
+          </section>
         </section>
         <section id="maintenance" class="pane" hidden>
           <div class="section-head">

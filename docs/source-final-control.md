@@ -193,8 +193,10 @@ physical coasting-distance guarantee. Existing device travel/current/thermal
 guards remain active. The unqualified neutral controller never recenters the
 shaft automatically.
 
-The current limit is native raw ADC units, not an independently calibrated
-ampere measurement. It is unchanged here. A current trip on a direct high-PWM
+Since 0.5.25 the current limit and source snapshots share the native R69/R28
+units: `(ADC12 >> 2) - boot baseline`. Earlier source builds incorrectly compared
+raw ADC12 against this limit. Historical captures retain their original units;
+no independent ampere calibration has been established. A current trip on a direct high-PWM
 start or reversal does not establish a steady-speed ceiling; final speed
 measurement uses the smooth closed-loop trajectories and records its own
 achieved speed and boundary separately.

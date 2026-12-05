@@ -1,0 +1,470 @@
+{
+  "recording": "C:\\Users\\user\\AppData\\Local\\sts-studio\\recordings\\charts-20261204T102355Z-c3035b24.jsonl",
+  "servos": {
+    "1": {
+      "samples": 508,
+      "interval_s": 0.21899999998277053,
+      "max_interval_s": 0.23500000004423782,
+      "first_60s_output_error_range": [
+        -1.845703125,
+        2.021484375
+      ],
+      "full_output_error_range": [
+        -29.794921875,
+        11.337890625
+      ],
+      "low_voltage_reads": [
+        {
+          "time": 58.119,
+          "volts": 5.5
+        },
+        {
+          "time": 58.782,
+          "volts": 5.6
+        },
+        {
+          "time": 59.444,
+          "volts": 5.5
+        },
+        {
+          "time": 60.103,
+          "volts": 5.5
+        },
+        {
+          "time": 60.761,
+          "volts": 5.5
+        },
+        {
+          "time": 61.421,
+          "volts": 5.5
+        },
+        {
+          "time": 62.293,
+          "volts": 5.5
+        },
+        {
+          "time": 62.956,
+          "volts": 5.6
+        },
+        {
+          "time": 63.612,
+          "volts": 6.9
+        },
+        {
+          "time": 81.832,
+          "volts": 5.5
+        },
+        {
+          "time": 82.492,
+          "volts": 5.6
+        },
+        {
+          "time": 83.156,
+          "volts": 5.5
+        },
+        {
+          "time": 87.759,
+          "volts": 5.5
+        },
+        {
+          "time": 88.415,
+          "volts": 5.4
+        },
+        {
+          "time": 89.085,
+          "volts": 5.5
+        },
+        {
+          "time": 89.746,
+          "volts": 5.5
+        },
+        {
+          "time": 90.419,
+          "volts": 5.6
+        },
+        {
+          "time": 94.808,
+          "volts": 6.1
+        },
+        {
+          "time": 95.47,
+          "volts": 5.5
+        },
+        {
+          "time": 96.128,
+          "volts": 5.5
+        },
+        {
+          "time": 96.789,
+          "volts": 5.5
+        },
+        {
+          "time": 97.45,
+          "volts": 5.4
+        },
+        {
+          "time": 98.326,
+          "volts": 5.5
+        },
+        {
+          "time": 99.201,
+          "volts": 5.5
+        },
+        {
+          "time": 100.079,
+          "volts": 5.6
+        },
+        {
+          "time": 100.736,
+          "volts": 5.4
+        },
+        {
+          "time": 101.397,
+          "volts": 5.6
+        },
+        {
+          "time": 102.069,
+          "volts": 5.5
+        },
+        {
+          "time": 102.727,
+          "volts": 5.5
+        },
+        {
+          "time": 103.384,
+          "volts": 5.5
+        },
+        {
+          "time": 104.043,
+          "volts": 5.6
+        },
+        {
+          "time": 104.917,
+          "volts": 5.6
+        }
+      ],
+      "torque_off_reads": [
+        {
+          "time": 105.573,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 106.23,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 106.891,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 107.548,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 108.204,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 108.863,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 109.524,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 110.185,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 111.062,
+          "reason": "hardware alarm"
+        },
+        {
+          "time": 111.72,
+          "reason": "hardware alarm"
+        }
+      ],
+      "reference_tokens": [
+        "ca027b91e55e44b4a1ae26e666067b9e"
+      ],
+      "target_counts": [
+        1983
+      ],
+      "device_time_monotonic": true
+    },
+    "2": {
+      "samples": 508,
+      "interval_s": 0.21899999998277053,
+      "max_interval_s": 0.25,
+      "first_60s_output_error_range": [
+        -1.0546875,
+        1.93359375
+      ],
+      "full_output_error_range": [
+        -1.318359375,
+        3.69140625
+      ],
+      "low_voltage_reads": [
+        {
+          "time": 57.79,
+          "volts": 6.8
+        },
+        {
+          "time": 58.449,
+          "volts": 5.5
+        },
+        {
+          "time": 59.112,
+          "volts": 5.5
+        },
+        {
+          "time": 59.773,
+          "volts": 5.5
+        },
+        {
+          "time": 60.432,
+          "volts": 5.4
+        },
+        {
+          "time": 61.093,
+          "volts": 5.5
+        },
+        {
+          "time": 61.967,
+          "volts": 5.4
+        },
+        {
+          "time": 62.844,
+          "volts": 5.5
+        },
+        {
+          "time": 63.501,
+          "volts": 5.4
+        },
+        {
+          "time": 81.504,
+          "volts": 5.2
+        },
+        {
+          "time": 82.162,
+          "volts": 5.4
+        },
+        {
+          "time": 82.826,
+          "volts": 5.4
+        },
+        {
+          "time": 83.486,
+          "volts": 5.7
+        },
+        {
+          "time": 88.088,
+          "volts": 5.4
+        },
+        {
+          "time": 88.756,
+          "volts": 5.3
+        },
+        {
+          "time": 89.414,
+          "volts": 5.4
+        },
+        {
+          "time": 90.089,
+          "volts": 5.4
+        },
+        {
+          "time": 90.747,
+          "volts": 5.4
+        },
+        {
+          "time": 95.137,
+          "volts": 5.5
+        },
+        {
+          "time": 95.799,
+          "volts": 5.5
+        },
+        {
+          "time": 96.46,
+          "volts": 5.4
+        },
+        {
+          "time": 97.118,
+          "volts": 5.4
+        },
+        {
+          "time": 97.779,
+          "volts": 5.4
+        },
+        {
+          "time": 98.652,
+          "volts": 5.5
+        },
+        {
+          "time": 99.529,
+          "volts": 5.4
+        },
+        {
+          "time": 100.188,
+          "volts": 5.4
+        },
+        {
+          "time": 100.848,
+          "volts": 5.5
+        },
+        {
+          "time": 101.521,
+          "volts": 5.4
+        },
+        {
+          "time": 102.178,
+          "volts": 5.4
+        },
+        {
+          "time": 102.836,
+          "volts": 5.4
+        },
+        {
+          "time": 103.495,
+          "volts": 5.4
+        },
+        {
+          "time": 104.153,
+          "volts": 5.4
+        },
+        {
+          "time": 105.027,
+          "volts": 9.8
+        }
+      ],
+      "torque_off_reads": [],
+      "reference_tokens": [
+        "03968793f5324f6da64f2a51fe45307a"
+      ],
+      "target_counts": [
+        1344
+      ],
+      "device_time_monotonic": true
+    }
+  },
+  "early_events": [
+    {
+      "time_s": 20.89,
+      "1": {
+        "sampled_peak_deg": -1.669921875,
+        "tail_median_deg": -0.02197265625
+      },
+      "2": {
+        "sampled_peak_deg": -0.791015625,
+        "tail_median_deg": -0.791015625
+      }
+    },
+    {
+      "time_s": 25.52,
+      "1": {
+        "sampled_peak_deg": 1.845703125,
+        "tail_median_deg": 0.0439453125
+      },
+      "2": {
+        "sampled_peak_deg": 1.142578125,
+        "tail_median_deg": 1.142578125
+      }
+    },
+    {
+      "time_s": 29.72,
+      "1": {
+        "sampled_peak_deg": -1.669921875,
+        "tail_median_deg": -0.087890625
+      },
+      "2": {
+        "sampled_peak_deg": 1.0546875,
+        "tail_median_deg": -0.791015625
+      }
+    },
+    {
+      "time_s": 33.45,
+      "1": {
+        "sampled_peak_deg": 1.669921875,
+        "tail_median_deg": 0.10986328125
+      },
+      "2": {
+        "sampled_peak_deg": 1.0546875,
+        "tail_median_deg": 1.0546875
+      }
+    },
+    {
+      "time_s": 40.48,
+      "1": {
+        "sampled_peak_deg": -1.58203125,
+        "tail_median_deg": -0.087890625
+      },
+      "2": {
+        "sampled_peak_deg": -0.87890625,
+        "tail_median_deg": -0.791015625
+      }
+    },
+    {
+      "time_s": 44.44,
+      "1": {
+        "sampled_peak_deg": 1.60400390625,
+        "tail_median_deg": 0.17578125
+      },
+      "2": {
+        "sampled_peak_deg": 0.966796875,
+        "tail_median_deg": 0.966796875
+      }
+    },
+    {
+      "time_s": 51.95,
+      "1": {
+        "sampled_peak_deg": -1.845703125,
+        "tail_median_deg": -0.087890625
+      },
+      "2": {
+        "sampled_peak_deg": -0.966796875,
+        "tail_median_deg": -0.966796875
+      }
+    }
+  ],
+  "calibration_readback": {
+    "body_crc32": 4151346222,
+    "generation": 94,
+    "mechanical_accuracy": "external_reference_required",
+    "slot_sha256": "5bfae141b91c4982afeee25956ae586596fc4ec15044e8185ddc8342114d404e",
+    "stage_mask": 511,
+    "torque": 0
+  },
+  "control": {
+    "gains": {
+      "backlash_size": 0,
+      "filter_speed": 640,
+      "inertia": 2.0,
+      "outer_speed": 2,
+      "outer_velocity_gain": 1,
+      "position_speed": 20,
+      "velocity_speed": 80
+    },
+    "settings": {
+      "automatic": true,
+      "inertia_margin": 2.0,
+      "max_position_span_deg": 120,
+      "maximum_pwm": 1000,
+      "outer_speed": 2,
+      "position_span_deg": 30,
+      "speed_mode": "requested",
+      "speeds_deg_s": [
+        1,
+        50,
+        150,
+        220,
+        280,
+        340
+      ]
+    },
+    "qualified": true,
+    "loaded_verification": "not_tested",
+    "claim": "Only the measured bare-shaft position/speed envelope; not every parameter optimized or loaded stability."
+  }
+}

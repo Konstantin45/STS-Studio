@@ -6,6 +6,7 @@
 struct sb_state source_bank;
 uint8_t servo_regs_arr[88],i2c_ctrl_arr[48];
 volatile uint32_t adc_temperature_sample;
+volatile uint8_t *const servo_regs=servo_regs_arr;
 static struct lean_sensor_snapshot measured;
 static struct sp_cpp_frame executed;
 static struct sp_profile test_profile;
@@ -38,7 +39,7 @@ void encoder_acquisition_irq(void){}
 void timer0_hw_init(uint8_t *p){assert(p[4]==0xe8 && p[5]==3);}
 void i2c_hw_init(uint8_t *p){assert(p[I2C_CURR_CH]==1 && p[I2C_ADC_PA1+7]==7 && p[I2C_ADC_PA3+7]==1 && p[I2C_ADC_PA4+7]==1);}
 uint8_t adc_read_voltage(uint8_t *p){return read_word(p+8)/16;}
-int16_t adc_read_current(uint8_t *p){if(p[I2C_WARMUP_CTR])--p[I2C_WARMUP_CTR];return 3;}
+
 uint8_t adc_linearize_temp(uint8_t *p,int32_t raw){(void)p;assert(raw>=15 && raw<=592);return simulated_temperature;}
 void sp_cpp_init(const struct sp_profile *p,const struct sp_cpp_frame *f,struct sp_cpp_io io)
 {
@@ -65,7 +66,8 @@ static void fresh(void)
 {
     measured.motor_tick=measured.output_tick=test_tick;
     measured.motor_count=measured.output_count=1;
-    for(unsigned i=0;i<17;i++)board_adc_sample(3,100,test_tick);
+    while(i2c_ctrl_arr[I2C_WARMUP_CTR])board_adc_sample(3,100,test_tick);
+    board_adc_sample(3,112,test_tick);
     board_adc_sample(4,800,test_tick);
     for(unsigned i=0;i<3;i++)board_adc_sample(1,400,test_tick);
 }
@@ -79,7 +81,7 @@ static void setup(void)
     servo_regs_arr[18]=0x0c;servo_regs_arr[13]=80;servo_regs_arr[14]=100;servo_regs_arr[15]=20;
     servo_regs_arr[11]=255;servo_regs_arr[12]=15;
     servo_regs_arr[80]=2;servo_regs_arr[82]=50;
-    write_word(servo_regs_arr+16,1000,0);write_word(servo_regs_arr+48,1000,0);write_word(servo_regs_arr+28,1023,0);
+    write_word(servo_regs_arr+16,1000,0);write_word(servo_regs_arr+48,1000,0);write_word(servo_regs_arr+28,310,0);
     memset(&test_profile,0,sizeof test_profile);
     test_profile.output_scaling=0.0625f;test_profile.maximum_velocity=2000;
     for(unsigned i=0;i<256;i++)test_profile.pwm[i]=(uint16_t)((i*1023+127)/255);
@@ -88,6 +90,43 @@ static void setup(void)
     measured.motor_phase=100;measured.motor_unwrapped=100;
     measured.output_raw=300;measured.output_unwrapped=300;
     assert(board_bind(&test_profile,7));
+}
+
+static void check_current_units(void)
+{
+    setup();
+    struct sb_snapshot s;
+    const unsigned recorded_raw[]={336,378,1244};
+    for(unsigned i=0;i<3;++i){
+        assert(board_native_enable(true));
+        board_adc_sample(3,recorded_raw[i],test_tick);
+        board_snapshot(0,&s);
+        assert(s.current_native==(int)(recorded_raw[i]>>2)-25);
+        assert(s.current_valid && !s.board_faults && native_enabled);
+        assert(current_raw==recorded_raw[i]);
+        uint8_t status[22],torque;
+        assert(board_native_snapshot(0,status,&torque));
+        assert((unsigned)(status[17]|(status[18]<<8))==recorded_raw[i]);
+    }
+    board_adc_sample(3,(310+25)*4,test_tick);assert(native_enabled);
+    board_adc_sample(3,(311+25)*4,test_tick);
+    assert(board_released() && (faults&SB_F_CURRENT));
+    setup();
+    *(int16_t *)(i2c_ctrl_arr+I2C_CURR_BASELINE)=311;
+    board_adc_sample(3,0,test_tick);
+    assert(current_native==-311 && (faults&SB_F_CURRENT));
+    setup();
+    write_word(servo_regs_arr+28,4095,0);
+    board_adc_sample(3,4095,test_tick);
+    assert(board_released() && (faults&SB_F_CURRENT));
+    setup();
+    board_init();
+    for(unsigned i=0;i<16;++i){
+        board_adc_sample(3,100,test_tick);
+        assert(!current_valid && board_released());
+    }
+    board_adc_sample(3,112,test_tick);
+    assert(current_valid && current_native==3);
 }
 
 static void check_temperature_evidence(void)
@@ -133,8 +172,8 @@ static void check_native_write_cadence(void)
         if(i%17==0)board_native_apply(0,candidate,42,2,LR_CONTROL);
         board_poll();
     }
-    assert(native_enabled && native_position==390 && native_velocity==500);
-    assert(reference_position==390 && init_calls==initializations);
+    assert(native_enabled && native_position==385.5f && native_velocity==500);
+    assert(reference_position==385.5f && init_calls==initializations);
 }
 
 static void check_native_recovery(void)
@@ -144,6 +183,9 @@ static void check_native_recovery(void)
     candidate[40]=1;write_word(candidate+42,1800,0);write_word(candidate+46,500,0);
     board_native_apply(0,candidate,40,10,LR_CONTROL);
     board_release(0,SB_F_CLOCK);
+    uint8_t status[22],torque;
+    assert(board_native_snapshot(0,status,&torque));
+    assert(!torque && (status[19]|(status[20]<<8))==SB_F_CLOCK);
     unsigned initializations=init_calls;
     measured.output_unwrapped=measured.output_raw=720;
     measured.motor_unwrapped=2000;
@@ -280,7 +322,7 @@ static void check_control_cadence(void)
         switch(reason){
         case 0:measured.motor_tick=test_tick-18001;expected=SB_F_SENSOR;break;
         case 1:current_tick=test_tick-18001;expected=SB_F_CURRENT;break;
-        case 2:source_bank.limits.current_max_native=99;expected=SB_F_CURRENT;break;
+        case 2:source_bank.limits.current_max_native=2;expected=SB_F_CURRENT;break;
         case 3:source_bank.deadline=test_tick;expected=SB_F_LEASE;break;
         case 4:test_tick+=3600;fresh();expected=SB_F_CLOCK;break;
         default:board_release(0,SB_F_CURRENT);expected=SB_F_CURRENT;break;
@@ -348,7 +390,7 @@ static void check_native_status_layout(void)
     for(int sign=-1;sign<=1;sign+=2){
         observed_velocity=sign*127.75f;
         measured.physical_pwm=-sign*34;
-        current_delta=sign*3;
+        current_native=sign*3;
         native_velocity=-sign*456;
         assert(board_native_snapshot(0,status,&torque));
         /* Address expectations come from the installed STS host contract. */
@@ -356,7 +398,7 @@ static void check_native_status_layout(void)
         assert(signed_word(read_word(status+4),0x400)==-sign*34); /* R60 PWM */
         assert(signed_word(read_word(status+13),0x8000)==sign*3); /* R69 current */
         assert(signed_word(read_word(status+15),0x8000)==-sign*450); /* R71 planned speed */
-        assert(read_word(status+17)==100); /* R73 raw on-phase current */
+        assert(read_word(status+17)==112); /* R73 raw on-phase current */
         assert(read_word(status+19)==0); /* R75 reserved */
     }
 }
@@ -421,7 +463,7 @@ int main(void)
 {
     check_uint16_pwm_table();
     setup();
-    assert(current_native==100 && current_delta==3 && current_valid);
+    assert(current_raw==112 && current_native==3 && current_valid);
     assert(board_output_position(&test_profile,4096)==4096);
     assert(board_output_position(&test_profile,-1)==-1);
     uint16_t encoded;
@@ -513,6 +555,7 @@ int main(void)
     assert(board_native_validate(0,candidate,55,1,LR_CONFIG));
 
     check_native_write_cadence();
+    check_current_units();
     check_temperature_evidence();
     check_native_recovery();
     check_bind_clock();

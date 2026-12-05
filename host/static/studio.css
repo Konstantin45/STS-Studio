@@ -592,5 +592,10 @@ progress[hidden],
 #source-stage-gate label { display: block; margin: 8px 0; }
 #source-stage-gate .source-gate-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); align-items: end; gap: 12px; }
 #source-stage-gate .source-gate-values input { width: 100%; box-sizing: border-box; }
+#source-stage-gate label.check { display:flex; align-items:flex-start; gap:8px; }
+#source-stage-gate label.check input { flex:none; width:auto; margin:3px 0 0; }
+#source-gate-lever-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
 .source-load-calculation { padding: 12px; border-radius: 8px; background: #eef5f3; font-variant-numeric: tabular-nums; }
 .source-gate-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+#source-gate-error { padding: 12px 16px; border-left: 4px solid #ad4a20; border-radius: 6px; background: #fff1e8; color: #842f0b; }
+#source-stage-gate .source-gate-actions { position: sticky; bottom: 0; padding: 12px 0; background: var(--card, white); }

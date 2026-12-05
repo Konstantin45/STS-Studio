@@ -12,7 +12,7 @@ class ArmTests(unittest.TestCase):
     def setUp(self):
         self.arguments = dict(expected_uid=UID, generation=19, max_lease_ticks=300_000,
             motor_limits=(-1_000_000, 1_000_000), output_limits=(1000, 3000),
-            current_max_native=3000, sensor_age_ticks=18_000, current_age_ticks=18_000, pwm_max=20)
+            current_max_native=310, sensor_age_ticks=18_000, current_age_ticks=18_000, pwm_max=20)
         self.responses = {
             0xa0: b'FW1\0'+bytes.fromhex(UID)+bytes(16)+b'0.5.0'+bytes(7),
             0xa1: STATUS.pack(b'SP4\0',bytes.fromhex(UID),19,123,0,1,0,4844,64),
@@ -38,7 +38,7 @@ class ArmTests(unittest.TestCase):
         self.assertEqual(caps.generation,19)
         self.assertEqual(s.ARM.size,54)
         self.assertEqual(s.ARM.unpack(write.call_args.args[3]),
-            (b'ARM1',bytes.fromhex(UID),19,300_000,-1_000_000,1_000_000,1000,3000,3000,18_000,18_000,20))
+            (b'ARM1',bytes.fromhex(UID),19,300_000,-1_000_000,1_000_000,1000,3000,310,18_000,18_000,20))
         self.assertEqual(self.events,[('read',0xa0),('read',0xa1),('read',40),('read',48),
                                      ('write',0xa4),('read',a.CAPABILITIES),('read',40)])
         self.assertEqual(write.call_count,1)
@@ -46,7 +46,7 @@ class ArmTests(unittest.TestCase):
     def test_invalid_types_or_limits_fail_before_any_io(self):
         changes = (dict(generation=True),dict(generation=2**32),dict(generation=0),
             dict(max_lease_ticks=6_000_001),dict(max_lease_ticks=1.5),dict(max_lease_ticks=0),
-            dict(current_max_native=4096),dict(sensor_age_ticks=300_001),dict(current_age_ticks=0),
+            dict(current_max_native=1024),dict(sensor_age_ticks=300_001),dict(current_age_ticks=0),
             dict(pwm_max=1001),dict(pwm_max=False),dict(motor_limits=(-2**31-1,0)),
             dict(output_limits=(0,2**31)),dict(output_limits=(1,1)),dict(motor_limits=(1,)),
             dict(expected_uid='x'*24),dict(expected_uid='  '*12),dict(expected_uid=bytes(12)))

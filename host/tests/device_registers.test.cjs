@@ -21,11 +21,12 @@ function fixture() {
     return nodes.get(id);
   }
   const storage={getItem(){return '';}};
-  const ctx=vm.createContext({document:{getElementById:el,querySelectorAll:()=>[],createElement:node},
+  const ctx=vm.createContext({document:{querySelector:()=>null,getElementById:el,querySelectorAll:()=>[],createElement:node},
     location:{hash:''},window:{addEventListener(){}},sessionStorage:storage,localStorage:storage,
     CalibrationGuide:{onStageChange(){}},
     fetch(url,options){return new Promise((resolve,reject)=>requests.push({
       ...JSON.parse(options.body),resolve:value=>resolve({ok:true,json:async()=>value}),reject}));}});
+  if (!ctx.ShaftChart) ctx.ShaftChart={calibrationFeed:()=>()=>null};
   vm.runInContext(source,ctx);
   vm.runInContext(`render=()=>{
     const next=registerDeviceKey();

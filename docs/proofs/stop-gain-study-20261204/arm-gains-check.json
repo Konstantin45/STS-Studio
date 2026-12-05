@@ -1,0 +1,69 @@
+{
+  "profile_crc32": 4151346222,
+  "scope": "Actual ARM fixture: construction, RAM bank upload, gain readback and 60 ms stationary execution; not a plant stability proof",
+  "records": [
+    {
+      "velocity_speed": 80,
+      "readback_velocity_speed": 80,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "b30144a6b8f0624e54bb7d88a04e01de955773265fa1c8932e56369c5893a1aa"
+    },
+    {
+      "velocity_speed": 64,
+      "readback_velocity_speed": 64,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "b30144a6b8f0624e54bb7d88a04e01de955773265fa1c8932e56369c5893a1aa"
+    },
+    {
+      "velocity_speed": 96,
+      "readback_velocity_speed": 96,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "b30144a6b8f0624e54bb7d88a04e01de955773265fa1c8932e56369c5893a1aa"
+    },
+    {
+      "velocity_speed": 80,
+      "readback_velocity_speed": 80,
+      "healthy": true,
+      "diagnostics": [
+        41,
+        41,
+        1,
+        0,
+        0,
+        100,
+        600
+      ],
+      "elf_sha256": "b30144a6b8f0624e54bb7d88a04e01de955773265fa1c8932e56369c5893a1aa"
+    }
+  ],
+  "installed_firmware_evidence": false,
+  "superseded_by": "persisted-arm-gains-check.json",
+  "limitation": "This uses the unmodified calculation core. The installed persisted-setup build rejects unmatched RAM gains. The RAM override was removed after physical rejection before candidate motion."
+}

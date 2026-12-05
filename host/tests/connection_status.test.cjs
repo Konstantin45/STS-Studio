@@ -13,10 +13,10 @@ function fixture(replies, oldScale='') {
   }
   const storage = {getItem(key) {return key==='shaft-view'?oldScale:'';}};
   const ctx = vm.createContext({
-    document: {getElementById: element, querySelectorAll: () => []},
+    document: {querySelector:()=>null,getElementById: element, querySelectorAll: () => []},
     location: {hash: ''}, window: {addEventListener() {}},
     sessionStorage: storage, localStorage: storage, CalibrationGuide: {onStageChange() {}},
-    ShaftChart: {recentPoints: p => p},
+    ShaftChart: {calibrationFeed:()=>()=>null,recentPoints: p => p},
     async fetch(url, options) {
       commands.push(JSON.parse(options.body).command);
       const response = replies.shift();

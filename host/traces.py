@@ -14,12 +14,33 @@ MOTION_HEADER = ("motion_status", "motion_tick") + tuple(f"{shaft}_motion_{key}"
 DEMO_MAX = 50_000
 
 
+class PositionPreview:
+    """Display-only R56 readings. No device or motor timestamp is available."""
+    def __init__(self, capture_id, node, received):
+        self.capture_id, self.node, self.start = capture_id, node, received
+        self.points = deque(maxlen=384)
+        self.count = self.segment = 0
+
+    def append(self, received, counts):
+        elapsed = received-self.start
+        if self.points and elapsed-self.points[-1][2] > .5:
+            self.segment += 1
+        self.points.append((None, None, elapsed, counts*360/4096, self.segment))
+        self.count += 1
+        while self.points[0][2] < elapsed-30:
+            self.points.popleft()
+
+    def view(self):
+        return dict(capture_id=self.capture_id, node=self.node, time_basis="host_receipt",
+                    output_frame="servo", count=self.count, seconds=self.points[-1][2], points=list(self.points))
+
+
 class Trace:
     def __init__(self, limit):
         self.capture_id = uuid4().hex
         self.raw = deque(maxlen=limit)
         self.points = deque(maxlen=limit)
-        self.output_zeros = deque(maxlen=limit)
+        self.output_frames = deque(maxlen=limit)
         self.known_zeros = 0
         self.previous = None
         self.preview = None
@@ -28,7 +49,7 @@ class Trace:
         self.rate_states = [None, None]
         self.rate_segments = [0, 0]
 
-    def append(self, row, native_motion=None, output_zero=None):
+    def append(self, row, native_motion=None, output_zero=None, output_q4=None, frame_crc=None):
         now, mt, rotor, ot, angle = row
         if (
             not all(0 <= n <= MASK for n in (now, mt, ot))
@@ -41,6 +62,11 @@ class Trace:
             raise ValueError("Encoder sample is at least one second old or has a future timestamp.")
         if output_zero is not None and (type(output_zero) is not int or not 0 <= output_zero < 4096):
             raise ValueError("Invalid output encoder zero.")
+        if output_q4 is not None or frame_crc is not None:
+            if (output_zero is None or type(output_q4) is not int or not 0 <= output_q4 < 65536 or
+                    type(frame_crc) is not int or not 0 <= frame_crc <= MASK):
+                raise ValueError("Invalid corrected output coordinate or frame CRC.")
+        frame = (output_zero, frame_crc) if output_zero is not None else None
         contiguous = self.previous is not None
         if contiguous:
             delta = (now - self.previous) & MASK
@@ -51,14 +77,18 @@ class Trace:
             _, old_mt, old_rotor, old_ot, old_angle = self.raw[-1][:5]
             motor_step = ((rotor - old_rotor + 2**31) & MASK) - 2**31
             output_step = (angle - old_angle + 2048) % 4096 - 2048
+            travel_step = output_step
+            if output_q4 is not None and self.output_frames[-1] == frame:
+                old_q4 = round(self.points[-1][3]*65536/360)
+                travel_step = ((output_q4-old_q4+32768) % 65536-32768)/16
             motor_dt, output_dt = (mt - old_mt) & MASK, (ot - old_ot) & MASK
             contiguous = (contiguous and max(delta, motor_dt, output_dt) <= TICK_HZ // 4
-                          and output_zero == self.output_zeros[-1]
+                          and frame == self.output_frames[-1]
                           and (motor_dt or not motor_step) and (output_dt or not output_step)
-                          and motor_step != -2**31 and output_step != -2048)
+                          and motor_step != -2**31 and output_step != -2048 and travel_step != -2048)
             if contiguous:
                 self.motor_counts += motor_step
-                self.output_counts += output_step
+                self.output_counts += travel_step
             else:
                 self.segment += 1
         if not contiguous:
@@ -67,7 +97,7 @@ class Trace:
         self.previous = now
         self.preview = None
         self.count += 1
-        displayed = (angle - (output_zero or 0)) % 4096
+        displayed = output_q4/16 if output_q4 is not None else (angle - (output_zero or 0)) % 4096
         point = ((self.elapsed - motor_age) / TICK_HZ, (self.motor_origin + self.motor_counts) * 360 / 16384,
                  (self.elapsed - output_age) / TICK_HZ, displayed * 360 / 4096, self.segment)
         if native_motion is False:
@@ -97,10 +127,10 @@ class Trace:
             row = (*row, native_motion)
         else:
             self.rate_states = [None, None]
-        if len(self.output_zeros) == self.output_zeros.maxlen and self.output_zeros[0] is not None:
+        if len(self.output_frames) == self.output_frames.maxlen and self.output_frames[0] is not None:
             self.known_zeros -= 1
         self.known_zeros += output_zero is not None
-        self.output_zeros.append(output_zero)
+        self.output_frames.append(frame)
         self.raw.append(row)
         self.points.append(point)
 
@@ -109,7 +139,7 @@ class Trace:
         result = copy(self)
         result.raw = self.raw.copy()
         result.points = self.points.copy()
-        result.output_zeros = self.output_zeros.copy()
+        result.output_frames = self.output_frames.copy()
         return result
 
     def view(self, maximum=2048, last_seconds=None):
@@ -123,9 +153,9 @@ class Trace:
             cutoff = self.elapsed / TICK_HZ - last_seconds if last_seconds is not None else -math.inf
             if not framed and self.known_zeros:
                 # Choose one coordinate frame using only the visible samples.
-                rows = [(p, raw, zero) for p, raw, zero in zip(self.points, self.raw, self.output_zeros)
+                rows = [(p, raw, frame) for p, raw, frame in zip(self.points, self.raw, self.output_frames)
                         if max(p[0], p[2]) >= cutoff]
-                framed = bool(rows) and all(zero is not None for _, _, zero in rows)
+                framed = bool(rows) and all(frame is not None for _, _, frame in rows)
                 source = [p if framed else (*p[:3], raw[4] * 360 / 4096, *p[4:]) for p, raw, _ in rows]
             elif last_seconds is None:
                 source = list(self.points)
@@ -195,8 +225,10 @@ class Trace:
         writer = csv.writer(out)
         native = any(len(row)>5 for row in self.raw)
         zero_header = ("output_zero",) if self.known_zeros else ()
-        writer.writerow(HEADER + (MOTION_HEADER if native else ()) + zero_header)
-        for row, zero in zip(self.raw, self.output_zeros):
+        corrected = any(frame and frame[1] is not None for frame in self.output_frames)
+        writer.writerow(HEADER + (MOTION_HEADER if native else ()) + zero_header +
+                        (("output_q4","output_frame_crc32") if corrected else ()))
+        for row, point, frame in zip(self.raw, self.points, self.output_frames):
             extra = ()
             if len(row)>5:
                 data = row[5]
@@ -206,7 +238,12 @@ class Trace:
                     extra = ("ready", data["tick"], *(data[shaft].get(key) for shaft in ("motor","output") for key in MOTION_FIELDS))
             elif native:
                 extra = (None,)*len(MOTION_HEADER)
-            writer.writerow(tuple(row[:5]) + extra + ((zero,) if zero_header else ()))
+            zero, frame_crc = frame or (None, None)
+            if zero_header:
+                extra += (zero,)
+            if corrected:
+                extra += (round(point[3]*65536/360) if frame_crc is not None else None, frame_crc)
+            writer.writerow(tuple(row[:5]) + extra)
         return out.getvalue()
 
 
@@ -245,8 +282,10 @@ def load_trace(text):
                                 raise ValueError("Non-finite motion sample")
                     motion[shaft] = values
             zero = row.get("output_zero")
+            phase, crc = row.get("output_q4"), row.get("output_frame_crc32")
             trace.append(tuple(int(row[key]) for key in HEADER), native_motion=motion,
-                         output_zero=int(zero) if zero else None)
+                         output_zero=int(zero) if zero else None, output_q4=int(phase) if phase else None,
+                         frame_crc=int(crc) if crc else None)
         except (TypeError, ValueError) as error:
             raise ValueError(f"Invalid trace data on line {line}: {error}") from error
     if not trace.count:

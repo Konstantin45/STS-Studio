@@ -1,0 +1,582 @@
+{
+  "source": "charts-20261204T102355Z-c3035b24.jsonl",
+  "window_host_s": [
+    0,
+    56
+  ],
+  "register_samples": 81,
+  "max_sampled_pwm_percent": 45.7,
+  "limit_percent": [
+    100.0
+  ],
+  "observation": "No sampled PWM saturation before supply-limited intervals. Register snapshots are slower than the angle trace; this does not exclude brief unsampled saturation. Stop-test windup is not yet proven to cause the hand-load spikes.",
+  "samples": [
+    {
+      "host_elapsed_s": 0.20300000003771856,
+      "register_update_unix": 1796379835.8680649,
+      "pwm_percent": 1.7,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 0.875,
+      "register_update_unix": 1796379836.537273,
+      "pwm_percent": 1.7,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 1.75,
+      "register_update_unix": 1796379837.415728,
+      "pwm_percent": 1.6,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 2.625,
+      "register_update_unix": 1796379838.292837,
+      "pwm_percent": 1.6,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 3.2810000000172295,
+      "register_update_unix": 1796379838.9505537,
+      "pwm_percent": 1.6,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 3.9530000000377186,
+      "register_update_unix": 1796379839.6127493,
+      "pwm_percent": 4.0,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 4.60899999999674,
+      "register_update_unix": 1796379840.274839,
+      "pwm_percent": 5.7,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 5.26600000000326,
+      "register_update_unix": 1796379840.939634,
+      "pwm_percent": 7.6,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 5.938000000023749,
+      "register_update_unix": 1796379841.6013045,
+      "pwm_percent": 10.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 6.594000000040978,
+      "register_update_unix": 1796379842.2671733,
+      "pwm_percent": 7.1,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 7.26600000000326,
+      "register_update_unix": 1796379842.9264529,
+      "pwm_percent": 11.7,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 7.922000000020489,
+      "register_update_unix": 1796379843.5822327,
+      "pwm_percent": 13.2,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 8.578000000037719,
+      "register_update_unix": 1796379844.2420576,
+      "pwm_percent": 12.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 9.453000000037719,
+      "register_update_unix": 1796379845.1162794,
+      "pwm_percent": 15.8,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 10.10899999999674,
+      "register_update_unix": 1796379845.7764857,
+      "pwm_percent": 11.7,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 10.76600000000326,
+      "register_update_unix": 1796379846.43929,
+      "pwm_percent": 5.6,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 11.438000000023749,
+      "register_update_unix": 1796379847.0989354,
+      "pwm_percent": 5.5,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 12.094000000040978,
+      "register_update_unix": 1796379847.7584367,
+      "pwm_percent": 20.4,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 12.969000000040978,
+      "register_update_unix": 1796379848.635917,
+      "pwm_percent": 19.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 13.625,
+      "register_update_unix": 1796379849.293469,
+      "pwm_percent": 5.8,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 14.28100000001723,
+      "register_update_unix": 1796379849.9545016,
+      "pwm_percent": -6.1,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 14.938000000023749,
+      "register_update_unix": 1796379850.6120148,
+      "pwm_percent": -15.5,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 15.60899999999674,
+      "register_update_unix": 1796379851.2715046,
+      "pwm_percent": -21.9,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 16.26600000000326,
+      "register_update_unix": 1796379851.9316845,
+      "pwm_percent": -12.5,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 16.92200000002049,
+      "register_update_unix": 1796379852.5923202,
+      "pwm_percent": -19.6,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 17.594000000040978,
+      "register_update_unix": 1796379853.26472,
+      "pwm_percent": -27.7,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 18.26600000000326,
+      "register_update_unix": 1796379853.9257693,
+      "pwm_percent": -12.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 18.92200000002049,
+      "register_update_unix": 1796379854.5852058,
+      "pwm_percent": -32.8,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 19.79700000002049,
+      "register_update_unix": 1796379855.465163,
+      "pwm_percent": -18.8,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 20.45300000003772,
+      "register_update_unix": 1796379856.1247413,
+      "pwm_percent": -23.8,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 21.125,
+      "register_update_unix": 1796379856.7867503,
+      "pwm_percent": 10.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 21.79700000002049,
+      "register_update_unix": 1796379857.4581275,
+      "pwm_percent": 17.8,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 22.45300000003772,
+      "register_update_unix": 1796379858.1160762,
+      "pwm_percent": 20.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 23.32800000003772,
+      "register_update_unix": 1796379858.9956584,
+      "pwm_percent": 22.3,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 23.98399999999674,
+      "register_update_unix": 1796379859.6538813,
+      "pwm_percent": 16.0,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 24.64100000000326,
+      "register_update_unix": 1796379860.3126137,
+      "pwm_percent": 19.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 25.31300000002375,
+      "register_update_unix": 1796379860.9733236,
+      "pwm_percent": 7.0,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 25.969000000040978,
+      "register_update_unix": 1796379861.636875,
+      "pwm_percent": -41.0,
+      "limit_percent": 100.0,
+      "voltage": 11.8
+    },
+    {
+      "host_elapsed_s": 26.625,
+      "register_update_unix": 1796379862.294156,
+      "pwm_percent": -36.2,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 27.28100000001723,
+      "register_update_unix": 1796379862.9537532,
+      "pwm_percent": -39.8,
+      "limit_percent": 100.0,
+      "voltage": 11.8
+    },
+    {
+      "host_elapsed_s": 27.93800000002375,
+      "register_update_unix": 1796379863.6120942,
+      "pwm_percent": -24.2,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 28.60899999999674,
+      "register_update_unix": 1796379864.2730372,
+      "pwm_percent": -20.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 29.48399999999674,
+      "register_update_unix": 1796379865.1489816,
+      "pwm_percent": -31.2,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 30.15600000001723,
+      "register_update_unix": 1796379865.824001,
+      "pwm_percent": 19.6,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 30.81300000002375,
+      "register_update_unix": 1796379866.4800432,
+      "pwm_percent": 22.1,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 31.469000000040978,
+      "register_update_unix": 1796379867.1378007,
+      "pwm_percent": 22.7,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 32.125,
+      "register_update_unix": 1796379867.7971194,
+      "pwm_percent": 25.9,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 32.78100000001723,
+      "register_update_unix": 1796379868.4566925,
+      "pwm_percent": 16.6,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 33.45300000003772,
+      "register_update_unix": 1796379869.1180522,
+      "pwm_percent": -17.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 34.10899999999674,
+      "register_update_unix": 1796379869.7790935,
+      "pwm_percent": -39.1,
+      "limit_percent": 100.0,
+      "voltage": 11.8
+    },
+    {
+      "host_elapsed_s": 34.76600000000326,
+      "register_update_unix": 1796379870.43966,
+      "pwm_percent": -37.5,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 35.43800000002375,
+      "register_update_unix": 1796379871.1003568,
+      "pwm_percent": -32.6,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 36.31300000002375,
+      "register_update_unix": 1796379871.9809685,
+      "pwm_percent": -33.8,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 36.96900000004098,
+      "register_update_unix": 1796379872.6389883,
+      "pwm_percent": -34.4,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 37.64100000000326,
+      "register_update_unix": 1796379873.3014467,
+      "pwm_percent": -33.4,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 38.29700000002049,
+      "register_update_unix": 1796379873.9620538,
+      "pwm_percent": -32.3,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 39.17200000002049,
+      "register_update_unix": 1796379874.8386717,
+      "pwm_percent": -25.0,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 39.82800000003772,
+      "register_update_unix": 1796379875.4988544,
+      "pwm_percent": -9.8,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 40.48399999999674,
+      "register_update_unix": 1796379876.1563036,
+      "pwm_percent": -1.0,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 41.14100000000326,
+      "register_update_unix": 1796379876.814126,
+      "pwm_percent": 17.3,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 41.79700000002049,
+      "register_update_unix": 1796379877.472067,
+      "pwm_percent": 18.1,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 42.46900000004098,
+      "register_update_unix": 1796379878.1308079,
+      "pwm_percent": 16.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 43.14100000000326,
+      "register_update_unix": 1796379878.802807,
+      "pwm_percent": 10.6,
+      "limit_percent": 100.0,
+      "voltage": 12.1
+    },
+    {
+      "host_elapsed_s": 43.79700000002049,
+      "register_update_unix": 1796379879.4605834,
+      "pwm_percent": 11.9,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 44.67200000002049,
+      "register_update_unix": 1796379880.3347452,
+      "pwm_percent": -26.9,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 45.54700000002049,
+      "register_update_unix": 1796379881.2104578,
+      "pwm_percent": -37.0,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 46.23399999999674,
+      "register_update_unix": 1796379881.8970299,
+      "pwm_percent": -45.7,
+      "limit_percent": 100.0,
+      "voltage": 11.8
+    },
+    {
+      "host_elapsed_s": 46.89100000000326,
+      "register_update_unix": 1796379882.556048,
+      "pwm_percent": -12.5,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 47.54700000002049,
+      "register_update_unix": 1796379883.2183578,
+      "pwm_percent": -38.1,
+      "limit_percent": 100.0,
+      "voltage": 11.8
+    },
+    {
+      "host_elapsed_s": 48.20300000003772,
+      "register_update_unix": 1796379883.8757582,
+      "pwm_percent": -38.4,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 48.875,
+      "register_update_unix": 1796379884.5363452,
+      "pwm_percent": -27.9,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 49.53100000001723,
+      "register_update_unix": 1796379885.192543,
+      "pwm_percent": -17.5,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 50.20300000003772,
+      "register_update_unix": 1796379885.8647156,
+      "pwm_percent": -33.4,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 50.85899999999674,
+      "register_update_unix": 1796379886.5239234,
+      "pwm_percent": -17.2,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 51.51600000000326,
+      "register_update_unix": 1796379887.183441,
+      "pwm_percent": -30.7,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 52.17200000002049,
+      "register_update_unix": 1796379887.8448646,
+      "pwm_percent": 17.2,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 52.85899999999674,
+      "register_update_unix": 1796379888.5184371,
+      "pwm_percent": 22.5,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 53.51600000000326,
+      "register_update_unix": 1796379889.1777713,
+      "pwm_percent": 24.3,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 54.17200000002049,
+      "register_update_unix": 1796379889.8324907,
+      "pwm_percent": 23.6,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    },
+    {
+      "host_elapsed_s": 54.82800000003772,
+      "register_update_unix": 1796379890.4905632,
+      "pwm_percent": 22.6,
+      "limit_percent": 100.0,
+      "voltage": 12.0
+    },
+    {
+      "host_elapsed_s": 55.48399999999674,
+      "register_update_unix": 1796379891.150677,
+      "pwm_percent": 28.3,
+      "limit_percent": 100.0,
+      "voltage": 11.9
+    }
+  ]
+}
