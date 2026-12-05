@@ -1,9 +1,11 @@
 """Selected-stage commissioning through the same request/worker path as Studio."""
 import os
 import json
+from pathlib import Path
 import tempfile
 import threading
 import time
+import uuid
 import zlib
 from types import SimpleNamespace
 import unittest
@@ -32,7 +34,9 @@ class SelectedStageTests(unittest.TestCase):
             devices={1:dict(uid=UID, timed=2, clock=6_000_000, caps=63, board=1, motor=1, output=2,
                             output_correction=True,as5600_diagnostics=True)})
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ,STS_STUDIO_HOME=tmp))
+        # Windows CI can expose TEMP through its 8.3 alias; use one spelling
+        # for generated archive messages and paths read back from the archive.
+        self.enterContext(patch.dict(os.environ,STS_STUDIO_HOME=str(Path(tmp).resolve())))
         self.enterContext(patch.object(flow.step_control,"read_boundary",side_effect=lambda run:dict(run.active)))
         # This fixture models wizard stage dispatch. Register-level CRC and
         # torque-off verification are exercised in test_measurement_profile.
@@ -312,10 +316,10 @@ class SelectedStageTests(unittest.TestCase):
 
     def test_solo_model_imports_actual_range_and_rebuilds_geometry_at_this_servo(self):
         self.assertEqual(flow.status(self.session)["test_plans"]["drive"],["drive"])
-        origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="range")
+        origin=self.launch(request_id=uuid.uuid4().hex,test_stage="range")
         self.assertEqual(self.finish_run(origin)["state"],"completed")
         self.calls.clear()
-        run=self.launch(request_id=str(time.monotonic_ns()),test_stage="drive")
+        run=self.launch(request_id=uuid.uuid4().hex,test_stage="drive")
         end=self.finish_run(run)
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","drive","verify"])
@@ -440,16 +444,16 @@ class SelectedStageTests(unittest.TestCase):
         for conf,keep,expected in ((4,False,"completed"),(0,True,"completed"),(0,False,"rejected")):
             self.sensor_conf=conf
             self.calls.clear()
-            end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="output_filter",keep_sensor_settings=keep))
+            end=self.finish_run(self.launch(request_id=uuid.uuid4().hex,test_stage="output_filter",keep_sensor_settings=keep))
             self.assertEqual(end["state"],expected,end["message"])
             self.assertNotIn("encoders",self.calls)
             if expected=="rejected":
                 self.assertNotIn("output_filter",self.calls)
                 self.assertIn("Run Encoders first",end["message"])
-        origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="encoders")
+        origin=self.launch(request_id=uuid.uuid4().hex,test_stage="encoders")
         self.assertEqual(self.finish_run(origin)["state"],"completed")
         self.calls.clear()
-        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="output_filter"))
+        end=self.finish_run(self.launch(request_id=uuid.uuid4().hex,test_stage="output_filter"))
         self.assertEqual(end["state"],"completed",end["message"])
         self.assertEqual(self.calls,["preflight","output_filter","verify"])
         self.assertEqual(end["metrics"]["prerequisite_source"]["stage_sources"],{"encoders":origin.id})
@@ -470,22 +474,22 @@ class SelectedStageTests(unittest.TestCase):
         self.assertEqual(end["metrics"]["prerequisite_source"]["stage_sources"],recordings)
 
     def test_solo_model_rejects_missing_changed_or_incomplete_evidence_before_motion(self):
-        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="drive"))
+        end=self.finish_run(self.launch(request_id=uuid.uuid4().hex,test_stage="drive"))
         self.assertIn("Run PWM range first",end["message"])
         self.assertNotIn("range",self.calls)
         self.assertNotIn("drive",self.calls)
-        origin=self.launch(request_id=str(time.monotonic_ns()),test_stage="range")
+        origin=self.launch(request_id=uuid.uuid4().hex,test_stage="range")
         self.assertEqual(self.finish_run(origin)["state"],"completed")
         self.calls.clear()
         self.sensor_conf=0
-        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="drive"))
+        end=self.finish_run(self.launch(request_id=uuid.uuid4().hex,test_stage="drive"))
         self.assertIn("sensor settings",end["message"])
         self.sensor_conf=4
         path=origin.directory/"drive-range.json"
         report=json.loads(path.read_bytes())
         report["probes"].pop()
         flow._save(path,report)
-        end=self.finish_run(self.launch(request_id=str(time.monotonic_ns()),test_stage="drive"))
+        end=self.finish_run(self.launch(request_id=uuid.uuid4().hex,test_stage="drive"))
         self.assertIn("Run PWM range first",end["message"])
         self.assertNotIn("range",self.calls)
         self.assertNotIn("drive",self.calls)
