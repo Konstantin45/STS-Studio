@@ -63,7 +63,7 @@ FIELDS = {
     86: ("Acceleration multiplier", 1),
 }
 COMMANDS = ("registers", "register_set", "hold", "move", "move_routed", "release")
-GROUP_COMMANDS = ('group_enable', 'group_move', 'group_stop')
+GROUP_COMMANDS = ('group_enable', 'group_move', 'group_mirror_move_v3', 'group_stop')
 
 
 def group_limits(dev, state):
@@ -127,9 +127,28 @@ def group_execute(session, command, args):
         if errors:
             raise OSError('Stop sent to every selected ID; release not confirmed: ' + '; '.join(errors))
         return dict(ids=ids, torque=0)
-    for name in ('speed_deg_s',) + (('degrees',) if command == 'group_move' else ()):
+    mirrored = command == 'group_mirror_move_v3'
+    moving = command in ('group_move', 'group_mirror_move_v3')
+    for name in ('speed_deg_s',) + (('offset_deg',) if mirrored else ('degrees',) if moving else ()):
         if type(args.get(name)) not in (int, float) or not math.isfinite(args[name]):
             raise ValueError(f'{name} must be a finite number.')
+    members = {}
+    if mirrored:
+        if type(args.get('shortest')) is not bool:
+            raise ValueError('Choose Shortest or the native scale path explicitly.')
+        entries = args.get('members')
+        if (not isinstance(entries, list) or len(entries) != len(ids) or
+                any(not isinstance(row, dict) or type(row.get('id')) is not int or row['id'] not in ids for row in entries)):
+            raise ValueError('Provide one mirror center and direction for every selected ID.')
+        members = {row['id']: row for row in entries}
+        if len(members) != len(ids):
+            raise ValueError('Mirror IDs must be distinct.')
+        for node, row in members.items():
+            if (type(row.get('center_deg')) not in (int, float) or not math.isfinite(row['center_deg']) or
+                    type(row.get('direction')) is not int or row['direction'] not in (-1, 1) or
+                    type(row.get('center_override')) is not bool or
+                    'reference_token' not in row):
+                raise ValueError(f'ID {node}: provide a finite center, explicit center override, direction +1 or -1, and current reference token.')
     rows, results = {}, []
     # Finish every member's validation before the first target/enable write.
     for node in ids:
@@ -145,7 +164,7 @@ def group_execute(session, command, args):
         if (not bounds['mode_options'] or state['lock'] != 1 or state['alarm'] or state['pending'] or
                 state['torque'] not in (0, 1) or state['limit'] <= 0):
             raise ValueError(f'ID {node}: use healthy single-turn position mode with locked settings and a positive PWM limit.')
-        if command == 'group_move' and state['torque'] != 1:
+        if moving and state['torque'] != 1:
             raise ValueError(f'ID {node}: enable the selected servos before moving.')
         low, high = state['min_position'], state['max_position']
         if not 0 <= low < high <= 4095 or not low <= state['position'] <= high:
@@ -158,16 +177,66 @@ def group_execute(session, command, args):
             results.append(dict(id=node, torque=1, unchanged=True))
             continue
         goal = state['position']
-        if command == 'group_move':
-            goal = math.floor(args['degrees']*4096/360 + .5)
-            if args.get('relative_to_zero') is True:
+        requested_native_deg = None
+        if moving:
+            degrees = args.get('degrees')
+            if mirrored:
                 import angle_reference
-                goal = angle_reference.native(session, node, args['degrees']*4096/360, low, high)
+                ref = angle_reference.get(session, node)
+                member = members[node]
+                if member['reference_token'] != (ref.get('token') if ref else None):
+                    raise ValueError(f'ID {node}: angle reference changed; review the mirror center before moving.')
+                if member['center_override']:
+                    center = member['center_deg']*4096/360
+                    if not (0 <= center < 4096 if (low, high) == (0, 4095) else low <= center <= high):
+                        raise ValueError(f'ID {node}: mirror center is outside its native position limits.')
+                    center = math.floor(center+.5)
+                    if (low, high) == (0, 4095):
+                        center %= 4096
+                else:
+                    if ref is None:
+                        raise ValueError(f'ID {node}: capture a reference or explicitly choose a mirror center.')
+                    center = angle_reference.command_origin(ref)
+                    if not low <= center <= high:
+                        raise ValueError(f'ID {node}: saved command center is outside its native position limits.')
+                # Feedback and command anchors differ by the measured holding error.
+                offset = args['offset_deg'] % 360 if args['shortest'] else args['offset_deg']
+                degrees = center*360/4096 + member['direction']*offset
+                if args['shortest']:
+                    degrees %= 360
+                elif not bounds['position_min_deg'] <= degrees <= bounds['position_max_deg']:
+                    raise ValueError(f'ID {node}: target is outside its configured position range.')
+            requested_native_deg = degrees
+            goal = math.floor(degrees*4096/360 + .5)
+            if mirrored and args['shortest']:
+                goal %= 4096
+            if not mirrored and args.get('relative_to_zero') is True:
+                import angle_reference
+                goal = angle_reference.native(session, node, degrees*4096/360, low, high)
+                ref = angle_reference.get(session, node)
+                if ref:
+                    requested_native_deg += angle_reference.command_origin(ref)*360/4096-ref.get('angle_degrees', 0)
+                if (low, high) == (0, 4095):
+                    requested_native_deg %= 360
             if not low <= goal <= high:
-                raise ValueError(f'ID {node}: target is outside the shared position range.')
+                raise ValueError(f'ID {node}: target is outside its configured position range.')
+            if mirrored:
+                delta = goal-state['position']
+                crosses_zero = abs(delta)>2048
+                native_shortest = bool(dev.get('source_firmware')) and (low, high)==(0, 4095)
+                if crosses_zero and args['shortest'] and not native_shortest:
+                    reason = ('the short arc crosses its configured travel boundary' if (low, high)!=(0, 4095) else
+                              'its native group command does not support circular routing')
+                    raise ValueError(f'ID {node}: Shortest is unavailable for this move: {reason}. '
+                                     'No group target was sent. Shortest off uses the native scale path.')
+                if crosses_zero and not args['shortest'] and native_shortest:
+                    raise ValueError(f'ID {node}: the source firmware always takes the short arc over native zero. '
+                                     'Enable Shortest; this group command cannot request the long scale path.')
         rows[node] = struct.pack('<HHH', goal, state['effort_raw'], velocity)
         results.append(dict(id=node, target=goal, speed=velocity,
                             degrees=goal*360/4096, speed_deg_s=velocity*bounds['speed_step_deg_s']))
+        if moving:
+            results[-1]['requested_native_deg'] = requested_native_deg
     try:
         if rows:
             send_sync_write(port, 42, rows)

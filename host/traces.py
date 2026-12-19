@@ -18,7 +18,7 @@ class PositionPreview:
     """Display-only R56 readings. No device or motor timestamp is available."""
     def __init__(self, capture_id, node, received):
         self.capture_id, self.node, self.start = capture_id, node, received
-        self.points = deque(maxlen=384)
+        self.points = deque(maxlen=2048)
         self.count = self.segment = 0
 
     def append(self, received, counts):
@@ -27,12 +27,14 @@ class PositionPreview:
             self.segment += 1
         self.points.append((None, None, elapsed, counts*360/4096, self.segment))
         self.count += 1
-        while self.points[0][2] < elapsed-30:
+        while self.points[0][2] < elapsed-60:
             self.points.popleft()
 
-    def view(self):
+    def view(self, seconds=30):
+        cutoff = self.points[-1][2]-seconds
         return dict(capture_id=self.capture_id, node=self.node, time_basis="host_receipt",
-                    output_frame="servo", count=self.count, seconds=self.points[-1][2], points=list(self.points))
+                    output_frame="servo", count=self.count, seconds=self.points[-1][2],
+                    points=[p for p in self.points if p[2] >= cutoff])
 
 
 class Trace:

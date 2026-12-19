@@ -65,7 +65,7 @@ async function refresh() {
   const known = previous && !previous.deferred ? [previous.run_id,previous.state] : null;
   let next;
   try {
-    next = await api('state', {compact:true, known_analysis:known, chart_window:true});
+    next = await api('state', {compact:true, known_analysis:known, chart_window:chartDuration()});
   } catch (error) {
     if (request < lastStateResponse) return;
     if (state) {
@@ -89,7 +89,7 @@ async function refresh() {
     return;
   }
   // Running hosts from before chart windows still return the full preview.
-  next.trace.points = ShaftChart.recentPoints(next.trace.points, next.trace.seconds);
+  if (next.view!=='chart') next.trace.points = ShaftChart.recentPoints(next.trace.points, next.trace.seconds);
   // An already running host can still report the former register view.
   if (next.view === 'control') next.view = 'devices';
   if (next.analysis?.deferred && known && next.analysis.run_id===known[0] && next.analysis.state===known[1])
@@ -111,7 +111,10 @@ async function action(command, args = {}) {
   }
 }
 function showTab(name) {
-  for (const panel of document.querySelectorAll('.pane')) panel.hidden = panel.id !== name;
+  const pane=name==='chart'?'monitor':name;
+  for (const panel of document.querySelectorAll('.pane')) panel.hidden = panel.id !== pane;
+  $('monitor').classList.toggle('focus-chart',name==='chart');
+  $('chart-options').hidden=name!=='chart';
   for (const btn of document.querySelectorAll('.nav')) {
     btn.classList.toggle('active', btn.dataset.tab === name);
     if (btn.dataset.tab === name) btn.setAttribute('aria-current', 'page');
@@ -228,6 +231,17 @@ function renderRegisters(nk, allow) {
   if (visit && allow && !registerRead && registerAttempt!==visit) void readRegisters();
 }
 const monitorCards=new Map();
+const chartDuration=()=>state?.view==='chart'?Number($('chart-window').value):30;
+try {
+  const duration=localStorage.getItem('sts-chart-seconds');
+  if (['10','20','30','60'].includes(duration)) $('chart-window').value=duration;
+} catch {}
+$('chart-window').onchange=()=>{
+  try {localStorage.setItem('sts-chart-seconds',$('chart-window').value);} catch {}
+  renderMonitorCharts();
+};
+$('chart-motor').onchange=renderMonitorCharts;
+$('chart-id').onchange=()=>action('select',{id:Number($('chart-id').value)});
 let chartRecordingPending=false;
 function renderChartRecording() {
   const r=state.chart_recording || {}, active=r.state==='recording', saving=r.state==='saving';
@@ -270,16 +284,22 @@ function createMonitorCard(key) {
 }
 function paintMonitorCard(card) {
   const {ui,live,fresh}=card, t=card.frozen || card.trace, hostTime=t.time_basis==='host_receipt';
-  ui.motorLegend.hidden=hostTime;
+  const focus=state.view==='chart', showMotor=!hostTime && (!focus || $('chart-motor').checked);
+  ui.motorLegend.hidden=!showMotor;
+  ui.targetLegend.hidden=!t.targets?.some(Number.isFinite);
   const status=hostTime?['Host receipt time',card.frozen?'Paused':fresh?'':'Waiting for position'].filter(Boolean).join(' · '):
     card.frozen?'Paused':live?(fresh?'':'Waiting for paired samples'):state.name || 'No recording loaded';
   ui.status.hidden=!status;
   ui.status.textContent=status;
   ui.canvas.setAttribute('aria-label',ui.title.textContent+'. '+(hostTime?'Output angle by host receipt time.':
-    'Motor and output angles by device time on separate scales.')+' Units: '+AngleUnits.suffix()+'. Use arrow keys to inspect samples.');
+    showMotor?'Motor and output angles by device time on separate scales.':'Output angle by device time.')+
+    (ui.targetLegend.hidden?'':' Target on the output scale.')+' Units: '+AngleUnits.suffix()+'. Use arrow keys to inspect samples.');
   ui.outputLabel.textContent=(t.output_frame==='servo'?'Output':'Output sensor')+(AngleUnits.counts?' · counts':'');
   ui.outputLabel.title=t.output_frame==='servo'?'Same zero as the position dial':'Output encoder zero';
-  const plot=ShaftChart.draw(ui.canvas,t.points,card.hover,angleMode,t.seconds,AngleUnits.counts);
+  const plot=ShaftChart.draw(ui.canvas,t.points,card.hover,angleMode,t.seconds,AngleUnits.counts,
+    {duration:chartDuration(),targets:t.targets,showMotor,focus});
+  const targetText=v=>Number.isFinite(v)?AngleUnits.format(AngleUnits.axisValue(v,1))+(AngleUnits.counts?' counts':'°'):'—';
+  ui.target.textContent=targetText(plot?.target);
   [ui.motor,ui.output].forEach((el,index)=>{
     el.textContent=Number.isFinite(plot?.latest[index])?AngleUnits.format(AngleUnits.axisValue(plot.latest[index],index))+
       (AngleUnits.counts?' counts':'°'):'—';
@@ -290,13 +310,25 @@ function paintMonitorCard(card) {
   ui.cursor.hidden=!cursor;
   ui.cursor.textContent=cursor?fmt(cursor.find(Boolean).age,3)+' s · '+cursor.map((sample,i)=>
     sample && (i?'Output ':'Motor ')+(AngleUnits.counts?AngleUnits.format(AngleUnits.axisValue(sample.angle,i))+' counts':
-      fmt(sample.angle,2)+'° ('+sample.count+' counts)')).filter(Boolean).join(' · '):'';
+      fmt(sample.angle,2)+'° ('+sample.count+' counts)')).filter(Boolean).join(' · ')+
+      (Number.isFinite(plot.cursorTarget)?' · Target '+targetText(plot.cursorTarget):''):'';
 }
 function renderMonitorCharts() {
   renderChartRecording();
   const live=state.source==='live', stack=$('monitor-charts'), files=$('trace-files');
   const nodes=new Map((state.monitor_nodes || []).map(node=>[node.id,node]));
   const devices=live && state.devices.length?[...state.devices].sort((a,b)=>a.id-b.id):[null];
+  const focus=state.view==='chart', picker=$('chart-id');
+  if (focus) {
+    const ids=devices.filter(Boolean).map(d=>d.id);
+    if (picker.dataset.ids!==ids.join(',')) {
+      picker.replaceChildren(...ids.map(id=>new Option('ID '+id,String(id))));
+      picker.dataset.ids=ids.join(',');
+    }
+    picker.hidden=!ids.length;
+    picker.value=String(state.selected);
+    picker.disabled=state.scanning || state.calibration?.state==='running' || state.maintenance?.state==='running';
+  }
   const wanted=new Set();
   for (const [index,device] of devices.entries()) {
     const key=device?.id ?? 'recording';
@@ -311,7 +343,12 @@ function renderMonitorCharts() {
     const reference=live?state.angle_references?.[key]:null;
     const scope=[state.source,state.port,device?.uid,trace.capture_id,trace.time_basis,state.name,reference?.token].join('/');
     if (card.scope!==scope) {card.scope=scope;card.frozen=null;card.hover=null;}
-    Object.assign(card,{trace:reference?ShaftChart.referenced(trace,reference):trace,live,fresh:node?.telemetry_fresh});
+    const shifted=reference?ShaftChart.referenced(trace,reference):trace;
+    const offset=reference?(reference.angle_degrees || 0)-(reference.command_counts ?? reference.counts)*360/4096:0;
+    const targets=trace.native_target_deg?.map((v,i)=>Number.isFinite(v)?((v+offset+(trace.request_residual_deg?.[i] ?? 0))%360+360)%360:null);
+    Object.assign(card,{trace:{...shifted,targets},live,fresh:node?.telemetry_fresh});
+    card.article.hidden=focus && !selected;
+    if (selected) $('chart-motor').parentElement.hidden=Boolean(factory);
     card.ui.title.textContent=device?'ID '+key+' · Shaft angles':'Shaft angles';
     const torque=node?.overview?.torque;
     card.ui.torque.hidden=!device || !node?.telemetry_fresh || ![0,1].includes(torque);
@@ -321,7 +358,7 @@ function renderMonitorCharts() {
       if (files.parentElement!==card.ui.pause.parentElement) card.ui.pause.parentElement.append(files);
       $('export').disabled=trace.time_basis==='host_receipt' || !trace.count;
     }
-    paintMonitorCard(card);
+    if (!card.article.hidden) paintMonitorCard(card);
   }
   for (const [id,card] of monitorCards) if (!wanted.has(id)) {
     if (card.article.contains(files)) {$('monitor').append(files);$('export').disabled=true;}
@@ -338,7 +375,7 @@ function rememberSelectedId() {
 }
 function render() {
   rememberSelectedId();
-  if (state.view && $(state.view).hidden) showTab(state.view);
+  if (state.view && document.querySelector('.nav.active')?.dataset.tab!==state.view) showTab(state.view);
   const live = state.source === 'live';
   const names = {
     demo: 'Recorded demo',
@@ -362,7 +399,7 @@ function render() {
     $('bus-count').textContent = state.devices.length + ' IDs';
     $('bus-list').textContent = 'Bus IDs ' + state.devices.map(device => device.id).sort((a,b) => a-b).join(', ');
   }
-  if (state.view==='monitor') renderMonitorCharts();
+  if (state.view==='monitor' || state.view==='chart') renderMonitorCharts();
   $('connection').textContent = live ? 'Disconnect' : 'Connect';
   $('port').required = !live;
   $('port').disabled = live;

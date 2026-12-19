@@ -28,12 +28,40 @@ def get(session, node):
     return getattr(session, 'angle_references', {}).get(key(session, node))
 
 
+def command_origin(ref):
+    """Old references retain their measured origin until explicitly captured again."""
+    value = ref.get('command_counts')
+    return value if type(value) is int and 0 <= value < 4096 else ref['counts']
+
+
+def captured_command(state, position):
+    """Keep a settled hold's command, never an unrelated or moving target."""
+    low, high = state['min_position'], state['max_position']
+    circular = (low, high) == (0, 4095)
+    goal = state.get('goal_position')
+    tolerance = max(2, state.get('cw_deadband', 0), state.get('ccw_deadband', 0))
+    if type(goal) is int and low <= goal <= high:
+        delta = goal-position
+        if circular:
+            delta = (delta+2048) % 4096-2048
+        if (state.get('torque') == 1 and state.get('moving') is False and state.get('speed') == 0 and
+                state.get('lock') == 1 and not any(state.get(name) for name in
+                    ('alarm', 'pending', 'loop_fault', 'stop_faults')) and abs(delta) <= tolerance):
+            return goal, 'held_goal'
+    nearest = math.floor(position+.5)
+    if circular:
+        nearest %= 4096
+    if not low <= nearest <= high:
+        raise ValueError('Measured reference is outside the configured position limits.')
+    return nearest, 'measured_position'
+
+
 def native(session, node, value, low, high):
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError('Target counts must be finite.')
     ref = get(session, node)
     if ref is not None:
-        value += ref['counts'] - ref.get('angle_degrees', 0)*4096/360
+        value += command_origin(ref) - ref.get('angle_degrees', 0)*4096/360
     value = math.floor(value + .5)
     return value % 4096 if (low, high) == (0, 4095) else value
 
@@ -41,7 +69,7 @@ def native(session, node, value, low, high):
 def limits(bounds, state, ref):
     if ref is None or not bounds.get('mode_options') or (state.get('min_position'), state.get('max_position')) == (0, 4095):
         return bounds
-    shift = ref['counts'] * 360 / 4096 - ref.get('angle_degrees', 0)
+    shift = command_origin(ref) * 360 / 4096 - ref.get('angle_degrees', 0)
     return dict(bounds, position_min_deg=bounds['position_min_deg']-shift,
                 position_max_deg=bounds['position_max_deg']-shift)
 
@@ -63,9 +91,11 @@ def capture(session, args, path):
             raise ValueError(f'ID {node}: set the reference in single-turn position mode.')
         row, details = device.sample(session.serial, dev)
         position=overview.measured_position(dev,state,row,details)
-        if position is None:
+        if type(position) not in (int, float) or not math.isfinite(position) or not 0 <= position < 4096:
             raise ValueError(f'ID {node}: output encoder coordinate is unavailable; refresh the device before setting its reference.')
-        ref = dict(counts=position, angle_degrees=degrees, frame='output',
+        command_counts, command_anchor_source = captured_command(state, position)
+        ref = dict(counts=position, command_counts=command_counts, command_anchor_source=command_anchor_source,
+                   angle_degrees=degrees, frame='output',
                    sensor_degrees=row[4]*360/4096 if row is not None else None,
                    output_turns=session.output_turns(details, state),
                    token=uuid.uuid4().hex, set_at=time.time())

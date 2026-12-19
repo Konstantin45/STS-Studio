@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import math
 import os
 import secrets
 import shutil
@@ -10,6 +11,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,7 +26,7 @@ import report_selection
 from traces import PositionPreview, Trace, load_trace
 
 HOST = Path(__file__).resolve().parent
-STUDIO_VERSION = "0.1.91"
+STUDIO_VERSION = "0.1.96"
 STUDIO_BUILD = STUDIO_VERSION
 DEMO = HOST.parent / "demo" / "return-trace.csv"
 
@@ -170,10 +172,32 @@ class Session:
         node = dev['id']
         current = self.monitor_nodes.get(node)
         if current is None or current['uid'] != dev.get('uid'):
-            current = dict(id=node, uid=dev.get('uid'), trace=Trace(2048), output_preview=None,
+            current = dict(id=node, uid=dev.get('uid'), trace=Trace(2048), output_preview=None, targets=deque(maxlen=2048),
                            details={}, overview={}, error='', sampled_at=None, next_overview=0)
             self.monitor_nodes[node] = current
         return current
+
+    def remember_move(self, args, result):
+        """Keep the unrounded request only for the goal actually accepted by the servo."""
+        for item in result.get('members', [result]):
+            node, goal = item['id'], item['target']
+            ref = angle_reference.get(self, node) or {}
+            monitor = self.monitor_node(self.devices[node])
+            monitor.pop('request', None)
+            if 'requested_native_deg' in item:
+                native = item['requested_native_deg']
+            else:
+                request = args.get('requested_deg')
+                if request is None:
+                    request = args['position']*360/4096
+                if type(request) not in (int, float) or not math.isfinite(request):
+                    continue
+                native = request
+                if ref and args.get('relative_to_zero'):
+                    native += angle_reference.command_origin(ref)*360/4096 - ref.get('angle_degrees', 0)
+            residual = (native-goal*360/4096+180) % 360-180
+            if abs(residual) <= 180/4096+1e-9:
+                monitor['request'] = (goal, ref.get('token'), residual)
 
     def poll_once(self):
         with self.lock:
@@ -231,6 +255,11 @@ class Session:
                 monitor['output_preview'] = PositionPreview(monitor['trace'].capture_id, dev['id'], received)
             monitor['output_preview'].append(received, details['position_counts'])
         if row is not None or monitor['output_preview'] is not None and 'position_counts' in details:
+            # Pair the last verified goal with this sample. No additional bus requests.
+            trace = monitor['output_preview'] or monitor['trace']
+            feedback = monitor['overview']
+            monitor['targets'].append((trace.points[-1][2], (chart_recording.goal_degrees(feedback),
+                                                            feedback.get('request_residual_deg', 0))))
             self.chart_recorder.append(dev, monitor, row, details, received, angle_reference.get(self, dev['id']))
         monitor['sampled_at'] = received
         monitor['error'] = ''
@@ -255,6 +284,15 @@ class Session:
             state = overview.read(self.serial, self.devices[node])
         except (ValueError, OSError) as exc:
             state = {'id': node, 'error': str(exc)}
+        request = monitor.get('request')
+        if request:
+            goal, token, residual = request
+            ref = angle_reference.get(self, node)
+            if (state.get('goal_position') == goal and state.get('torque') == 1 and
+                    state.get('mode') == 0 and (ref or {}).get('token') == token):
+                state['request_residual_deg'] = residual
+            else:
+                monitor.pop('request')
         monitor['overview'] = state
         monitor['next_overview'] = time.monotonic() + .65
         if node == self.selected:
@@ -315,6 +353,7 @@ class Session:
         return {"job": job}
 
     def state(self, args):
+        window = 60 if args.get('chart_window') == 60 else 30
         flow = calibration()
         run = flow.status(self) if flow else {"state":"unavailable"}
         with self.lock:
@@ -353,7 +392,8 @@ class Session:
                 monitors.append(dict(id=node, overview=data['overview'], details=data['details'],
                                      error=data['error'] or data['overview'].get('error', ''),
                                      telemetry_fresh=fresh, trace=data['trace'].snapshot(),
-                                     output_preview=data['output_preview'].view() if data['output_preview'] else None,
+                                     targets=data['targets'].copy(),
+                                     output_preview=data['output_preview'].view(window) if data['output_preview'] else None,
                                      actual_output_turns=self.output_turns(data['details'], data['overview']) if fresh else None,
                                      control=angle_reference.limits(controls.group_limits(dev, data['overview']),
                                          data['overview'], angle_reference.get(self, node))))
@@ -362,6 +402,7 @@ class Session:
                 time.monotonic() - self.output_sample[2] < 2)
             result = dict(
                 studio_version=STUDIO_VERSION,
+                group_mirror_control=3,
                 chart_recording=self.chart_recorder.status(),
                 angle_references={node: ref for node in self.devices if (ref := angle_reference.get(self, node))},
                 source=self.source,
@@ -394,9 +435,15 @@ class Session:
         # Chart reduction may examine every retained sample. It must not hold
         # the same lock used to renew an active device command.
         result["trace"] = trace.view(0 if live and args.get("compact") else 2048,
-                                     last_seconds=30 if args.get("chart_window") else None)
+                                     last_seconds=window if args.get("chart_window") else None)
         for monitor in monitors:
-            monitor['trace'] = monitor['trace'].view(0 if live and args.get('compact') else 2048, last_seconds=30)
+            monitor['trace'] = monitor['trace'].view(0 if live and args.get('compact') else 2048, last_seconds=window)
+            targets = dict(monitor.pop('targets'))
+            displayed = monitor['output_preview'] or monitor['trace']
+            if displayed['output_frame'] == 'servo':
+                samples = [targets.get(p[2], (None, 0)) for p in displayed['points']]
+                displayed['native_target_deg'] = [goal for goal, _ in samples]
+                displayed['request_residual_deg'] = [delta for _, delta in samples]
         result['monitor_nodes'] = monitors
         return result
 
@@ -433,7 +480,7 @@ class Session:
                 name = args.get("name")
                 if name == "control":
                     name = "devices"
-                if name not in ("monitor", "devices", "calibration", "maintenance"):
+                if name not in ("monitor", "chart", "devices", "calibration", "maintenance"):
                     raise ValueError("Choose a workspace view.")
                 self.view = name
                 return {"view": name}
@@ -483,7 +530,7 @@ class Session:
                     point_fields=['motor_time_s','motor_angle_deg','output_time_s','output_angle_deg','segment','native_rates','rate_segments'],
                     raw_packet_fields=['tick_6MHz','motor_tick','motor_unwrapped','output_tick','output_raw'],
                     motor_counts_per_turn=16384, output_counts_per_turn=4096, device_tick_hz=device.TICK_HZ,
-                    notes='One sample per received reading, without display thinning. Device times remain independent for each shaft and servo. Factory output samples use host receipt time. plotted_point applies the per-sample reference; the screen wraps angles at 360 degrees. overview.updated is the separate register-read time.'))
+                    notes='One sample per received reading, without display thinning. Device times remain independent for each shaft and servo. Factory output samples use host receipt time. plotted_point and target_deg apply the per-sample reference. target_deg is the last observed position goal, not a trajectory estimate. overview.updated is the separate register-read time.'))
             if command == "calibration_reset":
                 if self.devices.get(self.selected,{}).get('source_firmware'):
                     import servoproject_calibration
@@ -567,7 +614,13 @@ class Session:
                 return result
             if command in controls.GROUP_COMMANDS:
                 try:
-                    return controls.group_execute(self, command, args)
+                    result = controls.group_execute(self, command, args)
+                    if command == 'group_move' or command.startswith('group_mirror_move'):
+                        self.remember_move(args, result)
+                    else:
+                        for node in args['ids']:
+                            self.monitor_nodes.get(node, {}).pop('request', None)
+                    return result
                 finally:
                     for node in args.get('ids', []) if isinstance(args.get('ids'), list) else []:
                         if type(node) is int and node in self.monitor_nodes:
@@ -580,17 +633,21 @@ class Session:
             if command in controls.COMMANDS:
                 try:
                     result = controls.execute(self, command, args)
+                    if command in ('move', 'move_routed'):
+                        self.remember_move(args, result)
+                    elif command in ('hold', 'release', 'register_set'):
+                        self.monitor_nodes.get(args['id'], {}).pop('request', None)
                 except (OSError, ValueError) as exc:
                     if self.selected == args.get("id") and command != "registers":
                         self.registers = None
                         self.overview = {"id": self.selected, "error": str(exc)}
                         self.next_overview = 0
                     raise
-                if args.get("keep_view") is not True:
+                if args.get("keep_view") is not True and not (self.view == 'chart' and command in ('move','move_routed','hold','release')):
                     self.view = "devices" if command in ("registers", "register_set") else "monitor"
                 if command == "registers":
                     self.registers = result
-                elif self.view == "monitor":
+                elif self.view in ("monitor", "chart"):
                     self.registers = None
                     self.refresh_overview()
                 else:

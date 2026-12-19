@@ -7,9 +7,21 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from angle_reference import command_origin
+
 
 ACTIVE = ('recording', 'saving')
 NAME = re.compile(r'charts-\d{8}T\d{6}Z-[a-f0-9]{8}\.jsonl')
+
+
+def goal_degrees(overview, reference=None):
+    goal = overview.get('goal_position')
+    if (overview.get('mode') != 0 or overview.get('torque') != 1 or
+            type(goal) is not int or not 0 <= goal < 4096):
+        return None
+    origin = command_origin(reference) if reference else 0
+    assigned = reference.get('angle_degrees', 0) if reference else 0
+    return ((goal-origin)*360/4096 + assigned) % 360
 
 
 def plotted_point(point, frame, reference):
@@ -84,6 +96,10 @@ class Recording:
                     sample['type'] = 'sample'
                     sample['host_elapsed_s'] = sample.pop('received')-self.started
                     sample['plotted_point'] = plotted_point(sample['point'], sample['output_frame'], sample['reference'])
+                    feedback = sample.get('overview', {})
+                    sent = goal_degrees(feedback, sample['reference']) if sample['output_frame'] == 'servo' else None
+                    sample['sent_deg'] = sent
+                    sample['target_deg'] = (sent+feedback.get('request_residual_deg', 0)) % 360 if sent is not None else None
                     emit(sample)
                     self.samples += 1
                     self.by_id[sample['id']] += 1

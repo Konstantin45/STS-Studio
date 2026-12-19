@@ -13,6 +13,7 @@ function consoleFixture() {
     if (!elements.has(id)) elements.set(id, {
       value: '', dataset: {}, style: {setProperty() {}}, parentElement: {},children:[],
       append(...children){this.children.push(...children);},replaceChildren(){this.children=[];},
+      prepend(...children){this.children.unshift(...children);},
       classList: {toggle() {}}, setAttribute() {}, addEventListener() {},
       validity: {valid: true}, reportValidity: () => true,
       get valueAsNumber() { return Number(this.value); }
@@ -38,6 +39,7 @@ function consoleFixture() {
   const overview = vm.runInNewContext(source + '\nOverview', {document: {getElementById: el, createElement:()=>el(Symbol()), addEventListener() {}},
     window, state, api, fmt: (v,d=2)=>v.toFixed(d), refresh: () => render(), notice() {}, performance, crypto: {randomUUID: () => 'test'}});
   render = () => overview.render(state, device, state.calibration?.state==='running', state.maintenance?.state==='running');
+  el('ov-motion').requestSubmit=()=>el('ov-motion').onsubmit({preventDefault(){}});
   render();
   return {el, feedback, state, device, calls, render, complete: async () => { unblock(); await new Promise(setImmediate); }};
 }
@@ -83,6 +85,136 @@ test('a secondary device can move while the primary is stale; deselect all and s
   assert.equal(el('ov-go').disabled,true);assert.equal(el('ov-stop').disabled,false);
   pick(2,false);render();assert.equal(el('ov-enable').disabled,true);assert.equal(el('ov-stop').disabled,true);
   assert.equal(el('ov-angle-actual').textContent,'0 selected');assert.equal(calls.length,1);
+});
+
+function mirrorFixture() {
+  const f=groupedFixture();
+  f.state.group_mirror_control=3;f.feedback.torque=1;f.pick(2,true);
+  f.el('ov-target').value='176';f.el('ov-mirror-toggle').onclick();
+  const center=id=>f.el('ov-mirror-members').children[id-1].children[1].children[0];
+  const direction=id=>f.el('ov-mirror-members').children[id-1].children[2].children[0];
+  for(const id of [1,2]) {center(id).value='90';center(id).oninput();}
+  return {...f,center,direction};
+}
+
+test('mirror setup sends nothing and never reuses an absolute target as its offset',()=>{
+  const {el,calls,center,direction}=mirrorFixture();
+  assert.equal(el('ov-target').value,'0.00');assert.equal(el('ov-target-label').textContent,'Offset (°)');
+  assert.equal(direction(1).value,'1');assert.equal(direction(2).value,'-1');
+  assert.equal(el('ov-angle').hidden,true);assert.equal(el('ov-reference').disabled,true);
+  center(1).onkeydown({key:'Enter',preventDefault(){}});
+  direction(2).value='1';direction(2).onchange();
+  assert.equal(calls.length,0);
+  el('ov-mirror-toggle').onclick();
+  assert.equal(el('ov-target').value,'176.00');assert.equal(el('ov-mirror-panel').hidden,true);
+  el('ov-mirror-toggle').onclick();assert.equal(el('ov-target').value,'0.00');
+  assert.equal(calls.length,0);
+});
+
+test('mirror sends positive and negative offsets through its own command and returns to centers',async()=>{
+  const {el,calls,complete}=mirrorFixture();
+  for(const offset of [1,-1]) {
+    el('ov-target').value=String(offset);el('ov-target').oninput();
+    el('ov-speed').value='60';el('ov-motion').onsubmit({preventDefault(){}});
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{name:'group_mirror_move_v3',args:{
+      ids:[1,2],offset_deg:offset,shortest:true,speed_deg_s:60,members:[
+        {id:1,center_deg:90,direction:1,center_override:true,reference_token:null},{id:2,center_deg:90,direction:-1,center_override:true,reference_token:null}]}});
+    await complete();
+  }
+  el('ov-mirror-zero').onclick();assert.equal(calls.at(-1).args.offset_deg,0);await complete();
+  el('ov-stop').onclick();assert.equal(calls.at(-1).name,'group_stop');await complete();
+});
+
+test('mirror validates every center and offset while Stop remains usable',async()=>{
+  const {el,state,calls,center,render}=mirrorFixture();
+  el('ov-mirror-shortest').checked=false;el('ov-mirror-shortest').onchange();
+  el('ov-target').value='100';el('ov-target').oninput();
+  assert.equal(el('ov-mirror-move').disabled,true);
+  el('ov-motion').onsubmit({preventDefault(){}});assert.equal(calls.length,0);
+  assert.equal(el('ov-mirror-zero').disabled,false);assert.equal(el('ov-stop').disabled,false);
+  center(2).value='';center(2).oninput();
+  assert.equal(el('ov-mirror-zero').disabled,true);assert.equal(center(2).disabled,false);
+  center(2).value='90';center(2).oninput();el('ov-target').value='1';el('ov-target').oninput();
+  state.monitor_nodes[1].telemetry_fresh=false;render();
+  assert.equal(el('ov-mirror-move').disabled,true);assert.equal(el('ov-stop').disabled,false);
+  state.monitor_nodes[1].telemetry_fresh=true;state.calibration={state:'running'};render();
+  assert.equal(el('ov-mirror-toggle').disabled,true);assert.equal(el('ov-mirror-panel').hidden,true);
+});
+
+test('mirror is unavailable on an older server and never falls back to an ordinary group move',()=>{
+  const f=groupedFixture();f.pick(2,true);
+  assert.equal(f.el('ov-mirror-toggle').disabled,true);f.el('ov-mirror-toggle').onclick();
+  assert.equal(f.calls.length,0);assert.equal(f.el('ov-mirror-panel').hidden,true);
+  const {el,state,calls,render}=mirrorFixture();
+  state.group_mirror_control=true;render();
+  el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(el('ov-mirror-move').disabled,true);assert.equal(calls.length,0);
+});
+
+test('mirror centers and offset convert units without motion and retain reference tokens',async()=>{
+  const {el,state,calls,center,render,complete}=mirrorFixture();
+  state.angle_references={1:{counts:300,angle_degrees:90,token:'one'},2:{counts:2048,angle_degrees:90,token:'two'}};
+  render();el('ov-target').value='1';el('ov-target').oninput();el('ov-units').onclick();
+  assert.equal(center(1).value,'300');assert.equal(center(2).value,'2048');
+  assert.equal(el('ov-target').value,'11');assert.equal(calls.length,0);
+  el('ov-motion').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).args.offset_deg,11*360/4096);
+  assert.deepEqual(Array.from(calls.at(-1).args.members,m=>m.reference_token),['one','two']);await complete();
+});
+
+test('mirror retains separately captured zeros after a servo moves and exposes signed actual and sent error',()=>{
+  const {el,state,feedback,pick,render,calls}=groupedFixture();
+  state.group_mirror_control=3;feedback.torque=1;
+  state.angle_references={1:{counts:1024,angle_degrees:0,token:'zero-one'},2:{counts:2048,angle_degrees:0,token:'zero-two'}};
+  Object.assign(feedback,{position:1081,goal_position:1082});
+  Object.assign(state.monitor_nodes[1].overview,{position:2048,goal_position:2048});
+  pick(2,true);el('ov-mirror-toggle').onclick();
+  const cells=id=>el('ov-mirror-feedback').children[id-1].children.map(n=>n.textContent);
+  assert.deepEqual(cells(1),['ID 1','0.00°','+5.10°','+5.10°','+5.01°','−0.088°']);
+  assert.deepEqual(cells(2),['ID 2','0.00°','0.00°','0.00°','0.00°','0.000°']);
+  const centers=()=>el('ov-mirror-members').children.map(n=>n.children[1].children[0].value);
+  assert.deepEqual(centers(),['90.00','180.00']);
+  el('ov-target').value='-5';el('ov-target').oninput();
+  assert.equal(el('ov-mirror-move').disabled,false);
+  assert.equal(cells(1)[1],'−5.00°');assert.equal(cells(2)[1],'−5.00°');
+  Object.assign(feedback,{position:967,goal_position:967});
+  Object.assign(state.monitor_nodes[1].overview,{position:2105,goal_position:2104});render();
+  assert.equal(cells(1)[4],'−5.01°');assert.equal(cells(2)[4],'−5.01°');assert.equal(cells(2)[5],'−0.088°');
+  feedback.output_position=feedback.goal_position+.001;render();
+  assert.match(cells(1)[5],/^\+0\.0000[1-9]/);assert.notEqual(cells(1)[5],'+0.000°');
+  el('ov-mirror-toggle').onclick();el('ov-mirror-toggle').onclick();
+  assert.deepEqual(centers(),['90.00','180.00']);assert.equal(calls.length,0);
+  state.monitor_nodes[1].telemetry_fresh=false;render();assert.equal(cells(2)[4],'—');assert.equal(cells(2)[5],'—');
+});
+
+test('fractional target stays separate from register and measured position in both modes',()=>{
+  const {el,state,feedback,pick,render}=groupedFixture();
+  state.group_mirror_control=3;
+  state.angle_references={1:{counts:2063.5625,command_counts:2063,angle_degrees:43.25,token:'anchor'}};
+  Object.assign(feedback,{torque:1, position:2076, output_position:2076.5625, goal_position:2077,
+    request_residual_deg:1.2-14*360/4096});
+  render();
+  assert.equal(el('ov-requested-target').textContent,'44.45°');
+  assert.equal(el('ov-goal-feedback').textContent,'44.48°');
+  assert.equal(el('ov-angle-actual').textContent,'Actual 44.39°');
+  pick(2,true);el('ov-mirror-toggle').onclick();
+  const row=el('ov-mirror-feedback').children[0].children;
+  assert.deepEqual(row.slice(2,5).map(cell=>cell.textContent),['+1.20°','+1.23°','+1.14°']);
+});
+
+test('mirror Shortest defaults on and displays modular signed angles without moving on toggle',()=>{
+  const {el,state,feedback,calls,render}=mirrorFixture();
+  assert.equal(el('ov-mirror-shortest').checked,true);
+  state.angle_references={1:{counts:0,angle_degrees:0,token:'zero-one'},2:{counts:0,angle_degrees:0,token:'zero-two'}};
+  Object.assign(feedback,{position:4039,goal_position:0});
+  Object.assign(state.monitor_nodes[1].overview,{position:57,goal_position:0});render();
+  const cells=id=>el('ov-mirror-feedback').children[id-1].children;
+  assert.equal(cells(1)[4].textContent,'−5.01°');assert.equal(cells(2)[4].textContent,'−5.01°');
+  el('ov-target').value='360';el('ov-target').oninput();assert.equal(cells(1)[1].textContent,'0.00°');
+  assert.equal(el('ov-mirror-move').disabled,false);assert.equal(calls.length,0);
+  el('ov-mirror-shortest').checked=false;el('ov-mirror-shortest').onchange();
+  assert.equal(cells(1)[4].textContent,'−5.01°');assert.equal(cells(2)[4].textContent,'−5.01°');
+  assert.equal(calls.length,0);
 });
 
 test('Actual turns displays calibrated signed position independently of the relative command', () => {

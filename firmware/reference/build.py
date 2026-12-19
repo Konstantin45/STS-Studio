@@ -23,6 +23,7 @@ from experiment_float_math import float_copy
 from lean_platform_sources import prepare
 from optimization_flags import c_flags,compact_memory_flags
 from experiments.precomputed_setup.build import prepare_persisted
+from firmware.reference.control_overlay import prepare_control
 from firmware.tools.encrypt import encrypt_firmware,AES,KEY
 
 
@@ -51,7 +52,7 @@ def source_identity(eigen, version):
     if compiler != '13.2.1':
         raise ValueError('Revalidate numerical oracle for compiler '+compiler)
     identity = dict(version=version, compiler=compiler, sources=sources,
-                    eigen_sha256=dependency.hexdigest(), math='persisted-exact-setup48',
+                    eigen_sha256=dependency.hexdigest(), math='persisted-setup48-q9-carry-hold-half',
                     profile_body_bytes=4892,variant='oz-release-one')
     source_hash = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return identity, source_hash, bytes.fromhex(source_hash)[:16]
@@ -104,6 +105,7 @@ def build(out, eigen):
     router=reference/'source_banks_sts.h'
     router.write_text(router.read_text().replace('../../research/servoproject_runtime/',''))
     prepare_persisted(runtime,loaded)
+    prepare_control(loaded)
     source=out/'source';prepare(ROOT/'firmware', source)
     (source/'build_identity.h').write_text(
         '#pragma once\n#define REFERENCE_BUILD_VERSION '+json.dumps(version)+'\n'
@@ -170,7 +172,7 @@ def build(out, eigen):
         raise ValueError('Build inputs changed during compilation; rebuild a frozen source tree')
     result=dict(schema=1,target='sts3215-gd32f130f6p6',version=version,build_id=build_id.hex(),
                 source_sha256=source_hash,compiler=provenance['compiler'],application_linked=True,
-                hardware_qualified=False,math='persisted exact ARM setup; original runtime equations and Eigen evaluation',
+                hardware_qualified=False,math='persisted ARM setup; Q9 error carry, float gain schedule, software hold damping, half-count hold threshold',
                 profile_body_bytes=4892,initial_setup_bytes=48,programmed_bytes=25600,
                 setup_calculator='Pinned host ARM calculator; never linked as fixture objects',
                 app_limit=25600,flash=len(image),text=text,data=data,bss_including_heap_stack_reservation=bss,

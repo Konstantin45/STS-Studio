@@ -1,6 +1,10 @@
 # STS Studio
 
-**Current software: Studio 0.1.91 and servo firmware 0.5.27.** The current firmware adapts the original ServoProject C++ controller and numerical calibration tools to the STS3215 board and an extended STS bus. It builds on a community STS3215 firmware reimplementation, **not manufacturer-released factory source**. See [source attribution](THIRD_PARTY.md), [current calibration](docs/source-live-calibration.md), [final controller qualification](docs/source-final-control.md) and [firmware sources](firmware/reference/). References below to firmware 0.2–0.4 describe the earlier implementation.
+[**Download Windows x64, Linux / Python and firmware**](https://github.com/Konstantin45/STS-Studio/releases/tag/v0.5.29) · [**Quick start and hardware match**](docs/quick-start.md)
+
+The Windows ZIP runs without a separate Python installation. A starter profile for the matching 345:1 dual-encoder conversion provides velocity response 96 and inertia 2.5. Each servo keeps its own zero. Individual compensation maps require measurements on that unit.
+
+**Current software: Studio 0.1.96 and servo firmware 0.5.29.** The current firmware adapts the original ServoProject C++ controller and numerical calibration tools to the STS3215 board and an extended STS bus. It builds on a community STS3215 firmware reimplementation, **not manufacturer-released factory source**. See [source attribution](THIRD_PARTY.md), [current calibration](docs/source-live-calibration.md), [final controller qualification](docs/source-final-control.md) and [firmware sources](firmware/reference/). References below to firmware 0.2–0.4 describe the earlier implementation.
 
 Studio supports factory and modified servos on the same bus, grouped position/speed commands, per-servo output references, degrees/counts and graph-data recording. Manual diagnostics include a lever with a load, a clamped output and movement between two stops. Each retains its measurements, tables and plots; diagnostic completion alone does not change controller coefficients. See [host controls](host/README.md), [manual measurement method](docs/manual-dynamics-method.md) and [native motion correction and measured verification](docs/native-motion-0.5.27.md).
 

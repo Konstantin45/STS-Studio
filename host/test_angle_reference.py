@@ -126,6 +126,24 @@ class AngleReferenceTests(unittest.TestCase):
         self.assertFalse(self.wire.events)
         self.flow.busy=lambda _:False
 
+    def test_separate_zeroing_then_mirror_preserves_the_first_zero_after_motion(self):
+        self.zero((1,))
+        first=angle_reference.get(self.session,1).copy()
+        self.wire.regs[1][56:58]=(257).to_bytes(2,'little')
+        self.zero((2,))
+        self.assertEqual(angle_reference.get(self.session,1),first)
+        self.assertFalse([e for e in self.wire.events if e[0]=='write'])
+        members=[dict(id=n,center_deg=angle_reference.get(self.session,n)['counts']*360/4096,
+                      direction=1 if n==1 else -1,center_override=False,reference_token=angle_reference.get(self.session,n)['token']) for n in (1,2)]
+        for offset,expected in ((0,[200,400]),(5,[257,343]),(-5,[143,457]),(360,[200,400])):
+            before=len([e for e in self.wire.events if e[0]=='write'])
+            result=self.session.run('group_mirror_move_v3',dict(ids=[1,2],members=members,
+                offset_deg=offset,shortest=True,speed_deg_s=90))
+            self.assertEqual([row['target'] for row in result['members']],expected)
+            self.assertEqual(len([e for e in self.wire.events if e[0]=='write']),before+1)
+            for node,goal in zip((1,2),expected):self.wire.regs[node][56:58]=goal.to_bytes(2,'little')
+        self.assertEqual(angle_reference.get(self.session,1),first)
+
     def test_arbitrary_reference_reads_only_and_maps_both_directions(self):
         original = {n: bytes(v) for n,v in self.wire.regs.items()}
         self.session.run('set_reference',dict(ids=[1,2],degrees=90))
@@ -142,6 +160,83 @@ class AngleReferenceTests(unittest.TestCase):
             dict(min_position=0,max_position=2048),ref)
         self.assertAlmostEqual(bounds['position_min_deg'],90.01-ref['counts']*360/4096)
         self.assertEqual(bounds['position_max_deg']-bounds['position_min_deg'],180)
+
+    def capture_bench_pair(self, *, torque=1, moving=0, goal=2063):
+        # These are independent snapshots of the held command and measured output.
+        for node, target, position in ((1, goal, 2063), (2, 2339, 2337)):
+            regs = self.wire.regs[node]
+            regs[40], regs[66] = torque, moving
+            regs[42:44] = target.to_bytes(2, 'little')
+            regs[56:58] = position.to_bytes(2, 'little')
+        with patch.object(studio.overview, 'measured_position',
+                          side_effect=lambda dev, *_: {1: 2063.5625, 2: 2337}[dev['id']]):
+            for node in (1, 2):
+                self.session.run('set_reference', dict(ids=[node], degrees=90))
+        self.assertFalse([e for e in self.wire.events if e[0]=='write'])
+        self.session.angle_references = angle_reference.load(self.path)
+        return [angle_reference.get(self.session, n) for n in (1, 2)]
+
+    def test_reissue_reference_replays_held_command_single_and_group(self):
+        refs = self.capture_bench_pair()
+        self.assertEqual([r['counts'] for r in refs], [2063.5625, 2337])
+        for i, target in enumerate((2063, 2339), 1):
+            self.session.selected = i
+            with patch.object(controls, 'checked') as write:
+                result = controls.execute(self.session, 'move', dict(id=i, position=1024,
+                                          speed=1138, relative_to_zero=True))
+            self.assertEqual(result['target'], target)
+            self.assertEqual([c.args[3] for c in write.call_args_list if c.args[2]==42], [target])
+        for angle, ticks in ((91.2, 14), (88.8, -14), (90, 0)):
+            result = self.session.run('group_move', dict(ids=[1,2], degrees=angle,
+                                      speed_deg_s=100, relative_to_zero=True))
+            self.assertEqual([m['target'] for m in result['members']], [2063+ticks, 2339+ticks])
+            for i in (1, 2):
+                self.session.refresh_overview(i)
+                state = self.session.monitor_nodes[i]['overview']
+                self.assertAlmostEqual(studio.chart_recording.goal_degrees(state, refs[i-1]) +
+                                       state['request_residual_deg'], angle)
+        self.assertEqual([r['command_counts'] for r in refs], [2063,2339])
+
+    def test_return_from_each_mirrored_excursion_matches_the_exact_start_packet(self):
+        refs = self.capture_bench_pair()
+        members = [dict(id=i, center_deg=ref['command_counts']*360/4096,
+                        direction=1 if i==1 else -1, center_override=False,reference_token=ref['token'])
+                   for i, ref in enumerate(refs, 1)]
+        for shortest in (False, True):
+            for offset in (0, 2, 0, -2, 0, 3, 0, -3, 0, 1.2, 0):
+                step = round(offset*4096/360)
+                self.session.run('group_mirror_move_v3', dict(ids=[1,2], members=members,
+                                 offset_deg=offset, shortest=shortest, speed_deg_s=100))
+                self.assertEqual([int.from_bytes(self.wire.regs[i][42:44], 'little') for i in (1,2)],
+                                 [2063+step, 2339-step])
+                for i in (1, 2):
+                    self.session.refresh_overview(i)
+                    state = self.session.monitor_nodes[i]['overview']
+                    self.assertAlmostEqual(studio.chart_recording.goal_degrees(state, refs[i-1]) +
+                                           state['request_residual_deg'], 90 + (offset if i == 1 else -offset))
+        self.assertEqual(angle_reference.load(self.path), self.session.angle_references)
+
+    def test_unheld_moving_or_unrelated_goal_is_not_recorded_as_zero(self):
+        for options in [dict(torque=0), dict(moving=1), dict(goal=3840)]:
+            with self.subTest(options=options):
+                self.capture_bench_pair(**options)
+                self.assertEqual(angle_reference.native(self.session, 1, 1024, 0, 4095), 2064)
+
+    def test_fractional_reference_maps_full_revolution_in_both_directions(self):
+        self.capture_bench_pair()
+        for node, anchor in ((1, 2063), (2, 2339)):
+            ref = angle_reference.get(self.session, node)
+            for origin in (0, 17.37, 123.456, 359.99):
+                ref['angle_degrees'] = origin
+                start = origin*4096/360
+                for step in (-4096, -35, -1, 0, 1, 35, 4096):
+                    requested = (start + step) % 4096
+                    goal = angle_reference.native(self.session, node, requested, 0, 4095)
+                    self.assertEqual(goal, (anchor+step) % 4096)
+                for target in (0.01, 45.15, 115.7, 180.16, 359.99):
+                    delta = (target-origin)*4096/360
+                    goal = angle_reference.native(self.session, node, target*4096/360, 0, 4095)
+                    self.assertLessEqual(abs((goal-anchor-delta+2048) % 4096-2048), .5)
 
     def test_invalid_reference_is_rejected_before_bus_access(self):
         for value in [None, True, '90', float('nan'), float('inf'), -1, 360]:

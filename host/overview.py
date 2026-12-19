@@ -65,7 +65,8 @@ def read(port, dev):
                 position=signed(word(56),0x8000),goal_position=signed(word(42),0x8000),min_position=word(9),
                 relative_base=signed(word(67),0x8000),resolution=max(1,byte(30)),effort_raw=word(44),
                 max_position=word(11),speed=signed(word(58),0x8000),goal_speed=signed(word(46),0x8000),limit=word(48),
-                current_limit=word(28),acceleration=byte(41),effort_goal=signed(word(44),0x400),
+                current_limit=word(28),cw_deadband=byte(26),ccw_deadband=byte(27),
+                acceleration=byte(41),effort_goal=signed(word(44),0x400),
                 current=None if board and byte(18)&32 else signed(word(69),0x8000),
                 current_peak=word(73) if board and not byte(18)&32 else None,
                 load=signed(word(60),0x400),voltage=byte(62)/10,temperature=byte(63),loop=None)

@@ -33,6 +33,7 @@
           <button class="nav active" data-tab="monitor" aria-current="page">
             <span aria-hidden="true">∿</span> Overview
           </button>
+          <button class="nav" data-tab="chart"><span aria-hidden="true">⌁</span> Chart</button>
           <button class="nav" data-tab="devices"><span aria-hidden="true">⊞</span> Devices</button>
           <button class="nav" data-tab="calibration"><span aria-hidden="true">◎</span> Calibration</button>
           <button class="nav" data-tab="maintenance"><span aria-hidden="true">⇧</span> Firmware</button>
@@ -49,7 +50,7 @@
           </div>
           <div id="overview-console" class="card">
             <div id="ov-device-picks" role="group" aria-label="Servos to control" hidden>
-              <div id="ov-control-ids"><b>Control</b><div id="ov-device-options"></div></div>
+              <div id="ov-control-ids"><b>Control</b><div id="ov-device-options"></div><button type="button" id="ov-mirror-toggle" class="outline" aria-pressed="false" disabled>Mirror motion</button></div>
               <div id="ov-reference-controls">
                 <label for="ov-reference-value"><span id="ov-reference-label" class="sr-only">Current output angle (°)</span>
                   <input id="ov-reference-value" type="number" min="0" max="359.99" step=".01" value="90.00" required disabled />
@@ -81,6 +82,13 @@
                   <option value="3">Multi-turn</option><option value="4">Current</option>
                 </select><button type="button" id="ov-enable" class="outline" disabled>Enable</button></div>
               </div>
+              <div id="ov-mirror-panel" hidden>
+                <div class="ov-mirror-heading"><strong>Mirror motion</strong><label><input id="ov-mirror-shortest" type="checkbox" checked /> Shortest</label></div>
+                <p>Align each servo separately and use Set reference = 0. Mirror keeps those saved zeros, even after a servo moves. Actual and error use the same working direction; changing settings sends no movement.</p>
+                <div class="ov-mirror-table"><table class="ov-mirror-readings"><thead><tr><th>Servo</th><th>Draft</th><th>Target</th><th>Sent</th><th>Actual</th><th title="Native feedback minus native goal, in the working direction">Error</th></tr></thead><tbody id="ov-mirror-feedback"></tbody></table></div>
+                <details class="ov-mirror-setup"><summary>Centers and directions</summary><p>Centers are native output angles. A saved Set reference supplies its measured position; without one, the initial measured position is used. Set +/− so a positive offset moves both beams upward.</p><div class="ov-mirror-table"><table><thead><tr><th>Servo</th><th id="ov-mirror-center-label">Native center (°)</th><th>Direction</th><th id="ov-mirror-target-label">Native target (°)</th></tr></thead><tbody id="ov-mirror-members"></tbody></table></div></details>
+                <div class="ov-mirror-actions"><button type="submit" form="ov-motion" id="ov-mirror-move" class="primary" disabled>Move</button><button type="button" id="ov-mirror-zero" class="outline" disabled>Return to zero</button><span id="ov-mirror-range" role="status"></span></div>
+              </div>
               <div class="ov-fields">
                 <form id="ov-motion" class="overview-commands"><button id="ov-go" class="primary" hidden>Set drive</button></form>
                 <div class="overview-settings" role="group" aria-label="Controller settings">
@@ -92,7 +100,7 @@
               </div>
             </div>
             <div class="overview-telemetry">
-              <div title="Goal position read from native register 42">Sent target <strong id="ov-goal-feedback">—</strong></div>
+              <div title="Target uses the accepted request when available. Sent is the goal read from register 42.">Target <strong id="ov-requested-target">—</strong>Sent <span id="ov-goal-feedback">—</span></div>
               <div title="Motor phase current reported by register 69">Motor current <strong id="ov-current">—</strong></div>
               <div>Supply <strong id="ov-voltage">—</strong></div>
               <div>Temperature <strong id="ov-temp">—</strong></div>
@@ -102,6 +110,14 @@
             </div>
           </div>
           <div id="chart-recording-bar" role="group" aria-label="Record chart data">
+            <div id="chart-options" hidden>
+              <select id="chart-id" aria-label="Chart servo"></select>
+              <select id="chart-window" aria-label="Time window">
+                <option value="10">10 s</option><option value="20">20 s</option>
+                <option value="30" selected>30 s</option><option value="60">60 s</option>
+              </select>
+              <label><input type="checkbox" id="chart-motor" /> Motor</label>
+            </div>
             <button type="button" id="record-charts" class="outline" disabled title="Record incoming chart data from all displayed servos. No additional device requests.">Record data</button>
             <span id="record-charts-status" role="status"></span>
             <button type="button" id="download-chart-recording" class="outline" hidden>Download data</button>
@@ -121,6 +137,7 @@
             <div class="graphs">
               <div class="shaft-legend">
                 <div data-chart="motorLegend" class="trace-0"><span><b>Motor</b><strong data-chart="motor" title="Current single-turn angle">—</strong></span></div>
+                <div data-chart="targetLegend" class="trace-target" hidden><span><b>Target</b><strong data-chart="target" title="Last confirmed position command on the output scale">—</strong></span></div>
                 <div class="trace-1"><span><b data-chart="outputLabel">Output</b><strong data-chart="output" title="Current single-turn angle">—</strong></span></div>
               </div>
               <canvas data-chart="canvas" role="img" tabindex="0"

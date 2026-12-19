@@ -4,9 +4,29 @@
 output directory. It does not read a previous component/full-image build. The
 selected MCU profile is 4892 bytes: the original complete 4844-byte model and
 the 48-byte setup calculated by the pinned host ARM calculator. The calculator,
-full tables, original runtime equations and Eigen evaluation order are retained.
-Only the existing generated loaded-setup adapter is selected; its construction
-is shared with the size/proof builder through `prepare_persisted()`.
+full tables and Eigen evaluation order are retained. The build calls
+`prepare_persisted()` followed by `control_overlay.prepare_control()` on the
+generated release sources only. The unmodified core proof precedes the overlay.
+
+### Control changes in 0.5.29
+
+The complementary filter divides a signed innovation in Q9 and carries its
+remainder forward. The frame guard checks the subtraction, multiplication and
+addition before executing them. The velocity-dependent outer gain uses the
+fractional slope before limiting. At zero reference velocity the proportional
+term applies 1.125 times the measured motor velocity. The PI integrator, feedforward,
+electrical bridge mode and protection limits are unchanged. This is software
+damping. Electrical braking is still unverified on this board.
+
+During hold, integration of the outer offset pauses at errors strictly below
+0.5 output count (4096 counts/revolution, AS12 profile with scaling +/-1/16).
+Tracking the motor and reporting the calibrated output continue. This can
+leave a static residual. At moving references the threshold does not apply.
+
+Run `python firmware/tests/check_release_control.py BUILD/loaded-core` with
+host g++ to check the generated filter and control expressions. For the ARM
+full-path harness use the system UID mapped at 0x1ffff7ac on this application.
+The old RAM symbol called uid no longer exists in this release.
 
 Use ARM GCC 13.2.1, its C++ headers, Eigen 3.4 headers, Python and the project's
 encryption dependencies. Run from the repository root under Linux/WSL:

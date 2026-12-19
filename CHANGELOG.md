@@ -1,5 +1,28 @@
 # Studio releases
 
+## 0.1.96 · 2026-12-19
+
+- Bundle Windows x64 and source launchers with firmware 0.5.29. The separate installer checks the release offline, provisions a first-use 345:1 profile, or preserves an installed SP4 profile.
+- Start matching conversions with the measured plant and PWM model, velocity response 96 and inertia 2.5. Leave unit-specific corrections unpopulated.
+- Firmware carries sub-count filter remainders, uses a fractional gain slope and adds software damping during hold. See [installation and limitations](docs/quick-start.md).
+
+## 0.1.95 — 2026-12-19
+
+- Set reference stores the held position command separately from measured output. Ordinary and mirrored returns reuse the same command.
+- Target preserves the requested angle while the servo confirms its goal. Sent and Actual show register readback and measured output.
+
+## 0.1.94 — 2026-12-19
+
+Mirror motion now uses each servo's separately saved Set reference position as its working zero. Display signed draft, sent target, measured angle and error in a common direction. Add Shortest (default on), modular targets and explicit native routing limits, preserving the common SYNC_WRITE. Capability version 2 prevents a previous backend from interpreting the new native-center request. Offline verification only; no firmware or live Studio restart.
+
+## 0.1.93 — 2026-12-18
+
+Add optional Mirror motion to selected-servo control: editable centers and directions, a common signed offset, per-servo target previews, and Return to zero. Validate every member before one addressed SYNC_WRITE. Settings never move a servo; the new command cannot fall back to an ordinary move on an older server. This change was verified offline; no firmware or bench operation is included.
+
+## 0.1.92 — 2026-12-16
+
+Added a single-servo Chart view with selectable time windows. Overview, Chart and Record data now include the confirmed position target on the output scale.
+
 ## 0.1.91 — 2026-12-05
 
 Consolidated publication of Studio changes through 0.1.91 and servo firmware 0.5.27:

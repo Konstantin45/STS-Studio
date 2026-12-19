@@ -1,5 +1,7 @@
 # STS3215 servo application
 
+**Current 0.5.29 application** · [Install the release](../docs/quick-start.md) or [build from source](reference/RELEASE_BUILD.md). A blank SP4 slot starts with torque released and requires a profile. The following older firmware documentation covers other releases.
+
 Target board 1 uses a GD32F130F6P6TR, MT6701 motor encoder and AS5600 output encoder. Standard STS position control remains available after installation. A blank profile starts with the native position controller, released torque and zero motor compensation. Calibrated Dual feedback closes the position loop on the output and the speed loop on the motor. The application uses a 345:1 gearbox model. The optically sensed variant needs separate board support. [Source attribution](../THIRD_PARTY.md) · [Protocol design and memory map](../docs/device-protocol.md)
 
 ## Build

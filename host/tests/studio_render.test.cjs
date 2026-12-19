@@ -5,6 +5,7 @@ const source=fs.readFileSync(path.join(__dirname,'../static/studio.js'),'utf8');
 const units=fs.readFileSync(path.join(__dirname,'../static/angle-units.js'),'utf8');
 const html=fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
 function chartElements(el,node) {
+  el('chart-motor').parentElement=node();
   const roles=[...html.match(/<template id="monitor-chart-template">([\s\S]+?)<\/template>/)[1].matchAll(/data-chart="(\w+)"/g)].map(m=>m[1]);
   el('monitor-chart-template').content={firstElementChild:{cloneNode(){
     const article=node(), actions=node();

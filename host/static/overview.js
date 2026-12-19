@@ -7,6 +7,9 @@ const Overview = (() => {
   let feedbackFresh=false;
   let group=null, pickPort='', pickInventory='', lastSelected=null, customPicks=false;
   const picked=new Set(), pickInputs=new Map();
+  let mirrored=false, normalDraft=null, mirrorInventory='', mirrorScope='';
+  let mirrorShortest=true;
+  const mirrorMembers=new Map(), mirrorRows=new Map();
   const queuedMoves=[];
   let routePreference=null, activeRoute=null;
   const text=(id,value)=>{el(id).textContent=value;};
@@ -19,17 +22,19 @@ const Overview = (() => {
   const angleText=value=>AngleUnits.format(display(value))+(AngleUnits.counts?' ':'')+AngleUnits.suffix();
   const reference=id=>state?.angle_references?.[id];
   const measuredPosition=feedback=>feedback.output_position ?? feedback.position;
-  function angle(counts,id=device?.id,feedback=current) {
+  const commandOrigin=ref=>Number.isInteger(ref?.command_counts) && ref.command_counts>=0 && ref.command_counts<4096?
+    ref.command_counts:ref?.counts;
+  function angle(counts,id=device?.id,feedback=current,command=false) {
     const zero=reference(id);
     if (!zero) return counts*degreesPerCount;
-    const relative=(counts-zero.counts)*degreesPerCount+(zero.angle_degrees || 0);
+    const relative=(counts-(command?commandOrigin(zero):zero.counts))*degreesPerCount+(zero.angle_degrees || 0);
     return feedback?.min_position===0 && feedback?.max_position===4095 ?
       ((relative%360)+360)%360 : relative;
   }
   function positionBounds(feedback,id) {
     const ref=reference(id);
     const shift=ref && !(feedback.min_position===0 && feedback.max_position===4095)?
-      ref.counts*degreesPerCount-(ref.angle_degrees || 0):0;
+      commandOrigin(ref)*degreesPerCount-(ref.angle_degrees || 0):0;
     return [feedback.min_position*degreesPerCount-shift,feedback.max_position*degreesPerCount-shift];
   }
   const accelerationUnit=100*degreesPerCount;
@@ -71,6 +76,7 @@ const Overview = (() => {
   const dial=el('ov-angle'), fader=el('ov-fader'), target=el('ov-target'), turns=el('ov-turns'), speed=el('ov-speed');
   const settingInput=el('ov-setting-value');
   const referenceInput=el('ov-reference-value');
+  el('ov-mirror-shortest').checked=true;
   referenceInput.value=AngleUnits.input(display(90));
   const extraTurns=()=>turns.disabled ? 0 : Number(turns.value);
   let dragging=null, gestureScope=null;
@@ -162,7 +168,12 @@ const Overview = (() => {
   }
   fader.oninput=()=>{if(!fader.disabled){originalSpeed=null;speed.value=fader.value;paintDraft();}};
   speed.oninput=()=>{originalSpeed=null;paintDraft();};
-  target.oninput=paintDraft;
+  target.oninput=()=>{if(mirrored && group) window.render();else paintDraft();};
+  target.onkeydown=event=>{
+    if(event.key!=='Enter' || event.isComposing)return;
+    event.preventDefault();
+    if(!event.repeat && !target.disabled && !el('ov-go').disabled) el('ov-motion').requestSubmit();
+  };
   target.onblur=()=>{
     if (target.value!=='' && target.validity.valid && (!!group || [0,3].includes(modeNumber()) ||
         modeNumber()===1 && speedTargetUnit()!=null)) target.value=AngleUnits.input(Number(target.value));
@@ -184,6 +195,7 @@ const Overview = (() => {
     const byId=new Map((s.monitor_nodes || []).map(node=>[node.id,node]));
     if (!enabled || s.port!==pickPort) {
       picked.clear();customPicks=false;lastSelected=null;pickInventory='';pickPort=enabled?s.port:'';
+      mirrored=false;mirrorShortest=true;mirrorMembers.clear();mirrorInventory='';mirrorScope='';
     }
     if (!customPicks && lastSelected!==selected?.id) {
       picked.clear();
@@ -215,11 +227,101 @@ const Overview = (() => {
       const f=freshNode(node)?node.overview:null;
       input.checked=picked.has(id);input.disabled=!!sending || !!queuedRelease || calibrationRunning || !!s.scanning;
       mark.textContent='ID '+id;
-      label.title='ID '+id+(f?' · '+angleText(angle(measuredPosition(f),id,f))+' · Torque '+(f.torque?'enabled':'released'):' · Waiting for feedback');
+      const mirror=mirrored?mirrorMembers.get(id):null;
+      const measured=f && (mirror?((mirror.direction*(measuredPosition(f)*degreesPerCount-mirror.center)+180)%360+360)%360-180:
+        angle(measuredPosition(f),id,f));
+      label.title='ID '+id+(f?' · '+angleText(measured)+' · Torque '+(f.torque?'enabled':'released'):' · Waiting for feedback');
     }
     el('ov-device-picks').hidden=!devices.length;
-    if (!enabled || s.view!=='monitor' || !devices.length || (picked.size===1 && picked.has(selected?.id))) return null;
+    if (!enabled || s.view!=='monitor' || !devices.length || (!mirrored && picked.size===1 && picked.has(selected?.id))) return null;
     return devices.filter(d=>picked.has(d.id)).map(d=>byId.get(d.id) || {id:d.id});
+  }
+  function mirrorSettings(s,busy) {
+    const key=group.map(n=>[n.id,s.devices.find(d=>d.id===n.id)?.uid,reference(n.id)?.token].join(':')).join('/');
+    if (key!==mirrorScope) {mirrorScope=key;target.value=AngleUnits.input(0);cancelDialCommands();}
+    for (const n of group) {
+      const deviceIdentity=[s.port,s.devices.find(d=>d.id===n.id)?.uid,n.id].join('/');
+      const identity=deviceIdentity+'/'+reference(n.id)?.token, previous=mirrorMembers.get(n.id);
+      if (mirrorMembers.get(n.id)?.identity!==identity && freshNode(n))
+        mirrorMembers.set(n.id,{identity,deviceIdentity,center:(reference(n.id)?.counts ?? measuredPosition(n.overview))*degreesPerCount,
+          centerOverride:!reference(n.id),
+          direction:previous?.deviceIdentity===deviceIdentity?previous.direction:group.indexOf(n)%2?-1:1});
+    }
+    const inventory=group.map(n=>n.id).join('/');
+    if (inventory!==mirrorInventory) {
+      mirrorInventory=inventory;mirrorRows.clear();el('ov-mirror-members').replaceChildren();el('ov-mirror-feedback').replaceChildren();
+      for (const n of group) {
+        const row=document.createElement('tr'), label=document.createElement('th'), center=document.createElement('input'),
+          direction=document.createElement('select'), preview=document.createElement('td');
+        label.textContent='ID '+n.id;label.scope='row';
+        center.type='number';center.required=true;center.setAttribute('aria-label','Center for ID '+n.id);
+        direction.setAttribute('aria-label','Direction for ID '+n.id);
+        for (const [value,title] of [[1,'+ Offset'],[-1,'− Offset']]) {
+          const option=document.createElement('option');option.value=String(value);option.textContent=title;direction.append(option);
+        }
+        for (const input of [center,direction]) {
+          const cell=document.createElement('td');cell.append(input);row.append(cell);
+          input.onkeydown=e=>{if(e.key==='Enter') e.preventDefault();};
+        }
+        row.prepend(label);row.append(preview);el('ov-mirror-members').append(row);
+        center.oninput=()=>{if(center.disabled || sending || queuedRelease)return;const member=mirrorMembers.get(n.id);if(!member)return;
+          member.center=center.value===''?null:degrees(Number(center.value));member.centerOverride=true;
+          cancelDialCommands();window.render();};
+        direction.onchange=()=>{if(direction.disabled || sending || queuedRelease)return;const member=mirrorMembers.get(n.id);if(!member)return;
+          member.direction=Number(direction.value);cancelDialCommands();window.render();};
+        const feedback=document.createElement('tr'), id=document.createElement('th');
+        id.textContent='ID '+n.id;id.scope='row';feedback.append(id);
+        const readings={};
+        for(const name of ['draft','requested','sent','actual','error']) {
+          const cell=document.createElement('td');cell.dataset.reading=name;feedback.append(cell);readings[name]=cell;
+        }
+        el('ov-mirror-feedback').append(feedback);
+        mirrorRows.set(n.id,{center,direction,preview,...readings});
+      }
+    }
+    let low=-Infinity,high=Infinity,valid=group.length>0;
+    for (const n of group) {
+      const member=mirrorMembers.get(n.id), row=mirrorRows.get(n.id), bounds={
+        position_min_deg:n.overview?.min_position*degreesPerCount,position_max_deg:n.overview?.max_position*degreesPerCount};
+      const center=member?.center, direction=member?.direction;
+      const circular=n.overview?.min_position===0 && n.overview?.max_position===4095;
+      const centerCounts=member?.centerOverride?Math.floor(center/degreesPerCount+.5):commandOrigin(reference(n.id));
+      const commandCenter=(circular?((centerCounts%4096)+4096)%4096:centerCounts)*degreesPerCount;
+      const ok=Number.isFinite(center) && Number.isFinite(commandCenter) && [1,-1].includes(direction) &&
+        center>=bounds.position_min_deg && (circular?center<360:center<=bounds.position_max_deg) &&
+        commandCenter>=bounds.position_min_deg && commandCenter<=bounds.position_max_deg;
+      valid=valid && ok;
+      if (ok) {
+        low=Math.max(low,direction===1?bounds.position_min_deg-commandCenter:commandCenter-bounds.position_max_deg);
+        high=Math.min(high,direction===1?bounds.position_max_deg-commandCenter:commandCenter-bounds.position_min_deg);
+      }
+      row.center.disabled=row.direction.disabled=busy || !freshNode(n) || !member;
+      if(document.activeElement!==row.center) row.center.value=Number.isFinite(center)?AngleUnits.input(display(center)):'';
+      row.center.min=display(bounds.position_min_deg);row.center.max=display(circular?360:bounds.position_max_deg);row.center.step='any';
+      row.direction.value=String(direction || 1);
+      const offset=degrees(number('ov-target'));
+      const goal=mirrorShortest?((commandCenter+direction*(offset%360))%360+360)%360:commandCenter+direction*offset;
+      const goalOk=ok && target.value!=='' && goal>=bounds.position_min_deg && goal<=bounds.position_max_deg;
+      row.preview.textContent=goalOk?angleText(goal):'Outside range';row.preview.dataset.invalid=String(!goalOk);
+      const wrap=value=>((value+180)%360+360)%360-180;
+      const working=(counts,origin)=>wrap(direction*(counts*degreesPerCount-origin));
+      const signed=(value,precision=2)=>{
+        if(!Number.isFinite(value))return '—';
+        const number=display(value), magnitude=Math.abs(number), places=AngleUnits.counts?3:precision;
+        const rounded=magnitude.toFixed(magnitude && magnitude<.5*10**-places?Math.min(12,Math.ceil(-Math.log10(magnitude))+1):places);
+        return (number<0?'−':number>0?'+':'')+rounded.replace(AngleUnits.counts?/\.?0+$/:/$^/,'')+(AngleUnits.counts?' counts':'°');
+      };
+      const fresh=freshNode(n), position=fresh?measuredPosition(n.overview):NaN, sent=fresh?n.overview.goal_position:NaN;
+      row.draft.textContent=ok && target.value!==''?signed(mirrorShortest?wrap(offset):offset):'—';
+      row.sent.textContent=ok?signed(working(sent,commandCenter)):'—';
+      row.requested.textContent=ok?signed(wrap(working(sent,commandCenter)+direction*(n.overview?.request_residual_deg ?? 0))):'—';
+      row.actual.textContent=ok?signed(working(position,center)):'—';
+      row.error.textContent=ok?signed(wrap(direction*(position-sent)*degreesPerCount),3):'—';
+    }
+    text('ov-mirror-center-label','Native center ('+AngleUnits.suffix()+')');
+    text('ov-mirror-target-label','Native target ('+AngleUnits.suffix()+')');
+    el('ov-mirror-shortest').disabled=busy;el('ov-mirror-shortest').checked=mirrorShortest;
+    return {low,high,valid};
   }
   function renderGroup(s,calActive,maintaining) {
     current=null;feedbackFresh=false;device=null;
@@ -231,29 +333,30 @@ const Overview = (() => {
     const released=fresh && group.every(n=>n.overview.torque===0);
     const bounds=group.map(n=>n.control || {});
     const precision=AngleUnits.counts?1:100;
-    const low=Math.ceil(display(Math.max(...bounds.map(c=>c.position_min_deg)))*precision-1e-8)/precision;
-    const high=Math.floor(display(Math.min(...bounds.map(c=>c.position_max_deg)))*precision+1e-8)/precision;
-    const slow=display(Math.max(...bounds.map(c=>c.speed_min_deg_s))), fast=display(Math.min(...bounds.map(c=>c.speed_max_deg_s)));
-    const allowed=safe && group.length<=17 && low<=high && Math.ceil(slow)<=Math.floor(fast);
     const busy=calActive || maintaining || s.scanning || queuedRelease;
+    const mirror=mirrored?mirrorSettings(s,!!busy || !!sending):null;
+    const low=Math.ceil(display(mirror?mirror.low:Math.max(...bounds.map(c=>c.position_min_deg)))*precision-1e-8)/precision;
+    const high=Math.floor(display(mirror?mirror.high:Math.min(...bounds.map(c=>c.position_max_deg)))*precision+1e-8)/precision;
+    const slow=display(Math.max(...bounds.map(c=>c.speed_min_deg_s))), fast=display(Math.min(...bounds.map(c=>c.speed_max_deg_s)));
+    const allowed=safe && group.length<=17 && (!mirror || mirror.valid) && low<=high && Math.ceil(slow)<=Math.floor(fast);
     const editable=Boolean(allowed && !busy && (!sending || sending==='move'));
-    const stamp=['group',s.port,AngleUnits.counts,...group.map(n=>[n.id,n.trace?.capture_id,reference(n.id)?.token].join(':')),low,high,slow,fast].join('/');
+    const stamp=['group',mirrored,s.port,AngleUnits.counts,...group.map(n=>[n.id,n.trace?.capture_id,reference(n.id)?.token].join(':')),low,high,slow,fast].join('/');
     const changed=scope!==stamp;
     if (changed || !held) cancelDialCommands();
     scope=stamp;
     if (allowed) {
-      target.min=low;target.max=high;target.step=AngleUnits.counts?1:.01;
+      target.min=mirrored && mirrorShortest?'':low;target.max=mirrored && mirrorShortest?'':high;target.step=AngleUnits.counts?1:.01;
       speed.min=Math.ceil(slow);speed.max=Math.floor(fast);speed.step=AngleUnits.counts?1:.01;
       if (changed) {
-        draftAngle(target.value===''?Number(target.min):Number(target.value));
+        if(!mirrored) draftAngle(target.value===''?Number(target.min):Number(target.value));
         speed.value=displaySpeed(Number(speed.value)||Number(speed.min));
       }
     }
     fader.title=speed.title=safe?'Shared speed range '+AngleUnits.format(slow)+'–'+AngleUnits.format(fast)+
       ' '+AngleUnits.suffix(1)+'. Each servo rounds to its native speed step.':'Speed for checked servos';
     turns.disabled=true;turns.value='0';activeRoute=null;
-    dial.hidden=fader.parentElement.hidden=el('ov-speed-field').hidden=false;
-    el('ov-dials').classList.toggle('numeric-only',false);
+    dial.hidden=fader.parentElement.hidden=mirrored;el('ov-speed-field').hidden=false;
+    el('ov-dials').classList.toggle('numeric-only',mirrored);
     dial.style.setProperty('--actual-angle',group.length===1 && fresh?angle(measuredPosition(group[0].overview),group[0].id,group[0].overview)+'deg':'0deg');
     dial.classList.toggle('no-actual',group.length!==1 || !fresh);
     dial.tabIndex=editable?0:-1;
@@ -261,9 +364,17 @@ const Overview = (() => {
     dial.setAttribute('aria-valuemin',target.min);dial.setAttribute('aria-valuemax',target.max);
     target.disabled=speed.disabled=fader.disabled=!editable;
     el('ov-go').disabled=!editable || !held;el('ov-go').hidden=true;
-    text('ov-target-label','Draft target ('+AngleUnits.suffix()+')');
+    text('ov-target-label',(mirrored?'Offset':'Draft target')+' ('+AngleUnits.suffix()+')');
     text('ov-speed-label','Speed ('+AngleUnits.suffix(1)+')');
-    target.title='Output shaft target for checked IDs';
+    target.title=mirrored?'Signed offset from each servo center':'Output shaft target for checked IDs';
+    const validOffset=target.value!=='' && Number.isFinite(Number(target.value)) &&
+      (mirrored && mirrorShortest || number('ov-target')>=low && number('ov-target')<=high);
+    if(mirrored) el('ov-go').disabled ||= !validOffset || s.group_mirror_control!==3;
+    el('ov-mirror-move').disabled=el('ov-go').disabled;
+    el('ov-mirror-zero').disabled=!editable || !held || !!sending || s.group_mirror_control!==3;
+    text('ov-mirror-range',allowed?mirrorShortest?'Angles repeat every 360°. Native travel limits still apply.':
+      'Offset range '+angleText(degrees(low))+' to '+angleText(degrees(high)):
+      'Check each center and the selected servos’ travel limits.');
     for (const id of ['ov-route','ov-mode','ov-setting','ov-setting-value','ov-loop']) el(id).disabled=true;
     const enable=el('ov-enable'), stop=el('ov-stop');
     enable.disabled=!editable || held || !!sending;
@@ -287,11 +398,17 @@ const Overview = (() => {
     calibrationRunning=calActive;
     if (!calActive) calibrationStopRequested=false;
     group=chooseNodes(s,selected);
+    const mirrorToggle=el('ov-mirror-toggle');
+    mirrorToggle.disabled=s.group_mirror_control!==3 || !!sending || !!queuedRelease || calActive || maintaining || !!s.scanning || !picked.size;
+    mirrorToggle.title=s.group_mirror_control===3?'Use saved working zeros and a separate direction for each checked servo. No movement until Move.':'This Studio server does not support this mirror mode. Update the server before using it.';
+    mirrorToggle.setAttribute('aria-pressed',String(mirrored));
+    el('ov-mirror-panel').hidden=!mirrored || !group || calActive;
+    el('overview-console').classList.toggle('mirror-control',mirrored && !!group && !calActive);
     const referenceNodes=(s.monitor_nodes || []).filter(n=>picked.has(n.id));
     el('ov-reference').disabled=referenceInput.disabled=s.source!=='live' || s.view!=='monitor' || !referenceNodes.length ||
       referenceNodes.length!==picked.size || referenceNodes.some(n=>!freshNode(n) || n.overview.mode!==0 ||
         n.overview.resolution!==1 || n.overview.config&16) || !!sending || !!queuedRelease ||
-      !!s.scanning || calActive || maintaining;
+      !!s.scanning || calActive || maintaining || mirrored;
     el('ov-reference').textContent=sending==='set_reference'?'Setting reference…':'Set reference';
     referenceInput.min=0;referenceInput.max=AngleUnits.counts?4095:359.99;referenceInput.step=AngleUnits.counts?1:.01;
     text('ov-reference-label','Current output angle ('+AngleUnits.suffix()+')');
@@ -350,7 +467,12 @@ const Overview = (() => {
       registerSpeedUnit!=null && Number.isFinite(current?.speed)?current.speed*registerSpeedUnit/(current.config&4?50:1):null;
     text('ov-speed-feedback',fresh && Number.isFinite(outputRate)?AngleUnits.format(display(outputRate),1)+' '+AngleUnits.suffix(1):'—');
     text('ov-limit-value',fresh?(current.limit/10).toFixed(1)+'%':'—');
-    text('ov-goal-feedback',fresh && position && Number.isFinite(current.goal_position)?angleText(angle(current.goal_position)):'—');
+    const hasGoal=fresh && position && Number.isFinite(current.goal_position);
+    const sent=hasGoal?angle(current.goal_position,device?.id,current,true):NaN;
+    text('ov-goal-feedback',hasGoal?angleText(sent):'—');
+    const requested=sent+(current?.request_residual_deg ?? 0);
+    text('ov-requested-target',hasGoal?angleText(current.min_position===0 && current.max_position===4095?
+      ((requested%360)+360)%360:requested):'—');
     const singleTurn=position && (!supported || current.resolution===1 && !(current.config&16));
     const usableSpeed=maxRawSpeed()>0;
     const safeMode=singleTurn && usableSpeed || supported && mode>=1 && mode<=4 &&
@@ -475,7 +597,7 @@ const Overview = (() => {
   }
   async function command(name,args) {
     if (!device && !group) return;
-    const groupName=group && ({move:'group_move',hold:'group_enable',release:'group_stop',set_reference:'set_reference'})[name];
+    const groupName=group && ({move:mirrored?'group_mirror_move_v3':'group_move',hold:'group_enable',release:'group_stop',set_reference:'set_reference'})[name];
     if (group && !groupName) return;
     const addressed=groupName?{ids:group.filter(n=>name!=='hold' || n.overview?.torque===0).map(n=>n.id)}:
       name==='set_reference'?{ids:[device.id]}:{id:device.id,uid:device.uid};
@@ -556,6 +678,23 @@ const Overview = (() => {
     else if (speed.reportValidity()) command('hold',{speed:rawSpeed(),keep_view:true});
     if (state) window.render();
   };
+  el('ov-mirror-toggle').onclick=()=>{
+    if(el('ov-mirror-toggle').disabled || sending) return;
+    cancelDialCommands();
+    if(!mirrored) normalDraft=target.value===''?null:degrees(number('ov-target'));
+    mirrored=!mirrored;mirrorScope='';scope='';
+    if(mirrored) target.value=AngleUnits.input(0);
+    window.render();
+    if(!mirrored && normalDraft!==null) {target.value=AngleUnits.input(display(normalDraft));paintDraft();}
+  };
+  el('ov-mirror-shortest').onchange=()=>{
+    if(sending || queuedRelease || el('ov-mirror-shortest').disabled)return;
+    mirrorShortest=el('ov-mirror-shortest').checked;cancelDialCommands();window.render();
+  };
+  el('ov-mirror-zero').onclick=()=>{
+    if(el('ov-mirror-zero').disabled || sending) return;
+    target.value=AngleUnits.input(0);window.render();el('ov-motion').requestSubmit();
+  };
   el('ov-reference').onclick=()=>{
     if (el('ov-reference').disabled || sending || !referenceInput.reportValidity()) return;
     referenceInput.value=AngleUnits.input(Number(referenceInput.value));
@@ -606,11 +745,17 @@ const Overview = (() => {
     e.preventDefault();
     if (el('ov-go').disabled || !el('ov-motion').reportValidity()) return;
     if (group) {
-      if (canMove()) command('move',{degrees:degrees(number('ov-target')),speed_deg_s:degrees(number('ov-speed')),
+      if(mirrored) {
+        if(canMove() && state.group_mirror_control===3) command('move',{offset_deg:degrees(number('ov-target')),shortest:mirrorShortest,
+          speed_deg_s:degrees(number('ov-speed')),members:group.map(n=>({id:n.id,center_deg:mirrorMembers.get(n.id).center,
+            center_override:mirrorMembers.get(n.id).centerOverride,
+            direction:mirrorMembers.get(n.id).direction,reference_token:reference(n.id)?.token ?? null}))});
+      } else if (canMove()) command('move',{degrees:degrees(number('ov-target')),speed_deg_s:degrees(number('ov-speed')),
         ...(group.some(n=>reference(n.id))?{relative_to_zero:true}:{})});
     } else if (modeNumber()===0) {
       const counts=degrees(number('ov-target'))*4096/360;
       const args={position:reference(device.id)?counts:Math.round(counts),speed:rawSpeed(),keep_view:true};
+      if (!reference(device.id) && !Number.isInteger(counts)) args.requested_deg=degrees(number('ov-target'));
       if (reference(device.id)) args.relative_to_zero=true;
       if (extraTurns()) {
         args.route='turns';

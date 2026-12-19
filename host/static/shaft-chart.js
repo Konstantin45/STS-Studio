@@ -69,7 +69,8 @@ const ShaftChart = (() => {
     return fullScale;
   }
 
-  function draw(canvas, points, selected, mode = 'fit', end = Math.max(points.at(-1)?.[0], points.at(-1)?.[2]), counts=false) {
+  function draw(canvas, points, selected, mode = 'fit', end = Math.max(points.at(-1)?.[0], points.at(-1)?.[2]), counts=false,
+                {duration=windowSeconds,targets=[],showMotor=true,focus=false}={}) {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
     const ratio = window.devicePixelRatio || 1;
@@ -77,7 +78,7 @@ const ShaftChart = (() => {
     canvas.height = Math.round(height * ratio);
     const c = canvas.getContext('2d');
     c.scale(ratio, ratio);
-    c.font = '11px Consolas, monospace';
+    c.font = focus?'14px Consolas, monospace':'11px Consolas, monospace';
     if (!points.length) {
       c.fillStyle = '#516661';
       c.textAlign = 'center';
@@ -85,8 +86,14 @@ const ShaftChart = (() => {
       scales.delete(canvas);
       return;
     }
-    const start = end - windowSeconds;
-    const rotor = shaftSeries(points, 0, start), shaft = shaftSeries(points, 2, start);
+    const start = end - duration;
+    const rotor = shaftSeries(showMotor?points:[], 0, start), shaft = shaftSeries(points, 2, start);
+    // Target is a step on the output clock. Never interpolate a ramp between commands.
+    const goals=shaft.samples.map(s=>({...s,value:targets[s.index]}));
+    for (const s of goals) if (Number.isFinite(s.value)) {
+      shaft.min=Math.min(shaft.min,s.value);
+      shaft.max=Math.max(shaft.max,s.value);
+    }
     const left = angleScale(rotor, mode, counts?16384:360), right = angleScale(shaft, mode, counts?4096:360);
     const label = (axis, i) => {
       const value=(axis.min + i * axis.step)*(counts?(axis===left?16384:4096)/360:1);
@@ -97,7 +104,7 @@ const ShaftChart = (() => {
     const outputOnly=!rotor.samples.length && shaft.samples.length>0;
     const xLeft = outputOnly?8:margin(left), xRight = width - margin(right), top = 10, bottom = height - 23;
     scales.set(canvas, {start, end, xLeft, xRight});
-    const x = stamp => xLeft + (stamp - start) / windowSeconds * (xRight - xLeft);
+    const x = stamp => xLeft + (stamp - start) / duration * (xRight - xLeft);
     function grid(x1, y1, x2, y2) {
       c.strokeStyle = '#e0e6e3'; c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
     }
@@ -112,8 +119,8 @@ const ShaftChart = (() => {
       c.textAlign = 'left'; c.fillStyle = output;
       c.fillText(label(right, i), xRight + 5, row + 3);
     }
-    const tick = xRight - xLeft >= 350 ? 5 : xRight - xLeft >= 180 ? 10 : 15;
-    for (let age = -windowSeconds; age <= 0; age += tick) {
+    const tick = [1,2,5,10,15,20,30,60].find(d=>duration%d===0 && duration/d<=Math.max(2,Math.min(10,Math.floor((xRight-xLeft)/62))));
+    for (let age = -duration; age <= 0; age += tick) {
       const col = x(end + age);
       grid(col, top, col, bottom);
       c.fillStyle = '#516661'; c.textAlign = 'center';
@@ -166,7 +173,26 @@ const ShaftChart = (() => {
         c.arc(x(marker.time), y(marker.value), 3, 0, Math.PI * 2); c.fill();
       }
     }
+    if (goals.some(s=>Number.isFinite(s.value))) {
+      const y=v=>bottom-(v-right.min)/(right.max-right.min)*(bottom-top);
+      c.save();
+      c.lineWidth=focus?3:2.4; c.strokeStyle='#e7a100'; c.setLineDash([8,4]); c.beginPath();
+      let prev;
+      for (const sample of goals) {
+        if (!Number.isFinite(sample.value)) {prev=null;continue;}
+        const xx=x(sample.time);
+        if (prev && sample.join) {
+          c.lineTo(xx,y(prev.value));
+          if (Math.abs(prev.value-sample.value)>180) c.moveTo(xx,y(sample.value));
+          else c.lineTo(xx,y(sample.value));
+        } else c.moveTo(xx,y(sample.value));
+        prev=sample;
+      }
+      c.stroke();c.restore();
+    }
     return {
+      target:goals.at(-1)?.value,
+      cursorTarget:cursor && targets[cursor.index],
       latest: [rotor.samples.at(-1)?.value, shaft.samples.at(-1)?.value],
       cursor: cursor && selectedSamples.map((sample, i) => {
         if (!sample) return null;

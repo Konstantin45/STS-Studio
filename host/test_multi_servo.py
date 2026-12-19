@@ -65,7 +65,7 @@ class GroupControlTests(unittest.TestCase):
         self.wire = SyncWire()
         self.devices = {node: dict(id=node, model='9.3', timed=0) for node in (1, 2, 3)}
         self.devices[1].update(source_firmware={'version': '0.5.27'}, uid=bytes(range(12)).hex())
-        self.session = SimpleNamespace(serial=self.wire, scanning=[], selected=3, devices=self.devices)
+        self.session = SimpleNamespace(serial=self.wire, scanning=[], selected=3, devices=self.devices, port_name='test')
         self.enterContext(patch.object(controls, 'read_registers', side_effect=self.wire.read))
         self.enterContext(patch.object(overview, 'read_registers', side_effect=self.wire.read))
 
@@ -225,6 +225,113 @@ class GroupControlTests(unittest.TestCase):
                 speed_deg_s=limits['speed_max_deg_s']+.001))
         self.assertEqual(len(self.writes()), before)
 
+    def mirror(self, offset=1, **changes):
+        args = dict(ids=[1, 2], offset_deg=offset, speed_deg_s=90, shortest=True, members=[
+            dict(id=1, center_deg=90, direction=1, center_override=True,reference_token=None),
+            dict(id=2, center_deg=90, direction=-1, center_override=True,reference_token=None)])
+        return controls.group_execute(self.session, 'group_mirror_move_v3', args | changes)
+
+    def test_mirror_signed_offsets_and_zero_use_one_frame_without_changing_other_ids(self):
+        untouched = bytes(self.wire.regs[3])
+        for offset, goals in ((1, (1035, 1013)), (-1, (1013, 1035)), (0, (1024, 1024))):
+            with self.subTest(offset=offset):
+                before = len(self.writes())
+                self.mirror(offset)
+                self.assertEqual(len(self.writes()), before+1)
+                self.assertEqual(tuple(int.from_bytes(self.wire.regs[n][42:44], 'little') for n in (1, 2)), goals)
+        self.assertEqual(bytes(self.wire.regs[3]), untouched)
+        self.assertEqual(self.session.selected, 3)
+
+    def test_mirror_checks_native_travel_before_any_write_without_clipping(self):
+        with self.assertRaisesRegex(ValueError, 'ID 2.*position range'):
+            self.mirror(100, shortest=False)
+        self.assertFalse(self.writes())
+        self.wire.regs[2][11:13] = (1000).to_bytes(2, 'little')
+        with self.assertRaisesRegex(ValueError, 'ID 2.*center'):
+            self.mirror(-5)
+        self.assertFalse(self.writes())
+
+    def test_mirror_centers_are_independent_and_reverse_direction_is_per_member(self):
+        self.mirror(members=[dict(id=1, center_deg=90, direction=-1, center_override=True,reference_token=None),
+                             dict(id=2, center_deg=180, direction=1, center_override=True,reference_token=None)])
+        self.assertEqual(tuple(int.from_bytes(self.wire.regs[n][42:44], 'little') for n in (1, 2)), (1013, 2059))
+
+    def test_mirror_validates_schema_finite_values_and_exact_member_set(self):
+        good = dict(id=1, center_deg=90, direction=1, center_override=True,reference_token=None)
+        for changes in ({'offset_deg': float('nan')}, {'offset_deg': True}, {'members': None}, {'shortest':None},
+                        {'members': [good, good]}, {'members': [good, good | {'id': 3}]},
+                        *({'members': [good, good | {'id': 2} | bad]} for bad in
+                          ({'direction': True}, {'direction': 0}, {'center_deg': float('inf')}, {'center_deg': True}))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.mirror(**changes)
+        self.assertFalse(self.writes())
+
+    def test_mirror_uses_per_servo_working_reference_and_rejects_a_changed_reference(self):
+        import angle_reference
+        self.session.angle_references = {angle_reference.key(self.session, 1): dict(counts=200, angle_degrees=90, token='one'),
+            angle_reference.key(self.session, 2): dict(counts=400, angle_degrees=90, token='two')}
+        members = [dict(id=n, center_deg=n*200*360/4096, direction=1 if n == 1 else -1, center_override=False,reference_token=token)
+                   for n, token in ((1, 'one'), (2, 'two'))]
+        self.mirror(members=members)
+        self.assertEqual(tuple(int.from_bytes(self.wire.regs[n][42:44], 'little') for n in (1, 2)), (211, 389))
+        before = len(self.writes())
+        members[1]['reference_token'] = 'old'
+        with self.assertRaisesRegex(ValueError, 'ID 2.*reference changed'):
+            self.mirror(members=members)
+        self.assertEqual(len(self.writes()), before)
+
+    def test_shortest_equivalent_turns_and_five_degree_returns_for_both_servos(self):
+        for n in (1, 2):
+            self.wire.regs[n][56:58] = (1024).to_bytes(2, 'little')
+        previous = (1024, 1024)
+        for offset, travel in ((360, 0), (5, 57), (-5, 114), (0, 57), (-365, 57)):
+            before = len(self.writes())
+            result = self.mirror(offset)
+            targets = tuple(m['target'] for m in result['members'])
+            self.assertEqual(tuple(abs(a-b) for a,b in zip(targets,previous)), (travel,travel))
+            self.assertEqual(len(self.writes()), before+1)
+            for n,goal in zip((1,2),targets):
+                self.wire.regs[n][56:58] = goal.to_bytes(2,'little')
+            previous=targets
+
+    def test_source_native_shortest_wraps_but_factory_cannot_silently_take_the_long_route(self):
+        members = [dict(id=n, center_deg=0, direction=1, center_override=True,reference_token=None) for n in (1, 2)]
+        for n in (1, 2):
+            self.wire.regs[n][56:58] = bytes(2)
+        self.mirror(-5, ids=[1], members=members[:1])
+        self.assertEqual(int.from_bytes(self.wire.regs[1][42:44],'little'), 4039)
+        before=len(self.writes())
+        with self.assertRaisesRegex(ValueError, 'ID 2.*circular routing'):
+            self.mirror(-5, members=members)
+        self.assertEqual(len(self.writes()),before)
+        self.wire.regs[1][56:58]=(4039).to_bytes(2,'little')
+        self.mirror(5, ids=[1], members=members[:1])
+        self.assertEqual(int.from_bytes(self.wire.regs[1][42:44],'little'),57)
+        self.wire.regs[1][56:58]=bytes(2)
+        with self.assertRaisesRegex(ValueError,'always takes the short arc'):
+            self.mirror(355,ids=[1],members=members[:1],shortest=False)
+        self.mirror(355,ids=[2],members=members[1:],shortest=False)
+        self.assertEqual(int.from_bytes(self.wire.regs[2][42:44],'little'),4039)
+
+    def test_shortest_does_not_cross_configured_native_limits(self):
+        self.wire.regs[2][9:11]=(100).to_bytes(2,'little')
+        members=[dict(id=2,center_deg=400*360/4096,direction=1,center_override=True,reference_token=None)]
+        with self.assertRaisesRegex(ValueError,'configured travel boundary'):
+            self.mirror(-60,ids=[2],members=members)
+        self.assertFalse(self.writes())
+
+    def test_first_mirror_protocol_is_not_reinterpreted_by_the_new_server(self):
+        with self.assertRaisesRegex(ValueError,'Unknown group operation'):
+            controls.group_execute(self.session,'group_mirror_move',dict(ids=[1,2]))
+        self.assertFalse(self.writes())
+
+    def test_mirror_readback_failure_releases_all_without_replaying(self):
+        self.wire.bad_goal = 2
+        with self.assertRaisesRegex(OSError, 'selected servos released'):
+            self.mirror()
+        self.assertEqual([packet[5] for packet in self.writes()], [42, 40])
+        self.assertEqual([self.wire.regs[n][40] for n in (1, 2, 3)], [0, 0, 1])
+
 
 class MultiMonitorTests(unittest.TestCase):
     def setUp(self):
@@ -297,12 +404,16 @@ class MultiMonitorTests(unittest.TestCase):
         self.session.poll_once()
         with self.assertRaisesRegex(ValueError, 'calibration is active'):
             self.session.run('group_move', {'ids': [1, 2], 'degrees': 180, 'speed_deg_s': 90})
+        with self.assertRaisesRegex(ValueError, 'calibration is active'):
+            self.session.run('group_mirror_move_v3', {'ids': [1, 2], 'offset_deg': 1})
         self.assertFalse(self.sampled)
         self.flow.busy = lambda _: False
         self.session.maintenance['state'] = 'running'
         self.session.poll_once()
         with self.assertRaisesRegex(ValueError, 'update owns'):
             self.session.run('group_stop', {'ids': [1, 2]})
+        with self.assertRaisesRegex(ValueError, 'update owns'):
+            self.session.run('group_mirror_move_v3', {'ids': [1, 2], 'offset_deg': 1})
         self.assertFalse(self.sampled)
         self.session.maintenance['state'] = 'idle'
 
