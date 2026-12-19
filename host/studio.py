@@ -180,7 +180,11 @@ class Session:
     def remember_move(self, args, result):
         """Keep the unrounded request only for the goal actually accepted by the servo."""
         for item in result.get('members', [result]):
-            node, goal = item['id'], item['target']
+            node, goal = item.get('id'), item.get('target')
+            if node not in self.devices or type(goal) is not int:
+                # A route-only receipt cannot anchor a displayed target.
+                self.monitor_nodes.get(item.get('id', args.get('id')), {}).pop('request', None)
+                continue
             ref = angle_reference.get(self, node) or {}
             monitor = self.monitor_node(self.devices[node])
             monitor.pop('request', None)
